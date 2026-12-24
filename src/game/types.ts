@@ -12,6 +12,17 @@ export type BotRole = 'capper' | 'chaser' | 'defender';
 
 export type FlagStatus = 'AT_BASE' | 'CARRIED' | 'DROPPED';
 
+export type SurfaceType = 'snow' | 'rock' | 'grass' | 'metal';
+
+export type SpatialAudioMode = 'hrtf' | 'stereo';
+
+export interface AudioSettings {
+  masterVolume: number; // 0..1
+  sfxVolume: number; // 0..1
+  ambientVolume: number; // 0..1
+  spatialMode: SpatialAudioMode;
+}
+
 export interface AABBCollider {
   id: string;
   minX: number;
@@ -42,11 +53,11 @@ export interface WorldColliders {
 
 export interface MoveInput {
   forward: number; // -1..1
-  right: number;   // -1..1
+  right: number; // -1..1
   jumpPressed: boolean;
   jet: boolean;
-  yaw: number;     // radians
-  pitch: number;   // radians
+  yaw: number; // radians
+  pitch: number; // radians
   fire: boolean;
 }
 
@@ -156,6 +167,11 @@ export interface HudSnapshot {
   matchTimeRemaining: number;
   hitmarkerTimer: number;
   hitmarkerAirshot: boolean;
+  killConfirmTimer?: number;
+  damageIndicatorAngle?: number;
+  damageIndicatorTimer?: number;
+  lowHealthAlpha?: number;
+  speedLinesAlpha?: number;
   bannerText: string;
   bannerTimer: number;
   feed: FeedEvent[];

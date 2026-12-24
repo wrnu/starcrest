@@ -1,19 +1,214 @@
-import type { Vec3, WeaponId } from './types';
+import { buildSoundBank, type SoundBank, type SoundKey } from './audioSynth';
+import type {
+  ActorState,
+  AudioSettings,
+  FlagState,
+  ProjectileState,
+  SpatialAudioMode,
+  SurfaceType,
+  Team,
+  Vec3,
+  WeaponId,
+} from './types';
+
+export const SPEED_OF_SOUND = 343.3;
+export const ONE_SHOT_POOL_SIZE = 24;
+export const HRTF_DISTANCE_THRESHOLD = 110;
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  masterVolume: 0.8,
+  sfxVolume: 0.9,
+  ambientVolume: 0.65,
+  spatialMode: 'hrtf',
+};
+
+export interface VoiceSlotMeta {
+  active: boolean;
+  priority: number; // 0 = highest (UI/local), 1 = explosions/hits, 2 = distant/whiz, 3 = bot foley
+  startedAt: number;
+  endAt: number;
+}
+
+export interface AudioTelemetry {
+  unlocked: boolean;
+  muted: boolean;
+  spatialMode: SpatialAudioMode;
+  masterVolume: number;
+  sfxVolume: number;
+  ambientVolume: number;
+  activeOneShotVoices: number;
+  active3DLoops: number;
+  reverbReady: boolean;
+  bankCount: number;
+  buildTimeMs: number;
+  listenerPos: [number, number, number];
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function isFiniteVec3(v: Vec3): boolean {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
+/**
+ * Computes explicit radial Doppler playbackRate (Web Audio deprecated AudioListener.dopplerFactor).
+ * Approaching source -> rate > 1.0; receding source -> rate < 1.0; clamped to [0.72, 1.45].
+ */
+export function computeDopplerRate(
+  srcPos: Vec3,
+  srcVel: Vec3,
+  listenerPos: Vec3,
+  listenerVel: Vec3,
+  scale = 0.85
+): number {
+  const dx = srcPos.x - listenerPos.x;
+  const dy = srcPos.y - listenerPos.y;
+  const dz = srcPos.z - listenerPos.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dist) || dist < 0.5) return 1.0;
+  const relRadialVel =
+    ((srcVel.x - listenerVel.x) * dx +
+      (srcVel.y - listenerVel.y) * dy +
+      (srcVel.z - listenerVel.z) * dz) /
+    dist;
+  if (!Number.isFinite(relRadialVel)) return 1.0;
+  const ratio = SPEED_OF_SOUND / Math.max(120, SPEED_OF_SOUND + relRadialVel * scale);
+  return clamp(ratio, 0.72, 1.45);
+}
+
+/**
+ * Exponential cold-air high-frequency absorption curve: 18 kHz close -> 850 Hz at 240m.
+ */
+export function computeAirAbsorptionHz(dist: number): number {
+  const d = Math.max(0, Number.isFinite(dist) ? dist : 0);
+  return clamp(18000 * Math.pow(0.055, d / 240), 850, 18000);
+}
+
+/**
+ * Speed-of-sound propagation delay for distant world blasts/heavy shots (> 25m, capped at 0.45s).
+ */
+export function computeSpeedOfSoundDelay(dist: number, applyDelay = true): number {
+  if (!applyDelay || !Number.isFinite(dist) || dist <= 25) return 0;
+  return Math.min(0.45, dist / SPEED_OF_SOUND);
+}
+
+/**
+ * Distance-scaled wet alpine canyon reverb send (explosions receive +0.18 canyon echo bonus).
+ */
+export function computeReverbSend(dist: number, isExplosion = false): number {
+  const d = Math.max(0, Number.isFinite(dist) ? dist : 0);
+  const base = clamp(0.06 + (d / 160) * 0.52, 0.06, 0.58);
+  return isExplosion ? Math.min(0.76, base + 0.18) : base;
+}
+
+/**
+ * Priority-based voice pool allocator with stealing.
+ * Prefers inactive or expired slots; otherwise steals the oldest slot with equal-or-lower priority
+ * (higher numeric tier). Returns -1 if all slots hold strictly higher-priority active voices.
+ */
+export function selectVoiceSlot(
+  slots: readonly VoiceSlotMeta[],
+  priority: number,
+  now: number
+): number {
+  for (let i = 0; i < slots.length; i++) {
+    if (!slots[i].active || now >= slots[i].endAt) {
+      return i;
+    }
+  }
+  let victimIdx = -1;
+  let worstPriority = priority - 1;
+  let oldestStart = Infinity;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (s.priority >= priority) {
+      if (s.priority > worstPriority || (s.priority === worstPriority && s.startedAt < oldestStart)) {
+        worstPriority = s.priority;
+        oldestStart = s.startedAt;
+        victimIdx = i;
+      }
+    }
+  }
+  return victimIdx;
+}
+
+interface OneShotVoice extends VoiceSlotMeta {
+  lpf: BiquadFilterNode;
+  panner: PannerNode;
+  dryGain: GainNode;
+  wetGain: GainNode;
+  source: AudioBufferSourceNode | null;
+}
+
+interface SpatialLoopSlot {
+  lpf: BiquadFilterNode;
+  panner: PannerNode;
+  dryGain: GainNode;
+  wetGain: GainNode;
+  source: AudioBufferSourceNode | null;
+  currentKey: SoundKey | null;
+  active: boolean;
+}
+
+function setAudioParamSmooth(param: AudioParam | undefined, val: number, now: number, tc = 0.015): void {
+  if (!param || !Number.isFinite(val)) return;
+  param.setTargetAtTime(val, now, tc);
+}
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
+  private bank: SoundBank | null = null;
 
-  private skiGain: GainNode | null = null;
+  // Mastering & buses
+  private masterBus: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private ambientBus: GainNode | null = null;
+  private uiBus: GainNode | null = null;
+  private reverbSend: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbReturn: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
+
+  // 24-voice 3D one-shot pool
+  private readonly oneShotPool: OneShotVoice[] = [];
+  // 12 continuous 3D Doppler emitter slots: 6 projectiles + 4 bots + 2 beacons
+  private readonly projLoops: SpatialLoopSlot[] = [];
+  private readonly botLoops: SpatialLoopSlot[] = [];
+  private readonly beaconLoops: SpatialLoopSlot[] = [];
+
+  // Local player continuous loops
+  private skiSnowGain: GainNode | null = null;
+  private skiRockGain: GainNode | null = null;
+  private skiMetalGain: GainNode | null = null;
   private skiFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
   private jetGain: GainNode | null = null;
-  private jetOscGain: GainNode | null = null;
+  private jetFilter: BiquadFilterNode | null = null;
+  private spinGain: GainNode | null = null;
+  private spinSource: AudioBufferSourceNode | null = null;
+  private healGain: GainNode | null = null;
 
+  private readonly rrCounters = new Map<SoundKey, number>();
+  private readonly whizzedProjIds = new Set<number>();
+  private readonly listenerPos: Vec3 = { x: 0, y: 20, z: 0 };
+  private readonly listenerVel: Vec3 = { x: 0, y: 0, z: 0 };
+
+  private settings: AudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
   private muted = false;
+  private paused = true;
+  private hidden = false;
+  private lowEnergyTimer = 0;
+
+  // Scratch candidate arrays (zero hot-loop allocations)
+  private readonly projCandidates: Array<{ proj: ProjectileState; distSq: number }> = [];
+  private readonly botCandidates: Array<{ actor: ActorState; distSq: number }> = [];
 
   /**
-   * Must be called inside a user gesture (Play/Resume click) to satisfy browser autoplay rules.
+   * Must be called inside a user gesture (Deploy/Resume/click) to satisfy autoplay rules.
    */
   unlock(): void {
     if (typeof window === 'undefined') return;
@@ -25,11 +220,7 @@ export class SoundEngine {
     if (!this.ctx) {
       try {
         this.ctx = new AudioCtx();
-        this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : 0.42;
-        this.masterGain.connect(this.ctx.destination);
-        this.noiseBuffer = this.createNoiseBuffer(this.ctx);
-        this.setupContinuousLoops(this.ctx);
+        this.initGraph(this.ctx);
       } catch {
         this.ctx = null;
       }
@@ -38,72 +229,271 @@ export class SoundEngine {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this.applyBusVolumes();
   }
 
-  private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = ctx.sampleRate * 2;
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < length; i++) {
-      const white = Math.random() * 2 - 1;
-      last = (last + 0.06 * white) / 1.06;
-      data[i] = last * 2.5 + white * 0.35;
+  private initGraph(ctx: AudioContext): void {
+    this.bank = buildSoundBank(ctx);
+
+    // Mastering: masterBus -> DynamicsCompressor -> Safety Peak Limiter -> destination
+    this.masterBus = ctx.createGain();
+    this.masterBus.gain.value = 0;
+
+    this.compressor = ctx.createDynamicsCompressor();
+    this.compressor.threshold.value = -10;
+    this.compressor.knee.value = 12;
+    this.compressor.ratio.value = 4;
+    this.compressor.attack.value = 0.003;
+    this.compressor.release.value = 0.14;
+
+    this.limiter = ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -1.5;
+    this.limiter.knee.value = 2;
+    this.limiter.ratio.value = 20;
+    this.limiter.attack.value = 0.001;
+    this.limiter.release.value = 0.05;
+
+    this.masterBus.connect(this.compressor);
+    this.compressor.connect(this.limiter);
+    this.limiter.connect(ctx.destination);
+
+    // Mix buses
+    this.sfxBus = ctx.createGain();
+    this.ambientBus = ctx.createGain();
+    this.uiBus = ctx.createGain();
+    this.reverbSend = ctx.createGain();
+    this.reverbReturn = ctx.createGain();
+    this.reverbReturn.gain.value = 0.62;
+
+    this.reverbNode = ctx.createConvolver();
+    this.reverbNode.buffer = this.bank.impulseResponse;
+    this.reverbNode.normalize = true;
+
+    this.sfxBus.connect(this.masterBus);
+    this.ambientBus.connect(this.masterBus);
+    this.uiBus.connect(this.masterBus);
+    this.reverbSend.connect(this.reverbNode);
+    this.reverbNode.connect(this.reverbReturn);
+    this.reverbReturn.connect(this.masterBus);
+
+    // Pre-allocate 24 spatial one-shot chains
+    this.oneShotPool.length = 0;
+    for (let i = 0; i < ONE_SHOT_POOL_SIZE; i++) {
+      const lpf = ctx.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.value = 18000;
+
+      const panner = this.createPanner(ctx, 8, 220, 1.0);
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = 1.0;
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = 0.12;
+
+      lpf.connect(panner);
+      panner.connect(dryGain);
+      panner.connect(wetGain);
+      dryGain.connect(this.sfxBus);
+      wetGain.connect(this.reverbSend);
+
+      this.oneShotPool.push({
+        lpf,
+        panner,
+        dryGain,
+        wetGain,
+        source: null,
+        active: false,
+        priority: 3,
+        startedAt: 0,
+        endAt: 0,
+      });
     }
-    return buffer;
+
+    // Pre-allocate 12 continuous 3D Doppler emitter chains (6 proj + 4 bot + 2 beacon)
+    this.projLoops.length = 0;
+    for (let i = 0; i < 6; i++) {
+      this.projLoops.push(this.createSpatialLoopSlot(ctx, 5, 110, 1.35));
+    }
+    this.botLoops.length = 0;
+    for (let i = 0; i < 4; i++) {
+      this.botLoops.push(this.createSpatialLoopSlot(ctx, 4, 80, 1.5));
+    }
+    this.beaconLoops.length = 0;
+    for (let i = 0; i < 2; i++) {
+      this.beaconLoops.push(this.createSpatialLoopSlot(ctx, 4, 65, 1.5));
+    }
+
+    // Local player continuous loops
+    this.setupLocalLoops(ctx);
+    this.applyBusVolumes();
   }
 
-  private setupContinuousLoops(ctx: AudioContext): void {
-    if (!this.masterGain || !this.noiseBuffer) return;
+  private createPanner(
+    ctx: AudioContext,
+    refDistance: number,
+    maxDistance: number,
+    rolloffFactor: number
+  ): PannerNode {
+    const p = ctx.createPanner();
+    p.panningModel = this.settings.spatialMode === 'hrtf' ? 'HRTF' : 'equalpower';
+    p.distanceModel = 'inverse';
+    p.refDistance = refDistance;
+    p.maxDistance = maxDistance;
+    p.rolloffFactor = rolloffFactor;
+    return p;
+  }
 
-    // Ski wind hiss loop
-    const skiSrc = ctx.createBufferSource();
-    skiSrc.buffer = this.noiseBuffer;
-    skiSrc.loop = true;
+  private createSpatialLoopSlot(
+    ctx: AudioContext,
+    refDistance: number,
+    maxDistance: number,
+    rolloff: number
+  ): SpatialLoopSlot {
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 14000;
+    const panner = this.createPanner(ctx, refDistance, maxDistance, rolloff);
+    const dryGain = ctx.createGain();
+    dryGain.gain.value = 0;
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = 0;
 
+    lpf.connect(panner);
+    panner.connect(dryGain);
+    panner.connect(wetGain);
+    dryGain.connect(this.sfxBus!);
+    wetGain.connect(this.reverbSend!);
+
+    return {
+      lpf,
+      panner,
+      dryGain,
+      wetGain,
+      source: null,
+      currentKey: null,
+      active: false,
+    };
+  }
+
+  private startLoopBuffer(
+    ctx: AudioContext,
+    key: SoundKey,
+    dest: AudioNode
+  ): AudioBufferSourceNode | null {
+    const buf = this.bank?.buffers.get(key)?.[0];
+    if (!buf) return null;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.connect(dest);
+    src.start();
+    return src;
+  }
+
+  private setupLocalLoops(ctx: AudioContext): void {
+    if (!this.sfxBus || !this.ambientBus || !this.bank) return;
+
+    // Surface-crossfaded ski loops
     this.skiFilter = ctx.createBiquadFilter();
-    this.skiFilter.type = 'bandpass';
-    this.skiFilter.frequency.value = 600;
-    this.skiFilter.Q.value = 1.4;
+    this.skiFilter.type = 'lowpass';
+    this.skiFilter.frequency.value = 1800;
+    this.skiFilter.connect(this.sfxBus);
 
-    this.skiGain = ctx.createGain();
-    this.skiGain.gain.value = 0;
+    this.skiSnowGain = ctx.createGain();
+    this.skiSnowGain.gain.value = 0;
+    this.skiSnowGain.connect(this.skiFilter);
+    this.startLoopBuffer(ctx, 'ski_snow_loop', this.skiSnowGain);
 
-    skiSrc.connect(this.skiFilter);
-    this.skiFilter.connect(this.skiGain);
-    this.skiGain.connect(this.masterGain);
-    skiSrc.start();
+    this.skiRockGain = ctx.createGain();
+    this.skiRockGain.gain.value = 0;
+    this.skiRockGain.connect(this.skiFilter);
+    this.startLoopBuffer(ctx, 'ski_rock_loop', this.skiRockGain);
 
-    // Jetpack thruster loop (filtered noise + low thruster tone)
-    const jetSrc = ctx.createBufferSource();
-    jetSrc.buffer = this.noiseBuffer;
-    jetSrc.loop = true;
+    this.skiMetalGain = ctx.createGain();
+    this.skiMetalGain.gain.value = 0;
+    this.skiMetalGain.connect(this.skiFilter);
+    this.startLoopBuffer(ctx, 'ski_metal_loop', this.skiMetalGain);
 
-    const jetFilter = ctx.createBiquadFilter();
-    jetFilter.type = 'lowpass';
-    jetFilter.frequency.value = 460;
+    // Stereo alpine wind bed
+    this.windFilter = ctx.createBiquadFilter();
+    this.windFilter.type = 'lowpass';
+    this.windFilter.frequency.value = 900;
+    this.windGain = ctx.createGain();
+    this.windGain.gain.value = 0;
+    this.windFilter.connect(this.windGain);
+    this.windGain.connect(this.ambientBus);
+    this.startLoopBuffer(ctx, 'wind_alpine_loop', this.windFilter);
 
+    // Local jetpack thruster loop
+    this.jetFilter = ctx.createBiquadFilter();
+    this.jetFilter.type = 'lowpass';
+    this.jetFilter.frequency.value = 1200;
     this.jetGain = ctx.createGain();
     this.jetGain.gain.value = 0;
+    this.jetFilter.connect(this.jetGain);
+    this.jetGain.connect(this.sfxBus);
+    this.startLoopBuffer(ctx, 'jet_loop', this.jetFilter);
 
-    jetSrc.connect(jetFilter);
-    jetFilter.connect(this.jetGain);
-    this.jetGain.connect(this.masterGain);
-    jetSrc.start();
+    // Chaingun rotary barrel spin-up motor whine
+    this.spinGain = ctx.createGain();
+    this.spinGain.gain.value = 0;
+    this.spinGain.connect(this.sfxBus);
+    this.spinSource = this.startLoopBuffer(ctx, 'chaingun_spin_loop', this.spinGain);
 
-    const jetOsc = ctx.createOscillator();
-    jetOsc.type = 'sawtooth';
-    jetOsc.frequency.value = 78;
-    const oscFilter = ctx.createBiquadFilter();
-    oscFilter.type = 'lowpass';
-    oscFilter.frequency.value = 210;
-    this.jetOscGain = ctx.createGain();
-    this.jetOscGain.gain.value = 0;
+    // Repair pad harmonic heal shimmer
+    this.healGain = ctx.createGain();
+    this.healGain.gain.value = 0;
+    this.healGain.connect(this.sfxBus);
+    this.startLoopBuffer(ctx, 'repair_heal_loop', this.healGain);
+  }
 
-    jetOsc.connect(oscFilter);
-    oscFilter.connect(this.jetOscGain);
-    this.jetOscGain.connect(this.masterGain);
-    jetOsc.start();
+  private applyBusVolumes(): void {
+    if (!this.ctx || !this.masterBus || !this.sfxBus || !this.ambientBus || !this.uiBus) return;
+    const now = this.ctx.currentTime;
+    const silenced = this.muted || this.paused || this.hidden;
+    const masterTarget = silenced ? 0 : clamp(this.settings.masterVolume, 0, 1) * 0.85;
+    this.masterBus.gain.setTargetAtTime(masterTarget, now, silenced ? 0.04 : 0.02);
+    this.sfxBus.gain.setTargetAtTime(clamp(this.settings.sfxVolume, 0, 1), now, 0.02);
+    this.ambientBus.gain.setTargetAtTime(clamp(this.settings.ambientVolume, 0, 1), now, 0.02);
+    this.uiBus.gain.setTargetAtTime(clamp(this.settings.sfxVolume, 0, 1) * 0.92, now, 0.02);
+  }
+
+  setSettings(partial: Partial<AudioSettings>): void {
+    this.settings = {
+      masterVolume: clamp(partial.masterVolume ?? this.settings.masterVolume, 0, 1),
+      sfxVolume: clamp(partial.sfxVolume ?? this.settings.sfxVolume, 0, 1),
+      ambientVolume: clamp(partial.ambientVolume ?? this.settings.ambientVolume, 0, 1),
+      spatialMode: partial.spatialMode ?? this.settings.spatialMode,
+    };
+    if (this.ctx) {
+      const model: PanningModelType = this.settings.spatialMode === 'hrtf' ? 'HRTF' : 'equalpower';
+      for (let i = 0; i < this.oneShotPool.length; i++) {
+        this.oneShotPool[i].panner.panningModel = model;
+      }
+      for (let i = 0; i < this.projLoops.length; i++) this.projLoops[i].panner.panningModel = model;
+      for (let i = 0; i < this.botLoops.length; i++) this.botLoops[i].panner.panningModel = model;
+      for (let i = 0; i < this.beaconLoops.length; i++) this.beaconLoops[i].panner.panningModel = model;
+    }
+    this.applyBusVolumes();
+  }
+
+  getSettings(): AudioSettings {
+    return { ...this.settings };
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.applyBusVolumes();
+    if (paused) {
+      this.silenceAllContinuousLoops();
+    }
+  }
+
+  setDocumentHidden(hidden: boolean): void {
+    this.hidden = hidden;
+    this.applyBusVolumes();
+    if (hidden) {
+      this.silenceAllContinuousLoops();
+    }
   }
 
   isMuted(): boolean {
@@ -112,218 +502,722 @@ export class SoundEngine {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.42, this.ctx.currentTime, 0.02);
-    }
+    this.applyBusVolumes();
     return this.muted;
   }
 
-  updateMovementLoops(skiing: boolean, jetting: boolean, speedMs: number, paused: boolean): void {
-    if (!this.ctx || !this.skiGain || !this.skiFilter || !this.jetGain || !this.jetOscGain) {
+  private silenceAllContinuousLoops(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    setAudioParamSmooth(this.skiSnowGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.skiRockGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.skiMetalGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.windGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.jetGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.spinGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.healGain?.gain, 0, now, 0.03);
+    const allSlots = [...this.projLoops, ...this.botLoops, ...this.beaconLoops];
+    for (let i = 0; i < allSlots.length; i++) {
+      allSlots[i].active = false;
+      setAudioParamSmooth(allSlots[i].dryGain.gain, 0, now, 0.03);
+      setAudioParamSmooth(allSlots[i].wetGain.gain, 0, now, 0.03);
+    }
+  }
+
+  /**
+   * Syncs Web Audio 3D AudioListener pose & velocity every frame from the render camera.
+   */
+  updateListener(pos: Vec3, forward: Vec3, up: Vec3, vel: Vec3): void {
+    if (!isFiniteVec3(pos) || !isFiniteVec3(forward) || !isFiniteVec3(up) || !isFiniteVec3(vel)) {
+      return;
+    }
+    this.listenerPos.x = pos.x;
+    this.listenerPos.y = pos.y;
+    this.listenerPos.z = pos.z;
+    this.listenerVel.x = vel.x;
+    this.listenerVel.y = vel.y;
+    this.listenerVel.z = vel.z;
+
+    if (!this.ctx) return;
+    const listener = this.ctx.listener;
+    const now = this.ctx.currentTime;
+
+    if (listener.positionX && listener.forwardX && listener.upX) {
+      setAudioParamSmooth(listener.positionX, pos.x, now, 0.015);
+      setAudioParamSmooth(listener.positionY, pos.y, now, 0.015);
+      setAudioParamSmooth(listener.positionZ, pos.z, now, 0.015);
+      setAudioParamSmooth(listener.forwardX, forward.x, now, 0.015);
+      setAudioParamSmooth(listener.forwardY, forward.y, now, 0.015);
+      setAudioParamSmooth(listener.forwardZ, forward.z, now, 0.015);
+      setAudioParamSmooth(listener.upX, up.x, now, 0.015);
+      setAudioParamSmooth(listener.upY, up.y, now, 0.015);
+      setAudioParamSmooth(listener.upZ, up.z, now, 0.015);
+    } else if (typeof listener.setPosition === 'function' && typeof listener.setOrientation === 'function') {
+      listener.setPosition(pos.x, pos.y, pos.z);
+      listener.setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
+    }
+  }
+
+  private pickBuffer(key: SoundKey): AudioBuffer | null {
+    const list = this.bank?.buffers.get(key);
+    if (!list || list.length === 0) return null;
+    if (list.length === 1) return list[0];
+    const idx = this.rrCounters.get(key) ?? 0;
+    this.rrCounters.set(key, (idx + 1) % list.length);
+    return list[idx];
+  }
+
+  private setPannerPosition(panner: PannerNode, pos: Vec3, now: number, instant = false): void {
+    if (!isFiniteVec3(pos)) return;
+    if (panner.positionX) {
+      if (instant) {
+        panner.positionX.setValueAtTime(pos.x, now);
+        panner.positionY.setValueAtTime(pos.y, now);
+        panner.positionZ.setValueAtTime(pos.z, now);
+      } else {
+        setAudioParamSmooth(panner.positionX, pos.x, now, 0.015);
+        setAudioParamSmooth(panner.positionY, pos.y, now, 0.015);
+        setAudioParamSmooth(panner.positionZ, pos.z, now, 0.015);
+      }
+    } else if (typeof panner.setPosition === 'function') {
+      panner.setPosition(pos.x, pos.y, pos.z);
+    }
+  }
+
+  /** Plays a non-spatial local / UI buffer directly on uiBus or sfxBus (zero delay). */
+  private playLocalBuffer(
+    key: SoundKey,
+    gainLevel: number,
+    playbackRate = 1.0,
+    bus: 'ui' | 'sfx' = 'ui',
+    jitter = 0.03
+  ): void {
+    if (!this.ctx || !this.bank || this.muted || this.paused || this.hidden) return;
+    const buf = this.pickBuffer(key);
+    if (!buf) return;
+    const targetBus = bus === 'ui' ? this.uiBus : this.sfxBus;
+    if (!targetBus) return;
+
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const rate = playbackRate * (1 + (Math.random() * 2 - 1) * jitter);
+    src.playbackRate.setValueAtTime(clamp(rate, 0.5, 2.0), now);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(clamp(gainLevel, 0, 1.6), now);
+    src.connect(g);
+    g.connect(targetBus);
+    src.onended = () => {
+      src.disconnect();
+      g.disconnect();
+    };
+    src.start(now);
+  }
+
+  /** Plays a pooled 3D HRTF spatial one-shot with air absorption, reverb send, and optional speed-of-sound delay. */
+  private playSpatialOneShot(opts: {
+    key: SoundKey;
+    pos: Vec3;
+    gain: number;
+    maxDist: number;
+    priority: number;
+    isExplosion?: boolean;
+    applyDelay?: boolean;
+    playbackRate?: number;
+    jitter?: number;
+    refDistance?: number;
+  }): void {
+    if (!this.ctx || !this.bank || this.muted || this.paused || this.hidden) return;
+    if (!isFiniteVec3(opts.pos)) return;
+
+    const dist = Math.hypot(
+      opts.pos.x - this.listenerPos.x,
+      opts.pos.y - this.listenerPos.y,
+      opts.pos.z - this.listenerPos.z
+    );
+    if (!Number.isFinite(dist) || dist > opts.maxDist) return;
+
+    const buf = this.pickBuffer(opts.key);
+    if (!buf) return;
+
+    const now = this.ctx.currentTime;
+    const slotIdx = selectVoiceSlot(this.oneShotPool, opts.priority, now);
+    if (slotIdx < 0) return;
+
+    const voice = this.oneShotPool[slotIdx];
+    if (voice.source) {
+      try {
+        voice.source.onended = null;
+        voice.source.stop();
+        voice.source.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+      voice.source = null;
+    }
+
+    const delay = computeSpeedOfSoundDelay(dist, Boolean(opts.applyDelay));
+    const startAt = now + delay;
+    const rate = clamp(
+      (opts.playbackRate ?? 1.0) * (1 + (Math.random() * 2 - 1) * (opts.jitter ?? 0.04)),
+      0.65,
+      1.6
+    );
+
+    // Distance-tiered panning: HRTF < 110m (in hrtf mode), equalpower past 110m
+    voice.panner.panningModel =
+      this.settings.spatialMode === 'hrtf' && dist < HRTF_DISTANCE_THRESHOLD
+        ? 'HRTF'
+        : 'equalpower';
+    voice.panner.refDistance = opts.refDistance ?? 9;
+    voice.panner.maxDistance = opts.maxDist;
+    this.setPannerPosition(voice.panner, opts.pos, now, true);
+
+    const cutoff = computeAirAbsorptionHz(dist);
+    voice.lpf.frequency.setValueAtTime(cutoff, now);
+
+    const distGain = clamp(1 - (dist / opts.maxDist) * 0.72, 0.12, 1.0) * opts.gain;
+    const wet = computeReverbSend(dist, Boolean(opts.isExplosion));
+    voice.dryGain.gain.setValueAtTime(distGain, now);
+    voice.wetGain.gain.setValueAtTime(distGain * wet, now);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.setValueAtTime(rate, now);
+    src.connect(voice.lpf);
+
+    voice.source = src;
+    voice.active = true;
+    voice.priority = opts.priority;
+    voice.startedAt = startAt;
+    voice.endAt = startAt + buf.duration / rate + 0.04;
+
+    src.onended = () => {
+      if (voice.source === src) {
+        voice.active = false;
+        voice.source = null;
+      }
+      src.disconnect();
+    };
+    src.start(startAt);
+  }
+
+  /**
+   * Updates local player continuous loops: surface-crossfaded ski carve, alpine wind bed,
+   * jetpack turbine + low-energy beep, chaingun rotary spin-up, and repair-pad healing shimmer.
+   */
+  updateLocalLoops(params: {
+    skiing: boolean;
+    grounded: boolean;
+    jetting: boolean;
+    energy: number;
+    maxEnergy: number;
+    speedMs: number;
+    altitudeY: number;
+    carveRate: number;
+    surface: SurfaceType;
+    chaingunSpinNorm: number;
+    healing: boolean;
+    paused: boolean;
+    dt: number;
+  }): void {
+    if (!this.ctx || !this.skiFilter) return;
+    if (params.paused || this.paused || this.hidden) {
+      this.silenceAllContinuousLoops();
       return;
     }
     const now = this.ctx.currentTime;
-    const speedFactor = Math.max(0, Math.min(1, speedMs / 65));
+    const speedNorm = clamp(params.speedMs / 65, 0, 1);
+    const carveBoost = clamp(Math.abs(params.carveRate) * 0.35, 0, 0.35);
 
-    const targetSki = paused ? 0 : skiing ? 0.04 + speedFactor * 0.22 : speedFactor * 0.05;
-    this.skiGain.gain.setTargetAtTime(targetSki, now, 0.05);
-    this.skiFilter.frequency.setTargetAtTime(420 + speedFactor * 1650, now, 0.06);
+    // 1. Surface-crossfaded ski carve loops
+    const skiBase =
+      params.skiing && params.grounded ? (0.07 + speedNorm * 0.32) * (1 + carveBoost) : 0;
+    const isMetal = params.surface === 'metal';
+    const isRock = params.surface === 'rock';
+    const isSnowOrGrass = !isMetal && !isRock;
 
-    const targetJet = !paused && jetting ? 0.28 : 0;
-    this.jetGain.gain.setTargetAtTime(targetJet, now, 0.04);
-    this.jetOscGain.gain.setTargetAtTime(targetJet * 0.25, now, 0.04);
-  }
-
-  private distanceAttenuation(sourcePos: Vec3, listenerPos: Vec3, maxDist = 170): number {
-    const d = Math.hypot(
-      sourcePos.x - listenerPos.x,
-      sourcePos.y - listenerPos.y,
-      sourcePos.z - listenerPos.z
+    setAudioParamSmooth(this.skiSnowGain?.gain, isSnowOrGrass ? skiBase : 0, now, 0.05);
+    setAudioParamSmooth(this.skiRockGain?.gain, isRock ? skiBase * 0.92 : 0, now, 0.05);
+    setAudioParamSmooth(this.skiMetalGain?.gain, isMetal ? skiBase * 0.85 : 0, now, 0.05);
+    setAudioParamSmooth(
+      this.skiFilter.frequency,
+      900 + speedNorm * 3400 + carveBoost * 1800,
+      now,
+      0.05
     );
-    if (d >= maxDist) return 0;
-    const norm = 1 - d / maxDist;
-    return norm * norm;
-  }
 
-  playWeaponFire(weapon: WeaponId, pos: Vec3, listenerPos: Vec3, isLocal: boolean): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const atten = isLocal ? 1.0 : this.distanceAttenuation(pos, listenerPos, 150) * 0.55;
-    if (atten <= 0.02) return;
+    // 2. Stereo alpine altitude & airspeed wind bed
+    const altNorm = clamp((params.altitudeY - 6) / 55, 0, 1);
+    const airSpeedBoost = clamp((params.speedMs - 16) / 48, 0, 1);
+    const windLevel = 0.055 + altNorm * 0.09 + airSpeedBoost * 0.24;
+    setAudioParamSmooth(this.windGain?.gain, windLevel, now, 0.08);
+    setAudioParamSmooth(
+      this.windFilter?.frequency,
+      460 + altNorm * 580 + airSpeedBoost * 1950,
+      now,
+      0.08
+    );
 
-    const now = this.ctx.currentTime;
+    // 3. Jetpack turbine roar + low-energy cockpit warning pulse (< 18%)
+    const jetLevel = params.jetting ? 0.32 : 0;
+    setAudioParamSmooth(this.jetGain?.gain, jetLevel, now, 0.04);
+    setAudioParamSmooth(this.jetFilter?.frequency, params.jetting ? 1350 + speedNorm * 750 : 600, now, 0.05);
 
-    if (weapon === 'discus') {
-      // Resonant Arc Discus energy thump + high-pitched disc whirr
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(340, now);
-      osc.frequency.exponentialRampToValueAtTime(75, now + 0.16);
-      gain.gain.setValueAtTime(0.42 * atten, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.23);
-
-      const ring = this.ctx.createOscillator();
-      const ringGain = this.ctx.createGain();
-      ring.type = 'sine';
-      ring.frequency.setValueAtTime(1180, now);
-      ring.frequency.exponentialRampToValueAtTime(620, now + 0.18);
-      ringGain.gain.setValueAtTime(0.16 * atten, now);
-      ringGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-      ring.connect(ringGain);
-      ringGain.connect(this.masterGain);
-      ring.start(now);
-      ring.stop(now + 0.21);
-    } else if (weapon === 'chaingun') {
-      if (this.noiseBuffer) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const filter = this.ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.value = 1450;
-        filter.Q.value = 1.8;
-        const gain = this.ctx.createGain();
-        gain.gain.setValueAtTime(0.24 * atten, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-        src.connect(filter);
-        filter.connect(gain);
-        gain.connect(this.masterGain);
-        src.start(now);
-        src.stop(now + 0.06);
+    if (params.jetting && params.energy / Math.max(1, params.maxEnergy) < 0.18) {
+      this.lowEnergyTimer -= params.dt;
+      if (this.lowEnergyTimer <= 0) {
+        this.lowEnergyTimer = 0.32;
+        this.playLocalBuffer('low_energy_pulse', 0.22, 1.0, 'ui', 0.01);
       }
     } else {
-      // Grenade launcher hollow thonk
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(210, now);
-      osc.frequency.exponentialRampToValueAtTime(58, now + 0.17);
-      gain.gain.setValueAtTime(0.45 * atten, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.21);
+      this.lowEnergyTimer = 0;
     }
+
+    // 4. Chaingun rotary barrel spin-up whine
+    const spinNorm = clamp(params.chaingunSpinNorm, 0, 1);
+    setAudioParamSmooth(this.spinGain?.gain, spinNorm > 0.04 ? spinNorm * 0.16 : 0, now, 0.03);
+    if (this.spinSource) {
+      setAudioParamSmooth(this.spinSource.playbackRate, 0.55 + spinNorm * 1.15, now, 0.03);
+    }
+
+    // 5. Repair pad healing shimmer
+    setAudioParamSmooth(this.healGain?.gain, params.healing ? 0.18 : 0, now, 0.06);
   }
 
-  playExplosion(pos: Vec3, listenerPos: Vec3, heavy = false): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const atten = this.distanceAttenuation(pos, listenerPos, 210);
-    if (atten <= 0.02) return;
+  /** Backward-compatible helper retained for any callers not yet passing full surface params. */
+  updateMovementLoops(skiing: boolean, jetting: boolean, speedMs: number, paused: boolean): void {
+    this.updateLocalLoops({
+      skiing,
+      grounded: true,
+      jetting,
+      energy: 100,
+      maxEnergy: 100,
+      speedMs,
+      altitudeY: 16,
+      carveRate: 0,
+      surface: 'snow',
+      chaingunSpinNorm: 0,
+      healing: false,
+      paused,
+      dt: 1 / 60,
+    });
+  }
+
+  private bindLoopSlot(
+    slot: SpatialLoopSlot,
+    key: SoundKey,
+    pos: Vec3,
+    vel: Vec3,
+    gain: number,
+    maxDist: number
+  ): void {
+    if (!this.ctx || !this.bank) return;
     const now = this.ctx.currentTime;
-    const dur = heavy ? 0.55 : 0.36;
 
-    const osc = this.ctx.createOscillator();
-    const oscGain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(heavy ? 110 : 140, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + dur);
-    oscGain.gain.setValueAtTime((heavy ? 0.55 : 0.42) * atten, now);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    osc.connect(oscGain);
-    oscGain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + dur + 0.02);
-
-    if (this.noiseBuffer) {
+    if (slot.currentKey !== key || !slot.source) {
+      if (slot.source) {
+        try {
+          slot.source.stop();
+          slot.source.disconnect();
+        } catch {
+          // ignore
+        }
+        slot.source = null;
+      }
+      const buf = this.bank.buffers.get(key)?.[0];
+      if (!buf) return;
       const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(950, now);
-      filter.frequency.exponentialRampToValueAtTime(160, now + dur);
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime((heavy ? 0.48 : 0.34) * atten, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-      src.connect(filter);
-      filter.connect(nGain);
-      nGain.connect(this.masterGain);
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(slot.lpf);
       src.start(now);
-      src.stop(now + dur + 0.02);
+      slot.source = src;
+      slot.currentKey = key;
+    }
+
+    const dist = Math.hypot(
+      pos.x - this.listenerPos.x,
+      pos.y - this.listenerPos.y,
+      pos.z - this.listenerPos.z
+    );
+    slot.panner.panningModel =
+      this.settings.spatialMode === 'hrtf' && dist < HRTF_DISTANCE_THRESHOLD
+        ? 'HRTF'
+        : 'equalpower';
+    this.setPannerPosition(slot.panner, pos, now, !slot.active);
+    setAudioParamSmooth(slot.lpf.frequency, computeAirAbsorptionHz(dist), now, 0.04);
+
+    const doppler = computeDopplerRate(pos, vel, this.listenerPos, this.listenerVel, 0.85);
+    setAudioParamSmooth(slot.source.playbackRate, doppler, now, 0.025);
+
+    const atten = clamp(1 - dist / maxDist, 0, 1);
+    const level = gain * atten;
+    const wet = computeReverbSend(dist, false);
+    setAudioParamSmooth(slot.dryGain.gain, level, now, 0.03);
+    setAudioParamSmooth(slot.wetGain.gain, level * wet, now, 0.03);
+    slot.active = level > 0.004;
+  }
+
+  private muteLoopSlot(slot: SpatialLoopSlot): void {
+    if (!this.ctx) return;
+    slot.active = false;
+    const now = this.ctx.currentTime;
+    setAudioParamSmooth(slot.dryGain.gain, 0, now, 0.04);
+    setAudioParamSmooth(slot.wetGain.gain, 0, now, 0.04);
+  }
+
+  /**
+   * Updates up to 12 continuous 3D Doppler emitters every frame:
+   *  - 6 closest airborne projectiles (+ close-pass < 8m whiz-by trigger!)
+   *  - 4 closest nearby bots (< 75m jetpack roar & ski carve)
+   *  - 2 nearest world beacons (Repair Pads & Flags)
+   */
+  updateWorldEmitters(
+    projectiles: readonly ProjectileState[],
+    actors: readonly ActorState[],
+    flags: Record<Team, FlagState>,
+    repairPads: readonly Vec3[],
+    playerId: string,
+    playerTeam: Team
+  ): void {
+    if (!this.ctx || !this.bank || this.paused || this.hidden || this.muted) {
+      return;
+    }
+
+    // 1. Projectiles (6 closest discus/grenade + whiz-by for hostile fast projectiles)
+    this.projCandidates.length = 0;
+    const activeIds = new Set<number>();
+    for (let i = 0; i < projectiles.length; i++) {
+      const p = projectiles[i];
+      if (!p.active) continue;
+      activeIds.add(p.id);
+      const dx = p.pos.x - this.listenerPos.x;
+      const dy = p.pos.y - this.listenerPos.y;
+      const dz = p.pos.z - this.listenerPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      // Close-pass whiz-by trigger (< 8.0m, > 25 m/s, hostile/non-self, once per projectile ID)
+      if (
+        distSq < 64 &&
+        p.ownerId !== playerId &&
+        p.team !== playerTeam &&
+        !this.whizzedProjIds.has(p.id)
+      ) {
+        const spd = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+        if (spd > 25) {
+          this.whizzedProjIds.add(p.id);
+          this.playSpatialOneShot({
+            key: 'whiz_by',
+            pos: p.pos,
+            gain: 0.62,
+            maxDist: 36,
+            priority: 2,
+            refDistance: 4,
+            playbackRate: computeDopplerRate(p.pos, p.vel, this.listenerPos, this.listenerVel, 0.7),
+          });
+        }
+      }
+
+      if ((p.weapon === 'discus' || p.weapon === 'grenade') && distSq < 95 * 95) {
+        this.projCandidates.push({ proj: p, distSq });
+      }
+    }
+    // Prune expired whiz-by IDs
+    for (const id of this.whizzedProjIds) {
+      if (!activeIds.has(id)) this.whizzedProjIds.delete(id);
+    }
+
+    this.projCandidates.sort((a, b) => a.distSq - b.distSq);
+    for (let i = 0; i < this.projLoops.length; i++) {
+      const cand = this.projCandidates[i];
+      if (cand) {
+        const key: SoundKey = cand.proj.weapon === 'discus' ? 'proj_discus_loop' : 'proj_grenade_loop';
+        this.bindLoopSlot(this.projLoops[i], key, cand.proj.pos, cand.proj.vel, 0.24, 95);
+      } else {
+        this.muteLoopSlot(this.projLoops[i]);
+      }
+    }
+
+    // 2. Nearby Bots (< 75m jetpack roar or ski carve)
+    this.botCandidates.length = 0;
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      if (a.isPlayer || !a.alive) continue;
+      if (!a.jetting && !a.skiing) continue;
+      const dx = a.pos.x - this.listenerPos.x;
+      const dy = a.pos.y - this.listenerPos.y;
+      const dz = a.pos.z - this.listenerPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq < 75 * 75) {
+        this.botCandidates.push({ actor: a, distSq });
+      }
+    }
+    this.botCandidates.sort((a, b) => a.distSq - b.distSq);
+    for (let i = 0; i < this.botLoops.length; i++) {
+      const cand = this.botCandidates[i];
+      if (cand) {
+        const a = cand.actor;
+        const key: SoundKey = a.jetting ? 'jet_loop' : 'ski_snow_loop';
+        const spd = Math.hypot(a.vel.x, a.vel.y, a.vel.z);
+        const gain = a.jetting ? 0.34 : clamp(spd / 55, 0.08, 0.28);
+        this.bindLoopSlot(this.botLoops[i], key, a.pos, a.vel, gain, 75);
+      } else {
+        this.muteLoopSlot(this.botLoops[i]);
+      }
+    }
+
+    // 3. Nearest Repair Pad & Flag Beacon (so dropped flags & repair pads are locatable by ear)
+    const zeroVel: Vec3 = { x: 0, y: 0, z: 0 };
+    let bestPad: Vec3 | null = null;
+    let bestPadDistSq = 48 * 48;
+    for (let i = 0; i < repairPads.length; i++) {
+      const p = repairPads[i];
+      const dSq =
+        (p.x - this.listenerPos.x) ** 2 +
+        (p.y - this.listenerPos.y) ** 2 +
+        (p.z - this.listenerPos.z) ** 2;
+      if (dSq < bestPadDistSq) {
+        bestPadDistSq = dSq;
+        bestPad = p;
+      }
+    }
+    if (bestPad) {
+      this.bindLoopSlot(this.beaconLoops[0], 'beacon_repair_loop', bestPad, zeroVel, 0.14, 48);
+    } else {
+      this.muteLoopSlot(this.beaconLoops[0]);
+    }
+
+    let bestFlagPos: Vec3 | null = null;
+    let bestFlagDistSq = 60 * 60;
+    const teamList: Team[] = ['crimson_talon', 'azure_spire'];
+    for (let i = 0; i < teamList.length; i++) {
+      const f = flags[teamList[i]];
+      if (f.status === 'CARRIED' && f.carrierId === playerId) continue;
+      const dSq =
+        (f.pos.x - this.listenerPos.x) ** 2 +
+        (f.pos.y - this.listenerPos.y) ** 2 +
+        (f.pos.z - this.listenerPos.z) ** 2;
+      // Dropped flags get a slight priority boost so players can hunt them by ear
+      const effDistSq = f.status === 'DROPPED' ? dSq * 0.5 : dSq;
+      if (effDistSq < bestFlagDistSq) {
+        bestFlagDistSq = effDistSq;
+        bestFlagPos = f.pos;
+      }
+    }
+    if (bestFlagPos) {
+      this.bindLoopSlot(this.beaconLoops[1], 'beacon_flag_loop', bestFlagPos, zeroVel, 0.16, 60);
+    } else {
+      this.muteLoopSlot(this.beaconLoops[1]);
     }
   }
 
-  playBounce(pos: Vec3, listenerPos: Vec3): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const atten = this.distanceAttenuation(pos, listenerPos, 90);
-    if (atten <= 0.03) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(520, now);
-    osc.frequency.exponentialRampToValueAtTime(260, now + 0.08);
-    gain.gain.setValueAtTime(0.2 * atten, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.1);
+  // --- Gameplay One-Shot Triggers ---
+
+  playWeaponFire(weapon: WeaponId, pos: Vec3, _listenerPos: Vec3, isLocal: boolean): void {
+    const key: SoundKey =
+      weapon === 'discus' ? 'fire_discus' : weapon === 'chaingun' ? 'fire_chaingun' : 'fire_grenade';
+    if (isLocal) {
+      const gain = weapon === 'chaingun' ? 0.44 : 0.72;
+      this.playLocalBuffer(key, gain, 1.0, 'sfx', 0.035);
+      // Add subtle alpine valley reverb tail even for local shots
+      this.playSpatialOneShot({
+        key,
+        pos,
+        gain: weapon === 'chaingun' ? 0.14 : 0.24,
+        maxDist: 80,
+        priority: 2,
+        applyDelay: false,
+      });
+      return;
+    }
+    this.playSpatialOneShot({
+      key,
+      pos,
+      gain: weapon === 'chaingun' ? 0.48 : 0.75,
+      maxDist: weapon === 'chaingun' ? 145 : 195,
+      priority: 1,
+      applyDelay: weapon !== 'chaingun',
+      refDistance: 10,
+    });
   }
 
-  playHitmarker(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(1550, now);
-    osc.frequency.exponentialRampToValueAtTime(980, now + 0.05);
-    gain.gain.setValueAtTime(0.14, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.065);
+  playDiscusReady(): void {
+    this.playLocalBuffer('discus_ready', 0.16, 1.0, 'ui', 0.01);
+  }
+
+  playWeaponSwitch(weapon: WeaponId): void {
+    const key: SoundKey =
+      weapon === 'discus'
+        ? 'weapon_switch_discus'
+        : weapon === 'chaingun'
+          ? 'weapon_switch_chaingun'
+          : 'weapon_switch_grenade';
+    this.playLocalBuffer(key, 0.34, 1.0, 'ui', 0.02);
+  }
+
+  playDryFire(): void {
+    this.playLocalBuffer('dry_fire', 0.32, 1.0, 'ui', 0.02);
+  }
+
+  playExplosion(pos: Vec3, _listenerPos: Vec3, heavy = false): void {
+    this.playSpatialOneShot({
+      key: heavy ? 'explode_grenade' : 'explode_discus',
+      pos,
+      gain: heavy ? 1.08 : 0.92,
+      maxDist: heavy ? 260 : 230,
+      priority: 1,
+      isExplosion: true,
+      applyDelay: true,
+      refDistance: 14,
+    });
+  }
+
+  playBulletImpact(pos: Vec3, surface: SurfaceType): void {
+    const key: SoundKey =
+      surface === 'metal'
+        ? 'impact_bullet_metal'
+        : surface === 'rock'
+          ? 'impact_bullet_rock'
+          : 'impact_bullet_snow';
+    this.playSpatialOneShot({
+      key,
+      pos,
+      gain: 0.48,
+      maxDist: 75,
+      priority: 2,
+      refDistance: 5,
+    });
+  }
+
+  playBounce(pos: Vec3, _listenerPos: Vec3, surface: SurfaceType = 'rock'): void {
+    const key: SoundKey =
+      surface === 'metal' ? 'bounce_metal' : surface === 'snow' || surface === 'grass' ? 'bounce_snow' : 'bounce_rock';
+    this.playSpatialOneShot({
+      key,
+      pos,
+      gain: 0.56,
+      maxDist: 100,
+      priority: 2,
+      refDistance: 6,
+    });
+  }
+
+  playJump(): void {
+    this.playLocalBuffer('jump_push', 0.30, 1.0, 'sfx', 0.05);
+  }
+
+  playSkiCatch(speedMs: number): void {
+    const pitch = clamp(0.92 + (speedMs / 65) * 0.28, 0.9, 1.25);
+    this.playLocalBuffer('ski_catch_bite', 0.38, pitch, 'sfx', 0.04);
+  }
+
+  playLanding(impactSpeed: number, surface: SurfaceType): void {
+    const norm = clamp((impactSpeed - 3) / 22, 0.15, 1.0);
+    const key: SoundKey =
+      surface === 'metal' ? 'land_metal' : surface === 'rock' ? 'land_rock' : 'land_snow';
+    this.playLocalBuffer(key, 0.25 + norm * 0.52, 1.05 - norm * 0.16, 'sfx', 0.04);
+  }
+
+  playFootstep(surface: SurfaceType): void {
+    const key: SoundKey =
+      surface === 'metal' ? 'footstep_metal' : surface === 'rock' ? 'footstep_rock' : 'footstep_snow';
+    this.playLocalBuffer(key, 0.20, 1.0, 'sfx', 0.06);
+  }
+
+  playJetIgnite(): void {
+    this.playLocalBuffer('jet_ignite', 0.34, 1.0, 'sfx', 0.04);
+  }
+
+  playJetStop(): void {
+    this.playLocalBuffer('jet_stop', 0.22, 1.0, 'sfx', 0.04);
+  }
+
+  playDamageTaken(damage: number): void {
+    const gain = clamp(0.32 + (damage / 80) * 0.48, 0.32, 0.85);
+    this.playLocalBuffer('damage_hit', gain, 1.0, 'sfx', 0.05);
+  }
+
+  playDeath(): void {
+    this.playLocalBuffer('death_flatline', 0.55, 1.0, 'ui', 0.01);
+  }
+
+  playRespawn(): void {
+    this.playLocalBuffer('respawn_whoosh', 0.42, 1.0, 'ui', 0.02);
+  }
+
+  playHitmarker(direct = false): void {
+    this.playLocalBuffer('hitmarker', direct ? 0.44 : 0.32, direct ? 1.16 : 0.96, 'ui', 0.02);
+  }
+
+  playKillConfirm(): void {
+    this.playLocalBuffer('kill_confirm', 0.52, 1.0, 'ui', 0.01);
   }
 
   playAirshotChime(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const freqs = [880, 1318.5, 1760];
-    freqs.forEach((f, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const t = now + idx * 0.055;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, t);
-      gain.gain.setValueAtTime(0.24, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 0.45);
-    });
+    this.playLocalBuffer('skyshot_chime', 0.62, 1.0, 'ui', 0.0);
   }
 
-  playFlagCue(kind: 'grab' | 'capture' | 'return' | 'comms'): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const patterns: Record<typeof kind, number[]> = {
-      grab: [523.25, 659.25],
-      capture: [523.25, 659.25, 783.99, 1046.5],
-      return: [659.25, 523.25],
-      comms: [740, 880],
+  playFlagCue(
+    kind: 'grab' | 'grab_ally' | 'grab_enemy' | 'capture' | 'return' | 'drop' | 'comms' | 'countdown'
+  ): void {
+    const map: Record<typeof kind, SoundKey> = {
+      grab: 'flag_grab_ally',
+      grab_ally: 'flag_grab_ally',
+      grab_enemy: 'flag_grab_enemy',
+      capture: 'flag_capture',
+      return: 'flag_return',
+      drop: 'flag_drop',
+      comms: 'comms_squelch',
+      countdown: 'countdown_tick',
     };
-    const notes = patterns[kind];
-    notes.forEach((freq, i) => {
-      if (!this.ctx || !this.masterGain) return;
-      const t = now + i * 0.08;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = kind === 'comms' ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(freq, t);
-      gain.gain.setValueAtTime(0.2, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 0.24);
-    });
+    this.playLocalBuffer(map[kind], kind === 'comms' ? 0.34 : 0.48, 1.0, 'ui', 0.0);
+  }
+
+  getTelemetry(): AudioTelemetry {
+    const now = this.ctx?.currentTime ?? 0;
+    let activeOneShots = 0;
+    for (let i = 0; i < this.oneShotPool.length; i++) {
+      if (this.oneShotPool[i].active && now < this.oneShotPool[i].endAt) {
+        activeOneShots++;
+      }
+    }
+    let activeLoops = 0;
+    for (let i = 0; i < this.projLoops.length; i++) if (this.projLoops[i].active) activeLoops++;
+    for (let i = 0; i < this.botLoops.length; i++) if (this.botLoops[i].active) activeLoops++;
+    for (let i = 0; i < this.beaconLoops.length; i++) if (this.beaconLoops[i].active) activeLoops++;
+
+    return {
+      unlocked: Boolean(this.ctx && this.ctx.state === 'running'),
+      muted: this.muted,
+      spatialMode: this.settings.spatialMode,
+      masterVolume: this.settings.masterVolume,
+      sfxVolume: this.settings.sfxVolume,
+      ambientVolume: this.settings.ambientVolume,
+      activeOneShotVoices: activeOneShots,
+      active3DLoops: activeLoops,
+      reverbReady: Boolean(this.reverbNode?.buffer),
+      bankCount: this.bank?.buffers.size ?? 0,
+      buildTimeMs: this.bank ? Math.round(this.bank.buildTimeMs * 10) / 10 : 0,
+      listenerPos: [
+        Math.round(this.listenerPos.x * 10) / 10,
+        Math.round(this.listenerPos.y * 10) / 10,
+        Math.round(this.listenerPos.z * 10) / 10,
+      ],
+    };
+  }
+
+  dispose(): void {
+    this.silenceAllContinuousLoops();
+    if (this.ctx) {
+      this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+    this.bank = null;
+    this.oneShotPool.length = 0;
+    this.projLoops.length = 0;
+    this.botLoops.length = 0;
+    this.beaconLoops.length = 0;
   }
 }
