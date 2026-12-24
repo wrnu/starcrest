@@ -145,9 +145,30 @@ kbd {
   color: #b6ded0;
 }
 
+.settings-row-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .settings-row input[type='range'] {
   accent-color: var(--hud-green);
   cursor: pointer;
+}
+
+.quality-select {
+  background: rgba(10, 22, 27, 0.92);
+  color: #dffef0;
+  border: 1px solid rgba(69, 255, 154, 0.42);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.primary-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+  transform: none;
 }
 
 .btn-row {

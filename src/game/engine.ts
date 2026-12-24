@@ -1,3 +1,4 @@
+import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
 import { computeBotInput, createTeamBots } from './bots';
 import { BASES, CTF, PHYSICS, WEAPON_ORDER, WEAPONS } from './config';
@@ -13,6 +14,7 @@ import { getHeight } from './terrain';
 import type {
   ActorState,
   FeedEvent,
+  GraphicsQuality,
   HudSnapshot,
   IffMarker,
   MoveInput,
@@ -81,18 +83,20 @@ export class GameEngine {
   constructor(
     canvas: HTMLCanvasElement,
     hudRoot: HTMLElement,
+    assets: GameAssets,
     callbacks: EngineCallbacks
   ) {
     this.canvas = canvas;
-    this.world = new GameWorld(canvas);
+    this.world = new GameWorld(canvas, assets);
     this.hud = new HudRenderer(hudRoot);
     this.sound = new SoundEngine();
     this.callbacks = callbacks;
 
     this.resetMatchState();
-    this.syncCamera();
-    this.world.syncActors(this.actors);
-    this.world.syncFlags(this.ctf.flags);
+    this.syncCamera(0);
+    this.world.updateSunShadowFocus(this.player.pos);
+    this.world.syncActors(this.actors, 0);
+    this.world.syncFlags(this.ctf.flags, 0);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
     this.bindEvents();
@@ -325,6 +329,13 @@ export class GameEngine {
     this.world.setFov(fov);
   }
 
+  setQuality(quality: GraphicsQuality): void {
+    this.world.setQuality(quality);
+    if (this.paused) {
+      this.world.render();
+    }
+  }
+
   start(): void {
     this.paused = false;
     this.keys.clear();
@@ -430,7 +441,7 @@ export class GameEngine {
       if (ev.type === 'fire') {
         const isLocal = ev.shooterId === this.player.id;
         if (isLocal) {
-          this.world.triggerWeaponRecoil(ev.weapon === 'chaingun' ? 0.03 : 0.095);
+          this.world.triggerWeaponRecoil(ev.weapon === 'chaingun' ? 0.03 : 0.095, ev.weapon);
         }
         this.sound.playWeaponFire(ev.weapon, ev.pos, this.player.pos, isLocal);
       } else if (ev.type === 'bounce') {
@@ -614,18 +625,33 @@ export class GameEngine {
       speedMs,
       this.paused || !this.player.alive
     );
-    this.world.syncActors(this.actors);
-    this.world.syncFlags(this.ctf.flags);
+    const carveRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const camRoll = this.world.updateCameraDynamics(
+      speedMs,
+      this.player.skiing && !this.paused,
+      carveRight,
+      dt
+    );
+
+    this.world.updateSunShadowFocus(this.player.pos);
+    this.world.syncActors(this.actors, dt);
+    this.world.syncFlags(this.ctf.flags, dt);
     this.world.syncProjectiles(this.projectiles);
     this.world.updateVfx(dt);
-    this.world.updateViewmodel(this.player.weapon, dt, speedMs, this.player.alive);
+    this.world.updateViewmodel(
+      this.player.weapon,
+      dt,
+      speedMs,
+      this.player.alive,
+      this.player.chaingunSpin
+    );
 
-    this.syncCamera();
+    this.syncCamera(camRoll);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
   };
 
-  private syncCamera(): void {
+  private syncCamera(rollRad = 0): void {
     this.world.camera.position.set(
       this.player.pos.x,
       this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT,
@@ -634,6 +660,7 @@ export class GameEngine {
     this.world.camera.rotation.order = 'YXZ';
     this.world.camera.rotation.y = this.player.yaw;
     this.world.camera.rotation.x = this.player.pitch;
+    this.world.camera.rotation.z = rollRad;
     this.world.camera.updateMatrixWorld();
   }
 

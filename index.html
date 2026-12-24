@@ -35,7 +35,7 @@
             <div><kbd>Tab</kbd> Scoreboard</div>
             <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
           </div>
-          <div class="settings-row">
+          <div class="settings-row settings-row-3">
             <label>
               Sensitivity <span id="start-sens-val">1.0</span>
               <input id="start-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
@@ -43,6 +43,13 @@
             <label>
               FOV <span id="start-fov-val">90°</span>
               <input id="start-fov" type="range" min="75" max="115" step="1" value="90" />
+            </label>
+            <label>
+              Graphics Quality
+              <select id="start-quality" class="quality-select">
+                <option value="high" selected>HIGH (Bloom + 2K)</option>
+                <option value="balanced">BALANCED (1K Fast)</option>
+              </select>
             </label>
           </div>
           <button id="play-btn" class="primary-btn">DEPLOY TO MISTFALL VALLEY</button>
@@ -54,7 +61,7 @@
         <div class="overlay-card compact">
           <div class="eyebrow">COMBAT LINK PAUSED</div>
           <h2 class="title small">PAUSED</h2>
-          <div class="settings-row">
+          <div class="settings-row settings-row-3">
             <label>
               Sensitivity <span id="pause-sens-val">1.0</span>
               <input id="pause-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
@@ -62,6 +69,13 @@
             <label>
               FOV <span id="pause-fov-val">90°</span>
               <input id="pause-fov" type="range" min="75" max="115" step="1" value="90" />
+            </label>
+            <label>
+              Graphics Quality
+              <select id="pause-quality" class="quality-select">
+                <option value="high" selected>HIGH (Bloom + 2K)</option>
+                <option value="balanced">BALANCED (1K Fast)</option>
+              </select>
             </label>
           </div>
           <div class="btn-row">

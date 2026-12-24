@@ -166,3 +166,5 @@ export interface HudSnapshot {
   muted: boolean;
   carryingEnemyFlag: boolean;
 }
+
+export type GraphicsQuality = 'high' | 'balanced';

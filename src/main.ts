@@ -1,5 +1,7 @@
 import './style.css';
+import { loadGameAssets } from './game/assets';
 import { GameEngine } from './game/engine';
+import type { GraphicsQuality } from './game/types';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
@@ -25,47 +27,59 @@ const pauseFov = document.getElementById('pause-fov') as HTMLInputElement;
 const startFovVal = document.getElementById('start-fov-val') as HTMLElement;
 const pauseFovVal = document.getElementById('pause-fov-val') as HTMLElement;
 
+const startQuality = document.getElementById('start-quality') as HTMLSelectElement;
+const pauseQuality = document.getElementById('pause-quality') as HTMLSelectElement;
+
+let engine: GameEngine | null = null;
 let started = false;
 let matchEnded = false;
+let currentSens = Number(startSens.value);
+let currentFov = Number(startFov.value);
+let currentQuality: GraphicsQuality = (startQuality.value as GraphicsQuality) || 'high';
 
-const engine = new GameEngine(canvas, hudRoot, {
-  onPauseChange: (paused) => {
-    if (!started || matchEnded) return;
-    pauseOverlay.classList.toggle('visible', paused);
-  },
-  onMatchEnd: (winner, summary) => {
-    matchEnded = true;
-    pauseOverlay.classList.remove('visible');
-    endTitle.textContent = winner;
-    endSummary.textContent = summary;
-    endOverlay.classList.add('visible');
-  },
-});
+playBtn.disabled = true;
+playBtn.textContent = 'LOADING MODELS 0%...';
 
 function syncSens(val: number): void {
+  currentSens = val;
   const txt = val.toFixed(1);
   startSens.value = txt;
   pauseSens.value = txt;
   startSensVal.textContent = txt;
-  pauseSensVal.textContent = `${txt}`;
-  engine.setSensitivity(val);
+  pauseSensVal.textContent = txt;
+  engine?.setSensitivity(val);
 }
 
 function syncFov(val: number): void {
+  currentFov = val;
   const txt = String(Math.round(val));
   startFov.value = txt;
   pauseFov.value = txt;
   startFovVal.textContent = `${txt}°`;
   pauseFovVal.textContent = `${txt}°`;
-  engine.setFov(val);
+  engine?.setFov(val);
+}
+
+function syncQuality(val: GraphicsQuality): void {
+  currentQuality = val;
+  startQuality.value = val;
+  pauseQuality.value = val;
+  engine?.setQuality(val);
 }
 
 startSens.addEventListener('input', () => syncSens(Number(startSens.value)));
 pauseSens.addEventListener('input', () => syncSens(Number(pauseSens.value)));
 startFov.addEventListener('input', () => syncFov(Number(startFov.value)));
 pauseFov.addEventListener('input', () => syncFov(Number(pauseFov.value)));
+startQuality.addEventListener('change', () =>
+  syncQuality(startQuality.value as GraphicsQuality)
+);
+pauseQuality.addEventListener('change', () =>
+  syncQuality(pauseQuality.value as GraphicsQuality)
+);
 
 playBtn.addEventListener('click', () => {
+  if (!engine) return;
   started = true;
   matchEnded = false;
   startOverlay.classList.remove('visible');
@@ -75,11 +89,13 @@ playBtn.addEventListener('click', () => {
 });
 
 resumeBtn.addEventListener('click', () => {
+  if (!engine) return;
   pauseOverlay.classList.remove('visible');
   engine.start();
 });
 
 restartBtn.addEventListener('click', () => {
+  if (!engine) return;
   matchEnded = false;
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
@@ -87,7 +103,32 @@ restartBtn.addEventListener('click', () => {
 });
 
 rematchBtn.addEventListener('click', () => {
+  if (!engine) return;
   matchEnded = false;
   endOverlay.classList.remove('visible');
   engine.restart();
+});
+
+void loadGameAssets((pct) => {
+  playBtn.textContent = `LOADING MODELS ${pct}%...`;
+}).then((assets) => {
+  engine = new GameEngine(canvas, hudRoot, assets, {
+    onPauseChange: (paused) => {
+      if (!started || matchEnded) return;
+      pauseOverlay.classList.toggle('visible', paused);
+    },
+    onMatchEnd: (winner, summary) => {
+      matchEnded = true;
+      pauseOverlay.classList.remove('visible');
+      endTitle.textContent = winner;
+      endSummary.textContent = summary;
+      endOverlay.classList.add('visible');
+    },
+  });
+  engine.setSensitivity(currentSens);
+  engine.setFov(currentFov);
+  engine.setQuality(currentQuality);
+
+  playBtn.disabled = false;
+  playBtn.textContent = 'DEPLOY TO MISTFALL VALLEY';
 });
