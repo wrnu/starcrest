@@ -1,28 +1,46 @@
 """
-Starcrest v2 — Procedural Blender 5.3.1 PBR Asset Pipeline (STARCREST-007)
+Starcrest v3 — Environment & Base Blender 5.3.1 PBR Asset Pipeline (STARCREST-011)
 
-Generates 11 beveled, smooth-shaded, UV-mapped, Principled-BSDF PBR .glb models
-into public/models/ with verified dimensional parity against BASE_GEOMETRY.
+Builds & exports raw PBR .glb models into assets_raw/baked_glb/ (for Meshopt + KTX2
+compression via scripts/optimize_assets.mjs):
+  - base_platform.glb  (12.00 x 4.40 x 12.00m ±0.05m, shared BaseTrimSheet)
+  - base_ramp.glb      (7.50 x 4.40 x 11.00m ±0.05m, shared BaseTrimSheet)
+  - base_tower.glb     (5.50 x 5.50m shaft, 14.0m roof deck + spire & RadarDish)
+  - repair_pad.glb     (shared BaseTrimSheet + animated EmitterRing)
+  - flag_pole.glb      (shared BaseTrimSheet + TeamAccent finial)
+  - alpine_pine.glb    (LOD0 <= 900 tris, CC0 pine_bark + branch cards + spherical normals)
+  - alpine_pine_lod1.glb (LOD1 <= 320 tris)
+  - alpine_rock_0..2.glb (3 sculpted granite crags sharing 1 AlpineRockShared Cycles-baked atlas)
 
 Run headlessly:
-  blender --background --python scripts/build_models.py
+  /opt/homebrew/bin/blender --background --python scripts/build_models.py
 """
 
+import functools
 import math
 import os
 import random
+import time
 import bpy
 import bmesh
+import numpy as np
 from mathutils import Matrix, Vector, Euler
+
+print = functools.partial(print, flush=True)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
-OUT_DIR = os.path.join(PROJECT_ROOT, "public", "models")
+CC0_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "cc0")
+TRIM_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "trim")
+FOLIAGE_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "foliage")
+ROCK_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "rock")
+OUT_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "baked_glb")
+os.makedirs(ROCK_DIR, exist_ok=True)
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
 # ---------------------------------------------------------------------------
-# Scene & Mesh Utilities
+# Scene, Cycles & Material Utilities
 # ---------------------------------------------------------------------------
 
 def reset_scene():
@@ -30,9 +48,117 @@ def reset_scene():
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
     scene.unit_settings.scale_length = 1.0
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 4
+    scene.cycles.use_adaptive_sampling = False
+    scene.cycles.use_denoising = False
+    scene.cycles.max_bounces = 1
 
 
-def make_material(
+def load_image(path, colorspace="sRGB"):
+    img = bpy.data.images.load(path, check_existing=True)
+    img.colorspace_settings.name = colorspace
+    return img
+
+
+def find_cc0_map(asset_id, map_name):
+    d = os.path.join(CC0_DIR, asset_id)
+    for ext in ("png", "jpg", "jpeg"):
+        p = os.path.join(d, f"{map_name}.{ext}")
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(f"Missing CC0 map {asset_id}/{map_name}")
+
+
+def get_or_create_gltf_settings_group():
+    grp = bpy.data.node_groups.get("glTF Material Output")
+    if grp is None:
+        grp = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        grp.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    return grp
+
+
+def make_textured_pbr_material(
+    name,
+    albedo_path,
+    normal_path,
+    orm_path,
+    alpha_clip=False,
+    double_sided=False,
+    normal_strength=1.0,
+    rough_factor=1.0,
+    metal_factor=1.0,
+):
+    existing = bpy.data.materials.get(name)
+    if existing is not None:
+        return existing
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nodes = nt.nodes
+    links = nt.links
+    nodes.clear()
+
+    out = nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    # Albedo
+    alb = nodes.new("ShaderNodeTexImage")
+    alb.image = load_image(albedo_path, "sRGB")
+    links.new(alb.outputs["Color"], bsdf.inputs["Base Color"])
+    if alpha_clip:
+        links.new(alb.outputs["Alpha"], bsdf.inputs["Alpha"])
+        mat.blend_method = "CLIP"
+        mat.alpha_threshold = 0.5
+    mat.use_backface_culling = not double_sided
+
+    # Normal (OpenGL)
+    nor = nodes.new("ShaderNodeTexImage")
+    nor.image = load_image(normal_path, "Non-Color")
+    nmap = nodes.new("ShaderNodeNormalMap")
+    nmap.inputs["Strength"].default_value = normal_strength
+    links.new(nor.outputs["Color"], nmap.inputs["Color"])
+    links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    # ORM (R=AO, G=Roughness, B=Metalness)
+    orm = nodes.new("ShaderNodeTexImage")
+    orm.image = load_image(orm_path, "Non-Color")
+    sep = nodes.new("ShaderNodeSeparateColor")
+    links.new(orm.outputs["Color"], sep.inputs["Color"])
+
+    if rough_factor == 1.0:
+        links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    else:
+        rm = nodes.new("ShaderNodeMath")
+        rm.operation = "MULTIPLY"
+        rm.inputs[1].default_value = rough_factor
+        rm.use_clamp = True
+        links.new(sep.outputs["Green"], rm.inputs[0])
+        links.new(rm.outputs["Value"], bsdf.inputs["Roughness"])
+
+    if metal_factor == 1.0:
+        links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+    elif metal_factor == 0.0:
+        bsdf.inputs["Metallic"].default_value = 0.0
+    else:
+        mm = nodes.new("ShaderNodeMath")
+        mm.operation = "MULTIPLY"
+        mm.inputs[1].default_value = metal_factor
+        mm.use_clamp = True
+        links.new(sep.outputs["Blue"], mm.inputs[0])
+        links.new(mm.outputs["Value"], bsdf.inputs["Metallic"])
+
+    # Wire R -> glTF Occlusion
+    gltf_node = nodes.new("ShaderNodeGroup")
+    gltf_node.node_tree = get_or_create_gltf_settings_group()
+    links.new(sep.outputs["Red"], gltf_node.inputs["Occlusion"])
+
+    return mat
+
+
+def make_solid_material(
     name,
     base_color=(0.5, 0.5, 0.5, 1.0),
     metallic=0.0,
@@ -60,713 +186,418 @@ def make_material(
     return mat
 
 
-def get_palette():
+def get_base_palette():
+    trim_mat = make_textured_pbr_material(
+        "BaseTrimSheet",
+        os.path.join(TRIM_DIR, "trim_albedo.png"),
+        os.path.join(TRIM_DIR, "trim_normal.png"),
+        os.path.join(TRIM_DIR, "trim_orm.png"),
+        normal_strength=1.0,
+    )
     return {
-        "TeamArmor": make_material(
-            "TeamArmor", (0.76, 0.14, 0.19, 1.0), metallic=0.55, roughness=0.30, coat_weight=0.65, coat_roughness=0.14
+        "BaseTrimSheet": trim_mat,
+        "TeamArmor": make_solid_material(
+            "TeamArmor", (0.76, 0.78, 0.80, 1.0), metallic=0.52, roughness=0.30, coat_weight=0.55, coat_roughness=0.14
         ),
-        "TeamAccent": make_material(
-            "TeamAccent", (0.95, 0.34, 0.40, 1.0), metallic=0.45, roughness=0.26, coat_weight=0.5,
-            emission_color=(0.95, 0.34, 0.40, 1.0), emission_strength=0.25
+        "TeamAccent": make_solid_material(
+            "TeamAccent", (0.88, 0.88, 0.90, 1.0), metallic=0.45, roughness=0.26, coat_weight=0.45,
+            emission_color=(0.90, 0.90, 0.92, 1.0), emission_strength=0.25
         ),
-        "VisorGlow": make_material(
-            "VisorGlow", (0.12, 0.86, 1.0, 1.0), metallic=0.85, roughness=0.08, coat_weight=1.0, coat_roughness=0.04,
-            emission_color=(0.28, 0.92, 1.0, 1.0), emission_strength=2.2
+        "TeamBeacon": make_solid_material(
+            "TeamBeacon", (0.95, 0.32, 0.38, 1.0), metallic=0.2, roughness=0.18,
+            emission_color=(1.0, 0.34, 0.40, 1.0), emission_strength=2.6
         ),
-        "CarbonSuit": make_material(
-            "CarbonSuit", (0.09, 0.11, 0.13, 1.0), metallic=0.18, roughness=0.62
+        "WindowGlass": make_solid_material(
+            "WindowGlass", (0.05, 0.11, 0.17, 1.0), metallic=0.92, roughness=0.06, coat_weight=1.0, coat_roughness=0.03
         ),
-        "BrushedTitanium": make_material(
-            "BrushedTitanium", (0.64, 0.69, 0.74, 1.0), metallic=0.88, roughness=0.28, coat_weight=0.2
-        ),
-        "GunMetal": make_material(
-            "GunMetal", (0.16, 0.19, 0.22, 1.0), metallic=0.84, roughness=0.34
-        ),
-        "TitaniumTrim": make_material(
-            "TitaniumTrim", (0.58, 0.64, 0.70, 1.0), metallic=0.90, roughness=0.22
-        ),
-        "CopperCoil": make_material(
-            "CopperCoil", (0.86, 0.46, 0.24, 1.0), metallic=0.95, roughness=0.22
-        ),
-        "PlasmaCyan": make_material(
-            "PlasmaCyan", (0.18, 0.94, 1.0, 1.0), metallic=0.1, roughness=0.12,
-            emission_color=(0.24, 0.95, 1.0, 1.0), emission_strength=3.2
-        ),
-        "HeatAmber": make_material(
-            "HeatAmber", (1.0, 0.54, 0.12, 1.0), metallic=0.35, roughness=0.25,
-            emission_color=(1.0, 0.56, 0.14, 1.0), emission_strength=2.5
-        ),
-        "OpticAmber": make_material(
-            "OpticAmber", (1.0, 0.68, 0.18, 1.0), metallic=0.2, roughness=0.12,
-            emission_color=(1.0, 0.70, 0.20, 1.0), emission_strength=2.6
-        ),
-        "BrassShell": make_material(
-            "BrassShell", (0.84, 0.66, 0.24, 1.0), metallic=0.92, roughness=0.22
-        ),
-        "BaseConcrete": make_material(
-            "BaseConcrete", (0.31, 0.35, 0.39, 1.0), metallic=0.06, roughness=0.84
-        ),
-        "BaseSteel": make_material(
-            "BaseSteel", (0.17, 0.21, 0.25, 1.0), metallic=0.78, roughness=0.38
-        ),
-        "RampGrip": make_material(
-            "RampGrip", (0.21, 0.24, 0.27, 1.0), metallic=0.35, roughness=0.62
-        ),
-        "TeamBeacon": make_material(
-            "TeamBeacon", (0.95, 0.28, 0.36, 1.0), metallic=0.2, roughness=0.18,
-            emission_color=(1.0, 0.32, 0.40, 1.0), emission_strength=2.6
-        ),
-        "WindowGlass": make_material(
-            "WindowGlass", (0.06, 0.12, 0.18, 1.0), metallic=0.92, roughness=0.06, coat_weight=1.0, coat_roughness=0.03
-        ),
-        "RepairEmerald": make_material(
-            "RepairEmerald", (0.16, 0.96, 0.56, 1.0), metallic=0.15, roughness=0.16,
-            emission_color=(0.20, 1.0, 0.60, 1.0), emission_strength=2.8
-        ),
-        "PineBark": make_material(
-            "PineBark", (0.18, 0.12, 0.08, 1.0), metallic=0.0, roughness=0.92
-        ),
-        "PineNeedles": make_material(
-            "PineNeedles", (0.07, 0.20, 0.12, 1.0), metallic=0.0, roughness=0.82
-        ),
-        "AlpineSnow": make_material(
-            "AlpineSnow", (0.88, 0.92, 0.97, 1.0), metallic=0.0, roughness=0.52, coat_weight=0.15, coat_roughness=0.35
-        ),
-        "AlpineRock": make_material(
-            "AlpineRock", (0.30, 0.32, 0.35, 1.0), metallic=0.05, roughness=0.88
+        "RepairEmerald": make_solid_material(
+            "RepairEmerald", (0.14, 0.94, 0.56, 1.0), metallic=0.15, roughness=0.14,
+            emission_color=(0.18, 0.98, 0.62, 1.0), emission_strength=2.8
         ),
     }
 
 
-def apply_box_uv(bm, scale=0.5):
-    uv_layer = bm.loops.layers.uv.verify()
-    for face in bm.faces:
-        n = face.normal
-        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
-        for loop in face.loops:
-            co = loop.vert.co
-            if az >= ax and az >= ay:
-                u, v = co.x * scale, co.y * scale
-            elif ax >= ay and ax >= az:
-                u, v = co.y * scale, co.z * scale
-            else:
-                u, v = co.x * scale, co.z * scale
-            loop[uv_layer].uv = (u, v)
+# ---------------------------------------------------------------------------
+# BMesh Builders + Deliberate Trim-Sheet Band UV Mapper
+# ---------------------------------------------------------------------------
 
-
-def finalize_mesh(bm, name, mat, smooth=True, bevel_width=0.0, bevel_segments=2, split_angle_deg=38.0, uv_scale=0.5, parent=None, location=(0, 0, 0)):
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    if bevel_width > 0.0 and len(bm.edges) > 0:
-        sharp_edges = [
-            e for e in bm.edges
-            if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > math.radians(32.0)
-        ]
-        if sharp_edges:
-            bmesh.ops.bevel(
-                bm,
-                geom=sharp_edges,
-                offset=bevel_width,
-                segments=bevel_segments,
-                profile=0.55,
-                affect="EDGES",
-                clamp_overlap=True,
-            )
-            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-
-    apply_box_uv(bm, scale=uv_scale)
-
-    mesh = bpy.data.meshes.new(name)
-    bm.to_mesh(mesh)
-    bm.free()
-
-    if smooth:
-        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
-    else:
-        mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
-
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.collection.objects.link(obj)
-    obj.data.materials.append(mat)
-    obj.location = Vector(location)
-    if parent is not None:
-        obj.parent = parent
-
-    if smooth and split_angle_deg is not None:
-        mod = obj.modifiers.new("EdgeSplit", "EDGE_SPLIT")
-        mod.split_angle = math.radians(split_angle_deg)
-        mod.use_edge_angle = True
-        mod.use_edge_sharp = False
-
-    return obj
-
-
-def make_empty(name, location=(0, 0, 0), parent=None):
+def make_empty(name, loc=(0, 0, 0), parent=None):
     obj = bpy.data.objects.new(name, None)
+    obj.location = loc
     bpy.context.collection.objects.link(obj)
-    obj.location = Vector(location)
     if parent is not None:
         obj.parent = parent
     return obj
 
 
 def bm_box(bm, sx, sy, sz, center=(0, 0, 0), rot=(0, 0, 0)):
-    m = Matrix.Translation(center) @ Euler(rot, "XYZ").to_matrix().to_4x4() @ Matrix.Diagonal((sx, sy, sz, 1.0))
-    bmesh.ops.create_cube(bm, size=1.0, matrix=m)
+    ret = bmesh.ops.create_cube(bm, size=1.0)
+    mat = Matrix.Translation(center) @ Euler(rot).to_matrix().to_4x4() @ Matrix.Diagonal((sx, sy, sz, 1.0))
+    bmesh.ops.transform(bm, matrix=mat, verts=ret["verts"])
+    return ret["verts"]
 
 
-def bm_taper_box(bm, sx0, sy0, sx1, sy1, sz, center=(0, 0, 0), rot=(0, 0, 0)):
-    """Create a tapered rectangular frustum from z=-sz/2 (sx0,sy0) to z=+sz/2 (sx1,sy1)."""
-    hz = sz * 0.5
-    pts = [
-        (-sx0 * 0.5, -sy0 * 0.5, -hz),
-        (sx0 * 0.5, -sy0 * 0.5, -hz),
-        (sx0 * 0.5, sy0 * 0.5, -hz),
-        (-sx0 * 0.5, sy0 * 0.5, -hz),
-        (-sx1 * 0.5, -sy1 * 0.5, hz),
-        (sx1 * 0.5, -sy1 * 0.5, hz),
-        (sx1 * 0.5, sy1 * 0.5, hz),
-        (-sx1 * 0.5, sy1 * 0.5, hz),
-    ]
-    mat = Matrix.Translation(center) @ Euler(rot, "XYZ").to_matrix().to_4x4()
-    verts = [bm.verts.new(mat @ Vector(p)) for p in pts]
-    faces = [
-        (0, 3, 2, 1),
-        (4, 5, 6, 7),
-        (0, 1, 5, 4),
-        (1, 2, 6, 5),
-        (2, 3, 7, 6),
-        (3, 0, 4, 7),
-    ]
-    for f in faces:
-        bm.faces.new([verts[i] for i in f])
+def bm_taper_box(bm, bx, by, tx, ty, h, center=(0, 0, 0), rot=(0, 0, 0)):
+    ret = bmesh.ops.create_cube(bm, size=1.0)
+    verts = ret["verts"]
+    for v in verts:
+        if v.co.z > 0:
+            v.co.x *= tx
+            v.co.y *= ty
+        else:
+            v.co.x *= bx
+            v.co.y *= by
+        v.co.z *= h
+    mat = Matrix.Translation(center) @ Euler(rot).to_matrix().to_4x4()
+    bmesh.ops.transform(bm, matrix=mat, verts=verts)
+    return verts
 
 
-def bm_cyl(bm, r1, r2, depth, segs=16, center=(0, 0, 0), rot=(0, 0, 0)):
-    m = Matrix.Translation(center) @ Euler(rot, "XYZ").to_matrix().to_4x4()
-    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segs, radius1=r1, radius2=r2, depth=depth, matrix=m)
+def bm_cyl(bm, r1, r2, h, segs=16, center=(0, 0, 0), rot=(0, 0, 0)):
+    ret = bmesh.ops.create_cone(
+        bm, cap_ends=True, cap_tris=False, segments=segs, radius1=r1, radius2=r2, depth=h
+    )
+    mat = Matrix.Translation(center) @ Euler(rot).to_matrix().to_4x4()
+    bmesh.ops.transform(bm, matrix=mat, verts=ret["verts"])
+    return ret["verts"]
 
 
-def bm_sphere(bm, radius, segs=16, rings=10, center=(0, 0, 0), scale=(1, 1, 1)):
-    m = Matrix.Translation(center) @ Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0))
-    bmesh.ops.create_uvsphere(bm, u_segments=segs, v_segments=rings, radius=radius, matrix=m)
+def bm_sphere(bm, r, segs=14, rings=10, center=(0, 0, 0)):
+    ret = bmesh.ops.create_uvsphere(bm, u_segments=segs, v_segments=rings, radius=r)
+    bmesh.ops.transform(bm, matrix=Matrix.Translation(center), verts=ret["verts"])
+    return ret["verts"]
 
 
-def bm_lathe(bm, profile_rz, segs=16, center=(0, 0, 0), rot=(0, 0, 0), cap_bottom=True, cap_top=True):
-    """Revolve list of (radius, z) pairs around Z axis."""
-    mat = Matrix.Translation(center) @ Euler(rot, "XYZ").to_matrix().to_4x4()
-    rings = []
-    for r, z in profile_rz:
-        ring = []
-        for s in range(segs):
-            a = 2.0 * math.pi * s / segs
-            v = bm.verts.new(mat @ Vector((math.cos(a) * r, math.sin(a) * r, z)))
-            ring.append(v)
-        rings.append(ring)
-    for i in range(len(rings) - 1):
-        r0, r1 = rings[i], rings[i + 1]
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm.faces.new([r0[s], r0[sn], r1[sn], r1[s]])
-    if cap_bottom and profile_rz[0][0] > 1e-5:
-        bm.faces.new(list(reversed(rings[0])))
-    if cap_top and profile_rz[-1][0] > 1e-5:
-        bm.faces.new(rings[-1])
+# Trim sheet horizontal V bands (matching build_trim_sheet.py!)
+BAND_CONCRETE = (0.015, 0.285)   # Band 0: reinforced concrete slabs + tie bolts
+BAND_TREAD    = (0.315, 0.535)   # Band 1: anti-slip ski deck tread + machined rails
+BAND_ARMOR    = (0.565, 0.785)   # Band 2: brushed titanium armor + intake louvers
+BAND_TRUSS    = (0.815, 0.985)   # Band 3: dark-steel trusses + armored conduits
 
 
-def compute_scene_bounds_threejs():
-    """Return min/max in Three.js glTF Y-up coordinates (x=Bx, y=Bz, z=-By) and total triangle count."""
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    min_v = [float("inf")] * 3
-    max_v = [float("-inf")] * 3
-    tris = 0
-    for obj in bpy.context.scene.objects:
-        if obj.type != "MESH":
-            continue
-        eval_obj = obj.evaluated_get(depsgraph)
-        mesh = eval_obj.to_mesh()
-        mesh.calc_loop_triangles()
-        tris += len(mesh.loop_triangles)
-        mw = eval_obj.matrix_world
-        for v in mesh.vertices:
-            w = mw @ v.co
-            tx, ty, tz = w.x, w.z, -w.y
-            if tx < min_v[0]: min_v[0] = tx
-            if ty < min_v[1]: min_v[1] = ty
-            if tz < min_v[2]: min_v[2] = tz
-            if tx > max_v[0]: max_v[0] = tx
-            if ty > max_v[1]: max_v[1] = ty
-            if tz > max_v[2]: max_v[2] = tz
-        eval_obj.to_mesh_clear()
-    return min_v, max_v, tris
+def apply_trim_band_uvs(bm, v_range, u_tile_m=4.0):
+    """Box-projects each face cleanly into the requested trim-sheet V band."""
+    uv_layer = bm.loops.layers.uv.verify()
+    v_min, v_max = v_range
+    v_span = v_max - v_min
+
+    for f in bm.faces:
+        n = f.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        # Choose 2D face tangent coordinates (u_coord, v_coord)
+        coords = []
+        for loop in f.loops:
+            p = loop.vert.co
+            if az >= ax and az >= ay:
+                u_c, v_c = p.x, p.y
+            elif ax >= ay:
+                u_c, v_c = p.y, p.z
+            else:
+                u_c, v_c = p.x, p.z
+            coords.append((u_c, v_c))
+        vs = [c[1] for c in coords]
+        vmin_f, vmax_f = min(vs), max(vs)
+        v_len = max(vmax_f - vmin_f, 1e-4)
+        for loop, (u_c, v_c) in zip(f.loops, coords):
+            u = u_c / u_tile_m
+            t = (v_c - vmin_f) / v_len
+            v = v_min + t * v_span
+            loop[uv_layer].uv = (u, v)
+
+
+def finalize_mesh(
+    bm,
+    name,
+    mat,
+    bevel_width=0.0,
+    bevel_segments=1,
+    trim_band=None,
+    u_tile_m=4.0,
+    smooth=True,
+    parent=None,
+    triangulate=True,
+):
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if bevel_width > 0.0:
+        bmesh.ops.bevel(
+            bm,
+            geom=list(bm.edges),
+            offset=bevel_width,
+            segments=bevel_segments,
+            affect="EDGES",
+            clamp_overlap=True,
+        )
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+    if trim_band is not None:
+        apply_trim_band_uvs(bm, trim_band, u_tile_m=u_tile_m)
+    else:
+        apply_trim_band_uvs(bm, (0.0, 1.0), u_tile_m=u_tile_m)
+
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    if parent is not None:
+        obj.parent = parent
+
+    for poly in mesh.polygons:
+        poly.use_smooth = smooth
+
+    if triangulate:
+        mod = obj.modifiers.new("Triangulate", "TRIANGULATE")
+        mod.quad_method = "FIXED"
+        mod.keep_custom_normals = True
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+
+    return obj
 
 
 def export_glb(filename):
+    out_path = os.path.join(OUT_DIR, filename)
     bpy.context.view_layer.update()
-    min_v, max_v, tris = compute_scene_bounds_threejs()
-    filepath = os.path.join(OUT_DIR, filename)
+
+    # Compute glTF Y-up world bounds (Blender X, Z, -Y -> glTF X, Y, Z)
+    min_v = [1e9, 1e9, 1e9]
+    max_v = [-1e9, -1e9, -1e9]
+    tris = 0
+    mats = set()
+
+    for obj in bpy.context.scene.objects:
+        if obj.type != "MESH":
+            continue
+        mw = obj.matrix_world
+        mesh = obj.data
+        for m in mesh.materials:
+            if m:
+                mats.add(m.name)
+        for p in mesh.polygons:
+            tris += len(p.vertices) - 2
+        for v in mesh.vertices:
+            w = mw @ v.co
+            gx, gy, gz = w.x, w.z, -w.y
+            min_v[0] = min(min_v[0], gx)
+            min_v[1] = min(min_v[1], gy)
+            min_v[2] = min(min_v[2], gz)
+            max_v[0] = max(max_v[0], gx)
+            max_v[1] = max(max_v[1], gy)
+            max_v[2] = max(max_v[2], gz)
+
     bpy.ops.export_scene.gltf(
-        filepath=filepath,
+        filepath=out_path,
         export_format="GLB",
         export_yup=True,
         export_apply=True,
         export_texcoords=True,
         export_normals=True,
+        export_tangents=True,
         export_materials="EXPORT",
+        export_image_format="AUTO",
+        export_lights=False,
+        export_cameras=False,
     )
-    size_kb = os.path.getsize(filepath) / 1024.0
-    dims = [max_v[i] - min_v[i] for i in range(3)]
+    kb = os.path.getsize(out_path) / 1024.0
+    dx, dy, dz = max_v[0] - min_v[0], max_v[1] - min_v[1], max_v[2] - min_v[2]
     print(
-        f"[EXPORT] {filename:20s} | {size_kb:6.1f} KB | {tris:5d} tris | "
-        f"X:[{min_v[0]:6.2f},{max_v[0]:6.2f}] ({dims[0]:5.2f}) "
-        f"Y:[{min_v[1]:6.2f},{max_v[1]:6.2f}] ({dims[1]:5.2f}) "
-        f"Z:[{min_v[2]:6.2f},{max_v[2]:6.2f}] ({dims[2]:5.2f})"
+        f"  [GLB] {filename:<22} | {tris:5d} tris | {kb:7.1f} KB | "
+        f"size=({dx:5.2f}, {dy:5.2f}, {dz:5.2f}) | Y:[{min_v[1]:5.2f}, {max_v[1]:5.2f}] | mats={sorted(mats)}"
     )
-    return min_v, max_v, tris, size_kb
+    return min_v, max_v, tris, mats
 
 
 # ---------------------------------------------------------------------------
-# 1. trooper.glb — Articulated Alpine Ski-Jet Armored Trooper
-#    Feet at z=0 (Three.js y=0), crown at z=2.0 (Three.js y=2.0), facing +Y (Three.js -Z)
-# ---------------------------------------------------------------------------
-
-def build_trooper():
-    reset_scene()
-    p = get_palette()
-
-    root = make_empty("TrooperRoot", (0, 0, 0))
-    torso = make_empty("Torso", (0, 0, 0.96), parent=root)
-    head = make_empty("Head", (0, 0.02, 1.66), parent=root)
-    left_leg = make_empty("LeftLeg", (-0.17, 0, 0.92), parent=root)
-    right_leg = make_empty("RightLeg", (0.17, 0, 0.92), parent=root)
-    left_arm = make_empty("LeftArm", (-0.37, 0, 1.50), parent=root)
-    right_arm = make_empty("RightArm", (0.37, 0, 1.50), parent=root)
-    jetpack = make_empty("Jetpack", (0, -0.24, 1.34), parent=root)
-    nozzle_l = make_empty("NozzleL", (-0.14, -0.05, -0.25), parent=jetpack)
-    nozzle_r = make_empty("NozzleR", (0.14, -0.05, -0.25), parent=jetpack)
-
-    # --- Torso: carbon undersuit + contoured multi-plate chest cuirass + abdominal segments ---
-    bm = bmesh.new()
-    bm_taper_box(bm, 0.34, 0.22, 0.44, 0.26, 0.62, center=(0, 0, 0.32))
-    bm_taper_box(bm, 0.36, 0.24, 0.34, 0.22, 0.16, center=(0, 0, 0.04))
-    bm_cyl(bm, 0.095, 0.085, 0.14, segs=12, center=(0, 0.01, 0.66))
-    finalize_mesh(bm, "TorsoSuit", p["CarbonSuit"], bevel_width=0.015, parent=torso)
-
-    bm = bmesh.new()
-    # Sculpted chest cuirass (forward +Y)
-    bm_taper_box(bm, 0.36, 0.12, 0.50, 0.16, 0.34, center=(0, 0.12, 0.44), rot=(-0.10, 0, 0))
-    # Back carapace
-    bm_taper_box(bm, 0.36, 0.10, 0.46, 0.13, 0.34, center=(0, -0.10, 0.44), rot=(0.08, 0, 0))
-    # Collar yoke & shoulder guard bridge
-    bm_taper_box(bm, 0.54, 0.24, 0.42, 0.22, 0.10, center=(0, 0.0, 0.60))
-    # Ribbed abdominal armor plates
-    for k in range(3):
-        bm_box(bm, 0.30 - k * 0.02, 0.10, 0.065, center=(0, 0.11, 0.24 - k * 0.075))
-    # Pelvis armored codpiece & hip skirts
-    bm_taper_box(bm, 0.20, 0.26, 0.38, 0.28, 0.16, center=(0, 0.02, 0.02))
-    finalize_mesh(bm, "TorsoArmor", p["TeamArmor"], bevel_width=0.018, parent=torso)
-
-    bm = bmesh.new()
-    # Chest chevron accent + spine vent trim
-    bm_box(bm, 0.26, 0.04, 0.06, center=(0, 0.19, 0.49), rot=(-0.10, 0, 0))
-    bm_box(bm, 0.40, 0.28, 0.055, center=(0, 0.0, 0.12))
-    finalize_mesh(bm, "TorsoAccent", p["TeamAccent"], bevel_width=0.008, parent=torso)
-
-    bm = bmesh.new()
-    # Titanium chest buckle & harness rings
-    bm_box(bm, 0.12, 0.05, 0.07, center=(0, 0.16, 0.12))
-    bm_cyl(bm, 0.045, 0.045, 0.06, segs=12, center=(-0.16, 0.15, 0.54), rot=(math.pi / 2, 0, 0))
-    bm_cyl(bm, 0.045, 0.045, 0.06, segs=12, center=(0.16, 0.15, 0.54), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "TorsoTitanium", p["BrushedTitanium"], bevel_width=0.005, parent=torso)
-
-    # --- Head: aerodynamic alpine visor helmet + brow crest + comms antenna ---
-    bm = bmesh.new()
-    bm_sphere(bm, 0.155, segs=18, rings=12, center=(0, -0.01, 0.18), scale=(0.94, 1.12, 1.05))
-    # Chin guard & brow cowl
-    bm_taper_box(bm, 0.18, 0.16, 0.24, 0.22, 0.10, center=(0, 0.08, 0.08), rot=(-0.18, 0, 0))
-    bm_taper_box(bm, 0.25, 0.18, 0.16, 0.26, 0.07, center=(0, 0.05, 0.30), rot=(0.12, 0, 0))
-    finalize_mesh(bm, "HelmetShell", p["TeamArmor"], bevel_width=0.01, parent=head)
-
-    bm = bmesh.new()
-    # Wrap-around curved glowing HUD visor facing +Y
-    bm_sphere(bm, 0.138, segs=18, rings=10, center=(0, 0.055, 0.185), scale=(0.96, 0.96, 0.52))
-    finalize_mesh(bm, "HelmetVisor", p["VisorGlow"], bevel_width=0.0, parent=head)
-
-    bm = bmesh.new()
-    # Brow vents, ear pods, and sleek side comms antenna
-    bm_cyl(bm, 0.045, 0.038, 0.30, segs=12, center=(0, -0.01, 0.17), rot=(0, math.pi / 2, 0))
-    bm_cyl(bm, 0.008, 0.004, 0.22, segs=8, center=(0.155, -0.03, 0.28), rot=(-0.15, 0.08, 0))
-    bm_box(bm, 0.07, 0.18, 0.04, center=(0, 0.01, 0.33))
-    finalize_mesh(bm, "HelmetHardware", p["BrushedTitanium"], bevel_width=0.004, parent=head)
-
-    # --- Arms: layered pauldrons, carbon joints, forearm vambraces, gauntlets ---
-    for side, arm_node, sgn in [("L", left_arm, -1.0), ("R", right_arm, 1.0)]:
-        bm = bmesh.new()
-        # Swept shoulder pauldron
-        bm_taper_box(bm, 0.17, 0.21, 0.12, 0.17, 0.16, center=(sgn * 0.04, 0, 0.03), rot=(0, sgn * 0.28, 0))
-        # Forearm vambrace armor
-        bm_taper_box(bm, 0.105, 0.115, 0.125, 0.135, 0.24, center=(sgn * 0.02, 0.03, -0.37), rot=(-0.14, 0, 0))
-        finalize_mesh(bm, f"ArmArmor{side}", p["TeamArmor"], bevel_width=0.012, parent=arm_node)
-
-        bm = bmesh.new()
-        # Pauldron accent ridge
-        bm_box(bm, 0.04, 0.19, 0.05, center=(sgn * 0.10, 0, 0.06), rot=(0, sgn * 0.28, 0))
-        finalize_mesh(bm, f"ArmAccent{side}", p["TeamAccent"], bevel_width=0.005, parent=arm_node)
-
-        bm = bmesh.new()
-        # Upper arm, elbow joint, gauntlet hand
-        bm_cyl(bm, 0.062, 0.058, 0.26, segs=12, center=(sgn * 0.02, 0.0, -0.14))
-        bm_sphere(bm, 0.065, segs=10, rings=8, center=(sgn * 0.02, 0.0, -0.26))
-        bm_box(bm, 0.085, 0.10, 0.11, center=(sgn * 0.02, 0.05, -0.53))
-        finalize_mesh(bm, f"ArmSuit{side}", p["CarbonSuit"], bevel_width=0.008, parent=arm_node)
-
-    # --- Legs: armored thighs, articulated knees, contoured greaves, alpine ski-boot glide rails ---
-    for side, leg_node, sgn in [("L", left_leg, -1.0), ("R", right_leg, 1.0)]:
-        bm = bmesh.new()
-        # Thigh undersuit & knee joint
-        bm_cyl(bm, 0.088, 0.072, 0.42, segs=12, center=(0, 0, -0.22))
-        bm_sphere(bm, 0.078, segs=12, rings=8, center=(0, 0.02, -0.44))
-        bm_cyl(bm, 0.068, 0.058, 0.38, segs=12, center=(0, -0.01, -0.66))
-        finalize_mesh(bm, f"LegSuit{side}", p["CarbonSuit"], bevel_width=0.008, parent=leg_node)
-
-        bm = bmesh.new()
-        # Thigh cuisse plate
-        bm_taper_box(bm, 0.15, 0.17, 0.18, 0.20, 0.34, center=(sgn * 0.01, 0.01, -0.22))
-        # Knee guard
-        bm_taper_box(bm, 0.12, 0.10, 0.14, 0.12, 0.13, center=(0, 0.08, -0.44))
-        # Sculpted shin greave
-        bm_taper_box(bm, 0.15, 0.18, 0.13, 0.15, 0.35, center=(0, 0.02, -0.68))
-        # Armored boot upper (sole rests cleanly at leg local z = -0.92 => world z = 0.0)
-        bm_taper_box(bm, 0.15, 0.30, 0.13, 0.20, 0.11, center=(0, 0.06, -0.845))
-        finalize_mesh(bm, f"LegArmor{side}", p["TeamArmor"], bevel_width=0.012, parent=leg_node)
-
-        bm = bmesh.new()
-        # Integrated titanium alpine ski-boot glide rails (bottom exactly at local z = -0.92 -> world z = 0.0!)
-        bm_box(bm, 0.14, 0.38, 0.036, center=(0, 0.07, -0.902))
-        # Upturned front ski tip nose
-        bm_box(bm, 0.12, 0.10, 0.028, center=(0, 0.28, -0.88), rot=(0.45, 0, 0))
-        # Twin side edge ski blades
-        bm_box(bm, 0.018, 0.40, 0.034, center=(-0.072, 0.07, -0.903))
-        bm_box(bm, 0.018, 0.40, 0.034, center=(0.072, 0.07, -0.903))
-        finalize_mesh(bm, f"SkiBoot{side}", p["BrushedTitanium"], bevel_width=0.004, parent=leg_node)
-
-    # --- Sculpted Twin-Turbine Vector Jetpack + Canted Nozzles ---
-    bm = bmesh.new()
-    bm_taper_box(bm, 0.38, 0.20, 0.46, 0.24, 0.50, center=(0, -0.02, 0.02))
-    # Side cooling fins
-    for sgn in (-1.0, 1.0):
-        bm_taper_box(bm, 0.06, 0.14, 0.03, 0.22, 0.34, center=(sgn * 0.24, -0.05, 0.08), rot=(0, sgn * 0.22, 0))
-    finalize_mesh(bm, "JetpackChassis", p["CarbonSuit"], bevel_width=0.014, parent=jetpack)
-
-    bm = bmesh.new()
-    # Twin turbine cowlings + top air intakes
-    for sgn in (-1.0, 1.0):
-        bm_cyl(bm, 0.095, 0.11, 0.44, segs=16, center=(sgn * 0.14, -0.05, 0.02))
-        bm_taper_box(bm, 0.14, 0.16, 0.16, 0.18, 0.12, center=(sgn * 0.14, -0.04, 0.28), rot=(0.18, 0, 0))
-    finalize_mesh(bm, "JetpackCowls", p["TeamArmor"], bevel_width=0.01, parent=jetpack)
-
-    bm = bmesh.new()
-    # Energy core strip on jetpack spine
-    bm_box(bm, 0.06, 0.04, 0.32, center=(0, -0.14, 0.04))
-    finalize_mesh(bm, "JetpackCore", p["VisorGlow"], bevel_width=0.004, parent=jetpack)
-
-    # Canted vector exhaust nozzles
-    for side, noz_node, sgn in [("L", nozzle_l, -1.0), ("R", nozzle_r, 1.0)]:
-        bm = bmesh.new()
-        bm_lathe(
-            bm,
-            [(0.072, -0.14), (0.082, -0.06), (0.062, 0.0), (0.078, 0.05)],
-            segs=16,
-            rot=(0.14, sgn * 0.10, 0),
-            cap_bottom=False,
-            cap_top=True,
-        )
-        finalize_mesh(bm, f"NozzleBell{side}", p["BrushedTitanium"], bevel_width=0.0, parent=noz_node)
-
-    min_v, max_v, _, _ = export_glb("trooper.glb")
-    assert abs(min_v[1]) < 0.02, f"Trooper feet should be at y=0, got {min_v[1]}"
-    assert 1.92 <= max_v[1] <= 2.08, f"Trooper height should be ~2.0m, got {max_v[1]}"
-
-
-# ---------------------------------------------------------------------------
-# 2. weapon_discus.glb — Hero Arc Discus Rail Launcher (pointing +Y -> Three.js -Z)
-# ---------------------------------------------------------------------------
-
-def build_weapon_discus():
-    reset_scene()
-    p = get_palette()
-    root = make_empty("WeaponDiscusRoot", (0, 0, 0))
-    spin_disc = make_empty("SpinDisc", (0, 0.34, 0.03), parent=root)
-
-    # Main receiver chassis & vented shroud
-    bm = bmesh.new()
-    bm_taper_box(bm, 0.14, 0.36, 0.12, 0.32, 0.14, center=(0, 0.06, 0.0))
-    bm_box(bm, 0.155, 0.22, 0.065, center=(0, 0.28, -0.045))
-    # Ergonomic ribbed pistol grip
-    bm_taper_box(bm, 0.055, 0.08, 0.065, 0.095, 0.15, center=(0, -0.04, -0.12), rot=(-0.28, 0, 0))
-    # Rear stock buffer
-    bm_taper_box(bm, 0.11, 0.14, 0.09, 0.12, 0.11, center=(0, -0.15, 0.01))
-    finalize_mesh(bm, "DiscusChassis", p["GunMetal"], bevel_width=0.01, parent=root)
-
-    # Twin chamfered electromagnetic accelerator rails (left & right of spinning plasma bay)
-    bm = bmesh.new()
-    for sgn in (-1.0, 1.0):
-        bm_taper_box(bm, 0.034, 0.48, 0.026, 0.44, 0.072, center=(sgn * 0.086, 0.35, 0.035))
-        # Muzzle accelerator prongs
-        bm_box(bm, 0.026, 0.09, 0.032, center=(sgn * 0.086, 0.59, 0.055))
-        bm_box(bm, 0.026, 0.09, 0.032, center=(sgn * 0.086, 0.59, 0.015))
-    # Top sight rail bridge & holographic ring mount
-    bm_box(bm, 0.05, 0.24, 0.025, center=(0, 0.08, 0.082))
-    bm_cyl(bm, 0.036, 0.036, 0.045, segs=16, center=(0, 0.04, 0.115), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "DiscusRails", p["TitaniumTrim"], bevel_width=0.005, parent=root)
-
-    # Copper induction coils flanking the rail channel
-    bm = bmesh.new()
-    for sgn in (-1.0, 1.0):
-        for k in range(5):
-            bm_box(bm, 0.022, 0.036, 0.052, center=(sgn * 0.062, 0.18 + k * 0.078, 0.035))
-    finalize_mesh(bm, "DiscusCoils", p["CopperCoil"], bevel_width=0.003, parent=root)
-
-    # Glowing rail plasma vents + holographic sight reticle glow
-    bm = bmesh.new()
-    for sgn in (-1.0, 1.0):
-        bm_box(bm, 0.010, 0.40, 0.014, center=(sgn * 0.068, 0.36, 0.035))
-    bm_cyl(bm, 0.026, 0.026, 0.012, segs=16, center=(0, 0.04, 0.115), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "DiscusPlasmaVents", p["PlasmaCyan"], bevel_width=0.0, parent=root)
-
-    # Spinning Arc Discus core inside central bay (rotates around local Z -> Three.js Y!)
-    bm = bmesh.new()
-    bm_lathe(
-        bm,
-        [(0.018, -0.012), (0.062, -0.012), (0.074, 0.0), (0.062, 0.012), (0.018, 0.012)],
-        segs=24,
-    )
-    finalize_mesh(bm, "SpinDiscCore", p["PlasmaCyan"], bevel_width=0.0, parent=spin_disc)
-
-    bm = bmesh.new()
-    for k in range(4):
-        ang = k * math.pi * 0.5
-        bm_box(bm, 0.014, 0.055, 0.018, center=(math.cos(ang) * 0.035, math.sin(ang) * 0.035, 0), rot=(0, 0, ang))
-    finalize_mesh(bm, "SpinDiscHub", p["TitaniumTrim"], bevel_width=0.002, parent=spin_disc)
-
-    export_glb("weapon_discus.glb")
-
-
-# ---------------------------------------------------------------------------
-# 3. weapon_chaingun.glb — Hero 6-Barrel Rotary Chaingun
-# ---------------------------------------------------------------------------
-
-def build_weapon_chaingun():
-    reset_scene()
-    p = get_palette()
-    root = make_empty("WeaponChaingunRoot", (0, 0, 0))
-    barrels = make_empty("BarrelCluster", (0, 0.24, 0.02), parent=root)
-
-    # Motorized receiver housing + underslung ammo drum & feed chute
-    bm = bmesh.new()
-    bm_taper_box(bm, 0.17, 0.34, 0.15, 0.30, 0.16, center=(0, 0.04, 0.01))
-    # Rear carry handle & grip
-    bm_box(bm, 0.045, 0.22, 0.035, center=(0, 0.02, 0.135))
-    bm_box(bm, 0.045, 0.035, 0.06, center=(0, -0.07, 0.10))
-    bm_box(bm, 0.045, 0.035, 0.06, center=(0, 0.11, 0.10))
-    # Underslung cylindrical ammo drum
-    bm_cyl(bm, 0.088, 0.088, 0.16, segs=18, center=(0, 0.06, -0.11), rot=(0, math.pi / 2, 0))
-    # Feed chute linking drum to receiver
-    bm_box(bm, 0.06, 0.10, 0.08, center=(-0.06, 0.08, -0.04), rot=(0, 0.35, 0))
-    finalize_mesh(bm, "ChaingunHousing", p["GunMetal"], bevel_width=0.009, parent=root)
-
-    # Titanium shroud & motor collar
-    bm = bmesh.new()
-    bm_cyl(bm, 0.082, 0.078, 0.09, segs=18, center=(0, 0.22, 0.02), rot=(math.pi / 2, 0, 0))
-    bm_cyl(bm, 0.068, 0.068, 0.18, segs=16, center=(0, 0.06, -0.11), rot=(0, math.pi / 2, 0))
-    finalize_mesh(bm, "ChaingunTrim", p["TitaniumTrim"], bevel_width=0.004, parent=root)
-
-    # Rotating 6-barrel cluster (rotates around local Y -> Three.js -Z!)
-    bm = bmesh.new()
-    ring_r = 0.042
-    for k in range(6):
-        ang = k * (math.pi * 2.0 / 6.0)
-        bx = math.cos(ang) * ring_r
-        bz = math.sin(ang) * ring_r
-        bm_cyl(bm, 0.013, 0.012, 0.56, segs=10, center=(bx, 0.28, bz), rot=(math.pi / 2, 0, 0))
-    # Central rotor shaft
-    bm_cyl(bm, 0.018, 0.018, 0.52, segs=10, center=(0, 0.26, 0), rot=(math.pi / 2, 0, 0))
-    # Perforated barrel clamp discs (3 stations along barrels)
-    for y_pos in (0.14, 0.34, 0.50):
-        bm_cyl(bm, 0.064, 0.064, 0.024, segs=18, center=(0, y_pos, 0), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "ChaingunBarrels", p["TitaniumTrim"], bevel_width=0.002, parent=barrels)
-
-    # Glowing thermal coils on barrel clamps
-    bm = bmesh.new()
-    for y_pos in (0.34, 0.50):
-        bm_cyl(bm, 0.067, 0.067, 0.012, segs=18, center=(0, y_pos, 0), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "ChaingunThermal", p["HeatAmber"], bevel_width=0.0, parent=barrels)
-
-    export_glb("weapon_chaingun.glb")
-
-
-# ---------------------------------------------------------------------------
-# 4. weapon_grenade.glb — Hero Revolving Drum Grenade Launcher
-# ---------------------------------------------------------------------------
-
-def build_weapon_grenade():
-    reset_scene()
-    p = get_palette()
-    root = make_empty("WeaponGrenadeRoot", (0, 0, 0))
-    ammo_drum = make_empty("AmmoDrum", (0, 0.14, -0.01), parent=root)
-
-    # Heavy receiver, foregrip, and stock
-    bm = bmesh.new()
-    bm_box(bm, 0.13, 0.20, 0.14, center=(0, -0.04, 0.01))
-    bm_box(bm, 0.10, 0.32, 0.055, center=(0, 0.18, 0.085))
-    bm_taper_box(bm, 0.055, 0.075, 0.062, 0.09, 0.15, center=(0, -0.08, -0.11), rot=(-0.24, 0, 0))
-    # Angled foregrip
-    bm_cyl(bm, 0.024, 0.022, 0.13, segs=12, center=(0, 0.34, -0.08), rot=(0.25, 0, 0))
-    finalize_mesh(bm, "GrenadeBody", p["GunMetal"], bevel_width=0.008, parent=root)
-
-    # Heavy rifled barrel shroud + muzzle brake + rangefinder housing
-    bm = bmesh.new()
-    bm_cyl(bm, 0.056, 0.052, 0.34, segs=18, center=(0, 0.38, 0.035), rot=(math.pi / 2, 0, 0))
-    bm_cyl(bm, 0.064, 0.062, 0.06, segs=18, center=(0, 0.54, 0.035), rot=(math.pi / 2, 0, 0))
-    bm_box(bm, 0.062, 0.13, 0.058, center=(0, 0.12, 0.135))
-    finalize_mesh(bm, "GrenadeBarrel", p["TitaniumTrim"], bevel_width=0.004, parent=root)
-
-    # Glowing amber holographic rangefinder optic
-    bm = bmesh.new()
-    bm_cyl(bm, 0.022, 0.022, 0.016, segs=14, center=(0, 0.185, 0.135), rot=(math.pi / 2, 0, 0))
-    bm_cyl(bm, 0.022, 0.022, 0.016, segs=14, center=(0, 0.055, 0.135), rot=(math.pi / 2, 0, 0))
-    bm_cyl(bm, 0.065, 0.065, 0.012, segs=18, center=(0, 0.54, 0.035), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "GrenadeOptic", p["OpticAmber"], bevel_width=0.0, parent=root)
-
-    # 6-chamber revolving cylinder + seated brass shells
-    bm = bmesh.new()
-    bm_cyl(bm, 0.086, 0.086, 0.15, segs=18, center=(0, 0, 0), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "DrumCylinder", p["GunMetal"], bevel_width=0.005, parent=ammo_drum)
-
-    bm = bmesh.new()
-    for k in range(6):
-        ang = k * (math.pi * 2.0 / 6.0)
-        bx = math.cos(ang) * 0.052
-        bz = math.sin(ang) * 0.052
-        bm_cyl(bm, 0.022, 0.022, 0.162, segs=12, center=(bx, 0, bz), rot=(math.pi / 2, 0, 0))
-    finalize_mesh(bm, "DrumShells", p["BrassShell"], bevel_width=0.002, parent=ammo_drum)
-
-    export_glb("weapon_grenade.glb")
-
-
-# ---------------------------------------------------------------------------
-# 5. base_platform.glb — Exact 12.0 x 4.4 x 12.0m Flag Bastion
+# 1. base_platform.glb — Exact 12.00 x 4.40 x 12.00m Flag Bastion (BaseTrimSheet)
 # ---------------------------------------------------------------------------
 
 def build_base_platform():
     reset_scene()
-    p = get_palette()
+    p = get_base_palette()
     root = make_empty("BasePlatformRoot", (0, 0, 0))
-
     W, H, D = 12.0, 4.4, 12.0
 
-    # Main chamfered reinforced concrete bastion core (fits strictly inside [-6, 6] x [-6, 6] x [0, 4.4])
-    bm = bmesh.new()
-    bm_taper_box(bm, W - 0.10, D - 0.10, W - 0.40, D - 0.40, H - 0.25, center=(0, 0, (H - 0.25) * 0.5))
-    # Walkable top deck plate exactly reaching z = H (4.40m)
-    bm_box(bm, W - 0.04, D - 0.04, 0.26, center=(0, 0, H - 0.13))
-    finalize_mesh(bm, "PlatformConcrete", p["BaseConcrete"], bevel_width=0.08, bevel_segments=2, uv_scale=0.25, parent=root)
+    # Combine all BaseTrimSheet parts into 1 mesh with deliberate band UVs!
+    bm_trim = bmesh.new()
 
-    # Heavy corner armored buttresses & ribbed side armor plates (exact outer span 12.0 x 12.0)
-    bm = bmesh.new()
+    # Band 0: Reinforced concrete plinth walls
+    bm_conc = bmesh.new()
+    bm_taper_box(bm_conc, W - 0.12, D - 0.12, W - 0.36, D - 0.36, H - 0.30, center=(0, 0, (H - 0.30) * 0.5))
+    bmesh.ops.bevel(bm_conc, geom=list(bm_conc.edges), offset=0.08, segments=2, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_conc, faces=bm_conc.faces)
+    apply_trim_band_uvs(bm_conc, BAND_CONCRETE, u_tile_m=4.0)
+
+    # Band 1: Walkable anti-slip top landing deck flush at z = 4.40
+    bm_deck = bmesh.new()
+    bm_box(bm_deck, W - 0.04, D - 0.04, 0.28, center=(0, 0, H - 0.14))
+    bm_box(bm_deck, 8.8, 8.8, 0.06, center=(0, 0, H - 0.03))
+    bmesh.ops.bevel(bm_deck, geom=list(bm_deck.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
+    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=4.0)
+
+    # Band 2: Corner armored titanium buttresses + intake louver ribs (exact outer 12.0 x 12.0)
+    bm_arm = bmesh.new()
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            bm_taper_box(bm, 1.75, 1.75, 1.35, 1.35, H - 0.16, center=(sx * 5.125, sy * 5.125, (H - 0.16) * 0.5))
-        # Structural vertical ribs along X and Y walls
+            bm_taper_box(bm_arm, 1.80, 1.80, 1.38, 1.38, H - 0.14, center=(sx * 5.10, sy * 5.10, (H - 0.14) * 0.5))
         for k in (-2.5, 0.0, 2.5):
-            bm_box(bm, 0.42, 0.35, H - 0.4, center=(k, sx * 5.72, (H - 0.4) * 0.5))
-            bm_box(bm, 0.35, 0.42, H - 0.4, center=(sx * 5.72, k, (H - 0.4) * 0.5))
-    # Recessed deck grating border
-    bm_box(bm, 8.6, 8.6, 0.06, center=(0, 0, H - 0.03))
-    finalize_mesh(bm, "PlatformSteel", p["BaseSteel"], bevel_width=0.05, uv_scale=0.35, parent=root)
+            bm_box(bm_arm, 0.44, 0.36, H - 0.36, center=(k, sx * 5.74, (H - 0.36) * 0.5))
+            bm_box(bm_arm, 0.36, 0.44, H - 0.36, center=(sx * 5.74, k, (H - 0.36) * 0.5))
+    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.05, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
+    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=4.0)
 
-    # Team-colored armor trim skirt + central octagonal flag pedestal base (top flush at z = 4.40)
+    # Band 3: Dark steel perimeter collar truss
+    bm_truss = bmesh.new()
+    bm_box(bm_truss, W - 0.02, D - 0.02, 0.32, center=(0, 0, 0.16))
+    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
+    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=4.0)
+
+    # Merge into single TrimSheet mesh object
+    temp_objs = []
+    for sub_name, sub_bm in [("s0", bm_conc), ("s1", bm_deck), ("s2", bm_arm), ("s3", bm_truss)]:
+        m = bpy.data.meshes.new(sub_name)
+        sub_bm.to_mesh(m)
+        sub_bm.free()
+        o = bpy.data.objects.new(sub_name, m)
+        bpy.context.collection.objects.link(o)
+        o.data.materials.append(p["BaseTrimSheet"])
+        temp_objs.append(o)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in temp_objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = temp_objs[0]
+    bpy.ops.object.join()
+    trim_obj = bpy.context.view_layer.objects.active
+    trim_obj.name = "PlatformTrimArchitecture"
+    trim_obj.parent = root
+    for poly in trim_obj.data.polygons:
+        poly.use_smooth = False
+    mod = trim_obj.modifiers.new("Tri", "TRIANGULATE")
+    mod.quad_method = "FIXED"
+    mod.keep_custom_normals = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+    # TeamArmor collar & central octagonal flag pedestal
     bm = bmesh.new()
-    bm_box(bm, W - 0.08, D - 0.08, 0.42, center=(0, 0, H - 0.50))
-    bm_cyl(bm, 2.05, 1.75, 0.18, segs=8, center=(0, 0, H - 0.09))
-    finalize_mesh(bm, "PlatformTeamTrim", p["TeamArmor"], bevel_width=0.04, parent=root)
+    bm_box(bm, W - 0.06, D - 0.06, 0.38, center=(0, 0, H - 0.48))
+    bm_cyl(bm, 2.05, 1.75, 0.16, segs=8, center=(0, 0, H - 0.08))
+    finalize_mesh(bm, "PlatformTeamTrim", p["TeamArmor"], bevel_width=0.04, smooth=False, parent=root)
 
-    # Illuminated HDR beacon edge strips & central holographic flag ring (flush at z = 4.40)
+    # TeamBeacon edge light bars & flag ring
     bm = bmesh.new()
     for sgn in (-1.0, 1.0):
         bm_box(bm, 7.2, 0.12, 0.14, center=(0, sgn * 5.94, H - 0.22))
         bm_box(bm, 0.12, 7.2, 0.14, center=(sgn * 5.94, 0, H - 0.22))
     bm_cyl(bm, 1.65, 1.65, 0.04, segs=24, center=(0, 0, H - 0.02))
-    finalize_mesh(bm, "PlatformBeacons", p["TeamBeacon"], bevel_width=0.0, parent=root)
+    finalize_mesh(bm, "PlatformBeacons", p["TeamBeacon"], smooth=False, parent=root)
 
     min_v, max_v, _, _ = export_glb("base_platform.glb")
-    assert abs((max_v[0] - min_v[0]) - 12.0) < 0.08, f"Platform width mismatch: {max_v[0]-min_v[0]}"
-    assert abs(max_v[1] - 4.4) < 0.04 and abs(min_v[1]) < 0.04, f"Platform height mismatch: {min_v[1]}..{max_v[1]}"
-    assert abs((max_v[2] - min_v[2]) - 12.0) < 0.08, f"Platform depth mismatch: {max_v[2]-min_v[2]}"
+    assert abs((max_v[0] - min_v[0]) - 12.0) <= 0.05, f"Platform width mismatch: {max_v[0]-min_v[0]}"
+    assert abs(max_v[1] - 4.4) <= 0.05 and abs(min_v[1]) <= 0.05, f"Platform height mismatch: {min_v[1]}..{max_v[1]}"
+    assert abs((max_v[2] - min_v[2]) - 12.0) <= 0.05, f"Platform depth mismatch: {max_v[2]-min_v[2]}"
 
 
 # ---------------------------------------------------------------------------
-# 6. base_ramp.glb — Exact 7.5m wide x 11.0m long x 4.4m tall Ski Launch Ramp
-#    Three.js: rises y=0 at z=-5.5 to y=4.4 at z=+5.5
-#    Blender:  rises z=0 at y=+5.5 to z=4.4 at y=-5.5
+# 2. base_ramp.glb — Exact 7.50 x 4.40 x 11.00m Ski Launch Ramp (BaseTrimSheet)
 # ---------------------------------------------------------------------------
 
 def build_base_ramp():
     reset_scene()
-    p = get_palette()
+    p = get_base_palette()
     root = make_empty("BaseRampRoot", (0, 0, 0))
-
     W, L, H = 7.5, 11.0, 4.4
-    hw, hl = W * 0.5, L * 0.5  # 3.75, 5.5
+    hw, hl = W * 0.5, L * 0.5
 
-    # Main solid sloped deck wedge (exact vertices so ramp top matches RampCollider to 0.00m!)
-    bm = bmesh.new()
-    # Profile in (y, z): (hl, 0) -> (-hl, H) -> (-hl, 0)
-    # Build main deck body inset slightly inside side curb girders
-    dw = hw - 0.45  # 3.30
-    verts = [
-        bm.verts.new((-dw, hl, 0.0)),
-        bm.verts.new((dw, hl, 0.0)),
-        bm.verts.new((dw, -hl, 0.0)),
-        bm.verts.new((-dw, -hl, 0.0)),
-        bm.verts.new((-dw, -hl, H)),
-        bm.verts.new((dw, -hl, H)),
-        bm.verts.new((dw, hl, 0.08)),
-        bm.verts.new((-dw, hl, 0.08)),
+    # Deck wedge (Band 1 anti-slip ski tread)
+    bm_deck = bmesh.new()
+    dw = hw - 0.45
+    v = [
+        bm_deck.verts.new((-dw, hl, 0.0)),
+        bm_deck.verts.new(( dw, hl, 0.0)),
+        bm_deck.verts.new(( dw, -hl, 0.0)),
+        bm_deck.verts.new((-dw, -hl, 0.0)),
+        bm_deck.verts.new((-dw, -hl, H)),
+        bm_deck.verts.new(( dw, -hl, H)),
+        bm_deck.verts.new(( dw, hl, 0.08)),
+        bm_deck.verts.new((-dw, hl, 0.08)),
     ]
-    bm.faces.new([verts[0], verts[3], verts[2], verts[1]])  # bottom
-    bm.faces.new([verts[7], verts[6], verts[5], verts[4]])  # sloped top ski deck
-    bm.faces.new([verts[3], verts[4], verts[5], verts[2]])  # high back face (y=-5.5)
-    bm.faces.new([verts[0], verts[1], verts[6], verts[7]])  # low front lip (y=+5.5)
-    bm.faces.new([verts[0], verts[7], verts[4], verts[3]])  # left
-    bm.faces.new([verts[1], verts[2], verts[5], verts[6]])  # right
-    finalize_mesh(bm, "RampDeck", p["RampGrip"], bevel_width=0.0, uv_scale=0.35, parent=root)
+    bm_deck.faces.new([v[0], v[3], v[2], v[1]])
+    bm_deck.faces.new([v[7], v[6], v[5], v[4]])
+    bm_deck.faces.new([v[3], v[4], v[5], v[2]])
+    bm_deck.faces.new([v[0], v[1], v[6], v[7]])
+    bm_deck.faces.new([v[0], v[7], v[4], v[3]])
+    bm_deck.faces.new([v[1], v[2], v[5], v[6]])
+    bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
+    # Map top sloped face cleanly along Band 1 tread
+    uv_layer = bm_deck.loops.layers.uv.verify()
+    for f in bm_deck.faces:
+        if f.normal.z > 0.5:
+            for lp in f.loops:
+                u = (lp.vert.co.y + hl) / 3.5
+                t = (lp.vert.co.x + dw) / (2 * dw)
+                lp[uv_layer].uv = (u, BAND_TREAD[0] + t * (BAND_TREAD[1] - BAND_TREAD[0]))
+        else:
+            for lp in f.loops:
+                u = (lp.vert.co.y + hl) / 4.0
+                t = lp.vert.co.z / H
+                lp[uv_layer].uv = (u, BAND_CONCRETE[0] + t * (BAND_CONCRETE[1] - BAND_CONCRETE[0]))
 
-    # Reinforced alloy side curb girders + structural underside ribs (span exactly [-3.75, +3.75])
-    bm = bmesh.new()
+    # Side curb girders (Band 2 titanium armor)
+    bm_curbs = bmesh.new()
     for sgn in (-1.0, 1.0):
         x0 = sgn * (hw - 0.45)
         x1 = sgn * hw
         if x0 > x1:
             x0, x1 = x1, x0
-        v = [
-            bm.verts.new((x0, hl, 0.0)),
-            bm.verts.new((x1, hl, 0.0)),
-            bm.verts.new((x1, -hl, 0.0)),
-            bm.verts.new((x0, -hl, 0.0)),
-            bm.verts.new((x0, -hl, H)),
-            bm.verts.new((x1, -hl, H)),
-            bm.verts.new((x1, hl, 0.16)),
-            bm.verts.new((x0, hl, 0.16)),
+        cv = [
+            bm_curbs.verts.new((x0, hl, 0.0)),
+            bm_curbs.verts.new((x1, hl, 0.0)),
+            bm_curbs.verts.new((x1, -hl, 0.0)),
+            bm_curbs.verts.new((x0, -hl, 0.0)),
+            bm_curbs.verts.new((x0, -hl, H)),
+            bm_curbs.verts.new((x1, -hl, H)),
+            bm_curbs.verts.new((x1, hl, 0.16)),
+            bm_curbs.verts.new((x0, hl, 0.16)),
         ]
-        bm.faces.new([v[0], v[3], v[2], v[1]])
-        bm.faces.new([v[7], v[6], v[5], v[4]])
-        bm.faces.new([v[3], v[4], v[5], v[2]])
-        bm.faces.new([v[0], v[1], v[6], v[7]])
-        bm.faces.new([v[0], v[7], v[4], v[3]])
-        bm.faces.new([v[1], v[2], v[5], v[6]])
-    finalize_mesh(bm, "RampGirders", p["BaseSteel"], bevel_width=0.04, uv_scale=0.35, parent=root)
+        bm_curbs.faces.new([cv[0], cv[3], cv[2], cv[1]])
+        bm_curbs.faces.new([cv[7], cv[6], cv[5], cv[4]])
+        bm_curbs.faces.new([cv[3], cv[4], cv[5], cv[2]])
+        bm_curbs.faces.new([cv[0], cv[1], cv[6], cv[7]])
+        bm_curbs.faces.new([cv[0], cv[7], cv[4], cv[3]])
+        bm_curbs.faces.new([cv[1], cv[2], cv[5], cv[6]])
+    bmesh.ops.bevel(bm_curbs, geom=list(bm_curbs.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_curbs, faces=bm_curbs.faces)
+    apply_trim_band_uvs(bm_curbs, BAND_ARMOR, u_tile_m=4.0)
 
-    # Illuminated chevron launch guide strips flush along the sloped ski surface
+    temp = []
+    for nm, sub in [("r0", bm_deck), ("r1", bm_curbs)]:
+        m = bpy.data.meshes.new(nm)
+        sub.to_mesh(m)
+        sub.free()
+        o = bpy.data.objects.new(nm, m)
+        bpy.context.collection.objects.link(o)
+        o.data.materials.append(p["BaseTrimSheet"])
+        temp.append(o)
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in temp:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = temp[0]
+    bpy.ops.object.join()
+    ramp_obj = bpy.context.view_layer.objects.active
+    ramp_obj.name = "RampTrimArchitecture"
+    ramp_obj.parent = root
+    for poly in ramp_obj.data.polygons:
+        poly.use_smooth = False
+    mod = ramp_obj.modifiers.new("Tri", "TRIANGULATE")
+    mod.quad_method = "FIXED"
+    mod.keep_custom_normals = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+    # Illuminated chevron launch guide strips
     bm = bmesh.new()
     slope_angle = math.atan2(H, L)
     for k in range(5):
@@ -779,340 +610,710 @@ def build_base_ramp():
                 center=(sgn * 0.72, y_pos, z_pos),
                 rot=(-slope_angle, 0.0, sgn * 0.32),
             )
-    # Side curb beacon strip
     for sgn in (-1.0, 1.0):
         bm_box(
             bm, 0.08, math.hypot(L, H) - 0.6, 0.08,
             center=(sgn * (hw - 0.06), 0.0, H * 0.5),
             rot=(-slope_angle, 0, 0),
         )
-    finalize_mesh(bm, "RampChevrons", p["TeamBeacon"], bevel_width=0.0, parent=root)
+    finalize_mesh(bm, "RampChevrons", p["TeamBeacon"], smooth=False, parent=root)
 
     min_v, max_v, _, _ = export_glb("base_ramp.glb")
-    assert abs((max_v[0] - min_v[0]) - 7.5) < 0.08, f"Ramp width mismatch: {max_v[0]-min_v[0]}"
-    assert abs(max_v[1] - 4.4) < 0.08 and abs(min_v[1]) < 0.04, f"Ramp height mismatch: {min_v[1]}..{max_v[1]}"
-    assert abs((max_v[2] - min_v[2]) - 11.0) < 0.08, f"Ramp length mismatch: {max_v[2]-min_v[2]}"
+    assert abs((max_v[0] - min_v[0]) - 7.5) <= 0.05, f"Ramp width mismatch: {max_v[0]-min_v[0]}"
+    assert abs(max_v[1] - 4.4) <= 0.05 and abs(min_v[1]) <= 0.05, f"Ramp height mismatch: {min_v[1]}..{max_v[1]}"
+    assert abs((max_v[2] - min_v[2]) - 11.0) <= 0.05, f"Ramp length mismatch: {max_v[2]-min_v[2]}"
 
 
 # ---------------------------------------------------------------------------
-# 7. base_tower.glb — Tapered Alpine Watchtower (5.5 x 14.0 x 5.5m shaft + Spire + RadarDish)
+# 3. base_tower.glb — 5.5 x 5.5m shaft, 14.0m roof deck + Spire & RadarDish
 # ---------------------------------------------------------------------------
 
 def build_base_tower():
     reset_scene()
-    p = get_palette()
+    p = get_base_palette()
     root = make_empty("BaseTowerRoot", (0, 0, 0))
     radar = make_empty("RadarDish", (0, 0, 14.6), parent=root)
-
     S, H = 5.5, 14.0
 
-    # Tapered reinforced concrete shaft (base 5.5 x 5.5 -> neck 4.4 x 4.4 -> roof deck 5.5 x 5.5 at z=14.0)
-    bm = bmesh.new()
-    bm_taper_box(bm, S - 0.12, S - 0.12, 4.45, 4.45, 11.4, center=(0, 0, 5.7))
-    # Armored observation deck housing + roof slab flush at z=14.0
-    bm_taper_box(bm, 4.6, 4.6, S - 0.08, S - 0.08, 2.6, center=(0, 0, 12.7))
-    finalize_mesh(bm, "TowerConcrete", p["BaseConcrete"], bevel_width=0.08, uv_scale=0.22, parent=root)
+    # Band 0: Tapered reinforced concrete lower shaft
+    bm_shaft = bmesh.new()
+    bm_taper_box(bm_shaft, S - 0.12, S - 0.12, 4.45, 4.45, 11.4, center=(0, 0, 5.7))
+    bmesh.ops.bevel(bm_shaft, geom=list(bm_shaft.edges), offset=0.08, segments=2, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_shaft, faces=bm_shaft.faces)
+    apply_trim_band_uvs(bm_shaft, BAND_CONCRETE, u_tile_m=4.0)
 
-    # Structural steel corner buttresses & cantilevered catwalk ribs (exact 5.5 x 5.5 outer bounds)
-    bm = bmesh.new()
+    # Band 2: Upper armored observation deck + corner buttresses
+    bm_arm = bmesh.new()
+    bm_taper_box(bm_arm, 4.6, 4.6, S - 0.06, S - 0.06, 2.6, center=(0, 0, 12.7))
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            bm_taper_box(bm, 0.85, 0.85, 0.58, 0.58, 12.6, center=(sx * 2.32, sy * 2.32, 6.3))
-    # Structural catwalk collar & roof parapet rim at z=14.0
-    bm_box(bm, S, S, 0.42, center=(0, 0, 11.4))
-    bm_box(bm, S, S, 0.34, center=(0, 0, 13.83))
-    # Spire mast above roof deck
-    bm_cyl(bm, 0.52, 0.18, 4.8, segs=12, center=(0, 0, 16.4))
-    finalize_mesh(bm, "TowerSteel", p["BaseSteel"], bevel_width=0.04, uv_scale=0.3, parent=root)
+            bm_taper_box(bm_arm, 0.85, 0.85, 0.58, 0.58, 12.6, center=(sx * 2.32, sy * 2.32, 6.3))
+    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.05, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
+    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=4.0)
 
-    # Armored observation windows wrapping upper deck
+    # Band 1: Roof deck slab flush at z = 14.0
+    bm_deck = bmesh.new()
+    bm_box(bm_deck, S, S, 0.34, center=(0, 0, 13.83))
+    bm_box(bm_deck, S, S, 0.42, center=(0, 0, 11.4))
+    bmesh.ops.bevel(bm_deck, geom=list(bm_deck.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
+    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=4.0)
+
+    # Band 3: Spire structural truss mast above roof deck
+    bm_spire = bmesh.new()
+    bm_cyl(bm_spire, 0.52, 0.18, 4.8, segs=12, center=(0, 0, 16.4))
+    bmesh.ops.recalc_face_normals(bm_spire, faces=bm_spire.faces)
+    apply_trim_band_uvs(bm_spire, BAND_TRUSS, u_tile_m=3.0)
+
+    temp = []
+    for nm, sub in [("t0", bm_shaft), ("t1", bm_arm), ("t2", bm_deck), ("t3", bm_spire)]:
+        m = bpy.data.meshes.new(nm)
+        sub.to_mesh(m)
+        sub.free()
+        o = bpy.data.objects.new(nm, m)
+        bpy.context.collection.objects.link(o)
+        o.data.materials.append(p["BaseTrimSheet"])
+        temp.append(o)
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in temp:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = temp[0]
+    bpy.ops.object.join()
+    t_obj = bpy.context.view_layer.objects.active
+    t_obj.name = "TowerTrimArchitecture"
+    t_obj.parent = root
+    for poly in t_obj.data.polygons:
+        poly.use_smooth = False
+    mod = t_obj.modifiers.new("Tri", "TRIANGULATE")
+    mod.quad_method = "FIXED"
+    mod.keep_custom_normals = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
     bm = bmesh.new()
     bm_box(bm, 4.85, 4.85, 1.05, center=(0, 0, 12.65))
-    finalize_mesh(bm, "TowerWindows", p["WindowGlass"], bevel_width=0.02, parent=root)
+    finalize_mesh(bm, "TowerWindows", p["WindowGlass"], bevel_width=0.02, smooth=False, parent=root)
 
-    # Team-colored armor collar bands
     bm = bmesh.new()
     bm_box(bm, 5.2, 5.2, 0.55, center=(0, 0, 13.45))
     bm_box(bm, 4.95, 4.95, 0.45, center=(0, 0, 6.8))
-    finalize_mesh(bm, "TowerTeamArmor", p["TeamArmor"], bevel_width=0.04, parent=root)
+    finalize_mesh(bm, "TowerTeamArmor", p["TeamArmor"], bevel_width=0.04, smooth=False, parent=root)
 
-    # Vertical beacon light bars & spire tip beacon
     bm = bmesh.new()
     for sx in (-1.0, 1.0):
         bm_box(bm, 0.16, 0.16, 9.5, center=(sx * 2.55, sx * 2.55, 5.4))
         bm_box(bm, 0.16, 0.16, 9.5, center=(sx * 2.55, -sx * 2.55, 5.4))
     bm_sphere(bm, 0.38, segs=14, rings=10, center=(0, 0, 18.95))
-    finalize_mesh(bm, "TowerBeacons", p["TeamBeacon"], bevel_width=0.0, parent=root)
+    finalize_mesh(bm, "TowerBeacons", p["TeamBeacon"], smooth=True, parent=root)
 
-    # Rotating RadarDish node mounted on roof collar (rotates around local Z -> Three.js Y)
+    # Rotating RadarDish node
     bm = bmesh.new()
     bm_box(bm, 0.35, 1.4, 0.22, center=(0, 0.85, 0.65))
-    # Curved parabolic dish ribs
     bm_taper_box(bm, 2.3, 0.16, 1.9, 0.48, 1.25, center=(0, 1.55, 0.85), rot=(-0.22, 0, 0))
     bm_cyl(bm, 0.08, 0.05, 0.85, segs=10, center=(0, 1.95, 0.92), rot=(math.pi / 2 - 0.22, 0, 0))
-    finalize_mesh(bm, "RadarDishMesh", p["BaseSteel"], bevel_width=0.03, parent=radar)
+    finalize_mesh(bm, "RadarDishMesh", p["BaseTrimSheet"], bevel_width=0.03, trim_band=BAND_ARMOR, smooth=False, parent=radar)
 
     bm = bmesh.new()
     bm_sphere(bm, 0.14, segs=10, rings=8, center=(0, 2.35, 1.02))
-    finalize_mesh(bm, "RadarTip", p["TeamBeacon"], bevel_width=0.0, parent=radar)
+    finalize_mesh(bm, "RadarTip", p["TeamBeacon"], smooth=True, parent=radar)
 
     min_v, max_v, _, _ = export_glb("base_tower.glb")
-    assert abs((max_v[0] - min_v[0]) - 5.5) < 0.15, f"Tower width mismatch: {max_v[0]-min_v[0]}"
-    assert abs(min_v[1]) < 0.04 and max_v[1] >= 18.0, f"Tower height mismatch: {min_v[1]}..{max_v[1]}"
+    assert abs((max_v[0] - min_v[0]) - 5.5) <= 0.10, f"Tower width mismatch: {max_v[0]-min_v[0]}"
+    assert abs(min_v[1]) <= 0.05 and max_v[1] >= 18.0, f"Tower height mismatch: {min_v[1]}..{max_v[1]}"
 
 
 # ---------------------------------------------------------------------------
-# 8. repair_pad.glb — Sculpted Hexagonal Nano-Repair Bay (pad deck y=0.35m, radius ~4.2m)
+# 4. repair_pad.glb — Hexagonal Nano-Repair Bay (BaseTrimSheet + EmitterRing)
 # ---------------------------------------------------------------------------
 
 def build_repair_pad():
     reset_scene()
-    p = get_palette()
+    p = get_base_palette()
     root = make_empty("RepairPadRoot", (0, 0, 0))
     emitter_ring = make_empty("EmitterRing", (0, 0, 0.42), parent=root)
 
-    # Hexagonal armored base platform (deck at z=0.35m, outer radius 4.2m)
-    bm = bmesh.new()
-    bm_cyl(bm, 4.2, 3.85, 0.35, segs=6, center=(0, 0, 0.175))
-    # 3 curved arching emitter pylons spaced 120° apart
+    bm_pad = bmesh.new()
+    bm_cyl(bm_pad, 4.2, 3.85, 0.35, segs=6, center=(0, 0, 0.175))
+    bm_cyl(bm_pad, 3.35, 3.25, 0.08, segs=18, center=(0, 0, 0.35))
     for k in range(3):
         ang = k * (math.pi * 2.0 / 3.0)
         ca, sa = math.cos(ang), math.sin(ang)
-        # Base foot
-        bm_taper_box(bm, 0.85, 1.10, 0.65, 0.85, 1.4, center=(ca * 3.55, sa * 3.55, 0.72), rot=(0, 0, ang + math.pi / 2))
-        # Mid curved riser angling inward
-        bm_taper_box(bm, 0.62, 0.72, 0.48, 0.56, 1.45, center=(ca * 3.25, sa * 3.25, 1.95), rot=(0.30, 0, ang + math.pi / 2))
-        # Upper emitter boom curving toward center
-        bm_taper_box(bm, 0.46, 0.52, 0.32, 0.38, 1.25, center=(ca * 2.65, sa * 2.65, 2.95), rot=(0.78, 0, ang + math.pi / 2))
-    finalize_mesh(bm, "RepairPadBase", p["BaseSteel"], bevel_width=0.04, parent=root)
+        bm_taper_box(bm_pad, 0.85, 1.10, 0.65, 0.85, 1.4, center=(ca * 3.55, sa * 3.55, 0.72), rot=(0, 0, ang + math.pi / 2))
+        bm_taper_box(bm_pad, 0.62, 0.72, 0.48, 0.56, 1.45, center=(ca * 3.25, sa * 3.25, 1.95), rot=(0.30, 0, ang + math.pi / 2))
+        bm_taper_box(bm_pad, 0.46, 0.52, 0.32, 0.38, 1.25, center=(ca * 2.65, sa * 2.65, 2.95), rot=(0.78, 0, ang + math.pi / 2))
+        bm_box(bm_pad, 0.56, 0.30, 0.28, center=(ca * 2.25, sa * 2.25, 3.32), rot=(0, 0, ang + math.pi / 2))
+    finalize_mesh(bm_pad, "RepairPadArchitecture", p["BaseTrimSheet"], bevel_width=0.04, trim_band=BAND_ARMOR, smooth=False, parent=root)
 
-    # Titanium trim deck plates & pylon collars
-    bm = bmesh.new()
-    bm_cyl(bm, 3.35, 3.25, 0.08, segs=18, center=(0, 0, 0.35))
-    for k in range(3):
-        ang = k * (math.pi * 2.0 / 3.0)
-        ca, sa = math.cos(ang), math.sin(ang)
-        bm_box(bm, 0.56, 0.30, 0.28, center=(ca * 2.25, sa * 2.25, 3.32), rot=(0, 0, ang + math.pi / 2))
-    finalize_mesh(bm, "RepairPadTrim", p["TitaniumTrim"], bevel_width=0.02, parent=root)
-
-    # Glowing emerald field pad & pylon tip emitters
     bm = bmesh.new()
     bm_cyl(bm, 2.65, 2.65, 0.04, segs=24, center=(0, 0, 0.37))
     for k in range(3):
         ang = k * (math.pi * 2.0 / 3.0)
         ca, sa = math.cos(ang), math.sin(ang)
         bm_sphere(bm, 0.22, segs=12, rings=8, center=(ca * 2.10, sa * 2.10, 3.32))
-    finalize_mesh(bm, "RepairPadGlow", p["RepairEmerald"], bevel_width=0.0, parent=root)
+    finalize_mesh(bm, "RepairPadGlow", p["RepairEmerald"], smooth=True, parent=root)
 
-    # Rotating holographic EmitterRing hovering just above deck
     bm = bmesh.new()
     for k in range(6):
         ang = k * (math.pi * 2.0 / 6.0)
         bm_box(bm, 0.20, 1.25, 0.06, center=(math.cos(ang) * 2.85, math.sin(ang) * 2.85, 0), rot=(0, 0, ang))
-    finalize_mesh(bm, "RepairEmitterRing", p["RepairEmerald"], bevel_width=0.0, parent=emitter_ring)
+    finalize_mesh(bm, "RepairEmitterRing", p["RepairEmerald"], smooth=False, parent=emitter_ring)
 
     export_glb("repair_pad.glb")
 
 
 # ---------------------------------------------------------------------------
-# 9. flag_pole.glb — Machined Titanium Flag Lance (y=0..4.4m)
+# 5. flag_pole.glb — Machined Titanium Flag Lance (y=0..4.4m, BaseTrimSheet)
 # ---------------------------------------------------------------------------
 
 def build_flag_pole():
     reset_scene()
-    p = get_palette()
+    p = get_base_palette()
     root = make_empty("FlagPoleRoot", (0, 0, 0))
 
     bm = bmesh.new()
-    # Weighted stepped base collar + tapered titanium shaft + mounting rings
-    bm_lathe(
-        bm,
-        [
-            (0.32, 0.0),
-            (0.28, 0.14),
-            (0.16, 0.24),
-            (0.11, 0.42),
-            (0.075, 0.50),
-            (0.065, 3.95),
-            (0.12, 4.02),
-            (0.085, 4.14),
-        ],
-        segs=16,
-    )
-    # Cloth mount rings at z=3.0 and z=4.0
-    bm_cyl(bm, 0.11, 0.11, 0.08, segs=14, center=(0, 0, 2.98))
-    bm_cyl(bm, 0.11, 0.11, 0.08, segs=14, center=(0, 0, 4.00))
-    # Finial cradle prongs
-    for k in range(3):
-        ang = k * (math.pi * 2.0 / 3.0)
-        bm_box(bm, 0.035, 0.06, 0.28, center=(math.cos(ang) * 0.12, math.sin(ang) * 0.12, 4.24), rot=(0, 0, ang))
-    finalize_mesh(bm, "FlagLance", p["BrushedTitanium"], bevel_width=0.0, parent=root)
+    bm_cyl(bm, 0.22, 0.14, 0.28, segs=12, center=(0, 0, 0.14))
+    bm_cyl(bm, 0.055, 0.036, 4.15, segs=12, center=(0, 0, 2.22))
+    bm_cyl(bm, 0.08, 0.08, 0.16, segs=12, center=(0, 0, 4.12))
+    finalize_mesh(bm, "FlagPoleMast", p["BaseTrimSheet"], trim_band=BAND_TRUSS, smooth=True, parent=root)
 
-    # Glowing finial energy emitter orb (top at z = 4.44m)
     bm = bmesh.new()
-    bm_sphere(bm, 0.21, segs=16, rings=12, center=(0, 0, 4.26))
-    finalize_mesh(bm, "FlagOrb", p["TeamBeacon"], bevel_width=0.0, parent=root)
+    bm_cyl(bm, 0.09, 0.01, 0.34, segs=8, center=(0, 0, 4.35))
+    finalize_mesh(bm, "FlagPoleFinial", p["TeamAccent"], smooth=False, parent=root)
 
     export_glb("flag_pole.glb")
 
 
 # ---------------------------------------------------------------------------
-# 10. alpine_pine.glb — Snow-Laden Alpine Conifer (< 1,800 tris, height ~11m)
+# 6. alpine_pine.glb & alpine_pine_lod1.glb — Branch-Card Conifers + Spherical Normals
 # ---------------------------------------------------------------------------
 
-def build_alpine_pine():
+def build_alpine_pine_variant(filename, is_lod1=False):
     reset_scene()
-    p = get_palette()
-    rng = random.Random(4207)
+    rng = random.Random(7103 if not is_lod1 else 7109)
     root = make_empty("AlpinePineRoot", (0, 0, 0))
 
-    # Tapered bark trunk with flared roots (z = 0..10.2m)
-    bm = bmesh.new()
-    bm_lathe(
-        bm,
-        [(0.46, 0.0), (0.34, 0.8), (0.28, 2.6), (0.21, 5.4), (0.12, 8.2), (0.04, 10.4)],
-        segs=9,
+    # Trunk material: CC0 pine_bark
+    mat_bark = make_textured_pbr_material(
+        "PineBark",
+        find_cc0_map("pine_bark", "Diffuse"),
+        find_cc0_map("pine_bark", "nor_gl"),
+        find_cc0_map("pine_bark", "arm"),
+        normal_strength=0.95,
+        metal_factor=0.0,
     )
-    finalize_mesh(bm, "PineTrunk", p["PineBark"], smooth=True, split_angle_deg=55.0, uv_scale=0.6, parent=root)
+    # Branch card foliage material: Cycles-baked snow-dusted spruce bough alpha card
+    mat_foliage = make_textured_pbr_material(
+        "PineFoliage",
+        os.path.join(FOLIAGE_DIR, "pine_bough_albedo.png"),
+        os.path.join(FOLIAGE_DIR, "pine_bough_normal.png"),
+        os.path.join(FOLIAGE_DIR, "pine_bough_orm.png"),
+        alpha_clip=True,
+        double_sided=True,
+        normal_strength=0.65,
+        metal_factor=0.0,
+    )
 
-    # 5 layered drooping evergreen bough tiers + snow-cap top shells
-    tiers = [
-        (2.4, 3.15, 2.65, 11),
-        (4.1, 2.65, 2.45, 10),
-        (5.8, 2.15, 2.20, 10),
-        (7.4, 1.55, 1.95, 9),
-        (8.9, 1.00, 1.75, 8),
+    # 1. Tapered slightly curved trunk
+    bm_trunk = bmesh.new()
+    ring_segs = 7 if not is_lod1 else 5
+    trunk_h = 10.2
+    levels = 6 if not is_lod1 else 4
+    rings = []
+    for li in range(levels + 1):
+        t = li / levels
+        z = -0.35 + t * (trunk_h + 0.35)
+        r = 0.44 * ((1.0 - t) ** 1.15) + 0.045
+        cx = 0.08 * math.sin(t * 3.1)
+        cy = 0.06 * math.cos(t * 2.4)
+        ring = []
+        for s in range(ring_segs):
+            a = (s / ring_segs) * math.tau
+            flare = 1.25 if li == 0 else 1.0
+            vx = cx + math.cos(a) * r * flare
+            vy = cy + math.sin(a) * r * flare
+            ring.append(bm_trunk.verts.new((vx, vy, z)))
+        rings.append(ring)
+
+    uv_t = bm_trunk.loops.layers.uv.verify()
+    for li in range(levels):
+        r0, r1 = rings[li], rings[li + 1]
+        v0 = (li / levels) * 3.5
+        v1 = ((li + 1) / levels) * 3.5
+        for s in range(ring_segs):
+            sn = (s + 1) % ring_segs
+            f = bm_trunk.faces.new([r0[s], r0[sn], r1[sn], r1[s]])
+            u0 = s / ring_segs
+            u1 = (s + 1) / ring_segs
+            for lp, uv in zip(f.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
+                lp[uv_t].uv = uv
+    bm_trunk.faces.new(rings[-1])
+    bmesh.ops.recalc_face_normals(bm_trunk, faces=bm_trunk.faces)
+    m_trunk = bpy.data.meshes.new("PineTrunk")
+    bm_trunk.to_mesh(m_trunk)
+    bm_trunk.free()
+    o_trunk = bpy.data.objects.new("PineTrunk", m_trunk)
+    bpy.context.collection.objects.link(o_trunk)
+    o_trunk.data.materials.append(mat_bark)
+    o_trunk.parent = root
+    for poly in m_trunk.polygons:
+        poly.use_smooth = True
+    mod = o_trunk.modifiers.new("Tri", "TRIANGULATE")
+    mod.quad_method = "FIXED"
+    mod.keep_custom_normals = True
+    bpy.context.view_layer.objects.active = o_trunk
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+    # 2. Layered whorled bough cards (slightly arched 2-segment cards for realistic 3D volume!)
+    bm_fol = bmesh.new()
+    uv_f = bm_fol.loops.layers.uv.verify()
+
+    def add_bough_card(origin, yaw, droop_rad, roll_rad, length, width, arch=0.22):
+        # 2-quad arched card (4 tris) so bough drapes naturally under snow weight
+        # Local card coords: Y goes 0 -> length, X goes -width/2 -> +width/2
+        rot_m = Euler((0.0, 0.0, yaw)).to_matrix() @ Euler((-droop_rad, roll_rad, 0.0)).to_matrix()
+        orig = Vector(origin)
+        rows_local = [
+            (0.0, 0.0, 0.0, 0.0),                        # base row (V=0)
+            (0.50 * length, arch * 0.45, 0.50, 0.52),    # mid row (V=0.50)
+            (1.00 * length, -arch * 0.25, 1.00, 0.36),   # tip row (V=1.00)
+        ]
+        # Actually map full card width consistently so the bough silhouette stays uncropped
+        v_rows = []
+        for y_l, z_l, v_uv, _ in rows_local:
+            hw = width * 0.5
+            pL = orig + rot_m @ Vector((-hw, y_l, z_l))
+            pC = orig + rot_m @ Vector((0.0, y_l, z_l + (0.09 * width if v_uv == 0.5 else 0.0)))
+            pR = orig + rot_m @ Vector(( hw, y_l, z_l))
+            if is_lod1:
+                v_rows.append((bm_fol.verts.new(pL), bm_fol.verts.new(pR), v_uv))
+            else:
+                v_rows.append((bm_fol.verts.new(pL), bm_fol.verts.new(pC), bm_fol.verts.new(pR), v_uv))
+
+        if is_lod1:
+            for r in range(len(v_rows) - 1):
+                l0, r0, tv0 = v_rows[r]
+                l1, r1, tv1 = v_rows[r + 1]
+                f = bm_fol.faces.new([l0, r0, r1, l1])
+                for lp, uv in zip(f.loops, [(0.0, tv0), (1.0, tv0), (1.0, tv1), (0.0, tv1)]):
+                    lp[uv_f].uv = uv
+        else:
+            for r in range(len(v_rows) - 1):
+                l0, c0, r0, tv0 = v_rows[r]
+                l1, c1, r1, tv1 = v_rows[r + 1]
+                f1 = bm_fol.faces.new([l0, c0, c1, l1])
+                for lp, uv in zip(f1.loops, [(0.0, tv0), (0.5, tv0), (0.5, tv1), (0.0, tv1)]):
+                    lp[uv_f].uv = uv
+                f2 = bm_fol.faces.new([c0, r0, r1, c1])
+                for lp, uv in zip(f2.loops, [(0.5, tv0), (1.0, tv0), (1.0, tv1), (0.5, tv1)]):
+                    lp[uv_f].uv = uv
+
+    # Whorls from lower skirt (z=2.1) up to crown (z=10.3)
+    if not is_lod1:
+        whorls = [
+            # (z, count, bough_len, bough_w, droop_deg)
+            (2.15, 7, 3.15, 2.35, 34),
+            (3.25, 7, 2.95, 2.20, 30),
+            (4.45, 7, 2.65, 2.00, 26),
+            (5.65, 6, 2.30, 1.80, 22),
+            (6.85, 6, 1.92, 1.55, 18),
+            (8.00, 5, 1.50, 1.25, 14),
+            (9.05, 4, 1.12, 0.96, 10),
+            (9.85, 4, 0.78, 0.72,  4),
+        ]
+    else:
+        whorls = [
+            (2.40, 5, 3.20, 2.55, 32),
+            (4.30, 5, 2.70, 2.20, 26),
+            (6.30, 5, 2.10, 1.80, 20),
+            (8.20, 4, 1.45, 1.30, 14),
+            (9.65, 3, 0.90, 0.85,  6),
+        ]
+
+    for wi, (wz, count, blen, bw, droop_d) in enumerate(whorls):
+        phase = wi * 0.67
+        for k in range(count):
+            yaw = phase + (k / count) * math.tau + rng.uniform(-0.18, 0.18)
+            z_j = wz + rng.uniform(-0.18, 0.18)
+            droop = math.radians(droop_d + rng.uniform(-5.0, 6.0))
+            roll = math.radians(rng.uniform(-14.0, 14.0))
+            # Start slightly inside trunk so no hollow gap
+            ox = math.cos(yaw) * 0.08
+            oy = math.sin(yaw) * 0.08
+            add_bough_card(
+                (ox, oy, z_j), yaw, droop, roll,
+                blen * rng.uniform(0.90, 1.12),
+                bw * rng.uniform(0.92, 1.10),
+                arch=0.20,
+            )
+
+    # Crossed vertical crown apex spire cards (2 crossed planes at top)
+    for k in range(2):
+        ang = k * (math.pi * 0.5)
+        ca, sa = math.cos(ang), math.sin(ang)
+        hw = 0.65
+        v0 = bm_fol.verts.new((-ca * hw, -sa * hw, 9.6))
+        v1 = bm_fol.verts.new(( ca * hw,  sa * hw, 9.6))
+        v2 = bm_fol.verts.new(( ca * hw,  sa * hw, 11.45))
+        v3 = bm_fol.verts.new((-ca * hw, -sa * hw, 11.45))
+        f = bm_fol.faces.new([v0, v1, v2, v3])
+        for lp, uv in zip(f.loops, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]):
+            lp[uv_f].uv = uv
+
+    bmesh.ops.triangulate(bm_fol, faces=bm_fol.faces, quad_method="FIXED")
+    m_fol = bpy.data.meshes.new("PineCanopy")
+    bm_fol.to_mesh(m_fol)
+    bm_fol.free()
+
+    o_fol = bpy.data.objects.new("PineCanopy", m_fol)
+    bpy.context.collection.objects.link(o_fol)
+    o_fol.data.materials.append(mat_foliage)
+    o_fol.parent = root
+    for poly in m_fol.polygons:
+        poly.use_smooth = True
+
+    # Apply outward spherical vertex normals from crown centroid (0, 0, 5.4)
+    # so sunlight wraps softly across the entire pine volume!
+    crown_center = Vector((0.0, 0.0, 5.4))
+    vert_normals = []
+    for v in m_fol.vertices:
+        d = v.co - crown_center
+        d.z *= 0.65  # Gentle upward-outward alpine conifer shading
+        if d.length < 1e-4:
+            d = Vector((0.0, 0.0, 1.0))
+        else:
+            d.normalize()
+        vert_normals.append(tuple(d))
+    m_fol.normals_split_custom_set_from_vertices(vert_normals)
+
+    min_v, max_v, tris, _ = export_glb(filename)
+    limit = 320 if is_lod1 else 900
+    assert tris <= limit, f"{filename} exceeded triangle budget: {tris} > {limit}"
+    assert 9.8 <= max_v[1] <= 12.2, f"{filename} height unexpected: {max_v[1]}"
+
+
+# ---------------------------------------------------------------------------
+# 7. alpine_rock_0..2.glb — 3 Sculpted Granite Crags Sharing 1 Cycles-Baked Atlas
+# ---------------------------------------------------------------------------
+
+def build_high_poly_rock(name, seed, scale_xyz=(1.15, 0.95, 0.72)):
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=5, radius=2.05)  # ~20,480 tris!
+
+    # Generate deterministic Voronoi cleavage planes & fracture directions
+    planes = []
+    for _ in range(14):
+        n = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.6, 1.0))).normalized()
+        d = rng.uniform(1.15, 1.95)
+        planes.append((n, d))
+
+    phase1 = rng.uniform(0, 10)
+    phase2 = rng.uniform(0, 10)
+    phase3 = rng.uniform(0, 10)
+
+    for v in bm.verts:
+        p = v.co.copy()
+        # Macro anisotropic crag shape
+        p.x *= scale_xyz[0]
+        p.y *= scale_xyz[1]
+        p.z *= scale_xyz[2]
+
+        # Angular rock cleavage planes (flatten facets cleanly like real alpine granite!)
+        for pn, pd in planes:
+            proj = p.dot(pn)
+            if proj > pd:
+                p -= pn * (proj - pd) * 0.72
+
+        # Multi-octave granite strata & ridged fractures
+        s1 = 0.16 * math.sin(p.z * 2.8 + p.x * 0.9 + phase1) * math.cos(p.y * 1.4 + phase2)
+        s2 = 0.08 * abs(math.sin(p.x * 3.7 - p.y * 2.9 + p.z * 1.8 + phase3))
+        s3 = 0.035 * math.sin(p.x * 9.5 + p.z * 7.2) * math.cos(p.y * 8.4 - p.x * 4.1)
+        n_dir = p.normalized() if p.length > 1e-4 else Vector((0, 0, 1))
+        p += n_dir * (s1 - s2 + s3)
+
+        # Natural grounded flat bottom skirt
+        if p.z < -0.52:
+            p.z = -0.52 + (p.z + 0.52) * 0.20
+
+        v.co = p
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+
+def build_alpine_rocks():
+    t0 = time.time()
+    print("=" * 80)
+    print("Sculpting & Baking 3 Granite Rock Variants onto 1 Shared 1K Atlas")
+    print("=" * 80)
+    reset_scene()
+
+    # High-poly procedural granite + alpine snow-cap material for baking
+    hp_mat = bpy.data.materials.new("HP_GraniteSnow")
+    hp_mat.use_nodes = True
+    nt = hp_mat.node_tree
+    nodes = nt.nodes
+    links = nt.links
+    nodes.clear()
+
+    out = nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nodes.new("ShaderNodeTexCoord")
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (0.38, 0.38, 0.38)
+    links.new(tc.outputs["Object"], mapping.inputs["Vector"])
+
+    rock_diff = nodes.new("ShaderNodeTexImage")
+    rock_diff.image = load_image(find_cc0_map("cliff_side", "Diffuse"), "sRGB")
+    rock_diff.projection = "BOX"
+    rock_diff.projection_blend = 0.25
+    links.new(mapping.outputs["Vector"], rock_diff.inputs["Vector"])
+
+    rock_nor = nodes.new("ShaderNodeTexImage")
+    rock_nor.image = load_image(find_cc0_map("cliff_side", "nor_gl"), "Non-Color")
+    rock_nor.projection = "BOX"
+    rock_nor.projection_blend = 0.25
+    links.new(mapping.outputs["Vector"], rock_nor.inputs["Vector"])
+
+    rock_arm = nodes.new("ShaderNodeTexImage")
+    rock_arm.image = load_image(find_cc0_map("cliff_side", "arm"), "Non-Color")
+    rock_arm.projection = "BOX"
+    rock_arm.projection_blend = 0.25
+    links.new(mapping.outputs["Vector"], rock_arm.inputs["Vector"])
+
+    snow_diff = nodes.new("ShaderNodeTexImage")
+    snow_diff.image = load_image(find_cc0_map("snow_02", "Diffuse"), "sRGB")
+    snow_diff.projection = "BOX"
+    snow_diff.projection_blend = 0.25
+    links.new(mapping.outputs["Vector"], snow_diff.inputs["Vector"])
+
+    # Upward-facing snow dusting mask from Geometry.Normal.Z
+    geom = nodes.new("ShaderNodeNewGeometry")
+    sep_n = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(geom.outputs["Normal"], sep_n.inputs["Vector"])
+
+    snow_mask = nodes.new("ShaderNodeMapRange")
+    snow_mask.inputs["From Min"].default_value = 0.56
+    snow_mask.inputs["From Max"].default_value = 0.80
+    snow_mask.inputs["To Min"].default_value = 0.0
+    snow_mask.inputs["To Max"].default_value = 0.92
+    snow_mask.clamp = True
+    links.new(sep_n.outputs["Z"], snow_mask.inputs["Value"])
+
+    # Mix rock & snow albedo
+    mix_col = nodes.new("ShaderNodeMix")
+    mix_col.data_type = "RGBA"
+    links.new(snow_mask.outputs["Result"], mix_col.inputs["Factor"])
+    links.new(rock_diff.outputs["Color"], mix_col.inputs["A"])
+    links.new(snow_diff.outputs["Color"], mix_col.inputs["B"])
+    links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
+
+    # Mix roughness
+    sep_arm = nodes.new("ShaderNodeSeparateColor")
+    links.new(rock_arm.outputs["Color"], sep_arm.inputs["Color"])
+    mix_r = nodes.new("ShaderNodeMix")
+    mix_r.data_type = "FLOAT"
+    mix_r.inputs["B"].default_value = 0.42
+    links.new(snow_mask.outputs["Result"], mix_r.inputs["Factor"])
+    links.new(sep_arm.outputs["Green"], mix_r.inputs["A"])
+    links.new(mix_r.outputs["Result"], bsdf.inputs["Roughness"])
+
+    bsdf.inputs["Metallic"].default_value = 0.0
+    nmap = nodes.new("ShaderNodeNormalMap")
+    nmap.inputs["Strength"].default_value = 0.85
+    links.new(rock_nor.outputs["Color"], nmap.inputs["Color"])
+    links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    # Build 3 distinct variants spaced apart along X during bake so rays never hit neighbors!
+    variants = [
+        (0, 9137, (1.18, 0.94, 0.72), (0.00, 0.00)),
+        (1, 4813, (0.96, 1.24, 0.86), (0.50, 0.00)),
+        (2, 2791, (1.28, 0.82, 0.62), (0.00, 0.50)),
     ]
 
-    bm_needles = bmesh.new()
-    bm_snow = bmesh.new()
+    hp_objs = []
+    lp_objs = []
+    for idx, seed, sxyz, (u_off, v_off) in variants:
+        x_shift = idx * 12.0
+        hp = build_high_poly_rock(f"HP_Rock_{idx}", seed, sxyz)
+        hp.location = (x_shift, 0.0, 0.0)
+        hp.data.materials.append(hp_mat)
+        hp_objs.append(hp)
 
-    for tier_idx, (z_base, r_outer, height, segs) in enumerate(tiers):
-        z_top = z_base + height
-        phase = tier_idx * 0.65
+        # Clone & decimate to ~440 tris for game-ready LP mesh
+        lp = hp.copy()
+        lp.data = hp.data.copy()
+        lp.name = f"LP_Rock_{idx}"
+        bpy.context.collection.objects.link(lp)
 
-        # Build organic scalloped bough skirt for needles
-        rim_verts = []
-        mid_verts = []
-        top_vert = bm_needles.verts.new((0.0, 0.0, z_top))
-        bot_center = bm_needles.verts.new((0.0, 0.0, z_base + 0.35))
+        bpy.ops.object.select_all(action="DESELECT")
+        lp.select_set(True)
+        bpy.context.view_layer.objects.active = lp
 
-        snow_rim = []
-        snow_top = bm_snow.verts.new((0.0, 0.0, z_top + 0.06))
+        dec = lp.modifiers.new("Decimate", "DECIMATE")
+        dec.ratio = 440.0 / max(1, len(lp.data.polygons))
+        bpy.ops.object.modifier_apply(modifier=dec.name)
 
-        for s in range(segs):
-            a = 2.0 * math.pi * s / segs + phase
-            scallop = 0.82 + 0.24 * ((s % 2) * 2 - 1) * 0.5 + rng.uniform(-0.08, 0.08)
-            r = r_outer * scallop
-            droop = z_base - 0.35 * scallop + rng.uniform(-0.12, 0.12)
-            vx, vy = math.cos(a) * r, math.sin(a) * r
-            rim_verts.append(bm_needles.verts.new((vx, vy, droop)))
+        tri = lp.modifiers.new("Triangulate", "TRIANGULATE")
+        tri.quad_method = "FIXED"
+        tri.keep_custom_normals = True
+        bpy.ops.object.modifier_apply(modifier=tri.name)
 
-            rm = r * 0.56
-            zm = z_base + height * 0.48 + rng.uniform(-0.08, 0.08)
-            mid_verts.append(bm_needles.verts.new((math.cos(a) * rm, math.sin(a) * rm, zm)))
+        # Smart UV project into its own non-overlapping quadrant [u_off..u_off+0.48, v_off..v_off+0.48]
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.04)
+        bpy.ops.object.mode_set(mode="OBJECT")
 
-            # Snow blanket rests on upper 68% of each bough tier
-            rs = r * 0.86
-            zs = droop + height * 0.18 + 0.10
-            snow_rim.append(bm_snow.verts.new((math.cos(a) * rs, math.sin(a) * rs, zs)))
+        uv_layer = lp.data.uv_layers.active.data
+        for luv in uv_layer:
+            luv.uv.x = u_off + 0.01 + luv.uv.x * 0.48
+            luv.uv.y = v_off + 0.01 + luv.uv.y * 0.48
 
-        for s in range(segs):
-            sn = (s + 1) % segs
-            bm_needles.faces.new([mid_verts[s], mid_verts[sn], top_vert])
-            bm_needles.faces.new([rim_verts[s], rim_verts[sn], mid_verts[sn], mid_verts[s]])
-            bm_needles.faces.new([rim_verts[sn], rim_verts[s], bot_center])
-            bm_snow.faces.new([snow_rim[s], snow_rim[sn], snow_top])
+        lp_objs.append(lp)
 
-    # Crisp crown apex tip
-    bm_cyl(bm_needles, 0.32, 0.02, 1.35, segs=7, center=(0, 0, 10.55))
-    bm_cyl(bm_snow, 0.26, 0.02, 0.95, segs=7, center=(0, 0, 10.80))
+    # Target shared bake material on all 3 LP rocks
+    lp_mat = bpy.data.materials.new("LP_RockBakeTarget")
+    lp_mat.use_nodes = True
+    tex_node = lp_mat.node_tree.nodes.new("ShaderNodeTexImage")
+    lp_mat.node_tree.nodes.active = tex_node
+    for lp in lp_objs:
+        lp.data.materials.clear()
+        lp.data.materials.append(lp_mat)
 
-    finalize_mesh(bm_needles, "PineBoughs", p["PineNeedles"], smooth=True, split_angle_deg=50.0, uv_scale=0.4, parent=root)
-    finalize_mesh(bm_snow, "PineSnowCaps", p["AlpineSnow"], smooth=True, split_angle_deg=50.0, uv_scale=0.4, parent=root)
+    RES = 1024
+    bake = bpy.context.scene.render.bake
+    bake.use_selected_to_active = True
+    bake.cage_extrusion = 0.22
+    bake.max_ray_distance = 0.45
+    bake.margin = 6
 
-    min_v, max_v, tris, _ = export_glb("alpine_pine.glb")
-    assert tris < 1800, f"alpine_pine tris too high: {tris}"
-    assert 9.8 <= max_v[1] <= 12.2, f"alpine_pine height unexpected: {max_v[1]}"
+    def bake_all_quadrants(bake_type, img_name, colorspace, spp, out_path=None):
+        bpy.context.scene.cycles.samples = spp
+        img = bpy.data.images.new(img_name, width=RES, height=RES, alpha=False, float_buffer=False)
+        img.colorspace_settings.name = colorspace
+        if bake_type == "NORMAL":
+            # Initialize neutral OpenGL normal background (0.5, 0.5, 1.0)
+            arr = np.zeros((RES, RES, 4), dtype=np.float32)
+            arr[:, :, 0] = 0.5
+            arr[:, :, 1] = 0.5
+            arr[:, :, 2] = 1.0
+            arr[:, :, 3] = 1.0
+            img.pixels.foreach_set(arr.ravel())
+        elif bake_type == "AO":
+            arr = np.ones((RES, RES, 4), dtype=np.float32)
+            img.pixels.foreach_set(arr.ravel())
+        tex_node.image = img
 
+        for i in range(3):
+            bake.use_clear = (i == 0 and bake_type not in ("NORMAL", "AO"))
+            bpy.ops.object.select_all(action="DESELECT")
+            hp_objs[i].select_set(True)
+            lp_objs[i].select_set(True)
+            bpy.context.view_layer.objects.active = lp_objs[i]
+            if bake_type == "DIFFUSE":
+                bake.use_pass_direct = False
+                bake.use_pass_indirect = False
+                bake.use_pass_color = True
+                bpy.ops.object.bake(type="DIFFUSE")
+            elif bake_type == "NORMAL":
+                bake.normal_space = "TANGENT"
+                bake.normal_r = "POS_X"
+                bake.normal_g = "POS_Y"
+                bake.normal_b = "POS_Z"
+                bpy.ops.object.bake(type="NORMAL")
+            else:
+                bpy.ops.object.bake(type=bake_type)
+        if out_path:
+            img.filepath_raw = out_path
+            img.file_format = "PNG"
+            img.save()
+        return img
 
-# ---------------------------------------------------------------------------
-# 11. alpine_rock.glb — Weathered Granite Boulder Outcrop + Snow Cap (< 600 tris)
-# ---------------------------------------------------------------------------
+    alb_path = os.path.join(ROCK_DIR, "rock_shared_albedo.png")
+    nor_path = os.path.join(ROCK_DIR, "rock_shared_normal.png")
+    orm_path = os.path.join(ROCK_DIR, "rock_shared_orm.png")
 
-def build_alpine_rock():
-    reset_scene()
-    p = get_palette()
-    rng = random.Random(9137)
-    root = make_empty("AlpineRockRoot", (0, 0, 0))
+    bake_all_quadrants("DIFFUSE", "rock_albedo", "sRGB", 2, alb_path)
+    bake_all_quadrants("NORMAL", "rock_normal", "Non-Color", 2, nor_path)
+    img_ao = bake_all_quadrants("AO", "rock_ao", "Non-Color", 6)
+    img_rough = bake_all_quadrants("ROUGHNESS", "rock_rough", "Non-Color", 1)
 
-    bm = bmesh.new()
-    bmesh.ops.create_icosphere(bm, subdivisions=2, radius=2.15)
-    for v in bm.verts:
-        # Anisotropic granite outcrop silhouette with flat faceted cleavage planes
-        x, y, z = v.co.x, v.co.y, v.co.z
-        strata = 0.18 * math.sin(z * 2.4 + x * 0.7) + 0.14 * math.cos(y * 1.9 - x * 1.3)
-        crag = rng.uniform(-0.14, 0.14)
-        v.co.x = x * (1.08 + strata * 0.5 + crag)
-        v.co.y = y * (0.96 - strata * 0.4 + crag)
-        v.co.z = z * (0.68 + 0.2 * strata)
-        if v.co.z < -0.55:
-            v.co.z = -0.55 + (v.co.z + 0.55) * 0.25
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    ao_a = np.array(img_ao.pixels[:], dtype=np.float32).reshape(RES, RES, 4)[:, :, 0]
+    r_a = np.array(img_rough.pixels[:], dtype=np.float32).reshape(RES, RES, 4)[:, :, 0]
+    orm = np.ones((RES, RES, 4), dtype=np.float32)
+    orm[:, :, 0] = np.clip(ao_a, 0.15, 1.0)
+    orm[:, :, 1] = np.clip(r_a, 0.30, 0.95)
+    orm[:, :, 2] = 0.0
+    img_orm = bpy.data.images.new("rock_orm", width=RES, height=RES, alpha=False, float_buffer=False)
+    img_orm.colorspace_settings.name = "Non-Color"
+    img_orm.pixels.foreach_set(orm.ravel())
+    img_orm.filepath_raw = orm_path
+    img_orm.file_format = "PNG"
+    img_orm.save()
 
-    # Duplicate upward-facing polygons slightly raised as a snow dusting cap
-    bm_snow = bmesh.new()
-    for f in bm.faces:
-        if f.normal.z > 0.52 and f.calc_center_median().z > 0.15:
-            new_verts = []
-            for v in f.verts:
-                nv = bm_snow.verts.new(v.co + Vector((0, 0, 0.055)) + f.normal * 0.02)
-                new_verts.append(nv)
-            bm_snow.faces.new(new_verts)
-    bmesh.ops.remove_doubles(bm_snow, verts=bm_snow.verts, dist=0.02)
+    print(f"  Baked shared 1K rock atlas in {time.time() - t0:.1f}s")
 
-    finalize_mesh(bm, "GraniteBoulder", p["AlpineRock"], smooth=True, split_angle_deg=34.0, uv_scale=0.4, parent=root)
-    finalize_mesh(bm_snow, "BoulderSnow", p["AlpineSnow"], smooth=True, split_angle_deg=45.0, uv_scale=0.4, parent=root)
+    # Export each rock variant centered at origin, sharing the exact same AlpineRockShared material!
+    shared_mat = make_textured_pbr_material(
+        "AlpineRockShared", alb_path, nor_path, orm_path,
+        normal_strength=1.0, metal_factor=0.0,
+    )
 
-    min_v, max_v, tris, _ = export_glb("alpine_rock.glb")
-    assert tris < 600, f"alpine_rock tris too high: {tris}"
+    # Save each LP mesh geometry temporarily, then export clean single-rock scenes
+    saved_data = []
+    for idx, lp in enumerate(lp_objs):
+        mesh = lp.data
+        verts = [tuple(v.co) for v in mesh.vertices]
+        polys = [tuple(p.vertices) for p in mesh.polygons]
+        uvs = [tuple(lp.data.uv_layers.active.data[li].uv) for li in range(len(lp.data.loops))]
+        saved_data.append((idx, verts, polys, uvs))
 
+    for idx, verts, polys, uvs in saved_data:
+        reset_scene()
+        mat = make_textured_pbr_material(
+            "AlpineRockShared", alb_path, nor_path, orm_path,
+            normal_strength=1.0, metal_factor=0.0,
+        )
+        root = make_empty(f"AlpineRock{idx}Root", (0, 0, 0))
+        mesh = bpy.data.meshes.new(f"GraniteBoulder{idx}")
+        mesh.from_pydata(verts, [], polys)
+        mesh.update()
+        uv_layer = mesh.uv_layers.new(name="UVMap")
+        for li, uv in enumerate(uvs):
+            uv_layer.data[li].uv = uv
+        for poly in mesh.polygons:
+            poly.use_smooth = True
+        obj = bpy.data.objects.new(f"GraniteBoulder{idx}", mesh)
+        bpy.context.collection.objects.link(obj)
+        obj.data.materials.append(mat)
+        obj.parent = root
+        _, _, tris, _ = export_glb(f"alpine_rock_{idx}.glb")
+        assert 250 <= tris <= 650, f"alpine_rock_{idx} tris out of range: {tris}"
 
-# ---------------------------------------------------------------------------
-# Entrypoint
-# ---------------------------------------------------------------------------
 
 def main():
     print("=" * 96)
-    print("Starcrest v2 — Building 11 PBR .glb Assets with Blender", bpy.app.version_string)
+    print("Starcrest v3 (STARCREST-011) — Environment & Base PBR Asset Pipeline | Blender", bpy.app.version_string)
     print("=" * 96)
-
-    builders = [
-        build_trooper,
-        build_weapon_discus,
-        build_weapon_chaingun,
-        build_weapon_grenade,
-        build_base_platform,
-        build_base_ramp,
-        build_base_tower,
-        build_repair_pad,
-        build_flag_pole,
-        build_alpine_pine,
-        build_alpine_rock,
-    ]
-
-    for fn in builders:
-        fn()
-
-    total_bytes = sum(
-        os.path.getsize(os.path.join(OUT_DIR, f))
-        for f in os.listdir(OUT_DIR)
-        if f.endswith(".glb")
-    )
-    print("=" * 96)
-    print(f"TOTAL: 11 .glb assets | {total_bytes / 1024.0:.1f} KB ({total_bytes / (1024.0 * 1024.0):.2f} MB)")
-    print("=" * 96)
-    assert total_bytes < 4 * 1024 * 1024, f"Total GLB size exceeded 4 MB budget: {total_bytes}"
+    build_base_platform()
+    build_base_ramp()
+    build_base_tower()
+    build_repair_pad()
+    build_flag_pole()
+    build_alpine_pine_variant("alpine_pine.glb", is_lod1=False)
+    build_alpine_pine_variant("alpine_pine_lod1.glb", is_lod1=True)
+    build_alpine_rocks()
+    print("=== STARCREST-011 Blender exports complete! ===")
 
 
 if __name__ == "__main__":

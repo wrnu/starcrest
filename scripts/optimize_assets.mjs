@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 /**
- * Starcrest v3 — glTF Meshopt + KTX2 (Basis Universal) Asset Optimizer (STARCREST-010)
+ * Starcrest v3 — glTF Meshopt + KTX2 (Basis Universal) Asset Optimizer (STARCREST-010/011/012)
  *
- * Optimizes raw Blender exports in assets_raw/baked_glb/*.glb -> public/models/*.glb:
- *   prune -> dedup -> weld -> quantize -> meshopt (EXT_meshopt_compression)
- *   + KHR_texture_basisu (UASTC+Zstd for normal/ORM/occlusion, ETC1S for albedo/emissive)
- *
- * Also generates simplified LOD1 variants if not already exported by Blender,
- * prints a full size/triangle/texture audit table, and verifies the <= 18 MB budget.
+ * 1. Encodes shared environment PBR atlases ONCE into public/textures/*.ktx2
+ *    (zero duplicate texture payload on disk or in GPU VRAM):
+ *      - base_trim_{albedo,normal,orm}.ktx2   (1024x1024, shared by all 5 base models)
+ *      - rock_shared_{albedo,normal,orm}.ktx2 (1024x1024, shared by alpine_rock_0..2 BatchedMesh)
+ *      - pine_bough_{albedo,normal,orm}.ktx2  (1024x1024 RGBA alpha-tested bough card)
+ *      - pine_bark_{albedo,normal,orm}.ktx2   (512x512 CC0 pine bark)
+ * 2. Optimizes every raw Blender export in assets_raw/baked_glb/*.glb -> public/models/*.glb:
+ *      prune -> dedup -> weld -> quantize -> meshopt (EXT_meshopt_compression)
+ *      + KHR_texture_basisu (UASTC+Zstd for normal/ORM/occlusion, ETC1S for albedo/emissive)
+ *    Shared-material environment models strip their redundant embedded atlas PNGs (wired at
+ *    runtime in assets.ts from public/textures/*.ktx2 so every instance shares 1 GPU texture set),
+ *    while hero models (trooper, weapons) keep self-contained KHR_texture_basisu KTX2 maps.
+ * 3. Prints a complete size/triangle/extension audit and enforces the <= 18 MB total budget.
  */
 
 import fs from 'node:fs';
@@ -30,14 +37,23 @@ import { MeshoptEncoder, MeshoptDecoder, MeshoptSimplifier } from 'meshoptimizer
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const IN_DIR = path.join(PROJECT_ROOT, 'assets_raw', 'baked_glb');
+const RAW_DIR = path.join(PROJECT_ROOT, 'assets_raw');
+const IN_DIR = path.join(RAW_DIR, 'baked_glb');
 const OUT_DIR = path.join(PROJECT_ROOT, 'public', 'models');
+const TEX_DIR = path.join(PROJECT_ROOT, 'public', 'textures');
 const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
 
 const MAX_BUDGET_BYTES = 18 * 1024 * 1024;
+const SHARED_MATERIAL_NAMES = new Set([
+  'BaseTrimSheet',
+  'AlpineRockShared',
+  'PineBark',
+  'PineFoliage',
+]);
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
+fs.mkdirSync(TEX_DIR, { recursive: true });
 
 function runToktx(args) {
   const env = {
@@ -47,10 +63,75 @@ function runToktx(args) {
   execFileSync(KTX_BIN, args, { stdio: 'pipe', env });
 }
 
-function nextPow2Down(n, min = 128, max = 2048) {
+function nextPow2Down(n, min = 128, max = 1024) {
   let p = min;
   while (p * 2 <= n && p * 2 <= max) p *= 2;
   return p;
+}
+
+async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false, keepAlpha = false, rdo = 2.8 } = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'starcrest-atlas-'));
+  try {
+    const tmpPng = path.join(tmpDir, 'in.png');
+    let pipe = sharp(srcPath).resize(size, size, { kernel: 'lanczos3' });
+    if (!keepAlpha) pipe = pipe.removeAlpha();
+    await pipe.png({ compressionLevel: 6 }).toFile(tmpPng);
+
+    if (linear) {
+      runToktx([
+        '--t2', '--genmipmap',
+        '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', String(rdo), '--zcmp', '19',
+        '--assign_oetf', 'linear',
+        dstPath, tmpPng,
+      ]);
+    } else {
+      runToktx([
+        '--t2', '--genmipmap',
+        '--encode', 'etc1s', '--clevel', '3', '--qlevel', '196',
+        '--assign_oetf', 'srgb',
+        dstPath, tmpPng,
+      ]);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function buildSharedEnvironmentKtx2() {
+  const findMap = (dir, base) => {
+    for (const ext of ['png', 'jpg', 'jpeg']) {
+      const p = path.join(dir, `${base}.${ext}`);
+      if (fs.existsSync(p)) return p;
+    }
+    return null;
+  };
+
+  const jobs = [
+    // Base Trim Sheet (1024x1024)
+    { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 1024, linear: false },
+    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 1024, linear: true, rdo: 2.8 },
+    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 1024, linear: true, rdo: 2.8 },
+    // Shared Sculpted Granite Rock Atlas (1024x1024)
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 2.8 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_orm.png'),    dst: path.join(TEX_DIR, 'rock_shared_orm.ktx2'),    size: 1024, linear: true, rdo: 2.8 },
+    // Pine Bough Alpha Card Atlas (1024x1024 RGBA for crisp needles)
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_albedo.png'), dst: path.join(TEX_DIR, 'pine_bough_albedo.ktx2'), size: 1024, linear: false, keepAlpha: true },
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_normal.png'), dst: path.join(TEX_DIR, 'pine_bough_normal.ktx2'), size: 512,  linear: true, rdo: 2.8 },
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_orm.png'),    dst: path.join(TEX_DIR, 'pine_bough_orm.ktx2'),    size: 512,  linear: true, rdo: 2.8 },
+    // Pine Bark CC0 (512x512)
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'Diffuse'), dst: path.join(TEX_DIR, 'pine_bark_albedo.ktx2'), size: 512, linear: false },
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 512, linear: true, rdo: 2.8 },
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'arm'),     dst: path.join(TEX_DIR, 'pine_bark_orm.ktx2'),    size: 512, linear: true, rdo: 2.8 },
+  ];
+
+  console.log('=== Encoding Shared Environment PBR KTX2 Atlases -> public/textures/ ===');
+  for (const job of jobs) {
+    if (!job.src || !fs.existsSync(job.src)) continue;
+    await encodeImageToKtx2(job.src, job.dst, job);
+    const kb = (fs.statSync(job.dst).size / 1024).toFixed(1);
+    console.log(`  [KTX2] ${path.basename(job.dst).padEnd(28)} ${job.size}px (${job.linear ? 'UASTC' : 'ETC1S'}) -> ${kb} KB`);
+  }
 }
 
 function classifyTextures(document) {
@@ -63,7 +144,6 @@ function classifyTextures(document) {
     const occ = mat.getOcclusionTexture();
     if (base) roles.set(base, 'srgb');
     if (emis) roles.set(emis, 'srgb');
-    // Linear data maps override if ever shared
     if (norm) roles.set(norm, 'linear');
     if (mr) roles.set(mr, 'linear');
     if (occ) roles.set(occ, 'linear');
@@ -71,7 +151,7 @@ function classifyTextures(document) {
   return roles;
 }
 
-async function compressTexturesToKtx2(document, maxTexSize = 1024) {
+async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
   const textures = document.getRoot().listTextures();
   if (textures.length === 0) return 0;
 
@@ -98,15 +178,13 @@ async function compressTexturesToKtx2(document, maxTexSize = 1024) {
 
       const hasAlpha = Boolean(meta.hasAlpha);
       let pipeline = sharp(Buffer.from(img)).resize(targetW, targetH, { kernel: 'lanczos3' });
-      if (!hasAlpha) {
-        pipeline = pipeline.removeAlpha();
-      }
+      if (!hasAlpha) pipeline = pipeline.removeAlpha();
       await pipeline.png({ compressionLevel: 6 }).toFile(srcPng);
 
       if (role === 'linear') {
         runToktx([
           '--t2', '--genmipmap',
-          '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.8', '--zcmp', '19',
+          '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '2.0', '--zcmp', '19',
           '--assign_oetf', 'linear',
           dstKtx, srcPng,
         ]);
@@ -131,14 +209,27 @@ async function compressTexturesToKtx2(document, maxTexSize = 1024) {
   return converted;
 }
 
+function stripSharedMaterialTextures(document) {
+  let stripped = 0;
+  for (const mat of document.getRoot().listMaterials()) {
+    if (SHARED_MATERIAL_NAMES.has(mat.getName())) {
+      mat.setBaseColorTexture(null);
+      mat.setNormalTexture(null);
+      mat.setMetallicRoughnessTexture(null);
+      mat.setOcclusionTexture(null);
+      stripped++;
+    }
+  }
+  return stripped;
+}
+
 function countTriangles(document) {
   let tris = 0;
   for (const mesh of document.getRoot().listMeshes()) {
     for (const prim of mesh.listPrimitives()) {
       const idx = prim.getIndices();
-      if (idx) {
-        tris += Math.floor(idx.getCount() / 3);
-      } else {
+      if (idx) tris += Math.floor(idx.getCount() / 3);
+      else {
         const pos = prim.getAttribute('POSITION');
         if (pos) tris += Math.floor(pos.getCount() / 3);
       }
@@ -158,8 +249,20 @@ function dirTotalBytes(dirPath) {
   return total;
 }
 
-async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexSize = 1024 } = {}) {
+async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexSize = 1024, stripAllTextures = false } = {}) {
   const document = await io.read(srcPath);
+  if (stripAllTextures) {
+    for (const mat of document.getRoot().listMaterials()) {
+      mat.setBaseColorTexture(null);
+      mat.setNormalTexture(null);
+      mat.setMetallicRoughnessTexture(null);
+      mat.setOcclusionTexture(null);
+      mat.setEmissiveTexture(null);
+    }
+  } else {
+    stripSharedMaterialTextures(document);
+  }
+
   const transforms = [prune(), dedup(), weld()];
   if (simplifyRatio !== null) {
     transforms.push(
@@ -171,7 +274,7 @@ async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexS
     meshopt({ encoder: MeshoptEncoder, level: 'medium' })
   );
   await document.transform(...transforms);
-  const ktxCount = await compressTexturesToKtx2(document, maxTexSize);
+  const ktxCount = await compressEmbeddedTexturesToKtx2(document, maxTexSize);
   await io.write(dstPath, document);
 
   const tris = countTriangles(document);
@@ -184,6 +287,11 @@ async function main() {
   await MeshoptEncoder.ready;
   await MeshoptDecoder.ready;
   await MeshoptSimplifier.ready;
+
+  const skipAtlases = process.argv.includes('--skip-atlases');
+  if (!skipAtlases) {
+    await buildSharedEnvironmentKtx2();
+  }
 
   const io = new NodeIO()
     .registerExtensions(ALL_EXTENSIONS)
@@ -206,37 +314,28 @@ async function main() {
     .filter((f) => !filterName || f === filterName || f === `${filterName}.glb`)
     .sort();
 
-  if (files.length === 0) {
-    console.log('No .glb files found in assets_raw/baked_glb/.');
-    return;
-  }
-
-  console.log('=== Starcrest v3 — Optimizing GLB Assets (Meshopt + KTX2) ===');
-  console.log('| Asset | Tris | KTX2 Maps | Size (KB) | Extensions |');
+  console.log('\n=== Starcrest v3 — Optimizing GLB Assets (Meshopt + KTX2) ===');
+  console.log('| Asset | Tris | Embedded KTX2 | Size (KB) | Extensions |');
   console.log('| :--- | ---: | ---: | ---: | :--- |');
 
   for (const file of files) {
     const src = path.join(IN_DIR, file);
     const dst = path.join(OUT_DIR, file);
-    const maxTexSize = file.startsWith('base_') || file === 'repair_pad.glb' || file === 'flag_pole.glb' ? 1024 : 1024;
-    const res = await optimizeGlb(io, src, dst, { maxTexSize });
+    // trooper_lod1 shares trooper.glb's runtime material textures in assets.ts
+    const stripAll = file === 'trooper_lod1.glb';
+    const res = await optimizeGlb(io, src, dst, { maxTexSize: 1024, stripAllTextures: stripAll });
     console.log(
       `| ${file} | ${res.tris} | ${res.ktxCount} | ${(res.bytes / 1024).toFixed(1)} | ${res.exts.join(', ')} |`
     );
+  }
 
-    // Emit simplified LOD1 automatically if Blender did not export an explicit *_lod1.glb
-    if ((file === 'trooper.glb' || file === 'alpine_pine.glb') && !files.includes(file.replace('.glb', '_lod1.glb'))) {
-      const lodFile = file.replace('.glb', '_lod1.glb');
-      const lodDst = path.join(OUT_DIR, lodFile);
-      const lodRes = await optimizeGlb(io, src, lodDst, { simplifyRatio: 0.38, maxTexSize: 512 });
-      console.log(
-        `| ${lodFile} (auto-LOD) | ${lodRes.tris} | ${lodRes.ktxCount} | ${(lodRes.bytes / 1024).toFixed(1)} | ${lodRes.exts.join(', ')} |`
-      );
-    }
+  // Remove obsolete v2 single alpine_rock.glb if alpine_rock_0..2 are present
+  if (fs.existsSync(path.join(OUT_DIR, 'alpine_rock_0.glb')) && fs.existsSync(path.join(OUT_DIR, 'alpine_rock.glb'))) {
+    fs.rmSync(path.join(OUT_DIR, 'alpine_rock.glb'));
   }
 
   const modelsBytes = dirTotalBytes(OUT_DIR);
-  const texturesBytes = dirTotalBytes(path.join(PROJECT_ROOT, 'public', 'textures'));
+  const texturesBytes = dirTotalBytes(TEX_DIR);
   const envBytes = dirTotalBytes(path.join(PROJECT_ROOT, 'public', 'env'));
   const grandTotal = modelsBytes + texturesBytes + envBytes;
 

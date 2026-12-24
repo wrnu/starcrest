@@ -25,7 +25,8 @@ const OUT_DIR = path.join(PROJECT_ROOT, 'public', 'textures');
 const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
 
-const SIZE = 1024;
+const ALBEDO_SIZE = 1024;
+const DATA_SIZE = 512;
 const BIOMES = [
   'snow_02',
   'cliff_side',
@@ -97,33 +98,33 @@ async function prepareBiomeLayers() {
 
     // 1. Albedo (1024x1024 RGB sRGB)
     await sharp(diffPath)
-      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .resize(ALBEDO_SIZE, ALBEDO_SIZE, { kernel: 'lanczos3' })
       .removeAlpha()
       .png({ compressionLevel: 6 })
       .toFile(albedoOut);
 
     // 2. OpenGL Normal (1024x1024 RGB linear)
     await sharp(norPath)
-      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .resize(DATA_SIZE, DATA_SIZE, { kernel: 'lanczos3' })
       .removeAlpha()
       .png({ compressionLevel: 6 })
       .toFile(normalOut);
 
     // 3. Packed ORH: R = AO (arm.r), G = Roughness (arm.g), B = Height (disp.r)
     const armBuf = await sharp(armPath)
-      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .resize(DATA_SIZE, DATA_SIZE, { kernel: 'lanczos3' })
       .removeAlpha()
       .raw()
       .toBuffer();
 
     const dispBuf = await sharp(dispPath)
-      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .resize(DATA_SIZE, DATA_SIZE, { kernel: 'lanczos3' })
       .grayscale()
       .raw()
       .toBuffer();
 
-    const orhRaw = Buffer.allocUnsafe(SIZE * SIZE * 3);
-    for (let p = 0; p < SIZE * SIZE; p++) {
+    const orhRaw = Buffer.allocUnsafe(DATA_SIZE * DATA_SIZE * 3);
+    for (let p = 0; p < DATA_SIZE * DATA_SIZE; p++) {
       const ao = armBuf[p * 3];
       const rough = armBuf[p * 3 + 1];
       const height = dispBuf[p];
@@ -132,7 +133,7 @@ async function prepareBiomeLayers() {
       orhRaw[p * 3 + 2] = height;
     }
 
-    await sharp(orhRaw, { raw: { width: SIZE, height: SIZE, channels: 3 } })
+    await sharp(orhRaw, { raw: { width: DATA_SIZE, height: DATA_SIZE, channels: 3 } })
       .png({ compressionLevel: 6 })
       .toFile(orhOut);
 
@@ -145,13 +146,13 @@ async function prepareBiomeLayers() {
   return { albedoFiles, normalFiles, orhFiles };
 }
 
-function validateArrayKtx2(filePath, expectedLayers) {
+function validateArrayKtx2(filePath, expectedLayers, expectedSize) {
   const buf = fs.readFileSync(filePath);
   const ktx = readKtx(new Uint8Array(buf));
   if (ktx.layerCount !== expectedLayers) {
     throw new Error(`${filePath}: expected ${expectedLayers} layers, got ${ktx.layerCount}`);
   }
-  if (ktx.pixelWidth !== SIZE || ktx.pixelHeight !== SIZE) {
+  if (ktx.pixelWidth !== expectedSize || ktx.pixelHeight !== expectedSize) {
     throw new Error(`${filePath}: unexpected size ${ktx.pixelWidth}x${ktx.pixelHeight}`);
   }
   const mb = (buf.length / (1024 * 1024)).toFixed(2);
@@ -180,7 +181,7 @@ async function main() {
   console.log('Encoding terrain_normal.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.5', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '3.0', '--zcmp', '19',
     '--assign_oetf', 'linear',
     normalKtx,
     ...normalFiles,
@@ -189,15 +190,15 @@ async function main() {
   console.log('Encoding terrain_orh.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.5', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '3.0', '--zcmp', '19',
     '--assign_oetf', 'linear',
     orhKtx,
     ...orhFiles,
   ]);
 
-  validateArrayKtx2(albedoKtx, 4);
-  validateArrayKtx2(normalKtx, 4);
-  validateArrayKtx2(orhKtx, 4);
+  validateArrayKtx2(albedoKtx, 4, ALBEDO_SIZE);
+  validateArrayKtx2(normalKtx, 4, DATA_SIZE);
+  validateArrayKtx2(orhKtx, 4, DATA_SIZE);
   console.log('=== Terrain KTX2 texture arrays ready! ===');
 }
 
