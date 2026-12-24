@@ -1,9 +1,11 @@
 import { CTF, PHYSICS, WEAPONS } from './config';
 import { applyRadialImpulse, getAltitudeAboveSupport } from './physics';
+import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import type {
   ActorState,
   ProjectileState,
+  SurfaceType,
   Team,
   Vec3,
   WeaponId,
@@ -11,14 +13,23 @@ import type {
 } from './types';
 
 export type WeaponEvent =
-  | { type: 'fire'; weapon: WeaponId; pos: Vec3; shooterId: string }
-  | { type: 'bounce'; pos: Vec3 }
+  | {
+      type: 'fire';
+      weapon: WeaponId;
+      pos: Vec3;
+      shooterId: string;
+      vel?: Vec3;
+      shooterPos?: Vec3;
+    }
+  | { type: 'bounce'; pos: Vec3; normal?: Vec3; surface?: SurfaceType }
   | {
       type: 'explode';
       weapon: WeaponId;
       pos: Vec3;
       radius: number;
       direct: boolean;
+      normal?: Vec3;
+      surface?: SurfaceType;
     }
   | {
       type: 'hit';
@@ -28,6 +39,8 @@ export type WeaponEvent =
       weapon: WeaponId;
       direct: boolean;
       airshot: boolean;
+      shooterPos?: Vec3;
+      victimPos?: Vec3;
     }
   | {
       type: 'kill';
@@ -35,6 +48,7 @@ export type WeaponEvent =
       victimId: string;
       weapon: WeaponId;
       airshot: boolean;
+      victimPos?: Vec3;
     };
 
 export function computeInheritedVelocity(
@@ -412,7 +426,7 @@ export function tryFireWeapon(
   projectiles.push(proj);
   actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
   actor.weaponCooldown = cfg.cooldown;
-  events.push({ type: 'fire', weapon: actor.weapon, pos: muzzlePos, shooterId: actor.id });
+  events.push({ type: 'fire', weapon: actor.weapon, pos: muzzlePos, shooterId: actor.id, vel: { ...vel }, shooterPos: { ...actor.pos } });
   return proj;
 }
 
@@ -424,7 +438,8 @@ function applyDamageToActor(
   damage: number,
   direct: boolean,
   airshot: boolean,
-  events: WeaponEvent[]
+  events: WeaponEvent[],
+  sourcePos?: Vec3
 ): void {
   if (!victim.alive || damage <= 0) return;
 
@@ -441,6 +456,8 @@ function applyDamageToActor(
     weapon,
     direct,
     airshot,
+    shooterPos: sourcePos ? { ...sourcePos } : undefined,
+    victimPos: { ...victim.pos },
   });
 
   if (victim.health <= 0) {
@@ -453,6 +470,7 @@ function applyDamageToActor(
       victimId: victim.id,
       weapon,
       airshot,
+      victimPos: { ...victim.pos },
     });
   }
 }
@@ -463,10 +481,12 @@ function detonateProjectile(
   directVictim: ActorState | null,
   actors: ActorState[],
   colliders: WorldColliders,
-  events: WeaponEvent[]
+  events: WeaponEvent[],
+  impactNormal: Vec3 = { x: 0, y: 1, z: 0 }
 ): void {
   proj.active = false;
   const cfg = WEAPONS[proj.weapon];
+  const surface = getSurfaceType(impactPos, colliders);
 
   events.push({
     type: 'explode',
@@ -474,6 +494,8 @@ function detonateProjectile(
     pos: { ...impactPos },
     radius: cfg.splashRadius,
     direct: directVictim !== null,
+    normal: { ...impactNormal },
+    surface,
   });
 
   if (directVictim && directVictim.alive) {
@@ -495,7 +517,8 @@ function detonateProjectile(
       dmg,
       true,
       airshot,
-      events
+      events,
+      proj.prevPos
     );
 
     if (cfg.knockback > 0 && (isSelf || isEnemy)) {
@@ -537,7 +560,8 @@ function detonateProjectile(
           dmg,
           false,
           false,
-          events
+          events,
+          impactPos
         );
       }
     }
@@ -637,10 +661,10 @@ export function stepProjectiles(
         p.pos.x = bestWorldHit.point.x + n.x * 0.15;
         p.pos.y = bestWorldHit.point.y + n.y * 0.15;
         p.pos.z = bestWorldHit.point.z + n.z * 0.15;
-        events.push({ type: 'bounce', pos: { ...p.pos } });
+        events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders) });
         continue;
       }
-      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events);
+      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal);
       continue;
     }
 

@@ -17,17 +17,21 @@ import {
   type GameAssets,
 } from './assets';
 import { BASE_GEOMETRY, BASES, createBaseColliders, MAP } from './config';
+import type { AudioTelemetry } from './audio';
 import {
   createGlowSpriteTexture,
   createPhotorealisticTerrainMaterial,
   type PhotorealisticTerrainMaterial,
 } from './materials';
 import { getHeight, getNormal } from './terrain';
+import { VfxSystem, type VfxTelemetry } from './vfx';
+import { createJetpackFlameMaterial } from './vfxShaders';
 import type {
   ActorState,
   FlagState,
   GraphicsQuality,
   ProjectileState,
+  SurfaceType,
   Team,
   Vec3,
   WeaponId,
@@ -46,6 +50,16 @@ export interface RenderStats {
   hdrLoaded: boolean;
 }
 
+export type TestFxKind = 'discus_blast' | 'grenade_blast' | 'skyshot' | 'damage_left';
+
+export interface CameraFxOffsets {
+  roll: number;
+  shakePitch: number;
+  shakeYaw: number;
+  shakeRoll: number;
+  dipY: number;
+}
+
 export interface StarcrestDebugApi {
   getRenderStats: () => RenderStats;
   setShowcaseCamera: (
@@ -53,6 +67,9 @@ export interface StarcrestDebugApi {
     lookAt: [number, number, number]
   ) => void;
   clearShowcaseCamera: () => void;
+  readonly audio: AudioTelemetry | null;
+  readonly vfx: VfxTelemetry;
+  triggerTestFx: (kind: TestFxKind) => void;
 }
 
 declare global {
@@ -189,9 +206,13 @@ interface ActorVisual {
   rightArm: THREE.Object3D | null;
   flameL: THREE.Mesh;
   flameR: THREE.Mesh;
+  flameMat: THREE.ShaderMaterial;
+  weaponMount: THREE.Group;
   weapons: Record<WeaponId, THREE.Group>;
   stridePhase: number;
   bankAngle: number;
+  jetEmberAccum: number;
+  skiSprayAccum: number;
 }
 
 interface FlagVisual {
@@ -201,35 +222,7 @@ interface FlagVisual {
   lastPos: THREE.Vector3;
 }
 
-interface ExplosionSlot {
-  coreMesh: THREE.Mesh;
-  coreMat: THREE.MeshBasicMaterial;
-  ringMesh: THREE.Mesh;
-  ringMat: THREE.MeshBasicMaterial;
-  active: boolean;
-  age: number;
-  maxAge: number;
-  maxScale: number;
-}
 
-interface ExplosionLightSlot {
-  light: THREE.PointLight;
-  active: boolean;
-  age: number;
-  maxAge: number;
-  peakIntensity: number;
-}
-
-interface ParticleSlot {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
-  active: boolean;
-  age: number;
-  maxAge: number;
-  vel: THREE.Vector3;
-  gravityScale: number;
-  baseScale: number;
-}
 
 interface ViewmodelRig {
   discus: THREE.Group;
@@ -247,6 +240,7 @@ export class GameWorld {
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
   readonly colliders: WorldColliders;
+  readonly vfx: VfxSystem;
 
   private readonly assets: GameAssets;
   private readonly terrainMaterialBundle: PhotorealisticTerrainMaterial;
@@ -277,6 +271,11 @@ export class GameWorld {
   private baseFov = 90;
   private currentFov = 90;
   private currentRoll = 0;
+  private landingDipY = 0;
+  private landingDipVel = 0;
+  private shakeClock = 0;
+  private debugAudioGetter: (() => AudioTelemetry) | null = null;
+  private debugTriggerFx: ((kind: TestFxKind) => void) | null = null;
 
   // First-person hero weapon viewmodels
   private readonly viewmodelRoot = new THREE.Group();
@@ -302,10 +301,10 @@ export class GameWorld {
   private readonly chaingunPool: THREE.Mesh[] = [];
   private readonly grenadePool: THREE.Mesh[] = [];
 
-  // Pooled explosions, dynamic point lights & particles
-  private readonly explosionPool: ExplosionSlot[] = [];
-  private readonly explosionLights: ExplosionLightSlot[] = [];
-  private readonly particlePool: ParticleSlot[] = [];
+  private readonly tmpMuzzlePos = new THREE.Vector3();
+  private readonly tmpEjectPos = new THREE.Vector3();
+  private readonly tmpFwd = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
 
   // Reusable scratch objects (zero hot-loop allocations)
   private readonly tmpDir = new THREE.Vector3();
@@ -423,7 +422,8 @@ export class GameWorld {
     this.camera.add(this.viewmodelRoot);
     this.scene.add(this.camera);
 
-    // Initialize pooled projectiles, explosions, dynamic point lights, and particles
+    // Initialize GPU-instanced VFX engine & pooled projectile meshes
+    this.vfx = new VfxSystem(this.scene, this.camera);
     this.initPools();
 
     // Post-Processing: pmndrs/postprocessing HalfFloat MSAA4 -> N8AOPostPass -> Bloom + AgX
@@ -573,32 +573,52 @@ export class GameWorld {
     this.scene.add(sunSprite);
   }
 
+  registerDebugHooks(hooks: {
+    getAudioTelemetry?: () => AudioTelemetry;
+    triggerTestFx?: (kind: TestFxKind) => void;
+  }): void {
+    if (hooks.getAudioTelemetry) this.debugAudioGetter = hooks.getAudioTelemetry;
+    if (hooks.triggerTestFx) this.debugTriggerFx = hooks.triggerTestFx;
+  }
+
   private installDebugHook(): void {
+    const self = this;
     window.__STARCREST_DEBUG__ = {
       getRenderStats: (): RenderStats => ({
-        calls: this.lastSceneCalls,
-        triangles: this.lastSceneTriangles,
-        textures: this.renderer.info.memory.textures,
-        geometries: this.renderer.info.memory.geometries,
-        quality: this.quality,
-        csmCascades: this.csm.cascades,
-        n8aoEnabled: this.n8aoPass.enabled,
-        ktx2Loaded: this.assets.ktx2Loaded,
-        hdrLoaded: this.assets.hdrLoaded,
+        calls: self.lastSceneCalls,
+        triangles: self.lastSceneTriangles,
+        textures: self.renderer.info.memory.textures,
+        geometries: self.renderer.info.memory.geometries,
+        quality: self.quality,
+        csmCascades: self.csm.cascades,
+        n8aoEnabled: self.n8aoPass.enabled,
+        ktx2Loaded: self.assets.ktx2Loaded,
+        hdrLoaded: self.assets.hdrLoaded,
       }),
       setShowcaseCamera: (pos, lookAt) => {
-        this.showcaseCameraActive = true;
-        this.viewmodelRoot.visible = false;
-        this.camera.position.set(pos[0], pos[1], pos[2]);
-        this.camera.up.set(0, 1, 0);
-        this.camera.lookAt(lookAt[0], lookAt[1], lookAt[2]);
-        this.camera.updateMatrixWorld();
-        this.render();
+        self.showcaseCameraActive = true;
+        self.viewmodelRoot.visible = false;
+        self.camera.position.set(pos[0], pos[1], pos[2]);
+        self.camera.up.set(0, 1, 0);
+        self.camera.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+        self.camera.updateMatrixWorld();
+        self.render();
       },
       clearShowcaseCamera: () => {
-        this.showcaseCameraActive = false;
-        this.viewmodelRoot.visible = true;
-        this.render();
+        self.showcaseCameraActive = false;
+        self.viewmodelRoot.visible = true;
+        self.render();
+      },
+      get audio(): AudioTelemetry | null {
+        return self.debugAudioGetter ? self.debugAudioGetter() : null;
+      },
+      get vfx(): VfxTelemetry {
+        return self.vfx.getTelemetry();
+      },
+      triggerTestFx: (kind: TestFxKind) => {
+        if (self.debugTriggerFx) {
+          self.debugTriggerFx(kind);
+        }
       },
     };
   }
@@ -983,16 +1003,10 @@ export class GameWorld {
     const nozzleL = lod0Root.getObjectByName('NozzleL') ?? lod0Root;
     const nozzleR = lod0Root.getObjectByName('NozzleR') ?? lod0Root;
 
-    // Dual HDR plasma thruster exhaust plumes mounted to NozzleL & NozzleR
-    const flameGeo = new THREE.ConeGeometry(0.11, 0.95, 10);
-    flameGeo.translate(0, -0.47, 0);
-    const flameMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.55, 2.2, 2.8),
-      transparent: true,
-      opacity: 0.88,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
+    // Dual animated HDR plasma thruster exhaust cones mounted to NozzleL & NozzleR
+    const flameGeo = new THREE.ConeGeometry(0.13, 1.12, 12, 1, true);
+    flameGeo.translate(0, -0.56, 0);
+    const flameMat = createJetpackFlameMaterial();
 
     const flameL = new THREE.Mesh(flameGeo, flameMat);
     flameL.position.set(0, -0.10, 0);
@@ -1034,9 +1048,13 @@ export class GameWorld {
       rightArm,
       flameL,
       flameR,
+      flameMat,
+      weaponMount,
       weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade },
       stridePhase: 0,
       bankAngle: 0,
+      jetEmberAccum: 0,
+      skiSprayAccum: 0,
     };
   }
 
@@ -1121,82 +1139,6 @@ export class GameWorld {
       this.grenadePool.push(m);
     }
 
-    // Layered explosions: HDR plasma core sphere + expanding shockwave ring
-    const expGeo = new THREE.SphereGeometry(1, 16, 12);
-    const ringGeo = new THREE.TorusGeometry(1.0, 0.08, 8, 28);
-    ringGeo.rotateX(Math.PI / 2);
-    for (let i = 0; i < 32; i++) {
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0.6, 2.2, 2.8),
-        transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const coreMesh = new THREE.Mesh(expGeo, coreMat);
-      coreMesh.visible = false;
-      this.scene.add(coreMesh);
-
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(1.4, 2.4, 2.8),
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-      ringMesh.visible = false;
-      this.scene.add(ringMesh);
-
-      this.explosionPool.push({
-        coreMesh,
-        coreMat,
-        ringMesh,
-        ringMat,
-        active: false,
-        age: 0,
-        maxAge: 0.38,
-        maxScale: 7,
-      });
-    }
-
-    // 4 Pooled dynamic explosion PointLights
-    for (let i = 0; i < 4; i++) {
-      const light = new THREE.PointLight(0x52f2ff, 0, 34, 1.6);
-      light.visible = false;
-      this.scene.add(light);
-      this.explosionLights.push({
-        light,
-        active: false,
-        age: 0,
-        maxAge: 0.35,
-        peakIntensity: 38,
-      });
-    }
-
-    // Pooled spark & smoke particles
-    const partGeo = new THREE.IcosahedronGeometry(0.18, 0);
-    for (let i = 0; i < 220; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffc864,
-        transparent: true,
-        opacity: 0.9,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(partGeo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.particlePool.push({
-        mesh,
-        mat,
-        active: false,
-        age: 0,
-        maxAge: 0.5,
-        vel: new THREE.Vector3(),
-        gravityScale: 1,
-        baseScale: 1,
-      });
-    }
   }
 
   setQuality(quality: GraphicsQuality): void {
@@ -1210,6 +1152,7 @@ export class GameWorld {
     this.renderer.setPixelRatio(dpr);
 
     this.n8aoPass.enabled = quality === 'high';
+    this.vfx.setQuality(quality);
 
     const shadowRes = quality === 'high' ? 2048 : 1024;
     if (this.csm.shadowMapSize !== shadowRes) {
@@ -1320,9 +1263,28 @@ export class GameWorld {
       vis.flameL.visible = actor.jetting;
       vis.flameR.visible = actor.jetting;
       if (actor.jetting) {
-        const flicker = 0.82 + Math.sin(t * 2.4 + i * 1.3) * 0.28;
+        vis.flameMat.uniforms.uTime.value = t * 0.12 + i * 1.7;
+        vis.flameMat.uniforms.uIntensity.value = 1.05;
+        const flicker = 0.85 + Math.sin(t * 2.4 + i * 1.3) * 0.26;
         vis.flameL.scale.set(1, flicker, 1);
-        vis.flameR.scale.set(1, 0.82 + Math.cos(t * 2.7 + i) * 0.28, 1);
+        vis.flameR.scale.set(1, 0.85 + Math.cos(t * 2.7 + i) * 0.26, 1);
+        vis.jetEmberAccum += dt;
+        if (vis.jetEmberAccum >= 0.065) {
+          vis.jetEmberAccum = 0;
+          this.vfx.spawnJetEmber(actor.pos, actor.vel);
+        }
+      } else {
+        vis.jetEmberAccum = 0;
+      }
+
+      if (actor.skiing && actor.grounded && horizSpeed > 12) {
+        vis.skiSprayAccum += dt;
+        if (vis.skiSprayAccum >= 0.055) {
+          vis.skiSprayAccum = 0;
+          this.vfx.spawnSkiSpray(actor.pos, actor.vel, 'snow', Math.abs(vis.bankAngle) * 3.5);
+        }
+      } else {
+        vis.skiSprayAccum = 0;
       }
 
       vis.weapons.discus.visible = actor.weapon === 'discus';
@@ -1452,13 +1414,25 @@ export class GameWorld {
     this.viewmodelRoot.rotation.set(this.viewRecoil * 0.65 - raiseDrop * 1.4, 0, 0);
   }
 
+  triggerLandingDip(impactSpeed: number): void {
+    if (impactSpeed <= 8) return;
+    const norm = Math.min(1, (impactSpeed - 8) / 26);
+    this.landingDipVel -= 1.65 * norm;
+    if (impactSpeed > 14) {
+      const trauma = Math.max(0.08, Math.min(0.32, (impactSpeed - 14) / 30));
+      this.vfx.addTrauma(trauma);
+    }
+  }
+
   updateCameraDynamics(
     speedMs: number,
     skiing: boolean,
     carveRight: number,
     dt: number
-  ): number {
-    if (this.showcaseCameraActive) return 0;
+  ): CameraFxOffsets {
+    if (this.showcaseCameraActive) {
+      return { roll: 0, shakePitch: 0, shakeYaw: 0, shakeRoll: 0, dipY: 0 };
+    }
 
     const fovBoost = Math.max(0, Math.min(10, (speedMs - 22) * 0.18));
     const targetFov = this.baseFov + fovBoost;
@@ -1469,11 +1443,35 @@ export class GameWorld {
       this.csm.updateFrustums();
     }
 
+    // Damped spring recovery for hard-landing vertical camera dip (max -0.14m)
+    const springK = 140;
+    const damping = 18;
+    const accel = -springK * this.landingDipY - damping * this.landingDipVel;
+    this.landingDipVel += accel * dt;
+    this.landingDipY = Math.max(-0.14, Math.min(0.04, this.landingDipY + this.landingDipVel * dt));
+
+    // Smooth ski carve bank roll (+/- 2.2 deg)
     const maxRollRad = THREE.MathUtils.degToRad(2.2);
     const speedWeight = Math.min(1, speedMs / 35);
     const targetRoll = skiing ? -carveRight * maxRollRad * speedWeight : 0;
     this.currentRoll += (targetRoll - this.currentRoll) * Math.min(1, dt * 8);
-    return this.currentRoll;
+
+    // Deterministic sinusoidal trauma camera shake (clamped <= 1.8 deg, strictly render-camera only)
+    this.shakeClock += dt;
+    const tr = this.vfx.getTrauma();
+    const shake = tr * tr;
+    const maxAngle = THREE.MathUtils.degToRad(1.8);
+    const shakePitch = shake * maxAngle * Math.sin(this.shakeClock * 37.0);
+    const shakeYaw = shake * maxAngle * 0.8 * Math.cos(this.shakeClock * 43.0 + 1.1);
+    const shakeRoll = shake * maxAngle * 0.9 * Math.sin(this.shakeClock * 31.0 + 2.3);
+
+    return {
+      roll: this.currentRoll,
+      shakePitch,
+      shakeYaw,
+      shakeRoll,
+      dipY: this.landingDipY,
+    };
   }
 
   syncProjectiles(projectiles: ProjectileState[]): void {
@@ -1508,168 +1506,64 @@ export class GameWorld {
     for (let i = discIdx; i < this.discusPool.length; i++) this.discusPool[i].visible = false;
     for (let i = cgIdx; i < this.chaingunPool.length; i++) this.chaingunPool[i].visible = false;
     for (let i = glIdx; i < this.grenadePool.length; i++) this.grenadePool[i].visible = false;
+    this.vfx.syncProjectileRibbons(projectiles);
   }
 
-  spawnExplosion(pos: Vec3, radius: number, weapon: WeaponId): void {
-    const hdrColor =
-      weapon === 'discus'
-        ? { r: 0.55, g: 2.3, b: 2.8, hex: 0x52f2ff }
-        : weapon === 'grenade'
-          ? { r: 2.8, g: 1.25, b: 0.25, hex: 0xff8a2b }
-          : { r: 2.4, g: 1.9, b: 0.7, hex: 0xffe478 };
+  spawnExplosion(
+    pos: Vec3,
+    radius: number,
+    weapon: WeaponId,
+    normal: Vec3 = { x: 0, y: 1, z: 0 },
+    surface: SurfaceType = 'snow'
+  ): void {
+    this.vfx.spawnExplosion(pos, normal, radius, weapon, surface);
+  }
 
-    if (radius > 0) {
-      for (let i = 0; i < this.explosionPool.length; i++) {
-        const slot = this.explosionPool[i];
-        if (!slot.active) {
-          slot.active = true;
-          slot.age = 0;
-          slot.maxAge = weapon === 'grenade' ? 0.46 : 0.34;
-          slot.maxScale = Math.max(2.4, radius * 0.72);
-          slot.coreMat.color.setRGB(hdrColor.r, hdrColor.g, hdrColor.b);
-          slot.coreMat.opacity = 0.88;
-          slot.coreMesh.position.set(pos.x, pos.y, pos.z);
-          slot.coreMesh.scale.setScalar(0.5);
-          slot.coreMesh.visible = true;
+  spawnMuzzleFlashForPlayer(weapon: WeaponId): void {
+    this.camera.updateMatrixWorld();
+    const zOff = weapon === 'chaingun' ? -1.02 : weapon === 'discus' ? -0.92 : -0.88;
+    const xOff = weapon === 'chaingun' ? 0.27 : 0.25;
+    const yOff = weapon === 'chaingun' ? -0.22 : -0.20;
+    this.tmpMuzzlePos.set(xOff, yOff, zOff).applyMatrix4(this.camera.matrixWorld);
+    this.tmpEjectPos.set(0.36, -0.26, -0.50).applyMatrix4(this.camera.matrixWorld);
+    this.camera.getWorldDirection(this.tmpFwd);
+    this.tmpRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
 
-          slot.ringMat.color.setRGB(
-            hdrColor.r * 1.1,
-            hdrColor.g * 1.1,
-            hdrColor.b * 1.1
-          );
-          slot.ringMat.opacity = 0.92;
-          slot.ringMesh.position.set(pos.x, pos.y + 0.15, pos.z);
-          slot.ringMesh.scale.setScalar(0.6);
-          slot.ringMesh.visible = true;
-          break;
-        }
-      }
+    this.vfx.spawnMuzzleFlash(
+      this.tmpMuzzlePos,
+      this.tmpFwd,
+      weapon,
+      true,
+      this.tmpEjectPos,
+      this.tmpRight
+    );
+  }
 
-      for (let i = 0; i < this.explosionLights.length; i++) {
-        const l = this.explosionLights[i];
-        if (!l.active) {
-          l.active = true;
-          l.age = 0;
-          l.maxAge = weapon === 'grenade' ? 0.42 : 0.30;
-          l.peakIntensity = weapon === 'grenade' ? 45 : 36;
-          l.light.color.setHex(hdrColor.hex);
-          l.light.intensity = l.peakIntensity;
-          l.light.position.set(pos.x, pos.y + 0.8, pos.z);
-          l.light.visible = true;
-          break;
-        }
-      }
-    }
-
-    const sparkCount = radius > 0 ? 16 : 4;
-    let spawned = 0;
-    for (let i = 0; i < this.particlePool.length && spawned < sparkCount; i++) {
-      const p = this.particlePool[i];
-      if (p.active) continue;
-      p.active = true;
-      p.age = 0;
-      const isSmoke = radius > 0 && spawned >= sparkCount - 4;
-      p.maxAge = isSmoke ? 0.65 + Math.random() * 0.35 : 0.25 + Math.random() * 0.35;
-      p.gravityScale = isSmoke ? -0.18 : 1.0;
-      p.baseScale = isSmoke ? 2.2 : 0.75 + Math.random() * 0.8;
-      p.mesh.position.set(pos.x, pos.y, pos.z);
-      p.mesh.scale.setScalar(p.baseScale);
-      const speed = isSmoke ? 3 + Math.random() * 4 : 8 + Math.random() * 18;
-      const theta = Math.random() * Math.PI * 2;
-      const elev = Math.random() * 1.1 - 0.1;
-      p.vel.set(
-        Math.cos(theta) * speed,
-        Math.sin(elev) * speed + 4,
-        Math.sin(theta) * speed
-      );
-      if (isSmoke) {
-        p.mat.color.setHex(0x6e7884);
-        p.mat.opacity = 0.55;
-      } else {
-        p.mat.color.setRGB(hdrColor.r, hdrColor.g, hdrColor.b);
-        p.mat.opacity = 0.92;
-      }
-      p.mesh.visible = true;
-      spawned++;
+  spawnMuzzleFlashForActor(
+    actorId: string,
+    fallbackPos: Vec3,
+    forwardDir: Vec3,
+    weapon: WeaponId
+  ): void {
+    const vis = this.actorVisuals.get(actorId);
+    if (vis && vis.group.visible) {
+      vis.weaponMount.getWorldPosition(this.tmpMuzzlePos);
+      this.tmpMuzzlePos.x += forwardDir.x * 0.55;
+      this.tmpMuzzlePos.y += forwardDir.y * 0.55;
+      this.tmpMuzzlePos.z += forwardDir.z * 0.55;
+      this.vfx.spawnMuzzleFlash(this.tmpMuzzlePos, forwardDir, weapon, false);
+    } else {
+      this.vfx.spawnMuzzleFlash(fallbackPos, forwardDir, weapon, false);
     }
   }
 
-  spawnTrailParticle(pos: Vec3, colorHex: number): void {
-    for (let i = 0; i < this.particlePool.length; i++) {
-      const p = this.particlePool[i];
-      if (p.active) continue;
-      p.active = true;
-      p.age = 0;
-      p.maxAge = 0.22;
-      p.gravityScale = 0.05;
-      p.baseScale = 0.72;
-      p.mesh.position.set(pos.x, pos.y, pos.z);
-      p.mesh.scale.setScalar(0.72);
-      p.vel.set(
-        (Math.random() - 0.5) * 1.5,
-        (Math.random() - 0.5) * 1.5,
-        (Math.random() - 0.5) * 1.5
-      );
-      p.mat.color.setHex(colorHex).multiplyScalar(1.6);
-      p.mat.opacity = 0.7;
-      p.mesh.visible = true;
-      return;
-    }
+  /** Legacy no-op retained cleanly; dynamic ribbons replace per-frame trail icosahedrons. */
+  spawnTrailParticle(_pos: Vec3, _colorHex: number): void {
+    // Handled by VfxSystem.syncProjectileRibbons()
   }
 
   updateVfx(dt: number): void {
-    for (let i = 0; i < this.explosionPool.length; i++) {
-      const e = this.explosionPool[i];
-      if (!e.active) continue;
-      e.age += dt;
-      if (e.age >= e.maxAge) {
-        e.active = false;
-        e.coreMesh.visible = false;
-        e.ringMesh.visible = false;
-        continue;
-      }
-      const t = e.age / e.maxAge;
-      const easeOut = 1 - (1 - t) * (1 - t);
-      e.coreMesh.scale.setScalar(0.5 + (e.maxScale - 0.5) * easeOut);
-      e.coreMat.opacity = (1 - t) * 0.82;
-
-      e.ringMesh.scale.setScalar(0.6 + e.maxScale * 1.45 * easeOut);
-      e.ringMat.opacity = (1 - t) * (1 - t) * 0.88;
-    }
-
-    for (let i = 0; i < this.explosionLights.length; i++) {
-      const l = this.explosionLights[i];
-      if (!l.active) continue;
-      l.age += dt;
-      if (l.age >= l.maxAge) {
-        l.active = false;
-        l.light.intensity = 0;
-        l.light.visible = false;
-        continue;
-      }
-      const t = l.age / l.maxAge;
-      l.light.intensity = l.peakIntensity * (1 - t) * (1 - t);
-    }
-
-    for (let i = 0; i < this.particlePool.length; i++) {
-      const p = this.particlePool[i];
-      if (!p.active) continue;
-      p.age += dt;
-      if (p.age >= p.maxAge) {
-        p.active = false;
-        p.mesh.visible = false;
-        continue;
-      }
-      p.vel.y -= 15 * p.gravityScale * dt;
-      p.mesh.position.x += p.vel.x * dt;
-      p.mesh.position.y += p.vel.y * dt;
-      p.mesh.position.z += p.vel.z * dt;
-      const life = 1 - p.age / p.maxAge;
-      p.mat.opacity = life * (p.gravityScale < 0 ? 0.5 : 0.9);
-      if (p.gravityScale < 0) {
-        p.mesh.scale.setScalar(p.baseScale * (1 + (1 - life) * 1.4));
-      }
-    }
+    this.vfx.update(dt);
   }
 
   resize(): void {
@@ -1699,6 +1593,7 @@ export class GameWorld {
   dispose(): void {
     delete window.__STARCREST_DEBUG__;
 
+    this.vfx.dispose();
     this.csm.remove();
     this.csm.dispose();
     this.terrainMaterialBundle.dispose();
