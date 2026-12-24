@@ -48,6 +48,7 @@ export class GameEngine {
   private readonly callbacks: EngineCallbacks;
 
   private readonly keys = new Set<string>();
+  private jumpTapQueued = false;
   private mouseLeft = false;
   private mouseRight = false;
   private sensitivity = 1.0;
@@ -113,6 +114,11 @@ export class GameEngine {
       grounded: true,
       skiing: false,
       jetting: false,
+      jumpBufferTimer: 0,
+      coyoteTimer: 0,
+      skiPulseTimer: 0,
+      skiChainTimer: 0,
+      skiChain: 0,
       energy: PHYSICS.MAX_ENERGY,
       jetRechargeTimer: 0,
       health: CTF.MAX_HEALTH,
@@ -148,6 +154,8 @@ export class GameEngine {
     this.bannerTimer = 0;
     this.commsOpen = false;
     this.scoreboardVisible = false;
+    this.jumpTapQueued = false;
+    this.accumulator = 0;
     this.pushFeed('CTF Match Started — First to 5 Captures!', 'alert');
   }
 
@@ -166,6 +174,11 @@ export class GameEngine {
     actor.grounded = true;
     actor.skiing = false;
     actor.jetting = false;
+    actor.jumpBufferTimer = 0;
+    actor.coyoteTimer = 0;
+    actor.skiPulseTimer = 0;
+    actor.skiChainTimer = 0;
+    actor.skiChain = 0;
     actor.energy = PHYSICS.MAX_ENERGY;
     actor.jetRechargeTimer = 0;
     actor.health = actor.maxHealth;
@@ -203,6 +216,7 @@ export class GameEngine {
 
   private readonly handleWindowBlur = (): void => {
     this.keys.clear();
+    this.jumpTapQueued = false;
     this.mouseLeft = false;
     this.mouseRight = false;
     this.scoreboardVisible = false;
@@ -244,6 +258,9 @@ export class GameEngine {
       if (e.code === 'KeyM') {
         this.sound.toggleMute();
         return;
+      }
+      if (e.code === 'Space') {
+        this.jumpTapQueued = true;
       }
     }
 
@@ -311,6 +328,7 @@ export class GameEngine {
   start(): void {
     this.paused = false;
     this.keys.clear();
+    this.jumpTapQueued = false;
     this.mouseLeft = false;
     this.mouseRight = false;
     this.commsOpen = false;
@@ -329,6 +347,7 @@ export class GameEngine {
   pause(): void {
     this.paused = true;
     this.keys.clear();
+    this.jumpTapQueued = false;
     this.mouseLeft = false;
     this.mouseRight = false;
     this.commsOpen = false;
@@ -338,6 +357,7 @@ export class GameEngine {
   }
 
   restart(): void {
+    this.accumulator = 0;
     this.resetMatchState();
     this.start();
   }
@@ -384,10 +404,12 @@ export class GameEngine {
   private getPlayerInput(): MoveInput {
     const forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
     const right = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const jumpPressed = this.jumpTapQueued;
+    this.jumpTapQueued = false;
     return {
       forward,
       right,
-      ski: this.keys.has('Space'),
+      jumpPressed,
       jet: this.mouseRight || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
       yaw: this.player.yaw,
       pitch: this.player.pitch,

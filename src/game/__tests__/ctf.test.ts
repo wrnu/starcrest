@@ -21,6 +21,11 @@ function makeCombatant(id: string, team: Team, pos = BASES[team].center): ActorS
     grounded: true,
     skiing: false,
     jetting: false,
+    jumpBufferTimer: 0,
+    coyoteTimer: 0,
+    skiPulseTimer: 0,
+    skiChainTimer: 0,
+    skiChain: 0,
     energy: PHYSICS.MAX_ENERGY,
     jetRechargeTimer: 0,
     health: CTF.MAX_HEALTH,
@@ -192,6 +197,14 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
             const sp = BASES[bot.team].spawns[i % BASES[bot.team].spawns.length];
             bot.pos = { x: sp.x, y: sp.y, z: sp.z };
             bot.vel = { x: 0, y: 0, z: 0 };
+            bot.grounded = true;
+            bot.skiing = false;
+            bot.jetting = false;
+            bot.jumpBufferTimer = 0;
+            bot.coyoteTimer = 0;
+            bot.skiPulseTimer = 0;
+            bot.skiChainTimer = 0;
+            bot.skiChain = 0;
             bot.alive = true;
             bot.health = bot.maxHealth;
             bot.energy = PHYSICS.MAX_ENERGY;

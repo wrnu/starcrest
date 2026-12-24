@@ -29,6 +29,11 @@ function makeActor(x = 0, z = 0): ActorState {
     grounded: true,
     skiing: false,
     jetting: false,
+    jumpBufferTimer: 0,
+    coyoteTimer: 0,
+    skiPulseTimer: 0,
+    skiChainTimer: 0,
+    skiChain: 0,
     energy: PHYSICS.MAX_ENERGY,
     jetRechargeTimer: 0,
     health: CTF.MAX_HEALTH,
@@ -83,50 +88,141 @@ describe('terrain & alpine ski-jet movement physics', () => {
     expect(clampDelta(-1)).toBe(0);
   });
 
-  it('accelerates past 30 m/s when skiing downhill', () => {
+  it('executes a regular jump (~2.0m height) on a single Space press and lands with walk friction', () => {
+    const actor = makeActor(0, MAP.BASE_Z);
+    const startY = actor.pos.y;
+    let peakHeight = 0;
+    let everSkied = false;
+
+    for (let i = 0; i < 90; i++) {
+      const input: MoveInput = {
+        forward: 0,
+        right: 0,
+        jumpPressed: i === 0,
+        jet: false,
+        yaw: 0,
+        pitch: 0,
+        fire: false,
+      };
+      stepActorPhysics(actor, input, PHYSICS.FIXED_DT);
+      peakHeight = Math.max(peakHeight, actor.pos.y - startY);
+      if (actor.skiing) everSkied = true;
+    }
+
+    expect(peakHeight).toBeGreaterThan(1.7);
+    expect(peakHeight).toBeLessThan(2.35);
+    expect(everSkied).toBe(false);
+    expect(actor.grounded).toBe(true);
+    expect(actor.skiing).toBe(false);
+  });
+
+  it('does NOT auto-ski when Space is held (only single initial keydown press)', () => {
+    const start = findDownhillPoint();
+    const actor = makeActor(start.x, start.z);
+    actor.vel.x = -Math.sin(start.yaw) * 12;
+    actor.vel.z = -Math.cos(start.yaw) * 12;
+
+    let everSkied = false;
+    for (let i = 0; i < 180; i++) {
+      // Holding Space without repeat only fires jumpPressed on tick 0
+      const input: MoveInput = {
+        forward: 1,
+        right: 0,
+        jumpPressed: i === 0,
+        jet: false,
+        yaw: start.yaw,
+        pitch: 0,
+        fire: false,
+      };
+      stepActorPhysics(actor, input, PHYSICS.FIXED_DT);
+      if (actor.skiing) everSkied = true;
+    }
+
+    expect(everSkied).toBe(false);
+    expect(Math.hypot(actor.vel.x, actor.vel.z)).toBeLessThan(20);
+  });
+
+  it('engages skiing and accelerates past 35 m/s with repeated Space taps downhill', () => {
     const start = findDownhillPoint();
     const actor = makeActor(start.x, start.z);
     actor.vel.x = -Math.sin(start.yaw) * 14;
     actor.vel.z = -Math.cos(start.yaw) * 14;
 
-    const input: MoveInput = {
-      forward: 1,
-      right: 0,
-      ski: true,
-      jet: false,
-      yaw: start.yaw,
-      pitch: 0,
-      fire: false,
-    };
-
     let peakSpeed = 0;
+    let skiTicks = 0;
     for (let i = 0; i < 240; i++) {
+      // Rhythmic Space taps every ~0.22s (13 ticks)
+      const tap = i % 13 === 0;
+      const input: MoveInput = {
+        forward: 1,
+        right: 0,
+        jumpPressed: tap,
+        jet: false,
+        yaw: start.yaw,
+        pitch: 0,
+        fire: false,
+      };
       stepActorPhysics(actor, input, PHYSICS.FIXED_DT);
+      if (actor.skiing) skiTicks++;
       const speed = Math.hypot(actor.vel.x, actor.vel.y, actor.vel.z);
       if (speed > peakSpeed) peakSpeed = speed;
     }
 
-    expect(peakSpeed).toBeGreaterThan(30);
+    expect(skiTicks).toBeGreaterThan(60);
+    expect(peakSpeed).toBeGreaterThan(35);
   });
 
-  it('preserves momentum when skiing uphill instead of hard-stopping', () => {
+  it('catches landing into ski after jetpack flight when tapping Space before touchdown', () => {
+    const start = findDownhillPoint();
+    const actor = makeActor(start.x, start.z);
+    actor.pos.y += 10;
+    actor.grounded = false;
+    actor.vel.x = -Math.sin(start.yaw) * 18;
+    actor.vel.z = -Math.cos(start.yaw) * 18;
+    actor.vel.y = -6;
+
+    let caughtSki = false;
+    let peakSpeed = 0;
+    for (let i = 0; i < 150; i++) {
+      const alt = actor.pos.y - getHeight(actor.pos.x, actor.pos.z);
+      // Buffer Space tap right before touchdown and continue tapping rhythmically
+      const tap = (alt < 2.4 && actor.vel.y < 0 && actor.jumpBufferTimer <= 0) || (actor.skiing && i % 14 === 0);
+      const input: MoveInput = {
+        forward: 1,
+        right: 0,
+        jumpPressed: tap,
+        jet: false,
+        yaw: start.yaw,
+        pitch: 0,
+        fire: false,
+      };
+      stepActorPhysics(actor, input, PHYSICS.FIXED_DT);
+      if (actor.skiing) caughtSki = true;
+      const spd = Math.hypot(actor.vel.x, actor.vel.y, actor.vel.z);
+      if (spd > peakSpeed) peakSpeed = spd;
+    }
+
+    expect(caughtSki).toBe(true);
+    expect(peakSpeed).toBeGreaterThan(26);
+  });
+
+  it('preserves momentum when tap-skiing uphill instead of hard-stopping', () => {
     const start = findDownhillPoint();
     const uphillYaw = start.yaw + Math.PI;
     const actor = makeActor(start.x, start.z);
     actor.vel.x = -Math.sin(uphillYaw) * 45;
     actor.vel.z = -Math.cos(uphillYaw) * 45;
 
-    const input: MoveInput = {
-      forward: 0,
-      right: 0,
-      ski: true,
-      jet: false,
-      yaw: uphillYaw,
-      pitch: 0,
-      fire: false,
-    };
-
     for (let i = 0; i < 30; i++) {
+      const input: MoveInput = {
+        forward: 0,
+        right: 0,
+        jumpPressed: i % 12 === 0,
+        jet: false,
+        yaw: uphillYaw,
+        pitch: 0,
+        fire: false,
+      };
       stepActorPhysics(actor, input, PHYSICS.FIXED_DT);
     }
 
@@ -140,7 +236,7 @@ describe('terrain & alpine ski-jet movement physics', () => {
     const jetInput: MoveInput = {
       forward: 0,
       right: 0,
-      ski: false,
+      jumpPressed: false,
       jet: true,
       yaw: 0,
       pitch: 0,

@@ -192,8 +192,18 @@ function clampHorizontalSpeed(vel: Vec3, maxSpeed: number): void {
   }
 }
 
+function applyCappedNormalHop(vel: Vec3, normal: Vec3, targetNormalVel: number): void {
+  const vn = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
+  if (vn < targetNormalVel) {
+    const add = targetNormalVel - vn;
+    vel.x += normal.x * add;
+    vel.y += normal.y * add;
+    vel.z += normal.z * add;
+  }
+}
+
 /**
- * Pure fixed-timestep movement step implementing alpine skiing,
+ * Pure fixed-timestep movement step implementing classic jump-tap alpine skiing,
  * slope-tangent momentum redirection, jetpack thrust/energy, and boundaries.
  */
 export function stepActorPhysics(
@@ -218,6 +228,22 @@ export function stepActorPhysics(
     wishZ /= wishLen;
   }
 
+  // Edge-triggered jump buffer & rhythmic ski timers
+  if (input.jumpPressed) {
+    actor.jumpBufferTimer = PHYSICS.JUMP_BUFFER_SEC;
+  } else if (actor.jumpBufferTimer > 0) {
+    actor.jumpBufferTimer = Math.max(0, actor.jumpBufferTimer - dt);
+  }
+  if (actor.skiPulseTimer > 0) {
+    actor.skiPulseTimer = Math.max(0, actor.skiPulseTimer - dt);
+  }
+  if (actor.skiChainTimer > 0) {
+    actor.skiChainTimer = Math.max(0, actor.skiChainTimer - dt);
+  }
+  if (actor.skiChainTimer <= 0 && actor.grounded && actor.skiPulseTimer <= 0) {
+    actor.skiChain = 0;
+  }
+
   // Jetpack energy management
   const wantsJet = input.jet && actor.energy > 0.01;
   actor.jetting = wantsJet;
@@ -232,27 +258,78 @@ export function stepActorPhysics(
     }
   }
 
-  // Sample surface directly beneath actor
+  // Sample surface directly beneath actor & update coyote time
   const preSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
   const wasGrounded = actor.grounded && actor.pos.y <= preSurface.y + PHYSICS.GROUND_SNAP_DIST;
+  if (wasGrounded) {
+    actor.coyoteTimer = PHYSICS.COYOTE_TIME_SEC;
+  } else if (actor.coyoteTimer > 0) {
+    actor.coyoteTimer = Math.max(0, actor.coyoteTimer - dt);
+  }
+
+  let justHopped = false;
 
   if (wantsJet) {
     // Jetpack lifts off ground cleanly and applies upward + air-control thrust
     actor.grounded = false;
     actor.skiing = false;
+    actor.skiPulseTimer = 0;
     actor.vel.y += (PHYSICS.JET_UP_THRUST - PHYSICS.GRAVITY) * dt;
     actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * dt;
     actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * dt;
     const drag = Math.max(0, 1 - PHYSICS.AIR_DRAG * dt);
     actor.vel.x *= drag;
     actor.vel.z *= drag;
-  } else if (wasGrounded && input.ski) {
-    // SKIING MODE: near-zero friction, gravity projected along slope tangent, smooth carving
+  } else if (actor.jumpBufferTimer > 0 && (wasGrounded || actor.coyoteTimer > 0)) {
+    // Case A: Edge-triggered Space press on ground or within coyote window
+    actor.jumpBufferTimer = 0;
+    actor.coyoteTimer = 0;
+    justHopped = true;
+
+    const n = preSurface.normal;
+    const horizSpeed = Math.hypot(actor.vel.x, actor.vel.z);
+    // Regular jump on first press while standing/walking; rhythmic taps or high-speed/air catches engage skiing
+    const triggerSki =
+      actor.skiPulseTimer > 0 ||
+      actor.skiChain >= 1 ||
+      horizSpeed > PHYSICS.MAX_WALK_SPEED + 0.5 ||
+      (!wasGrounded && (horizSpeed >= PHYSICS.SKI_CATCH_MIN_SPEED || actor.vel.y < -3.5));
+
+    if (triggerSki) {
+      redirectVelocityAlongSlope(actor.vel, n, 0.99);
+      actor.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
+      actor.skiChain += 1;
+      actor.skiChainTimer = PHYSICS.SKI_CHAIN_WINDOW_SEC;
+
+      // Apply responsive lateral carving on the ski-hop tick
+      if (wishLen > 1e-4) {
+        const wDotN = wishX * n.x + wishZ * n.z;
+        const wx = wishX - wDotN * n.x;
+        const wy = -wDotN * n.y;
+        const wz = wishZ - wDotN * n.z;
+        const wNorm = Math.hypot(wx, wy, wz) || 1;
+        actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+        actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+        actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+      }
+
+      applyCappedNormalHop(actor.vel, n, PHYSICS.SKI_HOP_VELOCITY);
+      actor.grounded = false;
+      actor.skiing = true;
+    } else {
+      // Crisp regular jump (~2.0m clear height under GRAVITY = 19.6)
+      actor.vel.y = Math.max(actor.vel.y, PHYSICS.JUMP_VELOCITY);
+      actor.grounded = false;
+      actor.skiing = false;
+      actor.skiChain = 1;
+      actor.skiChainTimer = PHYSICS.SKI_CHAIN_WINDOW_SEC;
+    }
+  } else if (wasGrounded && actor.skiPulseTimer > 0) {
+    // Case B: Active Ski Pulse while grounded — near-zero friction, slope gravity, carving
     actor.grounded = true;
     actor.skiing = true;
     const n = preSurface.normal;
 
-    // Smoothly align velocity with slope tangent without losing momentum on curved hills
     redirectVelocityAlongSlope(actor.vel, n, 1.0);
 
     // Gravity projected onto slope tangent: g_tan = g - (g . n) n
@@ -282,7 +359,7 @@ export function stepActorPhysics(
     actor.vel.y *= skiDrag;
     actor.vel.z *= skiDrag;
   } else if (wasGrounded) {
-    // WALKING MODE: crisp ground friction & bounded walk speed
+    // Case C: Normal Walking — crisp ground friction & bounded walk speed
     actor.grounded = true;
     actor.skiing = false;
     const n = preSurface.normal;
@@ -306,9 +383,9 @@ export function stepActorPhysics(
     actor.vel.y -= vn * n.y;
     actor.vel.z -= vn * n.z;
   } else {
-    // AIRBORNE (no jet)
+    // Case D: Airborne (no jet)
     actor.grounded = false;
-    actor.skiing = false;
+    actor.skiing = actor.skiPulseTimer > 0;
     actor.vel.y -= PHYSICS.GRAVITY * dt;
     if (wishLen > 1e-4) {
       actor.vel.x += wishX * PHYSICS.AIR_PASSIVE_ACCEL * dt;
@@ -361,35 +438,62 @@ export function stepActorPhysics(
   // Resolve solid side collisions with base structures
   resolveBoxSideCollisions(actor, colliders);
 
-  // Post-integration ground / slope collision & redirection
+  // Post-integration ground / slope collision & touchdown catch
   const postSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
   const n = postSurface.normal;
   const distAbove = actor.pos.y - postSurface.y;
 
   if (distAbove <= 0) {
     actor.pos.y = postSurface.y;
-    if (input.ski) {
-      // Smooth grounded curvature conserves 100%; airborne touchdown preserves 97%
-      redirectVelocityAlongSlope(actor.vel, n, wasGrounded ? 1.0 : 0.97);
+    const horizSpeed = Math.hypot(actor.vel.x, actor.vel.z);
+    const canCatchSki =
+      !wantsJet &&
+      (actor.skiPulseTimer > 0 ||
+        (actor.jumpBufferTimer > 0 &&
+          (actor.skiChain >= 1 ||
+            horizSpeed >= PHYSICS.SKI_CATCH_MIN_SPEED ||
+            actor.vel.y < -4.0)));
+
+    if (canCatchSki) {
+      // Catch slope cleanly — convert vertical drop into downhill ski momentum
+      redirectVelocityAlongSlope(actor.vel, n, wasGrounded ? 1.0 : 0.985);
+      if (actor.jumpBufferTimer > 0) {
+        actor.jumpBufferTimer = 0;
+        actor.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
+        actor.skiChain = Math.max(2, actor.skiChain + 1);
+        actor.skiChainTimer = PHYSICS.SKI_CHAIN_WINDOW_SEC;
+        if (wasGrounded) {
+          applyCappedNormalHop(actor.vel, n, PHYSICS.SKI_HOP_VELOCITY);
+          actor.grounded = false;
+        } else {
+          // Airborne landing-catch: stick cleanly onto slope so full carving & slope gravity engage immediately
+          actor.grounded = true;
+        }
+        actor.skiing = true;
+      } else {
+        actor.grounded = true;
+        actor.skiing = true;
+      }
     } else {
       redirectVelocityAlongSlope(actor.vel, n, 0);
+      actor.grounded = !wantsJet;
+      actor.skiing = false;
     }
-    actor.grounded = !wantsJet;
-    actor.skiing = actor.grounded && input.ski;
-  } else if (wasGrounded && !wantsJet && distAbove <= PHYSICS.GROUND_SNAP_DIST) {
+  } else if (!justHopped && wasGrounded && !wantsJet && distAbove <= PHYSICS.GROUND_SNAP_DIST) {
     const vn = actor.vel.x * n.x + actor.vel.y * n.y + actor.vel.z * n.z;
     if (vn <= PHYSICS.CREST_LAUNCH_NORMAL_VEL) {
       actor.pos.y = postSurface.y;
-      redirectVelocityAlongSlope(actor.vel, n, input.ski ? 1.0 : 0);
+      const activeSki = actor.skiPulseTimer > 0;
+      redirectVelocityAlongSlope(actor.vel, n, activeSki ? 1.0 : 0);
       actor.grounded = true;
-      actor.skiing = input.ski;
+      actor.skiing = activeSki;
     } else {
       actor.grounded = false;
-      actor.skiing = false;
+      actor.skiing = actor.skiPulseTimer > 0;
     }
   } else {
     actor.grounded = false;
-    actor.skiing = false;
+    actor.skiing = !wantsJet && actor.skiPulseTimer > 0;
   }
 }
 

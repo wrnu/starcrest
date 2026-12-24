@@ -44,6 +44,11 @@ export function createTeamBots(): ActorState[] {
         grounded: true,
         skiing: false,
         jetting: false,
+        jumpBufferTimer: 0,
+        coyoteTimer: 0,
+        skiPulseTimer: 0,
+        skiChainTimer: 0,
+        skiChain: 0,
         energy: PHYSICS.MAX_ENERGY,
         jetRechargeTimer: 0,
         health: CTF.MAX_HEALTH,
@@ -385,12 +390,12 @@ export function computeBotInput(
   const n = getNormal(bot.pos.x, bot.pos.z);
   const slopeDot = n.x * dirX + n.z * dirZ;
 
-  let ski: boolean;
+  let wantsSki: boolean;
   if (isPreciseObjective) {
     // Release ski on final approach or when drifting sideways so traction locks onto the ramp/flag
-    ski = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 15);
+    wantsSki = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 15);
   } else {
-    ski = moveDist > 16 && perpSpeed < 24 && (slopeDot > 0.02 || alongSpeed > 13);
+    wantsSki = moveDist > 16 && perpSpeed < 24 && (slopeDot > 0.02 || alongSpeed > 13);
   }
 
   // Jet directly onto elevated flag stands on final approach, or crest valley hills at low altitude
@@ -409,10 +414,28 @@ export function computeBotInput(
     : (needsHillClimb || needsEscapeJet || antiStuckJet) &&
       (bot.energy > 30 || (bot.jetting && bot.energy > 14));
 
+  // Emit rhythmic landing-timed Space taps using the exact same jump-tap ski physics as humans
+  const vRelNormal = bot.vel.x * n.x + bot.vel.y * n.y + bot.vel.z * n.z;
+  const landingSoon =
+    !bot.grounded && vRelNormal < -0.5 && altitude < Math.max(1.6, -vRelNormal * 0.16);
+  const wantSkiTap =
+    wantsSki &&
+    !jet &&
+    bot.jumpBufferTimer <= 0 &&
+    ((bot.grounded && bot.skiPulseTimer <= 0.1) || (landingSoon && bot.skiPulseTimer <= 0.14));
+  const wantObstacleHop =
+    !wantsSki &&
+    !jet &&
+    bot.grounded &&
+    horizSpeed < 2.2 &&
+    moveDist > 8 &&
+    Math.sin(bot.botTimer * 4.0) > 0.78;
+  const jumpPressed = wantSkiTap || wantObstacleHop;
+
   return {
     forward,
     right,
-    ski,
+    jumpPressed,
     jet,
     yaw: nextYaw,
     pitch: nextPitch,

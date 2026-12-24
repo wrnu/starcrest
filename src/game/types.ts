@@ -43,7 +43,7 @@ export interface WorldColliders {
 export interface MoveInput {
   forward: number; // -1..1
   right: number;   // -1..1
-  ski: boolean;
+  jumpPressed: boolean;
   jet: boolean;
   yaw: number;     // radians
   pitch: number;   // radians
@@ -63,6 +63,11 @@ export interface ActorState {
   grounded: boolean;
   skiing: boolean;
   jetting: boolean;
+  jumpBufferTimer: number;
+  coyoteTimer: number;
+  skiPulseTimer: number;
+  skiChainTimer: number;
+  skiChain: number;
   energy: number;
   jetRechargeTimer: number;
   health: number;
