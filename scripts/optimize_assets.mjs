@@ -173,8 +173,9 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
       const dstKtx = path.join(tmpDir, `tex_${i}.ktx2`);
 
       const meta = await sharp(Buffer.from(img)).metadata();
-      const targetW = nextPow2Down(Math.min(meta.width || 512, maxTexSize));
-      const targetH = nextPow2Down(Math.min(meta.height || 512, maxTexSize));
+      const roleMax = role === 'linear' ? Math.min(512, maxTexSize) : maxTexSize;
+      const targetW = nextPow2Down(Math.min(meta.width || 512, roleMax));
+      const targetH = nextPow2Down(Math.min(meta.height || 512, roleMax));
 
       const hasAlpha = Boolean(meta.hasAlpha);
       let pipeline = sharp(Buffer.from(img)).resize(targetW, targetH, { kernel: 'lanczos3' });

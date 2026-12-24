@@ -6,3 +6,4 @@ assets_raw/
 .tools/
 .venv-3d/
 *.blend1
+__pycache__/

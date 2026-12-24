@@ -284,6 +284,7 @@ function getOrCreateTeamMaterial(
     name.includes('teamaccent') ||
     name.includes('teamtrim') ||
     name.includes('teamglow') ||
+    name.includes('teambeacon') ||
     name.includes('visorglow');
 
   if (!isTeamSensitive || !(srcMat instanceof THREE.MeshStandardMaterial)) {
@@ -301,7 +302,7 @@ function getOrCreateTeamMaterial(
   const palette = TEAM_PALETTE[team];
   const mat = srcMat.clone();
 
-  if (name.includes('teamglow')) {
+  if (name.includes('teamglow') || name.includes('teambeacon')) {
     mat.color.setHex(palette.glowHex);
     mat.emissive.setHex(palette.glowHex);
     mat.emissiveIntensity = Math.max(1.75, mat.emissiveIntensity || 1.85);
@@ -525,6 +526,13 @@ export function cloneAssetScene(
 /**
  * Clones a loaded model and binds cached faction-colored PBR materials.
  */
+function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): boolean {
+  const arr = Array.isArray(mat) ? mat : [mat];
+  if (arr.length !== 1) return false;
+  const n = (arr[0]?.name || '').toLowerCase();
+  return n.includes('glow') || n.includes('beacon') || n.includes('visor') || n.includes('accent') || n.includes('trim') || n.includes('plasma');
+}
+
 export function cloneTeamModel(
   source: THREE.Group,
   team: Team,
@@ -534,7 +542,7 @@ export function cloneTeamModel(
   const clone = source.clone(true);
   clone.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    obj.castShadow = castShadow;
+    obj.castShadow = castShadow && !isDecorativeNoShadow(obj.material);
     obj.receiveShadow = receiveShadow;
 
     if (Array.isArray(obj.material)) {
