@@ -1,21 +1,20 @@
-import { defineConfig } from 'vitest/config';
+import { defineConfig } from 'vite';
 
 export default defineConfig({
-  server: {
-    port: 5173,
-    strictPort: false,
-  },
+  base: './',
   build: {
+    target: 'es2022',
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks: {
           three: ['three'],
+          postfx: ['postprocessing', 'n8ao'],
         },
       },
     },
   },
-  test: {
-    environment: 'node',
-    include: ['src/**/*.test.ts'],
+  server: {
+    port: 5173,
   },
 });

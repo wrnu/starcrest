@@ -1,10 +1,21 @@
 import * as THREE from 'three';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { cloneAssetScene, cloneTeamModel, disposeGameAssets, type GameAssets } from './assets';
+import {
+  BloomEffect,
+  EffectComposer,
+  EffectPass,
+  RenderPass,
+  ToneMappingEffect,
+  ToneMappingMode,
+} from 'postprocessing';
+import { N8AOPostPass } from 'n8ao';
+import {
+  cloneAssetScene,
+  cloneTeamModel,
+  disposeGameAssets,
+  type GameAssets,
+} from './assets';
 import { BASE_GEOMETRY, BASES, createBaseColliders, MAP } from './config';
 import {
   createGlowSpriteTexture,
@@ -22,6 +33,33 @@ import type {
   WeaponId,
   WorldColliders,
 } from './types';
+
+export interface RenderStats {
+  calls: number;
+  triangles: number;
+  textures: number;
+  geometries: number;
+  quality: GraphicsQuality;
+  csmCascades: number;
+  n8aoEnabled: boolean;
+  ktx2Loaded: boolean;
+  hdrLoaded: boolean;
+}
+
+export interface StarcrestDebugApi {
+  getRenderStats: () => RenderStats;
+  setShowcaseCamera: (
+    pos: [number, number, number],
+    lookAt: [number, number, number]
+  ) => void;
+  clearShowcaseCamera: () => void;
+}
+
+declare global {
+  interface Window {
+    __STARCREST_DEBUG__?: StarcrestDebugApi;
+  }
+}
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -54,7 +92,6 @@ function createAlpineMountainRing(): THREE.Mesh {
   for (let r = 0; r <= ringSegs; r++) {
     const rt = r / ringSegs;
     const radius = innerR + (outerR - innerR) * rt;
-    // Envelope rises from inner valley rim to majestic peaks at mid-ring and drops softly behind
     const env = Math.sin(rt * Math.PI);
     const peakEnv = Math.pow(env, 0.85);
 
@@ -64,7 +101,6 @@ function createAlpineMountainRing(): THREE.Mesh {
       const x = Math.cos(theta) * radius;
       const z = Math.sin(theta) * radius;
 
-      // Multi-octave deterministic ridged alpine skyline
       const r1 = 1 - Math.abs(Math.sin(theta * 5.0 + 0.6));
       const r2 = 1 - Math.abs(Math.sin(theta * 11.0 - 1.2 + rt * 1.4));
       const r3 = 1 - Math.abs(Math.cos(theta * 21.0 + 0.4 - rt * 2.1));
@@ -78,11 +114,10 @@ function createAlpineMountainRing(): THREE.Mesh {
       positions[ptr * 3 + 1] = y;
       positions[ptr * 3 + 2] = z;
 
-      // Snowline transition with natural ridge snow accumulation
-      const snowBlend = Math.max(0, Math.min(1, (y - 78 + r3 * 22) / 52));
-      const cliffBlend = Math.max(0, Math.min(1, (y - 25) / 65));
-      tmpCol.lerpColors(rockCol, slateCol, cliffBlend);
-      tmpCol.lerp(snowCol, snowBlend);
+      const snowLine = 72 + Math.sin(theta * 7.0) * 18;
+      const snowFactor = THREE.MathUtils.smoothstep(y, snowLine, snowLine + 44);
+      const midFactor = THREE.MathUtils.smoothstep(y, 24, snowLine);
+      tmpCol.copy(rockCol).lerp(slateCol, midFactor).lerp(snowCol, snowFactor);
 
       colors[ptr * 3] = tmpCol.r;
       colors[ptr * 3 + 1] = tmpCol.g;
@@ -91,14 +126,14 @@ function createAlpineMountainRing(): THREE.Mesh {
     }
   }
 
+  const stride = radialSegs + 1;
   for (let r = 0; r < ringSegs; r++) {
     for (let s = 0; s < radialSegs; s++) {
-      const a = r * (radialSegs + 1) + s;
+      const a = r * stride + s;
       const b = a + 1;
-      const c = a + (radialSegs + 1);
+      const c = a + stride;
       const d = c + 1;
-      indices.push(a, c, b);
-      indices.push(b, c, d);
+      indices.push(a, b, c, b, d, c);
     }
   }
 
@@ -110,34 +145,60 @@ function createAlpineMountainRing(): THREE.Mesh {
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.88,
-    metalness: 0.04,
-    envMapIntensity: 0.65,
+    roughness: 0.9,
+    metalness: 0.03,
+    fog: true,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = false;
   mesh.castShadow = false;
+  mesh.name = 'AlpineMountainRing';
   return mesh;
 }
 
-function createTerrainMesh(terrainMat: THREE.MeshStandardMaterial): THREE.Mesh {
-  const segs = MAP.TERRAIN_SEGMENTS;
+function createTerrainMesh(material: THREE.Material): THREE.Mesh {
+  const segs = 256;
   const geo = new THREE.PlaneGeometry(MAP.SIZE, MAP.SIZE, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    pos.setY(i, getHeight(x, z));
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const z = posAttr.getZ(i);
+    posAttr.setY(i, getHeight(x, z));
   }
   geo.computeVertexNormals();
 
-  const mesh = new THREE.Mesh(geo, terrainMat);
+  const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = true;
   mesh.castShadow = false;
+  mesh.name = 'MistfallTerrain';
   return mesh;
+}
+
+interface ActorVisual {
+  group: THREE.Group;
+  lod0Root: THREE.Group;
+  lod1Root: THREE.Group;
+  torso: THREE.Object3D | null;
+  head: THREE.Object3D | null;
+  leftLeg: THREE.Object3D | null;
+  rightLeg: THREE.Object3D | null;
+  leftArm: THREE.Object3D | null;
+  rightArm: THREE.Object3D | null;
+  flameL: THREE.Mesh;
+  flameR: THREE.Mesh;
+  weapons: Record<WeaponId, THREE.Group>;
+  stridePhase: number;
+  bankAngle: number;
+}
+
+interface FlagVisual {
+  group: THREE.Group;
+  cloth: THREE.Mesh;
+  clothBasePos: Float32Array;
+  lastPos: THREE.Vector3;
 }
 
 interface ExplosionSlot {
@@ -170,29 +231,6 @@ interface ParticleSlot {
   baseScale: number;
 }
 
-interface ActorVisual {
-  group: THREE.Group;
-  modelRoot: THREE.Group;
-  torso: THREE.Object3D | null;
-  head: THREE.Object3D | null;
-  leftLeg: THREE.Object3D | null;
-  rightLeg: THREE.Object3D | null;
-  leftArm: THREE.Object3D | null;
-  rightArm: THREE.Object3D | null;
-  flameL: THREE.Mesh;
-  flameR: THREE.Mesh;
-  weapons: Record<WeaponId, THREE.Group>;
-  stridePhase: number;
-  bankAngle: number;
-}
-
-interface FlagVisual {
-  group: THREE.Group;
-  cloth: THREE.Mesh;
-  clothBasePos: Float32Array;
-  lastPos: THREE.Vector3;
-}
-
 interface ViewmodelRig {
   discus: THREE.Group;
   chaingun: THREE.Group;
@@ -201,6 +239,8 @@ interface ViewmodelRig {
   barrelCluster: THREE.Object3D | null;
   ammoDrum: THREE.Object3D | null;
 }
+
+const TROOPER_LOD1_DIST_SQ = 55 * 55;
 
 export class GameWorld {
   readonly scene: THREE.Scene;
@@ -211,17 +251,27 @@ export class GameWorld {
   private readonly assets: GameAssets;
   private readonly terrainMaterialBundle: PhotorealisticTerrainMaterial;
   private readonly glowSpriteTex: THREE.CanvasTexture;
-  private readonly sunLight: THREE.DirectionalLight;
   private readonly sunDir = new THREE.Vector3();
   private readonly pmremGenerator: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
 
-  // Selective HDR Post-Processing (EffectComposer + UnrealBloomPass + OutputPass)
+  // 3-Cascade Shadow Maps
+  private readonly csm: CSM;
+  private readonly csmRegisteredMats = new WeakSet<THREE.Material>();
+
+  // Post-Processing: pmndrs/postprocessing + Half-Res N8AO + Mipmap Bloom + AgX
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly outputPass: OutputPass;
+  private readonly n8aoPass: N8AOPostPass;
+  private readonly bloomEffect: BloomEffect;
+  private readonly toneMappingEffect: ToneMappingEffect;
+  private readonly effectPass: EffectPass;
   private quality: GraphicsQuality = 'high';
+
+  // Telemetry & showcase camera state
+  private lastSceneCalls = 0;
+  private lastSceneTriangles = 0;
+  private showcaseCameraActive = false;
 
   // Camera dynamic FOV & ski-carve roll state
   private baseFov = 90;
@@ -245,6 +295,7 @@ export class GameWorld {
   private readonly radarDishes: THREE.Object3D[] = [];
   private readonly repairEmitters: THREE.Object3D[] = [];
   private readonly beaconBeams: THREE.Mesh[] = [];
+  private readonly extraDisposables: THREE.Material[] = [];
 
   // Pooled projectiles (zero allocations in hot loop)
   private readonly discusPool: THREE.Group[] = [];
@@ -258,85 +309,109 @@ export class GameWorld {
 
   // Reusable scratch objects (zero hot-loop allocations)
   private readonly tmpDir = new THREE.Vector3();
-  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpProj = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpEuler = new THREE.Euler();
 
-  constructor(canvas: HTMLCanvasElement, assets: GameAssets) {
+  /**
+   * Creates the single shared WebGL2 renderer used for both KTX2 support
+   * detection during bootstrap and runtime rendering.
+   */
+  static createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false, // MSAA 4x handled by EffectComposer HalfFloat target
+      powerPreference: 'high-performance',
+      stencil: false,
+      depth: true,
+    });
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(w, h);
+    // CRITICAL: ToneMappingEffect(AGX) performs the single tone-mapping pass
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    return renderer;
+  }
+
+  constructor(renderer: THREE.WebGLRenderer, assets: GameAssets) {
+    this.renderer = renderer;
     this.assets = assets;
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xc2d7e8, 0.00105);
+    this.scene.fog = new THREE.FogExp2(0xc4d8ea, 0.00095);
     this.colliders = createBaseColliders();
 
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
-
     this.camera = new THREE.PerspectiveCamera(90, w / h, 0.12, 1600);
-
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(w, h);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.glowSpriteTex = createGlowSpriteTexture();
 
-    // Physically based Preetham HDR Sky + PMREM IBL
+    // Real 2K Alpine HDRI + PMREM IBL (with Preetham Sky fallback)
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
     this.setupAtmosphereAndSky();
 
-    // Real-time directional alpine sun shadows (texel-snapped around player)
-    const hemi = new THREE.HemisphereLight(0xcbe6ff, 0x3b4852, 0.55);
+    // Ambient alpine bounce fill (HDRI IBL provides primary specular & sky irradiance)
+    const hemi = new THREE.HemisphereLight(0xc8e4ff, 0x3b4852, 0.42);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1dc, 2.75);
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 30;
-    this.sunLight.shadow.camera.far = 560;
-    const shadowHalf = 135;
-    this.sunLight.shadow.camera.left = -shadowHalf;
-    this.sunLight.shadow.camera.right = shadowHalf;
-    this.sunLight.shadow.camera.top = shadowHalf;
-    this.sunLight.shadow.camera.bottom = -shadowHalf;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.055;
-    this.scene.add(this.sunLight);
-    this.scene.add(this.sunLight.target);
+    // 3-Cascade Shadow Maps (CSM) — texel-snapped per cascade
+    this.csm = new CSM({
+      maxFar: 260,
+      cascades: 3,
+      mode: 'practical',
+      parent: this.scene,
+      shadowMapSize: 2048,
+      lightDirection: this.sunDir.clone().negate(),
+      lightIntensity: 2.75,
+      lightNear: 1,
+      lightFar: 900,
+      lightMargin: 160,
+      camera: this.camera,
+    });
+    this.csm.fade = true;
+    this.csm.updateFrustums();
+    for (let i = 0; i < this.csm.lights.length; i++) {
+      const light = this.csm.lights[i];
+      light.color.setHex(0xfff2de);
+      light.shadow.bias = -0.00025;
+      light.shadow.normalBias = 0.045;
+    }
 
     // Subtle cool alpine bounce rim light
-    const rim = new THREE.DirectionalLight(0x7cc8ff, 0.42);
+    const rim = new THREE.DirectionalLight(0x7cc8ff, 0.36);
     rim.position.set(-190, 95, -160);
     this.scene.add(rim);
 
     // Distant encircling snow-capped mountain peaks
-    this.scene.add(createAlpineMountainRing());
+    const mountainRing = createAlpineMountainRing();
+    this.scene.add(mountainRing);
 
-    // 256x256 Dual-scale Multi-biome PBR Splatted Terrain
+    // 256x256 3-Binding sampler2DArray PBR Terrain (chained cleanly with CSM!)
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.terrainMaterialBundle = createPhotorealisticTerrainMaterial(maxAniso);
+    this.terrainMaterialBundle = createPhotorealisticTerrainMaterial(
+      this.assets.terrainTextures,
+      maxAniso
+    );
+    this.terrainMaterialBundle.setSunDirection(this.sunDir);
+    this.registerTerrainMaterialWithCsm(this.terrainMaterialBundle);
     this.scene.add(createTerrainMesh(this.terrainMaterialBundle.material));
 
-    // Instanced snow-laden conifers & weathered granite boulders outside ski corridors
+    // Instanced branch-card pines + BatchedMesh sculpted granite boulders
     this.scatterAlpineScenery();
 
-    // Build symmetrical Crimson Talon & Azure Spire Blender PBR Bases
+    // Symmetrical Crimson Talon & Azure Spire Trim-Sheet PBR Bases
     this.buildBase('crimson_talon');
     this.buildBase('azure_spire');
 
-    // Build CTF Flags (machined titanium lance + vertex-waving cloth)
+    // CTF Flags (machined lance + vertex-waving cloth)
     this.flagVisuals = {
       crimson_talon: this.createFlagVisual('crimson_talon'),
       azure_spire: this.createFlagVisual('azure_spire'),
@@ -351,62 +426,143 @@ export class GameWorld {
     // Initialize pooled projectiles, explosions, dynamic point lights, and particles
     this.initPools();
 
-    // Selective HDR EffectComposer (HalfFloatType preserves emissive values > 1.0 for bloom)
-    const composerTarget = new THREE.WebGLRenderTarget(w, h, {
-      type: THREE.HalfFloatType,
-      samples: 4,
+    // Post-Processing: pmndrs/postprocessing HalfFloat MSAA4 -> N8AOPostPass -> Bloom + AgX
+    this.composer = new EffectComposer(this.renderer, {
+      frameBufferType: THREE.HalfFloatType,
+      multisampling: 4,
     });
-    this.composer = new EffectComposer(this.renderer, composerTarget);
+
     this.renderPass = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.30, 0.42, 1.05);
-    this.outputPass = new OutputPass();
+    // Capture exact main-camera render call/triangle counts right after RenderPass
+    const origRenderPassRender = this.renderPass.render.bind(this.renderPass);
+    this.renderPass.render = (r, inputBuffer, outputBuffer, deltaTime, stencilTest) => {
+      origRenderPassRender(r, inputBuffer, outputBuffer, deltaTime, stencilTest);
+      this.lastSceneCalls = r.info.render.calls;
+      this.lastSceneTriangles = r.info.render.triangles;
+    };
+
+    this.n8aoPass = new N8AOPostPass(this.scene, this.camera, w, h);
+    this.n8aoPass.configuration.halfRes = true;
+    this.n8aoPass.configuration.aoRadius = 1.4;
+    this.n8aoPass.configuration.intensity = 1.55;
+    this.n8aoPass.configuration.distanceFalloff = 0.85;
+    this.n8aoPass.configuration.aoSamples = 12;
+    this.n8aoPass.configuration.denoiseSamples = 4;
+    this.n8aoPass.configuration.denoiseRadius = 8;
+    this.n8aoPass.configuration.gammaCorrection = false;
+
+    this.bloomEffect = new BloomEffect({
+      mipmapBlur: true,
+      luminanceThreshold: 1.05,
+      intensity: 0.34,
+      radius: 0.55,
+    });
+    this.toneMappingEffect = new ToneMappingEffect({
+      mode: ToneMappingMode.AGX,
+    });
+    this.effectPass = new EffectPass(
+      this.camera,
+      this.bloomEffect,
+      this.toneMappingEffect
+    );
+
     this.composer.addPass(this.renderPass);
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(this.outputPass);
+    this.composer.addPass(this.n8aoPass);
+    this.composer.addPass(this.effectPass);
+    this.composer.setSize(w, h);
+
+    // Expose read-only telemetry & showcase camera hook for QA verification
+    this.installDebugHook();
+  }
+
+  private registerTerrainMaterialWithCsm(bundle: PhotorealisticTerrainMaterial): void {
+    const mat = bundle.material;
+    if (this.csmRegisteredMats.has(mat)) return;
+    this.csmRegisteredMats.add(mat);
+
+    this.csm.setupMaterial(mat);
+    const csmCompile = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      csmCompile.call(mat, shader, renderer);
+      bundle.applyTerrainShader(shader);
+    };
+    mat.customProgramCacheKey = () => 'starcrest-alpine-terrain-v3-csm';
+    mat.needsUpdate = true;
+  }
+
+  private setupCsmForMaterial(mat: THREE.Material | null | undefined): void {
+    if (!mat || this.csmRegisteredMats.has(mat)) return;
+    if (
+      mat instanceof THREE.MeshStandardMaterial ||
+      mat instanceof THREE.MeshPhysicalMaterial
+    ) {
+      this.csmRegisteredMats.add(mat);
+      this.csm.setupMaterial(mat);
+      mat.needsUpdate = true;
+    }
+  }
+
+  private setupCsmForObject(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let i = 0; i < mats.length; i++) {
+          this.setupCsmForMaterial(mats[i]);
+        }
+      }
+    });
   }
 
   private setupAtmosphereAndSky(): void {
-    const sky = new Sky();
-    sky.scale.setScalar(1800);
-
-    const uniforms = sky.material.uniforms;
-    uniforms['turbidity'].value = 2.6;
-    uniforms['rayleigh'].value = 1.35;
-    uniforms['mieCoefficient'].value = 0.004;
-    uniforms['mieDirectionalG'].value = 0.84;
-
     // Crisp golden-morning alpine sun (elevation 24 deg, azimuth 38 deg)
     const phi = THREE.MathUtils.degToRad(90 - 24);
     const theta = THREE.MathUtils.degToRad(38);
     this.sunDir.setFromSphericalCoords(1, phi, theta).normalize();
-    uniforms['sunPosition'].value.copy(this.sunDir);
 
-    this.scene.add(sky);
+    if (this.assets.envHdr) {
+      this.envRT = this.pmremGenerator.fromEquirectangular(this.assets.envHdr);
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 1.0;
+      this.scene.background = this.assets.envHdr;
+      this.scene.backgroundBlurriness = 0.015;
+      this.scene.backgroundIntensity = 1.05;
+      // Align HDRI sun azimuth cleanly with directional CSM sun
+      this.scene.backgroundRotation.set(0, THREE.MathUtils.degToRad(38), 0);
+      this.scene.environmentRotation.set(0, THREE.MathUtils.degToRad(38), 0);
+    } else {
+      const sky = new Sky();
+      sky.scale.setScalar(1800);
+      const uniforms = sky.material.uniforms;
+      uniforms['turbidity'].value = 2.6;
+      uniforms['rayleigh'].value = 1.35;
+      uniforms['mieCoefficient'].value = 0.004;
+      uniforms['mieDirectionalG'].value = 0.84;
+      uniforms['sunPosition'].value.copy(this.sunDir);
+      this.scene.add(sky);
 
-    // Bake Preetham sky into real HDR PMREM IBL environment map
-    const envScene = new THREE.Scene();
-    const envSky = new Sky();
-    envSky.scale.setScalar(100);
-    envSky.material.uniforms['turbidity'].value = 2.6;
-    envSky.material.uniforms['rayleigh'].value = 1.35;
-    envSky.material.uniforms['mieCoefficient'].value = 0.004;
-    envSky.material.uniforms['mieDirectionalG'].value = 0.84;
-    envSky.material.uniforms['sunPosition'].value.copy(this.sunDir);
-    envScene.add(envSky);
+      const envScene = new THREE.Scene();
+      const envSky = new Sky();
+      envSky.scale.setScalar(100);
+      envSky.material.uniforms['turbidity'].value = 2.6;
+      envSky.material.uniforms['rayleigh'].value = 1.35;
+      envSky.material.uniforms['mieCoefficient'].value = 0.004;
+      envSky.material.uniforms['mieDirectionalG'].value = 0.84;
+      envSky.material.uniforms['sunPosition'].value.copy(this.sunDir);
+      envScene.add(envSky);
 
-    this.envRT = this.pmremGenerator.fromScene(envScene, 0.04);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.85;
-
-    envSky.geometry.dispose();
-    envSky.material.dispose();
+      this.envRT = this.pmremGenerator.fromScene(envScene, 0.04);
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 0.85;
+      envSky.geometry.dispose();
+      envSky.material.dispose();
+    }
 
     // Subtle warm sun halo sprite in sky
     const sunSpriteMat = new THREE.SpriteMaterial({
       map: this.glowSpriteTex,
       color: new THREE.Color(2.2, 2.0, 1.65),
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.65,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,
@@ -417,21 +573,49 @@ export class GameWorld {
     this.scene.add(sunSprite);
   }
 
+  private installDebugHook(): void {
+    window.__STARCREST_DEBUG__ = {
+      getRenderStats: (): RenderStats => ({
+        calls: this.lastSceneCalls,
+        triangles: this.lastSceneTriangles,
+        textures: this.renderer.info.memory.textures,
+        geometries: this.renderer.info.memory.geometries,
+        quality: this.quality,
+        csmCascades: this.csm.cascades,
+        n8aoEnabled: this.n8aoPass.enabled,
+        ktx2Loaded: this.assets.ktx2Loaded,
+        hdrLoaded: this.assets.hdrLoaded,
+      }),
+      setShowcaseCamera: (pos, lookAt) => {
+        this.showcaseCameraActive = true;
+        this.viewmodelRoot.visible = false;
+        this.camera.position.set(pos[0], pos[1], pos[2]);
+        this.camera.up.set(0, 1, 0);
+        this.camera.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+        this.camera.updateMatrixWorld();
+        this.render();
+      },
+      clearShowcaseCamera: () => {
+        this.showcaseCameraActive = false;
+        this.viewmodelRoot.visible = true;
+        this.render();
+      },
+    };
+  }
+
+  isShowcaseCameraActive(): boolean {
+    return this.showcaseCameraActive;
+  }
+
   private isExcludedForScenery(x: number, z: number): boolean {
-    // Keep base plateaus & approaches completely clear
     const dSouth = Math.hypot(x, z - MAP.BASE_Z);
     const dNorth = Math.hypot(x, z + MAP.BASE_Z);
     if (Math.min(dSouth, dNorth) < MAP.BASE_BLEND_RADIUS + 10) return true;
 
-    // Keep primary flank ski bowls completely unobstructed
     const ax = Math.abs(x);
     const az = Math.abs(z);
     if (ax >= 75 && ax <= 145 && az < 165) return true;
-
-    // Keep central capper corridor & spawn sightlines clear
     if (ax < 28 && az < 215) return true;
-
-    // Stay inside soft playable basin
     if (ax > MAP.SOFT_BOUNDARY - 12 || az > MAP.SOFT_BOUNDARY - 12) return true;
 
     return false;
@@ -458,13 +642,36 @@ export class GameWorld {
 
     for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
       const srcMesh = meshes[mIdx];
+      const mat = srcMesh.material;
+      if (Array.isArray(mat)) {
+        for (const sub of mat) this.setupCsmForMaterial(sub);
+      } else {
+        this.setupCsmForMaterial(mat);
+      }
+
       const inst = new THREE.InstancedMesh(
         srcMesh.geometry,
-        srcMesh.material,
+        mat,
         transforms.length
       );
       inst.castShadow = castShadow;
       inst.receiveShadow = receiveShadow;
+
+      // Custom alpha-tested depth material for branch-card pine canopies so CSM casts real needle shadows
+      if (
+        mat instanceof THREE.MeshStandardMaterial &&
+        mat.alphaTest > 0 &&
+        mat.map
+      ) {
+        const depthMat = new THREE.MeshDepthMaterial({
+          map: mat.map,
+          alphaTest: mat.alphaTest,
+          depthPacking: THREE.RGBADepthPacking,
+          side: THREE.DoubleSide,
+        });
+        inst.customDepthMaterial = depthMat;
+        this.extraDisposables.push(depthMat);
+      }
 
       childLocal.copy(srcMesh.matrixWorld);
       for (let i = 0; i < transforms.length; i++) {
@@ -477,22 +684,95 @@ export class GameWorld {
     }
   }
 
+  private createBatchedRocks(
+    sources: THREE.Group[],
+    transforms: Array<{ matrix: THREE.Matrix4; variant: number }>
+  ): void {
+    if (transforms.length === 0 || sources.length === 0) return;
+
+    const variantGeos: THREE.BufferGeometry[] = [];
+    let sharedMat: THREE.Material | null = null;
+    let totalVertices = 0;
+    let totalIndices = 0;
+
+    for (let v = 0; v < sources.length; v++) {
+      const src = sources[v];
+      src.updateMatrixWorld(true);
+      let foundMesh: THREE.Mesh | null = null;
+      src.traverse((obj) => {
+        if (!foundMesh && obj instanceof THREE.Mesh) {
+          foundMesh = obj;
+        }
+      });
+      if (!foundMesh) continue;
+
+      const mesh = foundMesh as THREE.Mesh;
+      const geo = mesh.geometry.clone();
+      geo.applyMatrix4(mesh.matrixWorld);
+      variantGeos.push(geo);
+
+      const posAttr = geo.attributes.position;
+      totalVertices += posAttr ? posAttr.count : 0;
+      totalIndices += geo.index ? geo.index.count : posAttr ? posAttr.count : 0;
+
+      if (!sharedMat) {
+        sharedMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      }
+    }
+
+    if (variantGeos.length === 0 || !sharedMat) return;
+    this.setupCsmForMaterial(sharedMat);
+
+    // Render all ~120 granite boulders across 3 unique silhouettes in 1 draw call
+    const batched = new THREE.BatchedMesh(
+      transforms.length,
+      totalVertices,
+      totalIndices,
+      sharedMat
+    );
+    batched.castShadow = true;
+    batched.receiveShadow = true;
+    batched.perObjectFrustumCulled = true;
+    batched.name = 'BatchedAlpineRocks';
+
+    const geoIds: number[] = [];
+    for (let v = 0; v < variantGeos.length; v++) {
+      geoIds.push(batched.addGeometry(variantGeos[v]));
+      variantGeos[v].dispose();
+    }
+
+    for (let i = 0; i < transforms.length; i++) {
+      const { matrix, variant } = transforms[i];
+      const geoId = geoIds[variant % geoIds.length];
+      const instId = batched.addInstance(geoId);
+      batched.setMatrixAt(instId, matrix);
+    }
+
+    batched.computeBoundingBox();
+    batched.computeBoundingSphere();
+    this.scene.add(batched);
+  }
+
   private scatterAlpineScenery(): void {
     const rng = mulberry32(20261224);
 
-    // 1. ~180 Snow-Laden Alpine Pines
-    const pineTransforms: THREE.Matrix4[] = [];
+    // 1. ~180 Alpha-Tested Branch-Card Alpine Pines (near LOD0 + outer LOD1)
+    const pineLod0Transforms: THREE.Matrix4[] = [];
+    const pineLod1Transforms: THREE.Matrix4[] = [];
     const pinePositions: Array<{ x: number; z: number }> = [];
     const targetPines = 180;
 
-    for (let attempt = 0; attempt < 2600 && pineTransforms.length < targetPines; attempt++) {
+    for (
+      let attempt = 0;
+      attempt < 2600 && pinePositions.length < targetPines;
+      attempt++
+    ) {
       const x = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 18);
       const z = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 18);
       if (this.isExcludedForScenery(x, z)) continue;
 
       const y = getHeight(x, z);
       const n = getNormal(x, z);
-      // Trees grow below alpine timberline and off sheer cliffs
       if (y > 27 || n.y < 0.78) continue;
 
       let tooClose = false;
@@ -516,15 +796,29 @@ export class GameWorld {
       this.tmpEuler.set(tiltX, rotY, tiltZ);
       this.tmpQuat.setFromEuler(this.tmpEuler);
       this.tmpScale.set(s, s * (0.92 + rng() * 0.2), s);
-      const mat = new THREE.Matrix4().compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      pineTransforms.push(mat);
+      const mat = new THREE.Matrix4().compose(
+        this.tmpPos,
+        this.tmpQuat,
+        this.tmpScale
+      );
+
+      // Use LOD0 in central valley & base approaches, LOD1 on far perimeter ridges
+      if (Math.hypot(x, z) < 250) {
+        pineLod0Transforms.push(mat);
+      } else {
+        pineLod1Transforms.push(mat);
+      }
     }
 
-    // 2. ~140 Weathered Granite Boulders
-    const rockTransforms: THREE.Matrix4[] = [];
-    const targetRocks = 140;
+    // 2. ~120 Sculpted Granite Boulders across 3 variants in 1 BatchedMesh
+    const rockTransforms: Array<{ matrix: THREE.Matrix4; variant: number }> = [];
+    const targetRocks = 120;
 
-    for (let attempt = 0; attempt < 2400 && rockTransforms.length < targetRocks; attempt++) {
+    for (
+      let attempt = 0;
+      attempt < 2400 && rockTransforms.length < targetRocks;
+      attempt++
+    ) {
       const x = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 16);
       const z = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 16);
       if (this.isExcludedForScenery(x, z)) continue;
@@ -535,16 +829,32 @@ export class GameWorld {
       const rotX = (rng() - 0.5) * 0.24;
       const rotZ = (rng() - 0.5) * 0.24;
 
-      this.tmpPos.set(x, y - 0.35 * s, z);
+      this.tmpPos.set(x, y - 0.32 * s, z);
       this.tmpEuler.set(rotX, rotY, rotZ);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(s * (0.85 + rng() * 0.35), s * (0.7 + rng() * 0.4), s * (0.85 + rng() * 0.35));
-      const mat = new THREE.Matrix4().compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      rockTransforms.push(mat);
+      this.tmpScale.set(
+        s * (0.85 + rng() * 0.35),
+        s * (0.7 + rng() * 0.4),
+        s * (0.85 + rng() * 0.35)
+      );
+      const mat = new THREE.Matrix4().compose(
+        this.tmpPos,
+        this.tmpQuat,
+        this.tmpScale
+      );
+      rockTransforms.push({ matrix: mat, variant: Math.floor(rng() * 3) });
     }
 
-    this.createInstancedProp(this.assets.models.alpine_pine, pineTransforms, true, true);
-    this.createInstancedProp(this.assets.models.alpine_rock, rockTransforms, true, true);
+    this.createInstancedProp(this.assets.models.alpine_pine, pineLod0Transforms, true, true);
+    this.createInstancedProp(this.assets.models.alpine_pine_lod1, pineLod1Transforms, false, true);
+    this.createBatchedRocks(
+      [
+        this.assets.models.alpine_rock_0,
+        this.assets.models.alpine_rock_1,
+        this.assets.models.alpine_rock_2,
+      ],
+      rockTransforms
+    );
   }
 
   private buildBase(team: Team): void {
@@ -558,17 +868,20 @@ export class GameWorld {
     // 1. Flag Bastion Platform (12 x 4.4 x 12 exact match to BASE_GEOMETRY)
     const platform = cloneTeamModel(this.assets.models.base_platform, team, true, true);
     platform.position.set(cx, baseY, cz);
+    this.setupCsmForObject(platform);
     this.scene.add(platform);
 
     // 2. North & South Ski Launch Ramps (7.5 x 4.4 x 11 exact match to RampCollider)
     const northRamp = cloneTeamModel(this.assets.models.base_ramp, team, true, true);
     northRamp.position.set(cx, baseY, cz - platD / 2 - rampLen / 2);
     northRamp.rotation.y = 0;
+    this.setupCsmForObject(northRamp);
     this.scene.add(northRamp);
 
     const southRamp = cloneTeamModel(this.assets.models.base_ramp, team, true, true);
     southRamp.position.set(cx, baseY, cz + platD / 2 + rampLen / 2);
     southRamp.rotation.y = Math.PI;
+    this.setupCsmForObject(southRamp);
     this.scene.add(southRamp);
 
     // 3. Twin Flanking Armored Watchtowers (5.5 x 14 x 5.5 + rotating RadarDish)
@@ -582,6 +895,7 @@ export class GameWorld {
         radar.rotation.y = i * 1.7;
         this.radarDishes.push(radar);
       }
+      this.setupCsmForObject(tower);
       this.scene.add(tower);
     }
 
@@ -592,9 +906,10 @@ export class GameWorld {
     if (emitter) {
       this.repairEmitters.push(emitter);
     }
+    this.setupCsmForObject(repairPad);
     this.scene.add(repairPad);
 
-    // 5. Subtle Translucent Vertical Base Beacon Beam (long-distance valley landmark)
+    // 5. Subtle Translucent Vertical Base Beacon Beam
     const beamMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(cfg.accentHex).multiplyScalar(1.35),
       transparent: true,
@@ -617,11 +932,11 @@ export class GameWorld {
     const group = new THREE.Group();
 
     const poleModel = cloneTeamModel(this.assets.models.flag_pole, team, true, true);
+    this.setupCsmForObject(poleModel);
     group.add(poleModel);
 
-    // Dynamic vertex-waving cloth banner attached to mounting rings (y = 2.95..4.15)
+    // Dynamic vertex-waving cloth banner attached to mounting rings
     const clothGeo = new THREE.PlaneGeometry(2.2, 1.25, 14, 8);
-    // Shift geometry so x=0 is attached directly to the flagpole
     clothGeo.translate(1.12, 0, 0);
     const clothBasePos = new Float32Array(clothGeo.attributes.position.array);
 
@@ -633,6 +948,7 @@ export class GameWorld {
       metalness: 0.08,
       side: THREE.DoubleSide,
     });
+    this.setupCsmForMaterial(clothMat);
     const cloth = new THREE.Mesh(clothGeo, clothMat);
     cloth.position.set(0, 3.52, 0);
     cloth.castShadow = true;
@@ -650,17 +966,22 @@ export class GameWorld {
 
   private createActorVisual(actor: ActorState): ActorVisual {
     const group = new THREE.Group();
-    const modelRoot = cloneTeamModel(this.assets.models.trooper, actor.team, true, true);
-    group.add(modelRoot);
+    const lod0Root = cloneTeamModel(this.assets.models.trooper, actor.team, true, true);
+    const lod1Root = cloneTeamModel(this.assets.models.trooper_lod1, actor.team, true, true);
+    lod1Root.visible = false;
 
-    const torso = modelRoot.getObjectByName('Torso') ?? null;
-    const head = modelRoot.getObjectByName('Head') ?? null;
-    const leftLeg = modelRoot.getObjectByName('LeftLeg') ?? null;
-    const rightLeg = modelRoot.getObjectByName('RightLeg') ?? null;
-    const leftArm = modelRoot.getObjectByName('LeftArm') ?? null;
-    const rightArm = modelRoot.getObjectByName('RightArm') ?? null;
-    const nozzleL = modelRoot.getObjectByName('NozzleL') ?? modelRoot;
-    const nozzleR = modelRoot.getObjectByName('NozzleR') ?? modelRoot;
+    this.setupCsmForObject(lod0Root);
+    this.setupCsmForObject(lod1Root);
+    group.add(lod0Root, lod1Root);
+
+    const torso = lod0Root.getObjectByName('Torso') ?? null;
+    const head = lod0Root.getObjectByName('Head') ?? null;
+    const leftLeg = lod0Root.getObjectByName('LeftLeg') ?? null;
+    const rightLeg = lod0Root.getObjectByName('RightLeg') ?? null;
+    const leftArm = lod0Root.getObjectByName('LeftArm') ?? null;
+    const rightArm = lod0Root.getObjectByName('RightArm') ?? null;
+    const nozzleL = lod0Root.getObjectByName('NozzleL') ?? lod0Root;
+    const nozzleR = lod0Root.getObjectByName('NozzleR') ?? lod0Root;
 
     // Dual HDR plasma thruster exhaust plumes mounted to NozzleL & NozzleR
     const flameGeo = new THREE.ConeGeometry(0.11, 0.95, 10);
@@ -688,11 +1009,14 @@ export class GameWorld {
     weaponMount.position.set(0.04, -0.50, -0.10);
     weaponMount.rotation.x = -0.85;
     weaponMount.scale.setScalar(0.92);
-    (rightArm ?? modelRoot).add(weaponMount);
+    (rightArm ?? lod0Root).add(weaponMount);
 
-    const wDiscus = cloneAssetScene(this.assets.models.weapon_discus, true, false);
-    const wChaingun = cloneAssetScene(this.assets.models.weapon_chaingun, true, false);
-    const wGrenade = cloneAssetScene(this.assets.models.weapon_grenade, true, false);
+    const wDiscus = cloneAssetScene(this.assets.models.weapon_discus, false, false);
+    const wChaingun = cloneAssetScene(this.assets.models.weapon_chaingun, false, false);
+    const wGrenade = cloneAssetScene(this.assets.models.weapon_grenade, false, false);
+    this.setupCsmForObject(wDiscus);
+    this.setupCsmForObject(wChaingun);
+    this.setupCsmForObject(wGrenade);
     wChaingun.visible = false;
     wGrenade.visible = false;
     weaponMount.add(wDiscus, wChaingun, wGrenade);
@@ -700,7 +1024,8 @@ export class GameWorld {
     this.scene.add(group);
     return {
       group,
-      modelRoot,
+      lod0Root,
+      lod1Root,
       torso,
       head,
       leftLeg,
@@ -720,7 +1045,10 @@ export class GameWorld {
     const chaingun = cloneAssetScene(this.assets.models.weapon_chaingun, false, false);
     const grenade = cloneAssetScene(this.assets.models.weapon_grenade, false, false);
 
-    // Scale & frame hero viewmodels crisply for FPS perspective
+    this.setupCsmForObject(discus);
+    this.setupCsmForObject(chaingun);
+    this.setupCsmForObject(grenade);
+
     discus.scale.setScalar(0.86);
     chaingun.scale.setScalar(0.82);
     chaingun.position.set(0.02, -0.02, 0.04);
@@ -743,7 +1071,7 @@ export class GameWorld {
   }
 
   private initPools(): void {
-    // Arc Discus plasma ring projectiles (HDR emissive > 1.0 triggers selective bloom)
+    // Arc Discus plasma ring projectiles (HDR > 1.0 triggers selective mipmap bloom)
     const discRingGeo = new THREE.TorusGeometry(0.42, 0.09, 10, 20);
     discRingGeo.rotateX(Math.PI / 2);
     const discCoreGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.06, 16);
@@ -755,7 +1083,10 @@ export class GameWorld {
     });
     for (let i = 0; i < 64; i++) {
       const grp = new THREE.Group();
-      grp.add(new THREE.Mesh(discRingGeo, discRingMat), new THREE.Mesh(discCoreGeo, discCoreMat));
+      grp.add(
+        new THREE.Mesh(discRingGeo, discRingMat),
+        new THREE.Mesh(discCoreGeo, discCoreMat)
+      );
       grp.visible = false;
       this.scene.add(grp);
       this.discusPool.push(grp);
@@ -782,6 +1113,7 @@ export class GameWorld {
       metalness: 0.75,
       roughness: 0.3,
     });
+    this.setupCsmForMaterial(grenMat);
     for (let i = 0; i < 40; i++) {
       const m = new THREE.Mesh(grenGeo, grenMat);
       m.visible = false;
@@ -828,7 +1160,7 @@ export class GameWorld {
       });
     }
 
-    // 4 Pooled dynamic explosion PointLights (illuminates snow & armor on blast!)
+    // 4 Pooled dynamic explosion PointLights
     for (let i = 0; i < 4; i++) {
       const light = new THREE.PointLight(0x52f2ff, 0, 34, 1.6);
       light.visible = false;
@@ -871,16 +1203,26 @@ export class GameWorld {
     if (this.quality === quality) return;
     this.quality = quality;
 
-    const dpr = quality === 'high' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const dpr =
+      quality === 'high'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : Math.min(window.devicePixelRatio || 1, 1.25);
     this.renderer.setPixelRatio(dpr);
 
+    this.n8aoPass.enabled = quality === 'high';
+
     const shadowRes = quality === 'high' ? 2048 : 1024;
-    if (this.sunLight.shadow.mapSize.x !== shadowRes) {
-      this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
-      if (this.sunLight.shadow.map) {
-        this.sunLight.shadow.map.dispose();
-        this.sunLight.shadow.map = null;
+    if (this.csm.shadowMapSize !== shadowRes) {
+      this.csm.shadowMapSize = shadowRes;
+      for (let i = 0; i < this.csm.lights.length; i++) {
+        const light = this.csm.lights[i];
+        light.shadow.mapSize.set(shadowRes, shadowRes);
+        if (light.shadow.map) {
+          light.shadow.map.dispose();
+          light.shadow.map = null;
+        }
       }
+      this.csm.updateFrustums();
     }
 
     this.resize();
@@ -891,27 +1233,15 @@ export class GameWorld {
   }
 
   /**
-   * Snap directional sun shadow frustum to texel increments around the player
-   * to prevent shadow-edge swimming at 50+ m/s ski velocities.
+   * Kept for GameEngine compatibility; CSM tracks the camera frustum directly in render().
    */
-  updateSunShadowFocus(focusPos: Vec3): void {
-    const shadowRes = this.quality === 'high' ? 2048 : 1024;
-    const worldSpan = 270; // 2 * 135m frustum half-size
-    const texelSize = worldSpan / shadowRes;
-    const snapX = Math.round(focusPos.x / texelSize) * texelSize;
-    const snapY = Math.round(focusPos.y / texelSize) * texelSize;
-    const snapZ = Math.round(focusPos.z / texelSize) * texelSize;
-
-    this.sunLight.target.position.set(snapX, snapY, snapZ);
-    this.sunLight.position
-      .copy(this.sunDir)
-      .multiplyScalar(280)
-      .add(this.sunLight.target.position);
-    this.sunLight.target.updateMatrixWorld();
+  updateSunShadowFocus(_focusPos: Vec3): void {
+    this.csm.update();
   }
 
   syncActors(actors: ActorState[], dt = 1 / 60): void {
     const t = performance.now() * 0.02;
+    const camPos = this.camera.position;
 
     for (let i = 0; i < actors.length; i++) {
       const actor = actors[i];
@@ -929,8 +1259,16 @@ export class GameWorld {
       vis.group.position.set(actor.pos.x, actor.pos.y, actor.pos.z);
       vis.group.rotation.y = actor.yaw;
 
+      // Distance-based LOD0 / LOD1 swap at 55m
+      const dx = actor.pos.x - camPos.x;
+      const dy = actor.pos.y - camPos.y;
+      const dz = actor.pos.z - camPos.z;
+      const useLod1 = dx * dx + dy * dy + dz * dz >= TROOPER_LOD1_DIST_SQ;
+
+      vis.lod0Root.visible = !useLod1;
+      vis.lod1Root.visible = useLod1;
+
       const horizSpeed = Math.hypot(actor.vel.x, actor.vel.z);
-      // Compute lateral velocity relative to facing yaw for realistic ski carve banking
       const rightX = Math.cos(actor.yaw);
       const rightZ = -Math.sin(actor.yaw);
       const lateralSpeed = actor.vel.x * rightX + actor.vel.z * rightZ;
@@ -939,9 +1277,14 @@ export class GameWorld {
         ? Math.max(-0.26, Math.min(0.26, -lateralSpeed * 0.012))
         : 0;
       vis.bankAngle += (targetBank - vis.bankAngle) * Math.min(1, dt * 10);
-      vis.modelRoot.rotation.z = vis.bankAngle;
 
-      // Articulated posture & stride animation (negative X leans +Y torso forward toward -Z)
+      if (useLod1) {
+        vis.lod1Root.rotation.z = vis.bankAngle;
+        continue;
+      }
+
+      vis.lod0Root.rotation.z = vis.bankAngle;
+
       if (actor.jetting) {
         if (vis.torso) vis.torso.rotation.x = -0.20;
         if (vis.leftLeg) vis.leftLeg.rotation.x = -0.32;
@@ -949,7 +1292,6 @@ export class GameWorld {
         if (vis.leftArm) vis.leftArm.rotation.x = 0.28;
         if (vis.rightArm) vis.rightArm.rotation.x = 0.85;
       } else if (actor.skiing) {
-        // Aerodynamic forward alpine ski-crouch
         if (vis.torso) vis.torso.rotation.x = -0.28;
         if (vis.leftLeg) vis.leftLeg.rotation.x = 0.26;
         if (vis.rightLeg) vis.rightLeg.rotation.x = -0.22;
@@ -964,7 +1306,6 @@ export class GameWorld {
         if (vis.leftArm) vis.leftArm.rotation.x = -swing * 0.65;
         if (vis.rightArm) vis.rightArm.rotation.x = 0.84 + swing * 0.12;
       } else {
-        // Idle / airborne coast
         if (vis.torso) vis.torso.rotation.x = actor.grounded ? 0 : -0.12;
         if (vis.leftLeg) vis.leftLeg.rotation.x = actor.grounded ? 0 : -0.20;
         if (vis.rightLeg) vis.rightLeg.rotation.x = actor.grounded ? 0 : 0.16;
@@ -976,7 +1317,6 @@ export class GameWorld {
         vis.head.rotation.x = Math.max(-0.45, Math.min(0.45, actor.pitch * 0.65));
       }
 
-      // Dual jetpack nozzle plasma flames
       vis.flameL.visible = actor.jetting;
       vis.flameR.visible = actor.jetting;
       if (actor.jetting) {
@@ -985,7 +1325,6 @@ export class GameWorld {
         vis.flameR.scale.set(1, 0.82 + Math.cos(t * 2.7 + i) * 0.28, 1);
       }
 
-      // Active 3rd-person weapon mesh
       vis.weapons.discus.visible = actor.weapon === 'discus';
       vis.weapons.chaingun.visible = actor.weapon === 'chaingun';
       vis.weapons.grenade.visible = actor.weapon === 'grenade';
@@ -1002,7 +1341,6 @@ export class GameWorld {
       const vis = this.flagVisuals[team];
       vis.group.position.set(f.pos.x, f.pos.y, f.pos.z);
 
-      // Estimate flag motion for stronger cloth ripple while carried at high ski speeds
       const moveSpeed =
         dt > 0.0001
           ? Math.min(
@@ -1034,7 +1372,6 @@ export class GameWorld {
       vis.cloth.geometry.computeVertexNormals();
     }
 
-    // Animate base watchtower radar dishes & nano-repair pad emitter rings
     for (let i = 0; i < this.radarDishes.length; i++) {
       this.radarDishes[i].rotation.y += dt * (0.55 + (i % 2) * 0.15);
     }
@@ -1082,12 +1419,11 @@ export class GameWorld {
     }
     this.weaponSwitchRaise = Math.max(0, this.weaponSwitchRaise - dt * 5.2);
 
-    this.viewmodelRoot.visible = alive;
+    this.viewmodelRoot.visible = alive && !this.showcaseCameraActive;
     this.viewRig.discus.visible = weapon === 'discus';
     this.viewRig.chaingun.visible = weapon === 'chaingun';
     this.viewRig.grenade.visible = weapon === 'grenade';
 
-    // Animate hero weapon internal parts
     this.discSpinBoost = Math.max(0, this.discSpinBoost - dt * 18);
     if (this.viewRig.spinDisc) {
       this.viewRig.spinDisc.rotation.y += dt * (4.2 + this.discSpinBoost);
@@ -1098,7 +1434,8 @@ export class GameWorld {
       this.viewRig.barrelCluster.rotation.z = this.barrelSpinAngle;
     }
     if (this.viewRig.ammoDrum) {
-      this.drumCurrentAngle += (this.drumTargetAngle - this.drumCurrentAngle) * Math.min(1, dt * 14);
+      this.drumCurrentAngle +=
+        (this.drumTargetAngle - this.drumCurrentAngle) * Math.min(1, dt * 14);
       this.viewRig.ammoDrum.rotation.z = this.drumCurrentAngle;
     }
 
@@ -1115,21 +1452,21 @@ export class GameWorld {
     this.viewmodelRoot.rotation.set(this.viewRecoil * 0.65 - raiseDrop * 1.4, 0, 0);
   }
 
-  /**
-   * Subtle speed-linked FOV boost and alpine ski-carve roll tilt.
-   */
   updateCameraDynamics(
     speedMs: number,
     skiing: boolean,
     carveRight: number,
     dt: number
   ): number {
+    if (this.showcaseCameraActive) return 0;
+
     const fovBoost = Math.max(0, Math.min(10, (speedMs - 22) * 0.18));
     const targetFov = this.baseFov + fovBoost;
     this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 7);
     if (Math.abs(this.camera.fov - this.currentFov) > 0.02) {
       this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
+      this.csm.updateFrustums();
     }
 
     const maxRollRad = THREE.MathUtils.degToRad(2.2);
@@ -1182,7 +1519,6 @@ export class GameWorld {
           : { r: 2.4, g: 1.9, b: 0.7, hex: 0xffe478 };
 
     if (radius > 0) {
-      // Layered plasma core + expanding shockwave ring
       for (let i = 0; i < this.explosionPool.length; i++) {
         const slot = this.explosionPool[i];
         if (!slot.active) {
@@ -1196,7 +1532,11 @@ export class GameWorld {
           slot.coreMesh.scale.setScalar(0.5);
           slot.coreMesh.visible = true;
 
-          slot.ringMat.color.setRGB(hdrColor.r * 1.1, hdrColor.g * 1.1, hdrColor.b * 1.1);
+          slot.ringMat.color.setRGB(
+            hdrColor.r * 1.1,
+            hdrColor.g * 1.1,
+            hdrColor.b * 1.1
+          );
           slot.ringMat.opacity = 0.92;
           slot.ringMesh.position.set(pos.x, pos.y + 0.15, pos.z);
           slot.ringMesh.scale.setScalar(0.6);
@@ -1205,76 +1545,75 @@ export class GameWorld {
         }
       }
 
-      // Pooled dynamic explosion PointLight
-      let lightSlot = this.explosionLights.find((l) => !l.active);
-      if (!lightSlot) {
-        // Recycle oldest light
-        lightSlot = this.explosionLights.reduce((a, b) => (a.age > b.age ? a : b));
+      for (let i = 0; i < this.explosionLights.length; i++) {
+        const l = this.explosionLights[i];
+        if (!l.active) {
+          l.active = true;
+          l.age = 0;
+          l.maxAge = weapon === 'grenade' ? 0.42 : 0.30;
+          l.peakIntensity = weapon === 'grenade' ? 45 : 36;
+          l.light.color.setHex(hdrColor.hex);
+          l.light.intensity = l.peakIntensity;
+          l.light.position.set(pos.x, pos.y + 0.8, pos.z);
+          l.light.visible = true;
+          break;
+        }
       }
-      lightSlot.active = true;
-      lightSlot.age = 0;
-      lightSlot.maxAge = weapon === 'grenade' ? 0.42 : 0.30;
-      lightSlot.peakIntensity = weapon === 'grenade' ? 52 : 38;
-      lightSlot.light.color.setHex(hdrColor.hex);
-      lightSlot.light.position.set(pos.x, pos.y + 0.6, pos.z);
-      lightSlot.light.intensity = lightSlot.peakIntensity;
-      lightSlot.light.visible = true;
     }
 
-    // Glowing sparks + dark smoke puffs
-    const sparkCount = radius > 0 ? 14 : 4;
+    const sparkCount = radius > 0 ? 16 : 4;
     let spawned = 0;
     for (let i = 0; i < this.particlePool.length && spawned < sparkCount; i++) {
       const p = this.particlePool[i];
-      if (!p.active) {
-        const isSmoke = radius > 0 && spawned < 4;
-        p.active = true;
-        p.age = 0;
-        p.maxAge = isSmoke ? 0.65 + Math.random() * 0.3 : 0.28 + Math.random() * 0.3;
-        if (isSmoke) {
-          p.mat.color.setHex(0x2a3238);
-          p.mat.opacity = 0.52;
-          p.gravityScale = -0.18; // Rises softly
-          p.baseScale = 2.6;
-        } else {
-          p.mat.color.setRGB(hdrColor.r, hdrColor.g, hdrColor.b);
-          p.mat.opacity = 0.95;
-          p.gravityScale = 1.0;
-          p.baseScale = radius > 0 ? 1.15 : 0.65;
-        }
-        p.mesh.position.set(pos.x, pos.y, pos.z);
-        const speed = (isSmoke ? 4 : radius > 0 ? 14 : 6) + Math.random() * (isSmoke ? 5 : 14);
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.random() * Math.PI * 0.72;
-        p.vel.set(
-          Math.cos(theta) * Math.sin(phi) * speed,
-          Math.cos(phi) * speed + (isSmoke ? 3.5 : 4.5),
-          Math.sin(theta) * Math.sin(phi) * speed
-        );
-        p.mesh.scale.setScalar(p.baseScale);
-        p.mesh.visible = true;
-        spawned++;
+      if (p.active) continue;
+      p.active = true;
+      p.age = 0;
+      const isSmoke = radius > 0 && spawned >= sparkCount - 4;
+      p.maxAge = isSmoke ? 0.65 + Math.random() * 0.35 : 0.25 + Math.random() * 0.35;
+      p.gravityScale = isSmoke ? -0.18 : 1.0;
+      p.baseScale = isSmoke ? 2.2 : 0.75 + Math.random() * 0.8;
+      p.mesh.position.set(pos.x, pos.y, pos.z);
+      p.mesh.scale.setScalar(p.baseScale);
+      const speed = isSmoke ? 3 + Math.random() * 4 : 8 + Math.random() * 18;
+      const theta = Math.random() * Math.PI * 2;
+      const elev = Math.random() * 1.1 - 0.1;
+      p.vel.set(
+        Math.cos(theta) * speed,
+        Math.sin(elev) * speed + 4,
+        Math.sin(theta) * speed
+      );
+      if (isSmoke) {
+        p.mat.color.setHex(0x6e7884);
+        p.mat.opacity = 0.55;
+      } else {
+        p.mat.color.setRGB(hdrColor.r, hdrColor.g, hdrColor.b);
+        p.mat.opacity = 0.92;
       }
+      p.mesh.visible = true;
+      spawned++;
     }
   }
 
   spawnTrailParticle(pos: Vec3, colorHex: number): void {
     for (let i = 0; i < this.particlePool.length; i++) {
       const p = this.particlePool[i];
-      if (!p.active) {
-        p.active = true;
-        p.age = 0;
-        p.maxAge = 0.24;
-        p.mat.color.setHex(colorHex).multiplyScalar(1.4);
-        p.mat.opacity = 0.68;
-        p.mesh.position.set(pos.x, pos.y, pos.z);
-        p.vel.copy(this.tmpUp).multiplyScalar(1.0);
-        p.gravityScale = 0.1;
-        p.baseScale = 0.6;
-        p.mesh.scale.setScalar(0.6);
-        p.mesh.visible = true;
-        return;
-      }
+      if (p.active) continue;
+      p.active = true;
+      p.age = 0;
+      p.maxAge = 0.22;
+      p.gravityScale = 0.05;
+      p.baseScale = 0.72;
+      p.mesh.position.set(pos.x, pos.y, pos.z);
+      p.mesh.scale.setScalar(0.72);
+      p.vel.set(
+        (Math.random() - 0.5) * 1.5,
+        (Math.random() - 0.5) * 1.5,
+        (Math.random() - 0.5) * 1.5
+      );
+      p.mat.color.setHex(colorHex).multiplyScalar(1.6);
+      p.mat.opacity = 0.7;
+      p.mesh.visible = true;
+      return;
     }
   }
 
@@ -1340,7 +1679,8 @@ export class GameWorld {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    this.bloomPass.setSize(w, h);
+    this.n8aoPass.setSize(w, h);
+    this.csm.updateFrustums();
   }
 
   setFov(fov: number): void {
@@ -1348,27 +1688,36 @@ export class GameWorld {
     this.currentFov = fov;
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
+    this.csm.updateFrustums();
   }
 
   render(): void {
-    if (this.quality === 'high') {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.csm.update();
+    this.composer.render();
   }
 
   dispose(): void {
+    delete window.__STARCREST_DEBUG__;
+
+    this.csm.remove();
+    this.csm.dispose();
     this.terrainMaterialBundle.dispose();
     this.glowSpriteTex.dispose();
+
     if (this.envRT) {
       this.envRT.dispose();
       this.envRT = null;
     }
     this.pmremGenerator.dispose();
-    this.bloomPass.dispose();
-    this.outputPass.dispose();
+    this.n8aoPass.dispose();
+    this.bloomEffect.dispose();
+    this.toneMappingEffect.dispose();
+    this.effectPass.dispose();
     this.composer.dispose();
+
+    for (let i = 0; i < this.extraDisposables.length; i++) {
+      this.extraDisposables[i].dispose();
+    }
 
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();

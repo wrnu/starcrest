@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { BASES } from './config';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { Team } from './types';
 
 export type ModelKey =
   | 'trooper'
+  | 'trooper_lod1'
   | 'weapon_discus'
   | 'weapon_chaingun'
   | 'weapon_grenade'
@@ -14,10 +17,43 @@ export type ModelKey =
   | 'repair_pad'
   | 'flag_pole'
   | 'alpine_pine'
-  | 'alpine_rock';
+  | 'alpine_pine_lod1'
+  | 'alpine_rock_0'
+  | 'alpine_rock_1'
+  | 'alpine_rock_2';
+
+export interface TerrainKtx2Set {
+  albedo: THREE.CompressedArrayTexture | null;
+  normal: THREE.CompressedArrayTexture | null;
+  orh: THREE.CompressedArrayTexture | null;
+}
+
+export interface PbrKtx2Set {
+  albedo: THREE.CompressedTexture | null;
+  normal: THREE.CompressedTexture | null;
+  orm: THREE.CompressedTexture | null;
+}
+
+export interface SharedEnvTextures {
+  baseTrim: PbrKtx2Set;
+  rockShared: PbrKtx2Set;
+  pineBough: PbrKtx2Set;
+  pineBark: PbrKtx2Set;
+}
+
+export interface GameAssets {
+  models: Record<ModelKey, THREE.Group>;
+  envHdr: THREE.DataTexture | null;
+  terrainTextures: TerrainKtx2Set;
+  sharedTextures: SharedEnvTextures;
+  ktx2Loaded: boolean;
+  hdrLoaded: boolean;
+  ktx2Loader: KTX2Loader;
+}
 
 const MODEL_KEYS: ModelKey[] = [
   'trooper',
+  'trooper_lod1',
   'weapon_discus',
   'weapon_chaingun',
   'weapon_grenade',
@@ -27,196 +63,450 @@ const MODEL_KEYS: ModelKey[] = [
   'repair_pad',
   'flag_pole',
   'alpine_pine',
-  'alpine_rock',
+  'alpine_pine_lod1',
+  'alpine_rock_0',
+  'alpine_rock_1',
+  'alpine_rock_2',
 ];
 
-export interface GameAssets {
-  models: Record<ModelKey, THREE.Group>;
-}
-
-const TEAM_COLORS: Record<
+const TEAM_PALETTE: Record<
   Team,
   {
-    armor: number;
-    accent: number;
-    beacon: number;
-    visor: number;
+    armorHex: number;
+    bakedArmorTint: number;
+    accentHex: number;
+    glowHex: number;
+    visorHex: number;
   }
 > = {
   crimson_talon: {
-    armor: BASES.crimson_talon.colorHex,
-    accent: BASES.crimson_talon.accentHex,
-    beacon: 0xff465a,
-    visor: 0xff8066,
+    armorHex: 0xb83024,
+    bakedArmorTint: 0xd86254,
+    accentHex: 0xe64a35,
+    glowHex: 0xff5a3c,
+    visorHex: 0xff5430,
   },
   azure_spire: {
-    armor: BASES.azure_spire.colorHex,
-    accent: BASES.azure_spire.accentHex,
-    beacon: 0x38d8ff,
-    visor: 0x52f2ff,
+    armorHex: 0x1d72cc,
+    bakedArmorTint: 0x58a2e8,
+    accentHex: 0x2692f2,
+    glowHex: 0x3ad8ff,
+    visorHex: 0x3ae2ff,
   },
 };
 
+// Shared per-team material cache: guarantees zero redundant shader compiles or clones
+const teamMaterialCache = new WeakMap<
+  THREE.Material,
+  Partial<Record<Team, THREE.Material>>
+>();
+
 function createFallbackModel(key: ModelKey): THREE.Group {
-  const g = new THREE.Group();
-  g.name = `fallback_${key}`;
+  const group = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({
-    color: 0x556470,
-    roughness: 0.5,
-    metalness: 0.4,
+    color: 0x6f7c8a,
+    roughness: 0.6,
+    metalness: 0.25,
   });
 
-  if (key === 'base_platform') {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(12, 4.4, 12), mat);
-    m.position.y = 2.2;
-    g.add(m);
-  } else if (key === 'base_ramp') {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.5, 11.8), mat);
-    m.position.y = 2.2;
-    g.add(m);
-  } else if (key === 'base_tower') {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(5.5, 14, 5.5), mat);
-    m.position.y = 7;
-    g.add(m);
-  } else if (key === 'trooper') {
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.1, 4, 8), mat);
-    body.position.y = 1.0;
-    g.add(body);
-  } else if (key === 'alpine_pine') {
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(2.4, 10, 7), mat);
-    cone.position.y = 5;
-    g.add(cone);
-  } else if (key === 'alpine_rock') {
-    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(2.0, 0), mat);
-    g.add(rock);
+  if (key === 'trooper' || key === 'trooper_lod1') {
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.72, 0.36), mat);
+    torso.name = 'Torso';
+    torso.position.y = 1.2;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 10), mat);
+    head.name = 'Head';
+    head.position.y = 0.56;
+    torso.add(head);
+    group.add(torso);
+  } else if (key.startsWith('alpine_rock')) {
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.5, 1), mat);
+    rock.name = 'AlpineRock';
+    group.add(rock);
+  } else if (key.startsWith('alpine_pine')) {
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 3.0, 6), mat);
+    trunk.position.y = 1.5;
+    const crown = new THREE.Mesh(new THREE.ConeGeometry(2.1, 7.2, 8), mat);
+    crown.position.y = 5.4;
+    group.add(trunk, crown);
   } else {
-    const box = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.8), mat);
-    g.add(box);
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat));
   }
-  return g;
+
+  return group;
 }
 
-function normalizeMaterial(mat: THREE.Material): void {
-  if (mat instanceof THREE.MeshStandardMaterial) {
-    mat.envMapIntensity = 1.0;
-    mat.needsUpdate = true;
-  }
+function configureKtx2Texture<T extends THREE.Texture>(
+  tex: T,
+  isColor: boolean,
+  maxAnisotropy: number
+): T {
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
+function applySharedPbrMaps(
+  mat: THREE.MeshStandardMaterial,
+  maps: PbrKtx2Set,
+  options: {
+    alphaTest?: number;
+    doubleSided?: boolean;
+    normalScale?: number;
+    metalness?: number;
+    roughness?: number;
+    aoIntensity?: number;
+  } = {}
+): void {
+  if (maps.albedo) {
+    mat.map = maps.albedo;
+    mat.color.setHex(0xffffff);
+  }
+  if (maps.normal) {
+    mat.normalMap = maps.normal;
+    const ns = options.normalScale ?? 1.0;
+    mat.normalScale.set(ns, ns);
+  }
+  if (maps.orm) {
+    mat.aoMap = maps.orm;
+    mat.aoMapIntensity = options.aoIntensity ?? 1.0;
+    mat.roughnessMap = maps.orm;
+    mat.metalnessMap = maps.orm;
+    mat.roughness = options.roughness ?? 1.0;
+    mat.metalness = options.metalness ?? 1.0;
+  }
+  if (options.alphaTest !== undefined) {
+    mat.alphaTest = options.alphaTest;
+    mat.transparent = false;
+  }
+  if (options.doubleSided) {
+    mat.side = THREE.DoubleSide;
+  }
+  mat.needsUpdate = true;
+}
+
+function bindSharedEnvironmentMaterials(
+  root: THREE.Object3D,
+  shared: SharedEnvTextures
+): void {
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+      const name = (m.name || '').toLowerCase();
+
+      if (name.includes('basetrimsheet')) {
+        applySharedPbrMaps(m, shared.baseTrim, {
+          normalScale: 1.0,
+          roughness: 1.0,
+          metalness: 1.0,
+          aoIntensity: 0.9,
+        });
+      } else if (name.includes('alpinerockshared')) {
+        applySharedPbrMaps(m, shared.rockShared, {
+          normalScale: 1.15,
+          roughness: 1.0,
+          metalness: 1.0,
+          aoIntensity: 1.0,
+        });
+      } else if (name.includes('pinefoliage')) {
+        applySharedPbrMaps(m, shared.pineBough, {
+          alphaTest: 0.5,
+          doubleSided: true,
+          normalScale: 0.85,
+          roughness: 1.0,
+          metalness: 0.0,
+          aoIntensity: 0.85,
+        });
+      } else if (name.includes('pinebark')) {
+        applySharedPbrMaps(m, shared.pineBark, {
+          normalScale: 1.05,
+          roughness: 1.0,
+          metalness: 0.0,
+          aoIntensity: 0.9,
+        });
+      }
+    }
+  });
+}
+
+/**
+ * Shares baked textures from LOD0 hero trooper onto LOD1 meshes with matching
+ * material names so LOD1 pays zero additional texture VRAM.
+ */
+function shareTrooperLodMaterials(
+  lod0: THREE.Group,
+  lod1: THREE.Group
+): void {
+  const byName = new Map<string, THREE.MeshStandardMaterial>();
+  lod0.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (m instanceof THREE.MeshStandardMaterial && m.name) {
+        byName.set(m.name, m);
+      }
+    }
+  });
+
+  lod1.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map((m) =>
+        m instanceof THREE.MeshStandardMaterial && m.name && byName.has(m.name)
+          ? byName.get(m.name)!
+          : m
+      );
+    } else if (
+      obj.material instanceof THREE.MeshStandardMaterial &&
+      obj.material.name &&
+      byName.has(obj.material.name)
+    ) {
+      obj.material = byName.get(obj.material.name)!;
+    }
+  });
+}
+
+function getOrCreateTeamMaterial(
+  srcMat: THREE.Material,
+  team: Team
+): THREE.Material {
+  const name = (srcMat.name || '').toLowerCase();
+  const isTeamSensitive =
+    name.includes('teamarmor') ||
+    name.includes('teamaccent') ||
+    name.includes('teamtrim') ||
+    name.includes('teamglow') ||
+    name.includes('visorglow');
+
+  if (!isTeamSensitive || !(srcMat instanceof THREE.MeshStandardMaterial)) {
+    return srcMat;
+  }
+
+  let entry = teamMaterialCache.get(srcMat);
+  if (!entry) {
+    entry = {};
+    teamMaterialCache.set(srcMat, entry);
+  }
+  const cached = entry[team];
+  if (cached) return cached;
+
+  const palette = TEAM_PALETTE[team];
+  const mat = srcMat.clone();
+
+  if (name.includes('teamglow')) {
+    mat.color.setHex(palette.glowHex);
+    mat.emissive.setHex(palette.glowHex);
+    mat.emissiveIntensity = Math.max(1.75, mat.emissiveIntensity || 1.85);
+    mat.roughness = 0.2;
+  } else if (name.includes('visorglow')) {
+    mat.color.setHex(palette.visorHex);
+    mat.emissive.setHex(palette.visorHex);
+    mat.emissiveIntensity = Math.max(1.9, mat.emissiveIntensity || 2.0);
+    mat.roughness = 0.12;
+    mat.metalness = 0.25;
+  } else if (name.includes('teamaccent') || name.includes('teamtrim')) {
+    mat.color.setHex(palette.accentHex);
+    if (!mat.roughnessMap) mat.roughness = 0.34;
+    if (!mat.metalnessMap) mat.metalness = 0.55;
+  } else if (name.includes('teamarmor')) {
+    // Preserve baked AI sculpt albedo panel detail if a color map is present
+    mat.color.setHex(mat.map ? palette.bakedArmorTint : palette.armorHex);
+  }
+
+  mat.needsUpdate = true;
+  entry[team] = mat;
+  return mat;
+}
+
+/**
+ * Loads all Meshopt+KTX2 glTF models, 2K alpine HDRI, 4-layer KTX2 terrain arrays,
+ * and shared environment KTX2 texture sets in parallel using the single shared renderer.
+ */
 export async function loadGameAssets(
+  renderer: THREE.WebGLRenderer,
   onProgress?: (percent: number) => void
 ): Promise<GameAssets> {
-  const loader = new GLTFLoader();
-  const base = import.meta.env.BASE_URL || '/';
-  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const baseUrl = import.meta.env.BASE_URL ?? '/';
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
+  const ktx2Loader = new KTX2Loader();
+  ktx2Loader.setTranscoderPath(`${normalizedBase}decoders/basis/`);
+  ktx2Loader.detectSupport(renderer);
+
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.setKTX2Loader(ktx2Loader);
+  gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+
+  const rgbeLoader = new RGBELoader();
+  rgbeLoader.setDataType(THREE.HalfFloatType);
+
+  const sharedSpecs = [
+    ['baseTrim', 'albedo', 'textures/base_trim_albedo.ktx2', true],
+    ['baseTrim', 'normal', 'textures/base_trim_normal.ktx2', false],
+    ['baseTrim', 'orm', 'textures/base_trim_orm.ktx2', false],
+    ['rockShared', 'albedo', 'textures/rock_shared_albedo.ktx2', true],
+    ['rockShared', 'normal', 'textures/rock_shared_normal.ktx2', false],
+    ['rockShared', 'orm', 'textures/rock_shared_orm.ktx2', false],
+    ['pineBough', 'albedo', 'textures/pine_bough_albedo.ktx2', true],
+    ['pineBough', 'normal', 'textures/pine_bough_normal.ktx2', false],
+    ['pineBough', 'orm', 'textures/pine_bough_orm.ktx2', false],
+    ['pineBark', 'albedo', 'textures/pine_bark_albedo.ktx2', true],
+    ['pineBark', 'normal', 'textures/pine_bark_normal.ktx2', false],
+    ['pineBark', 'orm', 'textures/pine_bark_orm.ktx2', false],
+  ] as const;
+
+  const terrainSpecs = [
+    ['albedo', 'textures/terrain_albedo.ktx2', true],
+    ['normal', 'textures/terrain_normal.ktx2', false],
+    ['orh', 'textures/terrain_orh.ktx2', false],
+  ] as const;
+
+  const totalItems = MODEL_KEYS.length + sharedSpecs.length + terrainSpecs.length + 1;
   let completed = 0;
-  const total = MODEL_KEYS.length;
-  onProgress?.(0);
+  const tickProgress = (): void => {
+    completed++;
+    onProgress?.(Math.min(100, Math.round((completed / totalItems) * 100)));
+  };
 
   const models = {} as Record<ModelKey, THREE.Group>;
+  const terrainTextures: TerrainKtx2Set = {
+    albedo: null,
+    normal: null,
+    orh: null,
+  };
+  const sharedTextures: SharedEnvTextures = {
+    baseTrim: { albedo: null, normal: null, orm: null },
+    rockShared: { albedo: null, normal: null, orm: null },
+    pineBough: { albedo: null, normal: null, orm: null },
+    pineBark: { albedo: null, normal: null, orm: null },
+  };
+  let envHdr: THREE.DataTexture | null = null;
+  let ktx2OkCount = 0;
+  let trooperLod1Missing = false;
 
-  await Promise.all(
-    MODEL_KEYS.map(async (key) => {
-      const url = `${normalizedBase}models/${key}.glb`;
-      try {
-        const gltf = await loader.loadAsync(url);
-        const scene = gltf.scene;
-        scene.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            if (Array.isArray(obj.material)) {
-              obj.material.forEach(normalizeMaterial);
-            } else if (obj.material) {
-              normalizeMaterial(obj.material);
-            }
-          }
-        });
-        models[key] = scene;
-      } catch (err) {
-        console.warn(`[assets] Fallback used for ${url}:`, err);
-        models[key] = createFallbackModel(key);
-      } finally {
-        completed++;
-        onProgress?.(Math.round((completed / total) * 100));
-      }
-    })
+  const tasks: Promise<void>[] = [];
+
+  // 1. Load 2K Alpine HDRI
+  tasks.push(
+    rgbeLoader
+      .loadAsync(`${normalizedBase}env/alps_field_2k.hdr`)
+      .then((tex) => {
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        envHdr = tex;
+      })
+      .catch((err) => {
+        console.warn('[Starcrest] Failed to load alps_field_2k.hdr, using Sky fallback:', err);
+      })
+      .finally(tickProgress)
   );
 
-  return { models };
-}
-
-function tintTeamMaterial(mat: THREE.Material, team: Team): THREE.Material {
-  const name = mat.name || '';
-  if (
-    name !== 'TeamArmor' &&
-    name !== 'TeamAccent' &&
-    name !== 'TeamBeacon' &&
-    name !== 'VisorGlow'
-  ) {
-    return mat;
+  // 2. Load 4-Layer Terrain KTX2 Texture Arrays
+  for (const [slot, relPath, isColor] of terrainSpecs) {
+    tasks.push(
+      ktx2Loader
+        .loadAsync(`${normalizedBase}${relPath}`)
+        .then((tex) => {
+          configureKtx2Texture(tex, isColor, maxAniso);
+          terrainTextures[slot] = tex as unknown as THREE.CompressedArrayTexture;
+          ktx2OkCount++;
+        })
+        .catch((err) => {
+          console.warn(`[Starcrest] Failed to load ${relPath}:`, err);
+        })
+        .finally(tickProgress)
+    );
   }
 
-  const palette = TEAM_COLORS[team];
-  const cloned = mat.clone();
-  if (cloned instanceof THREE.MeshStandardMaterial) {
-    if (name === 'TeamArmor') {
-      cloned.color.setHex(palette.armor);
-      cloned.emissive.setHex(palette.armor);
-      cloned.emissiveIntensity = 0.08;
-    } else if (name === 'TeamAccent') {
-      cloned.color.setHex(palette.accent);
-      cloned.emissive.setHex(palette.accent);
-      cloned.emissiveIntensity = 0.35;
-    } else if (name === 'TeamBeacon') {
-      cloned.color.setHex(palette.beacon);
-      cloned.emissive.setHex(palette.beacon);
-      cloned.emissiveIntensity = 2.6;
-    } else if (name === 'VisorGlow') {
-      cloned.color.setHex(palette.visor);
-      cloned.emissive.setHex(palette.visor);
-      cloned.emissiveIntensity = 2.2;
-    }
-    cloned.needsUpdate = true;
+  // 3. Load Shared Environment KTX2 Atlases
+  for (const [groupName, slot, relPath, isColor] of sharedSpecs) {
+    tasks.push(
+      ktx2Loader
+        .loadAsync(`${normalizedBase}${relPath}`)
+        .then((tex) => {
+          configureKtx2Texture(tex, isColor, maxAniso);
+          sharedTextures[groupName][slot] = tex;
+          ktx2OkCount++;
+        })
+        .catch((err) => {
+          console.warn(`[Starcrest] Failed to load ${relPath}:`, err);
+        })
+        .finally(tickProgress)
+    );
   }
-  return cloned;
-}
 
-export function cloneTeamModel(
-  source: THREE.Group,
-  team: Team,
-  castShadow = true,
-  receiveShadow = true
-): THREE.Group {
-  const clone = source.clone(true);
-  const matCache = new Map<THREE.Material, THREE.Material>();
-
-  clone.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = castShadow;
-      obj.receiveShadow = receiveShadow;
-      if (Array.isArray(obj.material)) {
-        obj.material = obj.material.map((m) => {
-          let cached = matCache.get(m);
-          if (!cached) {
-            cached = tintTeamMaterial(m, team);
-            matCache.set(m, cached);
+  // 4. Load all 15 glTF Models
+  for (const key of MODEL_KEYS) {
+    const url = `${normalizedBase}models/${key}.glb`;
+    tasks.push(
+      gltfLoader
+        .loadAsync(url)
+        .then((gltf) => {
+          const root = gltf.scene;
+          root.name = key;
+          root.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              obj.castShadow = true;
+              obj.receiveShadow = true;
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                if (m instanceof THREE.MeshStandardMaterial) {
+                  m.envMapIntensity = Math.max(0.85, m.envMapIntensity || 1.0);
+                  if (m.map) m.map.anisotropy = Math.min(8, maxAniso);
+                }
+              }
+            }
+          });
+          models[key] = root;
+        })
+        .catch((err) => {
+          if (key === 'trooper_lod1') {
+            trooperLod1Missing = true;
+          } else {
+            console.warn(`[Starcrest] Failed to load ${url}, using fallback:`, err);
           }
-          return cached;
-        });
-      } else if (obj.material) {
-        let cached = matCache.get(obj.material);
-        if (!cached) {
-          cached = tintTeamMaterial(obj.material, team);
-          matCache.set(obj.material, cached);
-        }
-        obj.material = cached;
-      }
-    }
-  });
+          models[key] = createFallbackModel(key);
+        })
+        .finally(tickProgress)
+    );
+  }
 
-  return clone;
+  await Promise.all(tasks);
+
+  // Bind shared KTX2 maps once across all environment & base models
+  for (const key of MODEL_KEYS) {
+    bindSharedEnvironmentMaterials(models[key], sharedTextures);
+  }
+
+  // Share trooper LOD0 textures onto LOD1 (or alias LOD0 if LOD1 not yet built)
+  if (trooperLod1Missing) {
+    models.trooper_lod1 = models.trooper.clone(true);
+  } else {
+    shareTrooperLodMaterials(models.trooper, models.trooper_lod1);
+  }
+
+  return {
+    models,
+    envHdr,
+    terrainTextures,
+    sharedTextures,
+    ktx2Loaded: ktx2OkCount === sharedSpecs.length + terrainSpecs.length,
+    hdrLoaded: envHdr !== null,
+    ktx2Loader,
+  };
 }
 
+/**
+ * Clones a loaded glTF scene graph while sharing geometry & GPU materials.
+ */
 export function cloneAssetScene(
   source: THREE.Group,
   castShadow = true,
@@ -232,27 +522,81 @@ export function cloneAssetScene(
   return clone;
 }
 
+/**
+ * Clones a loaded model and binds cached faction-colored PBR materials.
+ */
+export function cloneTeamModel(
+  source: THREE.Group,
+  team: Team,
+  castShadow = true,
+  receiveShadow = true
+): THREE.Group {
+  const clone = source.clone(true);
+  clone.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    obj.castShadow = castShadow;
+    obj.receiveShadow = receiveShadow;
+
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map((m) => getOrCreateTeamMaterial(m, team));
+    } else if (obj.material) {
+      obj.material = getOrCreateTeamMaterial(obj.material, team);
+    }
+  });
+  return clone;
+}
+
+/**
+ * Disposes all GPU geometries, materials, KTX2/HDR textures, and transcoder workers.
+ */
 export function disposeGameAssets(assets: GameAssets): void {
-  const disposedGeos = new Set<THREE.BufferGeometry>();
-  const disposedMats = new Set<THREE.Material>();
+  const seenGeo = new Set<THREE.BufferGeometry>();
+  const seenMat = new Set<THREE.Material>();
+  const seenTex = new Set<THREE.Texture>();
+
+  const disposeTex = (t: THREE.Texture | null | undefined): void => {
+    if (t && !seenTex.has(t)) {
+      seenTex.add(t);
+      t.dispose();
+    }
+  };
+
+  disposeTex(assets.envHdr);
+  disposeTex(assets.terrainTextures.albedo);
+  disposeTex(assets.terrainTextures.normal);
+  disposeTex(assets.terrainTextures.orh);
+
+  for (const set of Object.values(assets.sharedTextures)) {
+    disposeTex(set.albedo);
+    disposeTex(set.normal);
+    disposeTex(set.orm);
+  }
 
   for (const key of MODEL_KEYS) {
     const root = assets.models[key];
     if (!root) continue;
     root.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
-          disposedGeos.add(obj.geometry);
-          obj.geometry.dispose();
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj.geometry && !seenGeo.has(obj.geometry)) {
+        seenGeo.add(obj.geometry);
+        obj.geometry.dispose();
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m || seenMat.has(m)) continue;
+        seenMat.add(m);
+        if (m instanceof THREE.MeshStandardMaterial) {
+          disposeTex(m.map);
+          disposeTex(m.normalMap);
+          disposeTex(m.roughnessMap);
+          disposeTex(m.metalnessMap);
+          disposeTex(m.aoMap);
+          disposeTex(m.emissiveMap);
         }
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m && !disposedMats.has(m)) {
-            disposedMats.add(m);
-            m.dispose();
-          }
-        }
+        m.dispose();
       }
     });
   }
+
+  assets.ktx2Loader.dispose();
 }

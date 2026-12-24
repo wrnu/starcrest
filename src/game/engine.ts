@@ -1,3 +1,4 @@
+import type * as THREE from 'three';
 import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
 import { computeBotInput, createTeamBots } from './bots';
@@ -82,12 +83,13 @@ export class GameEngine {
 
   constructor(
     canvas: HTMLCanvasElement,
+    renderer: THREE.WebGLRenderer,
     hudRoot: HTMLElement,
     assets: GameAssets,
     callbacks: EngineCallbacks
   ) {
     this.canvas = canvas;
-    this.world = new GameWorld(canvas, assets);
+    this.world = new GameWorld(renderer, assets);
     this.hud = new HudRenderer(hudRoot);
     this.sound = new SoundEngine();
     this.callbacks = callbacks;
@@ -652,6 +654,7 @@ export class GameEngine {
   };
 
   private syncCamera(rollRad = 0): void {
+    if (this.world.isShowcaseCameraActive()) return;
     this.world.camera.position.set(
       this.player.pos.x,
       this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT,

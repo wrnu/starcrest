@@ -2,6 +2,7 @@ import './style.css';
 import { loadGameAssets } from './game/assets';
 import { GameEngine } from './game/engine';
 import type { GraphicsQuality } from './game/types';
+import { GameWorld } from './game/world';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
@@ -109,10 +110,12 @@ rematchBtn.addEventListener('click', () => {
   engine.restart();
 });
 
-void loadGameAssets((pct) => {
-  playBtn.textContent = `LOADING MODELS ${pct}%...`;
+const renderer = GameWorld.createRenderer(canvas);
+
+void loadGameAssets(renderer, (pct) => {
+  playBtn.textContent = `LOADING ASSETS ${pct}%...`;
 }).then((assets) => {
-  engine = new GameEngine(canvas, hudRoot, assets, {
+  engine = new GameEngine(canvas, renderer, hudRoot, assets, {
     onPauseChange: (paused) => {
       if (!started || matchEnded) return;
       pauseOverlay.classList.toggle('visible', paused);
@@ -131,4 +134,8 @@ void loadGameAssets((pct) => {
 
   playBtn.disabled = false;
   playBtn.textContent = 'DEPLOY TO MISTFALL VALLEY';
+});
+
+window.addEventListener('beforeunload', () => {
+  engine?.dispose();
 });
