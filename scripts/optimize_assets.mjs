@@ -200,8 +200,8 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
 
       const ktxBytes = fs.readFileSync(dstKtx);
       tex.setImage(new Uint8Array(ktxBytes));
+      tex.setURI(`tex_${i}.ktx2`);
       tex.setMimeType('image/ktx2');
-      tex.setURI((tex.getURI() || `tex_${i}`).replace(/\.\w+$/, '.ktx2'));
       converted++;
     }
   } finally {
