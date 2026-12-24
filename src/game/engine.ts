@@ -1,4 +1,4 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
 import { computeBotInput, createTeamBots } from './bots';
@@ -11,9 +11,11 @@ import {
   type CtfState,
 } from './ctf';
 import { clampDelta, getLookDirection, stepActorPhysics } from './physics';
+import { getSurfaceType } from './surface';
 import { getHeight } from './terrain';
 import type {
   ActorState,
+  AudioSettings,
   FeedEvent,
   GraphicsQuality,
   HudSnapshot,
@@ -21,6 +23,8 @@ import type {
   MoveInput,
   ProjectileState,
   Team,
+  Vec3,
+  WeaponId,
 } from './types';
 import {
   stepProjectiles,
@@ -28,7 +32,7 @@ import {
   updateWeaponCooldowns,
   type WeaponEvent,
 } from './weapons';
-import { GameWorld } from './world';
+import { GameWorld, type CameraFxOffsets, type TestFxKind } from './world';
 import { HudRenderer } from '../ui/hud';
 
 export interface EngineCallbacks {
@@ -42,6 +46,15 @@ const COMMS_LINES: Record<string, string> = {
   KeyD: 'Defend our flag!',
   KeyT: 'Thanks!',
 };
+
+const REPAIR_PADS: Vec3[] = [
+  BASES.crimson_talon.repairPad,
+  BASES.azure_spire.repairPad,
+];
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 export class GameEngine {
   private readonly canvas: HTMLCanvasElement;
@@ -70,16 +83,34 @@ export class GameEngine {
 
   private nextProjId = { value: 1 };
   private nextFeedId = 1;
-  private trailTick = 0;
   private spawnCounter = 0;
 
   private feed: FeedEvent[] = [];
   private hitmarkerTimer = 0;
   private hitmarkerAirshot = false;
+  private killConfirmTimer = 0;
+  private damageIndicatorAngle = 0;
+  private damageIndicatorTimer = 0;
   private bannerText = '';
   private bannerTimer = 0;
   private commsOpen = false;
   private scoreboardVisible = false;
+
+  // Player foley / VFX edge trackers
+  private prevYaw = 0;
+  private footstepDist = 0;
+  private dryFireTimer = 0;
+  private playerSkiSprayAccum = 0;
+  private playerJetEmberAccum = 0;
+  private repairMoteAccum = 0;
+  private playerHealing = false;
+
+  // Reusable camera basis scratch vectors for 3D AudioListener sync
+  private readonly tmpCamFwd = new THREE.Vector3();
+  private readonly tmpCamUp = new THREE.Vector3();
+  private readonly tmpListenerPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpListenerFwd: Vec3 = { x: 0, y: 0, z: -1 };
+  private readonly tmpListenerUp: Vec3 = { x: 0, y: 1, z: 0 };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -94,14 +125,52 @@ export class GameEngine {
     this.sound = new SoundEngine();
     this.callbacks = callbacks;
 
+    this.world.registerDebugHooks({
+      getAudioTelemetry: () => this.sound.getTelemetry(),
+      triggerTestFx: (kind) => this.handleDebugTriggerTestFx(kind),
+    });
+
     this.resetMatchState();
-    this.syncCamera(0);
+    this.syncCamera({ roll: 0, shakePitch: 0, shakeYaw: 0, shakeRoll: 0, dipY: 0 });
     this.world.updateSunShadowFocus(this.player.pos);
     this.world.syncActors(this.actors, 0);
     this.world.syncFlags(this.ctf.flags, 0);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
     this.bindEvents();
+  }
+
+  private handleDebugTriggerTestFx(kind: TestFxKind): void {
+    this.world.camera.getWorldDirection(this.tmpCamFwd);
+    const camPos = this.world.camera.position;
+    if (kind === 'discus_blast' || kind === 'grenade_blast') {
+      const dist = kind === 'grenade_blast' ? 18 : 16;
+      const x = camPos.x + this.tmpCamFwd.x * dist;
+      const z = camPos.z + this.tmpCamFwd.z * dist;
+      const y = getHeight(x, z) + 0.15;
+      const pos: Vec3 = { x, y, z };
+      const weapon: WeaponId = kind === 'grenade_blast' ? 'grenade' : 'discus';
+      const surface = getSurfaceType(pos, this.world.colliders);
+      this.world.spawnExplosion(pos, weapon === 'grenade' ? 9.5 : 8.5, weapon, { x: 0, y: 1, z: 0 }, surface);
+      this.world.vfx.addTrauma(weapon === 'grenade' ? 0.55 : 0.38);
+      this.sound.playExplosion(pos, this.player.pos, weapon === 'grenade');
+    } else if (kind === 'skyshot') {
+      this.hitmarkerTimer = 0.45;
+      this.hitmarkerAirshot = true;
+      this.killConfirmTimer = 0.45;
+      this.bannerText = 'SKYSHOT!';
+      this.bannerTimer = 2.2;
+      this.sound.playAirshotChime();
+      this.sound.playKillConfirm();
+    } else if (kind === 'damage_left') {
+      this.damageIndicatorAngle = -Math.PI / 2;
+      this.damageIndicatorTimer = 0.85;
+      this.world.vfx.addTrauma(0.36);
+      this.sound.playDamageTaken(40);
+    }
+    this.world.updateVfx(1 / 60);
+    this.world.render();
+    this.hud.render(this.buildHudSnapshot());
   }
 
   private createPlayer(): ActorState {
@@ -157,11 +226,22 @@ export class GameEngine {
     this.ctf = createCtfState();
     this.feed = [];
     this.hitmarkerTimer = 0;
+    this.hitmarkerAirshot = false;
+    this.killConfirmTimer = 0;
+    this.damageIndicatorTimer = 0;
+    this.damageIndicatorAngle = 0;
     this.bannerTimer = 0;
     this.commsOpen = false;
     this.scoreboardVisible = false;
     this.jumpTapQueued = false;
     this.accumulator = 0;
+
+    this.prevYaw = this.player.yaw;
+    this.footstepDist = 0;
+    this.dryFireTimer = 0;
+    this.playerHealing = false;
+
+    this.world.vfx.clearAll();
     this.pushFeed('CTF Match Started — First to 5 Captures!', 'alert');
   }
 
@@ -196,6 +276,11 @@ export class GameEngine {
     actor.ammo.chaingun = WEAPONS.chaingun.maxAmmo;
     actor.ammo.grenade = WEAPONS.grenade.maxAmmo;
     actor.botWaypointIndex = 0;
+
+    if (actor.isPlayer) {
+      this.damageIndicatorTimer = 0;
+      this.sound.playRespawn();
+    }
   }
 
   private pushFeed(text: string, kind: FeedEvent['kind'] = 'normal'): void {
@@ -214,10 +299,15 @@ export class GameEngine {
     window.addEventListener('wheel', this.handleWheel, { passive: true });
     window.addEventListener('contextmenu', this.handleContextMenu);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   private readonly handleResize = (): void => {
     this.world.resize();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    this.sound.setDocumentHidden(document.hidden);
   };
 
   private readonly handleWindowBlur = (): void => {
@@ -231,6 +321,12 @@ export class GameEngine {
   private readonly handleContextMenu = (e: MouseEvent): void => {
     if (!this.paused) e.preventDefault();
   };
+
+  private switchPlayerWeapon(nextWeapon: WeaponId): void {
+    if (this.player.weapon === nextWeapon) return;
+    this.player.weapon = nextWeapon;
+    this.sound.playWeaponSwitch(nextWeapon);
+  }
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (this.paused) return;
@@ -272,9 +368,9 @@ export class GameEngine {
 
     this.keys.add(e.code);
 
-    if (e.code === 'Digit1') this.player.weapon = 'discus';
-    if (e.code === 'Digit2') this.player.weapon = 'chaingun';
-    if (e.code === 'Digit3') this.player.weapon = 'grenade';
+    if (e.code === 'Digit1') this.switchPlayerWeapon('discus');
+    if (e.code === 'Digit2') this.switchPlayerWeapon('chaingun');
+    if (e.code === 'Digit3') this.switchPlayerWeapon('grenade');
   };
 
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
@@ -313,7 +409,7 @@ export class GameEngine {
     const idx = WEAPON_ORDER.indexOf(this.player.weapon);
     const dir = e.deltaY > 0 ? 1 : -1;
     const next = (idx + dir + WEAPON_ORDER.length) % WEAPON_ORDER.length;
-    this.player.weapon = WEAPON_ORDER[next];
+    this.switchPlayerWeapon(WEAPON_ORDER[next]);
   };
 
   private readonly handlePointerLockChange = (): void => {
@@ -338,6 +434,14 @@ export class GameEngine {
     }
   }
 
+  setAudioSettings(partial: Partial<AudioSettings>): void {
+    this.sound.setSettings(partial);
+  }
+
+  getAudioSettings(): AudioSettings {
+    return this.sound.getSettings();
+  }
+
   start(): void {
     this.paused = false;
     this.keys.clear();
@@ -347,6 +451,7 @@ export class GameEngine {
     this.commsOpen = false;
     this.scoreboardVisible = false;
     this.sound.unlock();
+    this.sound.setPaused(false);
     this.requestPointerLockSafe();
     this.callbacks.onPauseChange(false);
 
@@ -365,7 +470,7 @@ export class GameEngine {
     this.mouseRight = false;
     this.commsOpen = false;
     this.scoreboardVisible = false;
-    this.sound.updateMovementLoops(false, false, 0, true);
+    this.sound.setPaused(true);
     this.callbacks.onPauseChange(true);
   }
 
@@ -388,6 +493,8 @@ export class GameEngine {
     window.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('contextmenu', this.handleContextMenu);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.sound.dispose();
     this.world.dispose();
   }
 
@@ -437,6 +544,18 @@ export class GameEngine {
     return undefined;
   }
 
+  private computeRelativeDamageAngle(sourcePos: Vec3): number {
+    const dx = sourcePos.x - this.player.pos.x;
+    const dz = sourcePos.z - this.player.pos.z;
+    const fwdX = -Math.sin(this.player.yaw);
+    const fwdZ = -Math.cos(this.player.yaw);
+    const rightX = Math.cos(this.player.yaw);
+    const rightZ = -Math.sin(this.player.yaw);
+    const dotFwd = dx * fwdX + dz * fwdZ;
+    const dotRight = dx * rightX + dz * rightZ;
+    return Math.atan2(dotRight, dotFwd);
+  }
+
   private handleWeaponEvents(events: WeaponEvent[]): void {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -444,18 +563,40 @@ export class GameEngine {
         const isLocal = ev.shooterId === this.player.id;
         if (isLocal) {
           this.world.triggerWeaponRecoil(ev.weapon === 'chaingun' ? 0.03 : 0.095, ev.weapon);
+          this.world.spawnMuzzleFlashForPlayer(ev.weapon);
+          const fireTrauma =
+            ev.weapon === 'grenade' ? 0.2 : ev.weapon === 'discus' ? 0.16 : 0.045;
+          this.world.vfx.addTrauma(fireTrauma);
+        } else {
+          const shooter = this.findActorById(ev.shooterId);
+          const dir = shooter ? getLookDirection(shooter.yaw, shooter.pitch) : { x: 0, y: 0, z: -1 };
+          this.world.spawnMuzzleFlashForActor(ev.shooterId, ev.pos, dir, ev.weapon);
         }
         this.sound.playWeaponFire(ev.weapon, ev.pos, this.player.pos, isLocal);
       } else if (ev.type === 'bounce') {
-        this.sound.playBounce(ev.pos, this.player.pos);
+        this.sound.playBounce(ev.pos, this.player.pos, ev.surface ?? 'rock');
       } else if (ev.type === 'explode') {
-        this.world.spawnExplosion(ev.pos, ev.radius, ev.weapon);
+        const normal = ev.normal ?? { x: 0, y: 1, z: 0 };
+        const surface = ev.surface ?? getSurfaceType(ev.pos, this.world.colliders);
+        this.world.spawnExplosion(ev.pos, ev.radius, ev.weapon, normal, surface);
         if (ev.radius > 0) {
-          this.sound.playExplosion(ev.pos, this.player.pos, ev.weapon === 'grenade');
+          const heavy = ev.weapon === 'grenade';
+          this.sound.playExplosion(ev.pos, this.player.pos, heavy);
+          const dist = Math.hypot(
+            ev.pos.x - this.player.pos.x,
+            ev.pos.y - this.player.pos.y,
+            ev.pos.z - this.player.pos.z
+          );
+          if (dist < 36) {
+            const norm = 1 - dist / 36;
+            this.world.vfx.addTrauma(norm * norm * (heavy ? 0.65 : 0.42));
+          }
+        } else {
+          this.sound.playBulletImpact(ev.pos, surface);
         }
       } else if (ev.type === 'hit') {
         if (ev.attackerId === this.player.id && ev.victimId !== this.player.id) {
-          this.hitmarkerTimer = 0.22;
+          this.hitmarkerTimer = 0.24;
           this.hitmarkerAirshot = ev.airshot;
           if (ev.airshot) {
             this.bannerText = 'SKYSHOT!';
@@ -467,7 +608,16 @@ export class GameEngine {
               'airshot'
             );
           } else {
-            this.sound.playHitmarker();
+            this.sound.playHitmarker(ev.direct);
+          }
+        }
+        if (ev.victimId === this.player.id) {
+          this.sound.playDamageTaken(ev.damage);
+          this.world.vfx.addTrauma(clamp(ev.damage / 75, 0.12, 0.55));
+          const src = ev.shooterPos ?? this.findActorById(ev.attackerId)?.pos;
+          if (src && ev.attackerId !== this.player.id) {
+            this.damageIndicatorAngle = this.computeRelativeDamageAngle(src);
+            this.damageIndicatorTimer = 0.85;
           }
         }
       } else if (ev.type === 'kill') {
@@ -475,8 +625,17 @@ export class GameEngine {
         const victim = this.findActorById(ev.victimId);
         if (attacker && victim && attacker.id !== victim.id) {
           attacker.kills += 1;
+          if (attacker.id === this.player.id) {
+            this.killConfirmTimer = 0.45;
+            this.hitmarkerTimer = Math.max(this.hitmarkerTimer, 0.35);
+            this.sound.playKillConfirm();
+          }
         }
         if (victim) {
+          if (victim.id === this.player.id) {
+            this.sound.playDeath();
+            this.damageIndicatorTimer = 0;
+          }
           const dropEvents: CtfEvent[] = [];
           dropFlagForActor(this.ctf, victim, dropEvents, this.world.colliders);
           this.handleCtfEvents(dropEvents);
@@ -502,7 +661,8 @@ export class GameEngine {
       if (ev.type === 'flag_grab') {
         const flagName = BASES[ev.team].name;
         this.pushFeed(`${ev.actorName} took the ${flagName} flag!`, 'alert');
-        this.sound.playFlagCue('grab');
+        this.sound.playFlagCue(ev.team === this.player.team ? 'grab_enemy' : 'grab_ally');
+        this.world.vfx.spawnFlagBurst(this.ctf.flags[ev.team].pos, ev.team);
         if (ev.actorId === this.player.id) {
           this.bannerText = 'YOU HAVE THE ENEMY FLAG!';
           this.bannerTimer = 2.0;
@@ -510,6 +670,7 @@ export class GameEngine {
       } else if (ev.type === 'flag_drop') {
         const flagName = BASES[ev.team].name;
         this.pushFeed(`${ev.actorName} dropped the ${flagName} flag!`, 'alert');
+        this.sound.playFlagCue('drop');
       } else if (ev.type === 'flag_return') {
         const flagName = BASES[ev.team].name;
         const msg = ev.byActorName
@@ -517,6 +678,7 @@ export class GameEngine {
           : `The ${flagName} flag returned to base.`;
         this.pushFeed(msg, 'alert');
         this.sound.playFlagCue('return');
+        this.world.vfx.spawnFlagBurst(this.ctf.flags[ev.team].basePos, ev.team);
       } else if (ev.type === 'flag_capture') {
         const teamName = BASES[ev.scoringTeam].name;
         this.pushFeed(
@@ -526,11 +688,12 @@ export class GameEngine {
         this.bannerText = `${teamName.toUpperCase()} SCORES!`;
         this.bannerTimer = 2.4;
         this.sound.playFlagCue('capture');
+        this.world.vfx.spawnFlagBurst(BASES[ev.scoringTeam].flagStand, ev.scoringTeam);
       } else if (ev.type === 'match_end') {
         this.matchOver = true;
         this.paused = true;
         this.accumulator = 0;
-        this.sound.updateMovementLoops(false, false, 0, true);
+        this.sound.setPaused(true);
         this.exitPointerLockSafe();
         const title =
           ev.winner === 'draw'
@@ -544,6 +707,13 @@ export class GameEngine {
 
   private stepSimulation(dt: number): void {
     const fireEvents: WeaponEvent[] = [];
+
+    const playerWasGrounded = this.player.grounded;
+    const playerPrevVy = this.player.vel.y;
+    const playerWasJetting = this.player.jetting;
+    const playerPrevSkiChain = this.player.skiChain;
+    const playerPrevDiscusCd = this.player.weapon === 'discus' ? this.player.weaponCooldown : 0;
+    const playerPrevHealth = this.player.health;
 
     // Update all actors (player + 9 AI bots)
     for (let i = 0; i < this.actors.length; i++) {
@@ -564,6 +734,10 @@ export class GameEngine {
       updateWeaponCooldowns(actor, input.fire, dt);
 
       if (input.fire) {
+        if (actor.isPlayer && actor.ammo[actor.weapon] <= 0 && this.dryFireTimer <= 0) {
+          this.dryFireTimer = 0.35;
+          this.sound.playDryFire();
+        }
         const lookDir = getLookDirection(actor.yaw, actor.pitch);
         tryFireWeapon(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
       }
@@ -581,21 +755,97 @@ export class GameEngine {
     const ctfEvents = stepCtf(this.ctf, this.actors, dt, this.world.colliders);
     this.handleCtfEvents(ctfEvents);
 
-    // Subtle trails behind discs and grenades
-    this.trailTick++;
-    if (this.trailTick % 2 === 0) {
-      for (let i = 0; i < this.projectiles.length; i++) {
-        const p = this.projectiles[i];
-        if (p.weapon === 'discus') {
-          this.world.spawnTrailParticle(p.pos, 0x52f2ff);
-        } else if (p.weapon === 'grenade') {
-          this.world.spawnTrailParticle(p.pos, 0xffaa44);
+    // Player foley & edge-triggered movement audio/VFX
+    if (this.player.alive) {
+      const surface = getSurfaceType(this.player.pos, this.world.colliders);
+      const horizSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
+
+      // Jump push
+      if (playerWasGrounded && !this.player.grounded && this.player.vel.y > 4.0 && !this.player.jetting) {
+        this.sound.playJump();
+      }
+      // Ski-tap catch edge-bite
+      if (this.player.skiChain > playerPrevSkiChain) {
+        this.sound.playSkiCatch(Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z));
+      }
+      // Landing impact + camera spring dip
+      if (!playerWasGrounded && this.player.grounded && playerPrevVy < -3.5) {
+        const impact = -playerPrevVy;
+        this.sound.playLanding(impact, surface);
+        this.world.triggerLandingDip(impact);
+      }
+      // Jetpack ignite / stop
+      if (!playerWasJetting && this.player.jetting) {
+        this.sound.playJetIgnite();
+      } else if (playerWasJetting && !this.player.jetting) {
+        this.sound.playJetStop();
+      }
+      // Arc Discus ready chime
+      if (
+        this.player.weapon === 'discus' &&
+        playerPrevDiscusCd > 0 &&
+        this.player.weaponCooldown === 0 &&
+        this.player.ammo.discus > 0
+      ) {
+        this.sound.playDiscusReady();
+      }
+      // Grounded walking footsteps
+      if (this.player.grounded && !this.player.skiing && horizSpeed > 1.8) {
+        this.footstepDist += horizSpeed * dt;
+        if (this.footstepDist >= 2.45) {
+          this.footstepDist = 0;
+          this.sound.playFootstep(surface);
+        }
+      } else {
+        this.footstepDist = Math.min(this.footstepDist, 1.4);
+      }
+
+      // Local player ski carve spray & jet embers
+      if (this.player.skiing && this.player.grounded && horizSpeed > 12) {
+        this.playerSkiSprayAccum += dt;
+        if (this.playerSkiSprayAccum >= 0.045) {
+          this.playerSkiSprayAccum = 0;
+          const yawRate = Math.abs(this.player.yaw - this.prevYaw) / Math.max(1e-4, dt);
+          this.world.vfx.spawnSkiSpray(this.player.pos, this.player.vel, surface, yawRate * 0.5);
+        }
+      }
+      if (this.player.jetting) {
+        this.playerJetEmberAccum += dt;
+        if (this.playerJetEmberAccum >= 0.06) {
+          this.playerJetEmberAccum = 0;
+          this.world.vfx.spawnJetEmber(this.player.pos, this.player.vel);
+        }
+      }
+
+      this.playerHealing = this.player.health > playerPrevHealth + 0.01;
+    } else {
+      this.playerHealing = false;
+    }
+
+    // Repair pad emerald healing motes for any standing trooper
+    this.repairMoteAccum += dt;
+    if (this.repairMoteAccum >= 0.14) {
+      this.repairMoteAccum = 0;
+      for (let pIdx = 0; pIdx < REPAIR_PADS.length; pIdx++) {
+        const pad = REPAIR_PADS[pIdx];
+        for (let aIdx = 0; aIdx < this.actors.length; aIdx++) {
+          const a = this.actors[aIdx];
+          if (!a.alive) continue;
+          const d = Math.hypot(a.pos.x - pad.x, a.pos.z - pad.z);
+          if (d < 4.5 && Math.abs(a.pos.y - pad.y) < 3.5) {
+            this.world.vfx.spawnRepairMote(pad);
+            break;
+          }
         }
       }
     }
 
-    // Decay HUD timers & feed entries
+
+    // Decay HUD & audio timers
+    if (this.dryFireTimer > 0) this.dryFireTimer = Math.max(0, this.dryFireTimer - dt);
     if (this.hitmarkerTimer > 0) this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - dt);
+    if (this.killConfirmTimer > 0) this.killConfirmTimer = Math.max(0, this.killConfirmTimer - dt);
+    if (this.damageIndicatorTimer > 0) this.damageIndicatorTimer = Math.max(0, this.damageIndicatorTimer - dt);
     if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
     for (let i = this.feed.length - 1; i >= 0; i--) {
       this.feed[i].timeLeft -= dt;
@@ -621,18 +871,65 @@ export class GameEngine {
     }
 
     const speedMs = Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z);
-    this.sound.updateMovementLoops(
-      this.player.skiing,
-      this.player.jetting,
-      speedMs,
-      this.paused || !this.player.alive
-    );
     const carveRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
-    const camRoll = this.world.updateCameraDynamics(
+    const yawRate = dt > 1e-4 ? (this.player.yaw - this.prevYaw) / dt : 0;
+    this.prevYaw = this.player.yaw;
+
+    const camFx = this.world.updateCameraDynamics(
       speedMs,
       this.player.skiing && !this.paused,
       carveRight,
       dt
+    );
+
+    this.syncCamera(camFx);
+
+    // Sync 3D HRTF AudioListener + continuous local & world Doppler emitters
+    this.world.camera.getWorldDirection(this.tmpCamFwd);
+    this.tmpCamUp.set(0, 1, 0).applyQuaternion(this.world.camera.quaternion).normalize();
+    this.tmpListenerPos.x = this.world.camera.position.x;
+    this.tmpListenerPos.y = this.world.camera.position.y;
+    this.tmpListenerPos.z = this.world.camera.position.z;
+    this.tmpListenerFwd.x = this.tmpCamFwd.x;
+    this.tmpListenerFwd.y = this.tmpCamFwd.y;
+    this.tmpListenerFwd.z = this.tmpCamFwd.z;
+    this.tmpListenerUp.x = this.tmpCamUp.x;
+    this.tmpListenerUp.y = this.tmpCamUp.y;
+    this.tmpListenerUp.z = this.tmpCamUp.z;
+    this.sound.updateListener(
+      this.tmpListenerPos,
+      this.tmpListenerFwd,
+      this.tmpListenerUp,
+      this.player.vel
+    );
+
+    const surface = getSurfaceType(this.player.pos, this.world.colliders);
+    this.sound.updateLocalLoops({
+      skiing: this.player.skiing,
+      grounded: this.player.grounded,
+      jetting: this.player.jetting,
+      energy: this.player.energy,
+      maxEnergy: PHYSICS.MAX_ENERGY,
+      speedMs,
+      altitudeY: this.player.pos.y,
+      carveRate: yawRate,
+      surface,
+      chaingunSpinNorm:
+        this.player.weapon === 'chaingun'
+          ? this.player.chaingunSpin / WEAPONS.chaingun.spinUp
+          : 0,
+      healing: this.playerHealing,
+      paused: this.paused || !this.player.alive,
+      dt,
+    });
+
+    this.sound.updateWorldEmitters(
+      this.projectiles,
+      this.actors,
+      this.ctf.flags,
+      REPAIR_PADS,
+      this.player.id,
+      this.player.team
     );
 
     this.world.updateSunShadowFocus(this.player.pos);
@@ -648,29 +945,31 @@ export class GameEngine {
       this.player.chaingunSpin
     );
 
-    this.syncCamera(camRoll);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
   };
 
-  private syncCamera(rollRad = 0): void {
+  private syncCamera(fx: CameraFxOffsets): void {
     if (this.world.isShowcaseCameraActive()) return;
     this.world.camera.position.set(
       this.player.pos.x,
-      this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT,
+      this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT + fx.dipY,
       this.player.pos.z
     );
     this.world.camera.rotation.order = 'YXZ';
-    this.world.camera.rotation.y = this.player.yaw;
-    this.world.camera.rotation.x = this.player.pitch;
-    this.world.camera.rotation.z = rollRad;
+    this.world.camera.rotation.y = this.player.yaw + fx.shakeYaw;
+    this.world.camera.rotation.x = clamp(
+      this.player.pitch + fx.shakePitch,
+      -Math.PI / 2 + 0.02,
+      Math.PI / 2 - 0.02
+    );
+    this.world.camera.rotation.z = fx.roll + fx.shakeRoll;
     this.world.camera.updateMatrixWorld();
   }
 
   private buildIffMarkers(): IffMarker[] {
     const markers: IffMarker[] = [];
 
-    // Flag markers (always visible across the map)
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
     for (let i = 0; i < teams.length; i++) {
       const t = teams[i];
@@ -694,7 +993,6 @@ export class GameEngine {
       }
     }
 
-    // Actor IFF markers
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
       if (a.isPlayer || !a.alive) continue;
@@ -727,6 +1025,17 @@ export class GameEngine {
     const carryingEnemyFlag =
       enemyFlag.status === 'CARRIED' && enemyFlag.carrierId === this.player.id;
 
+    const lowHealthAlpha =
+      this.player.alive && this.player.health < 30
+        ? clamp((30 - this.player.health) / 30, 0, 1) *
+          (0.65 + 0.35 * Math.sin(performance.now() * 0.008))
+        : 0;
+
+    const speedLinesAlpha =
+      this.player.alive && speedMs > 32
+        ? clamp((speedMs - 32) / 28, 0, 1) * 0.65
+        : 0;
+
     return {
       speedMs,
       speedKmh: speedMs * 3.6,
@@ -750,6 +1059,11 @@ export class GameEngine {
       matchTimeRemaining: this.ctf.matchTimeRemaining,
       hitmarkerTimer: this.hitmarkerTimer,
       hitmarkerAirshot: this.hitmarkerAirshot,
+      killConfirmTimer: this.killConfirmTimer,
+      damageIndicatorAngle: this.damageIndicatorAngle,
+      damageIndicatorTimer: this.damageIndicatorTimer,
+      lowHealthAlpha,
+      speedLinesAlpha,
       bannerText: this.bannerText,
       bannerTimer: this.bannerTimer,
       feed: this.feed,

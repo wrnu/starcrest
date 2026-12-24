@@ -167,11 +167,11 @@ export interface HudSnapshot {
   matchTimeRemaining: number;
   hitmarkerTimer: number;
   hitmarkerAirshot: boolean;
-  killConfirmTimer?: number;
-  damageIndicatorAngle?: number;
-  damageIndicatorTimer?: number;
-  lowHealthAlpha?: number;
-  speedLinesAlpha?: number;
+  killConfirmTimer: number;
+  damageIndicatorAngle: number;
+  damageIndicatorTimer: number;
+  lowHealthAlpha: number;
+  speedLinesAlpha: number;
   bannerText: string;
   bannerTimer: number;
   feed: FeedEvent[];

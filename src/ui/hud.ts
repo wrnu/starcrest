@@ -14,9 +14,30 @@ function formatTimer(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
+function buildSpeedLinesSvg(): string {
+  // 24 crisp radial edge wind-streaks leaving center sightline 100% clear
+  const lines: string[] = [];
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const r0 = 38 + (i % 3) * 4;
+    const r1 = 56;
+    const x1 = (50 + Math.cos(a) * r0).toFixed(2);
+    const y1 = (50 + Math.sin(a) * r0).toFixed(2);
+    const x2 = (50 + Math.cos(a) * r1).toFixed(2);
+    const y2 = (50 + Math.sin(a) * r1).toFixed(2);
+    lines.push(
+      `<line x1="${x1}%" y1="${y1}%" x2="${x2}%" y2="${y2}%" stroke="rgba(215,244,255,0.72)" stroke-width="${i % 2 === 0 ? 1.4 : 0.9}" stroke-linecap="round"/>`
+    );
+  }
+  return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg>`;
+}
+
 export class HudRenderer {
   private readonly root: HTMLElement;
   private readonly iffLayerEl: HTMLElement;
+  private readonly lowHealthEl: HTMLElement;
+  private readonly speedLinesEl: HTMLElement;
+  private readonly damageArcEl: HTMLElement;
   private readonly ctScoreEl: HTMLElement;
   private readonly asScoreEl: HTMLElement;
   private readonly ctFlagEl: HTMLElement;
@@ -49,6 +70,8 @@ export class HudRenderer {
   constructor(root: HTMLElement) {
     this.root = root;
     this.root.innerHTML = `
+      <div class="hud-low-health" id="hud-low-health"></div>
+      <div class="hud-speed-lines" id="hud-speed-lines">${buildSpeedLinesSvg()}</div>
       <div class="iff-layer" id="hud-iff"></div>
 
       <div class="hud-panel hud-top-bar">
@@ -69,6 +92,9 @@ export class HudRenderer {
       <div class="banner-toast" id="hud-banner"></div>
       <div class="respawn-banner" id="hud-respawn"></div>
 
+      <div class="damage-arc-wrap" id="hud-damage-arc">
+        <div class="damage-arc-chevron"></div>
+      </div>
       <div class="crosshair"><div class="crosshair-dot"></div></div>
       <div class="hitmarker" id="hud-hitmarker"></div>
 
@@ -124,6 +150,9 @@ export class HudRenderer {
       </div>
     `;
 
+    this.lowHealthEl = this.root.querySelector('#hud-low-health') as HTMLElement;
+    this.speedLinesEl = this.root.querySelector('#hud-speed-lines') as HTMLElement;
+    this.damageArcEl = this.root.querySelector('#hud-damage-arc') as HTMLElement;
     this.iffLayerEl = this.root.querySelector('#hud-iff') as HTMLElement;
     this.ctScoreEl = this.root.querySelector('#hud-ct-score') as HTMLElement;
     this.asScoreEl = this.root.querySelector('#hud-as-score') as HTMLElement;
@@ -164,7 +193,6 @@ export class HudRenderer {
       });
     }
 
-    // Pre-allocate IFF marker DOM nodes
     for (let i = 0; i < 16; i++) {
       const el = document.createElement('div');
       el.className = 'iff-marker';
@@ -176,6 +204,20 @@ export class HudRenderer {
   }
 
   render(snap: HudSnapshot): void {
+    // Low-health crimson radial pulse & high-speed wind-lines
+    this.lowHealthEl.style.opacity = snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0';
+    this.speedLinesEl.style.opacity = snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0';
+
+    // Directional crimson damage arc rotated around reticle
+    if (snap.damageIndicatorTimer > 0) {
+      const alpha = Math.min(1, snap.damageIndicatorTimer / 0.85);
+      const deg = (snap.damageIndicatorAngle * 180) / Math.PI;
+      this.damageArcEl.style.opacity = alpha.toFixed(3);
+      this.damageArcEl.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+    } else {
+      this.damageArcEl.style.opacity = '0';
+    }
+
     // Score & timer
     this.ctScoreEl.textContent = String(snap.score.crimson_talon);
     this.asScoreEl.textContent = String(snap.score.azure_spire);
@@ -201,15 +243,19 @@ export class HudRenderer {
     this.energyFillEl.style.width = `${enPct}%`;
     this.muteBadgeEl.textContent = snap.muted ? 'MUTED' : 'SFX ON';
 
-    // Warnings, hitmarker, banners
+    // Warnings, upgraded hitmarker tiers (white hit / amber-crimson kill / radiant cyan Skyshot), banners
     this.boundaryEl.className = snap.outOfBounds
       ? 'boundary-warning visible'
       : 'boundary-warning';
 
-    if (snap.hitmarkerTimer > 0) {
-      this.hitmarkerEl.className = snap.hitmarkerAirshot
-        ? 'hitmarker active airshot'
-        : 'hitmarker active';
+    if (snap.hitmarkerTimer > 0 || snap.killConfirmTimer > 0) {
+      if (snap.hitmarkerAirshot) {
+        this.hitmarkerEl.className = 'hitmarker active airshot';
+      } else if (snap.killConfirmTimer > 0) {
+        this.hitmarkerEl.className = 'hitmarker active kill';
+      } else {
+        this.hitmarkerEl.className = 'hitmarker active';
+      }
     } else {
       this.hitmarkerEl.className = 'hitmarker';
     }
@@ -239,7 +285,7 @@ export class HudRenderer {
     // Quick-Comms menu
     this.commsEl.className = snap.commsOpen ? 'hud-panel hud-comms visible' : 'hud-panel hud-comms';
 
-    // Event feed (only rebuild DOM when feed entries change)
+    // Event feed
     let feedSig = '';
     for (let i = 0; i < snap.feed.length; i++) {
       feedSig += `${snap.feed[i].id},`;

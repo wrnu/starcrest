@@ -47,8 +47,29 @@
             <label>
               Graphics Quality
               <select id="start-quality" class="quality-select">
-                <option value="high" selected>HIGH (Bloom + 2K)</option>
+                <option value="high" selected>HIGH (N8AO + 2K)</option>
                 <option value="balanced">BALANCED (1K Fast)</option>
+              </select>
+            </label>
+          </div>
+          <div class="settings-row settings-row-4">
+            <label>
+              Master <span id="start-master-val">80%</span>
+              <input id="start-master" type="range" min="0" max="100" step="5" value="80" />
+            </label>
+            <label>
+              SFX <span id="start-sfx-val">90%</span>
+              <input id="start-sfx" type="range" min="0" max="100" step="5" value="90" />
+            </label>
+            <label>
+              Ambient <span id="start-ambient-val">65%</span>
+              <input id="start-ambient" type="range" min="0" max="100" step="5" value="65" />
+            </label>
+            <label>
+              Spatial Audio
+              <select id="start-spatial" class="quality-select">
+                <option value="hrtf" selected>HRTF 3D</option>
+                <option value="stereo">Stereo</option>
               </select>
             </label>
           </div>
@@ -73,8 +94,29 @@
             <label>
               Graphics Quality
               <select id="pause-quality" class="quality-select">
-                <option value="high" selected>HIGH (Bloom + 2K)</option>
+                <option value="high" selected>HIGH (N8AO + 2K)</option>
                 <option value="balanced">BALANCED (1K Fast)</option>
+              </select>
+            </label>
+          </div>
+          <div class="settings-row settings-row-4">
+            <label>
+              Master <span id="pause-master-val">80%</span>
+              <input id="pause-master" type="range" min="0" max="100" step="5" value="80" />
+            </label>
+            <label>
+              SFX <span id="pause-sfx-val">90%</span>
+              <input id="pause-sfx" type="range" min="0" max="100" step="5" value="90" />
+            </label>
+            <label>
+              Ambient <span id="pause-ambient-val">65%</span>
+              <input id="pause-ambient" type="range" min="0" max="100" step="5" value="65" />
+            </label>
+            <label>
+              Spatial Audio
+              <select id="pause-spatial" class="quality-select">
+                <option value="hrtf" selected>HRTF 3D</option>
+                <option value="stereo">Stereo</option>
               </select>
             </label>
           </div>
