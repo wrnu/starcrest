@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23081217'/%3E%3Cpolygon points='32,8 54,50 32,40 10,50' fill='%2345ff9a'/%3E%3Cpolygon points='32,18 42,40 32,35 22,40' fill='%2352e5ff'/%3E%3C/svg%3E"
+    />
+    <title>STARCREST // Alpine Ski-Jet CTF</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <div id="hud-root"></div>
+
+      <!-- Start / Title Overlay -->
+      <div id="start-overlay" class="overlay visible">
+        <div class="overlay-card">
+          <div class="eyebrow">HIGH-VELOCITY ALPINE SKI-JET CTF</div>
+          <h1 class="title">STAR<span class="accent">CREST</span></h1>
+          <p class="subtitle">
+            Carve downhill with <strong>Space</strong> (Ski), boost over crests with
+            <strong>RMB / Shift</strong> (Jetpack), and lead shots with 50% velocity inheritance.
+          </p>
+          <div class="controls-grid">
+            <div><kbd>W A S D</kbd> Move / Carve</div>
+            <div><kbd>Space</kbd> Hold to Ski</div>
+            <div><kbd>RMB</kbd> / <kbd>Shift</kbd> Jetpack</div>
+            <div><kbd>LMB</kbd> Fire Weapon</div>
+            <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Wheel</kbd> Weapons</div>
+            <div><kbd>V</kbd> Quick-Comms</div>
+            <div><kbd>Tab</kbd> Scoreboard</div>
+            <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
+          </div>
+          <div class="settings-row">
+            <label>
+              Sensitivity <span id="start-sens-val">1.0</span>
+              <input id="start-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+            </label>
+            <label>
+              FOV <span id="start-fov-val">90°</span>
+              <input id="start-fov" type="range" min="75" max="115" step="1" value="90" />
+            </label>
+          </div>
+          <button id="play-btn" class="primary-btn">DEPLOY TO MISTFALL VALLEY</button>
+        </div>
+      </div>
+
+      <!-- Pause Overlay -->
+      <div id="pause-overlay" class="overlay">
+        <div class="overlay-card compact">
+          <div class="eyebrow">COMBAT LINK PAUSED</div>
+          <h2 class="title small">PAUSED</h2>
+          <div class="settings-row">
+            <label>
+              Sensitivity <span id="pause-sens-val">1.0</span>
+              <input id="pause-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+            </label>
+            <label>
+              FOV <span id="pause-fov-val">90°</span>
+              <input id="pause-fov" type="range" min="75" max="115" step="1" value="90" />
+            </label>
+          </div>
+          <div class="btn-row">
+            <button id="resume-btn" class="primary-btn">RESUME</button>
+            <button id="restart-btn" class="secondary-btn">RESTART MATCH</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Match Over Overlay -->
+      <div id="end-overlay" class="overlay">
+        <div class="overlay-card compact">
+          <div class="eyebrow">MATCH COMPLETE</div>
+          <h2 id="end-title" class="title small">CRIMSON TALON VICTORY</h2>
+          <p id="end-summary" class="subtitle"></p>
+          <button id="rematch-btn" class="primary-btn">PLAY REMATCH</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

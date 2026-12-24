@@ -1,0 +1,398 @@
+import { MAP, PHYSICS } from './config';
+import { getHeight, getNormal } from './terrain';
+import type { ActorState, MoveInput, Vec3, WorldColliders } from './types';
+
+export const EMPTY_COLLIDERS: WorldColliders = { boxes: [], ramps: [] };
+
+export function clampDelta(rawDt: number): number {
+  if (!Number.isFinite(rawDt) || rawDt <= 0) return 0;
+  return Math.min(rawDt, PHYSICS.MAX_FRAME_DT);
+}
+
+export function getForwardHorizontal(yaw: number): Vec3 {
+  return { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) };
+}
+
+export function getRightHorizontal(yaw: number): Vec3 {
+  return { x: Math.cos(yaw), y: 0, z: -Math.sin(yaw) };
+}
+
+export function getLookDirection(yaw: number, pitch: number): Vec3 {
+  const cosPitch = Math.cos(pitch);
+  return {
+    x: -Math.sin(yaw) * cosPitch,
+    y: Math.sin(pitch),
+    z: -Math.cos(yaw) * cosPitch,
+  };
+}
+
+export function applyImpulse(vel: Vec3, impulse: Vec3): void {
+  vel.x += impulse.x;
+  vel.y += impulse.y;
+  vel.z += impulse.z;
+}
+
+export function applyRadialImpulse(
+  actorPos: Vec3,
+  actorVel: Vec3,
+  origin: Vec3,
+  radius: number,
+  maxKnockback: number
+): number {
+  const dx = actorPos.x - origin.x;
+  const dy = actorPos.y + PHYSICS.PLAYER_HEIGHT * 0.5 - origin.y;
+  const dz = actorPos.z - origin.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist >= radius) return 0;
+
+  const falloff = 1 - dist / radius;
+  const mag = maxKnockback * (0.35 + 0.65 * falloff);
+  let nx: number;
+  let ny: number;
+  let nz: number;
+  if (dist > 0.001) {
+    nx = dx / dist;
+    ny = dy / dist;
+    nz = dz / dist;
+  } else {
+    nx = 0;
+    ny = 1;
+    nz = 0;
+  }
+  // Slight upward bias so foot shots give crisp disc-boosts
+  const upBias = Math.max(ny, 0.25);
+  const norm = Math.hypot(nx, upBias, nz) || 1;
+  actorVel.x += (nx / norm) * mag;
+  actorVel.y += (upBias / norm) * mag;
+  actorVel.z += (nz / norm) * mag;
+  return falloff;
+}
+
+interface SurfaceHit {
+  y: number;
+  normal: Vec3;
+}
+
+function sampleSupportSurface(
+  x: number,
+  y: number,
+  z: number,
+  colliders: WorldColliders
+): SurfaceHit {
+  let bestY = getHeight(x, z);
+  let bestNormal = getNormal(x, z);
+
+  // Check walkable ramps
+  for (let i = 0; i < colliders.ramps.length; i++) {
+    const r = colliders.ramps[i];
+    if (x >= r.minX - 0.3 && x <= r.maxX + 0.3 && z >= r.minZ - 0.3 && z <= r.maxZ + 0.3) {
+      let t: number;
+      let slope: number;
+      let nx = 0;
+      let nz = 0;
+      if (r.axis === 'z') {
+        t = Math.max(0, Math.min(1, (z - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)));
+        slope = (r.yEnd - r.yStart) / Math.max(0.001, r.maxZ - r.minZ);
+        nz = -slope;
+      } else {
+        t = Math.max(0, Math.min(1, (x - r.minX) / Math.max(0.001, r.maxX - r.minX)));
+        slope = (r.yEnd - r.yStart) / Math.max(0.001, r.maxX - r.minX);
+        nx = -slope;
+      }
+      const rampY = r.yStart + (r.yEnd - r.yStart) * t;
+      if (rampY >= bestY && y >= rampY - 1.2) {
+        const inv = 1 / Math.hypot(nx, 1, nz);
+        bestY = rampY;
+        bestNormal = { x: nx * inv, y: inv, z: nz * inv };
+      }
+    }
+  }
+
+  // Check box tops (standable platforms / flag stands / roofs)
+  const rad = PHYSICS.PLAYER_RADIUS;
+  for (let i = 0; i < colliders.boxes.length; i++) {
+    const b = colliders.boxes[i];
+    if (x + rad > b.minX && x - rad < b.maxX && z + rad > b.minZ && z - rad < b.maxZ) {
+      if (b.maxY >= bestY && y >= b.maxY - 0.85) {
+        bestY = b.maxY;
+        bestNormal = { x: 0, y: 1, z: 0 };
+      }
+    }
+  }
+
+  return { y: bestY, normal: bestNormal };
+}
+
+function resolveBoxSideCollisions(actor: ActorState, colliders: WorldColliders): void {
+  const rad = PHYSICS.PLAYER_RADIUS;
+  const h = PHYSICS.PLAYER_HEIGHT;
+  for (let i = 0; i < colliders.boxes.length; i++) {
+    const b = colliders.boxes[i];
+    if (actor.pos.y >= b.maxY - 0.25 || actor.pos.y + h <= b.minY) {
+      continue;
+    }
+    const overlapX1 = actor.pos.x + rad - b.minX;
+    const overlapX2 = b.maxX - (actor.pos.x - rad);
+    const overlapZ1 = actor.pos.z + rad - b.minZ;
+    const overlapZ2 = b.maxZ - (actor.pos.z - rad);
+
+    if (overlapX1 > 0 && overlapX2 > 0 && overlapZ1 > 0 && overlapZ2 > 0) {
+      const minXOverlap = Math.min(overlapX1, overlapX2);
+      const minZOverlap = Math.min(overlapZ1, overlapZ2);
+      if (minXOverlap < minZOverlap) {
+        if (overlapX1 < overlapX2) {
+          actor.pos.x = b.minX - rad;
+          if (actor.vel.x > 0) actor.vel.x = 0;
+        } else {
+          actor.pos.x = b.maxX + rad;
+          if (actor.vel.x < 0) actor.vel.x = 0;
+        }
+      } else {
+        if (overlapZ1 < overlapZ2) {
+          actor.pos.z = b.minZ - rad;
+          if (actor.vel.z > 0) actor.vel.z = 0;
+        } else {
+          actor.pos.z = b.maxZ + rad;
+          if (actor.vel.z < 0) actor.vel.z = 0;
+        }
+      }
+    }
+  }
+}
+
+function redirectVelocityAlongSlope(vel: Vec3, normal: Vec3, retainFactor: number): void {
+  const vn = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
+  if (vn >= 0) return;
+
+  const speedBefore = Math.hypot(vel.x, vel.y, vel.z);
+  vel.x -= vn * normal.x;
+  vel.y -= vn * normal.y;
+  vel.z -= vn * normal.z;
+
+  if (retainFactor > 0) {
+    const speedAfter = Math.hypot(vel.x, vel.y, vel.z);
+    if (speedAfter > 0.25 && speedBefore > speedAfter) {
+      const target = Math.min(speedBefore * retainFactor, PHYSICS.MAX_HORIZ_SPEED);
+      if (target > speedAfter) {
+        const scale = target / speedAfter;
+        vel.x *= scale;
+        vel.y *= scale;
+        vel.z *= scale;
+      }
+    }
+  }
+}
+
+function clampHorizontalSpeed(vel: Vec3, maxSpeed: number): void {
+  const horiz = Math.hypot(vel.x, vel.z);
+  if (horiz > maxSpeed) {
+    const scale = maxSpeed / horiz;
+    vel.x *= scale;
+    vel.z *= scale;
+  }
+}
+
+/**
+ * Pure fixed-timestep movement step implementing alpine skiing,
+ * slope-tangent momentum redirection, jetpack thrust/energy, and boundaries.
+ */
+export function stepActorPhysics(
+  actor: ActorState,
+  input: MoveInput,
+  dt: number,
+  colliders: WorldColliders = EMPTY_COLLIDERS
+): void {
+  if (!actor.alive || dt <= 0) return;
+
+  actor.yaw = input.yaw;
+  actor.pitch = input.pitch;
+
+  // Build horizontal wish direction from yaw + WASD
+  const fwd = getForwardHorizontal(input.yaw);
+  const right = getRightHorizontal(input.yaw);
+  let wishX = fwd.x * input.forward + right.x * input.right;
+  let wishZ = fwd.z * input.forward + right.z * input.right;
+  const wishLen = Math.hypot(wishX, wishZ);
+  if (wishLen > 1e-4) {
+    wishX /= wishLen;
+    wishZ /= wishLen;
+  }
+
+  // Jetpack energy management
+  const wantsJet = input.jet && actor.energy > 0.01;
+  actor.jetting = wantsJet;
+  if (wantsJet) {
+    actor.energy = Math.max(0, actor.energy - PHYSICS.JET_DRAIN * dt);
+    actor.jetRechargeTimer = PHYSICS.JET_RECHARGE_DELAY;
+  } else {
+    if (actor.jetRechargeTimer > 0) {
+      actor.jetRechargeTimer = Math.max(0, actor.jetRechargeTimer - dt);
+    } else {
+      actor.energy = Math.min(PHYSICS.MAX_ENERGY, actor.energy + PHYSICS.JET_RECHARGE * dt);
+    }
+  }
+
+  // Sample surface directly beneath actor
+  const preSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
+  const wasGrounded = actor.grounded && actor.pos.y <= preSurface.y + PHYSICS.GROUND_SNAP_DIST;
+
+  if (wantsJet) {
+    // Jetpack lifts off ground cleanly and applies upward + air-control thrust
+    actor.grounded = false;
+    actor.skiing = false;
+    actor.vel.y += (PHYSICS.JET_UP_THRUST - PHYSICS.GRAVITY) * dt;
+    actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * dt;
+    actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * dt;
+    const drag = Math.max(0, 1 - PHYSICS.AIR_DRAG * dt);
+    actor.vel.x *= drag;
+    actor.vel.z *= drag;
+  } else if (wasGrounded && input.ski) {
+    // SKIING MODE: near-zero friction, gravity projected along slope tangent, smooth carving
+    actor.grounded = true;
+    actor.skiing = true;
+    const n = preSurface.normal;
+
+    // Smoothly align velocity with slope tangent without losing momentum on curved hills
+    redirectVelocityAlongSlope(actor.vel, n, 1.0);
+
+    // Gravity projected onto slope tangent: g_tan = g - (g . n) n
+    const gDotN = -PHYSICS.GRAVITY * n.y;
+    const gx = -gDotN * n.x;
+    const gy = -PHYSICS.GRAVITY - gDotN * n.y;
+    const gz = -gDotN * n.z;
+    actor.vel.x += gx * dt;
+    actor.vel.y += gy * dt;
+    actor.vel.z += gz * dt;
+
+    // Gentle lateral/directional carving projected onto tangent plane
+    if (wishLen > 1e-4) {
+      const wDotN = wishX * n.x + wishZ * n.z;
+      const wx = wishX - wDotN * n.x;
+      const wy = -wDotN * n.y;
+      const wz = wishZ - wDotN * n.z;
+      const wNorm = Math.hypot(wx, wy, wz) || 1;
+      actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+      actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+      actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+    }
+
+    // Near-zero ski friction
+    const skiDrag = Math.max(0, 1 - PHYSICS.SKI_FRICTION * dt);
+    actor.vel.x *= skiDrag;
+    actor.vel.y *= skiDrag;
+    actor.vel.z *= skiDrag;
+  } else if (wasGrounded) {
+    // WALKING MODE: crisp ground friction & bounded walk speed
+    actor.grounded = true;
+    actor.skiing = false;
+    const n = preSurface.normal;
+
+    const frictionScale = Math.max(0, 1 - PHYSICS.WALK_FRICTION * dt);
+    actor.vel.x *= frictionScale;
+    actor.vel.z *= frictionScale;
+
+    if (wishLen > 1e-4) {
+      const currentAlongWish = actor.vel.x * wishX + actor.vel.z * wishZ;
+      const addSpeed = PHYSICS.MAX_WALK_SPEED - currentAlongWish;
+      if (addSpeed > 0) {
+        const accelSpeed = Math.min(addSpeed, PHYSICS.WALK_ACCEL * dt);
+        actor.vel.x += wishX * accelSpeed;
+        actor.vel.z += wishZ * accelSpeed;
+      }
+    }
+
+    const vn = actor.vel.x * n.x + actor.vel.y * n.y + actor.vel.z * n.z;
+    actor.vel.x -= vn * n.x;
+    actor.vel.y -= vn * n.y;
+    actor.vel.z -= vn * n.z;
+  } else {
+    // AIRBORNE (no jet)
+    actor.grounded = false;
+    actor.skiing = false;
+    actor.vel.y -= PHYSICS.GRAVITY * dt;
+    if (wishLen > 1e-4) {
+      actor.vel.x += wishX * PHYSICS.AIR_PASSIVE_ACCEL * dt;
+      actor.vel.z += wishZ * PHYSICS.AIR_PASSIVE_ACCEL * dt;
+    }
+    const drag = Math.max(0, 1 - PHYSICS.AIR_DRAG * dt);
+    actor.vel.x *= drag;
+    actor.vel.z *= drag;
+  }
+
+  // Soft boundary pushback beyond ±330m
+  let oob = false;
+  if (Math.abs(actor.pos.x) > MAP.SOFT_BOUNDARY) {
+    oob = true;
+    const over = Math.abs(actor.pos.x) - MAP.SOFT_BOUNDARY;
+    const sign = Math.sign(actor.pos.x);
+    actor.vel.x -= sign * (32 + over * 5.5) * dt;
+  }
+  if (Math.abs(actor.pos.z) > MAP.SOFT_BOUNDARY) {
+    oob = true;
+    const over = Math.abs(actor.pos.z) - MAP.SOFT_BOUNDARY;
+    const sign = Math.sign(actor.pos.z);
+    actor.vel.z -= sign * (32 + over * 5.5) * dt;
+  }
+  actor.outOfBounds = oob;
+
+  clampHorizontalSpeed(actor.vel, PHYSICS.MAX_HORIZ_SPEED);
+
+  // Integrate position
+  actor.pos.x += actor.vel.x * dt;
+  actor.pos.y += actor.vel.y * dt;
+  actor.pos.z += actor.vel.z * dt;
+
+  // Hard boundary safety clamp inside mesh
+  if (actor.pos.x > MAP.HARD_BOUNDARY) {
+    actor.pos.x = MAP.HARD_BOUNDARY;
+    if (actor.vel.x > 0) actor.vel.x *= -0.35;
+  } else if (actor.pos.x < -MAP.HARD_BOUNDARY) {
+    actor.pos.x = -MAP.HARD_BOUNDARY;
+    if (actor.vel.x < 0) actor.vel.x *= -0.35;
+  }
+  if (actor.pos.z > MAP.HARD_BOUNDARY) {
+    actor.pos.z = MAP.HARD_BOUNDARY;
+    if (actor.vel.z > 0) actor.vel.z *= -0.35;
+  } else if (actor.pos.z < -MAP.HARD_BOUNDARY) {
+    actor.pos.z = -MAP.HARD_BOUNDARY;
+    if (actor.vel.z < 0) actor.vel.z *= -0.35;
+  }
+
+  // Resolve solid side collisions with base structures
+  resolveBoxSideCollisions(actor, colliders);
+
+  // Post-integration ground / slope collision & redirection
+  const postSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
+  const n = postSurface.normal;
+  const distAbove = actor.pos.y - postSurface.y;
+
+  if (distAbove <= 0) {
+    actor.pos.y = postSurface.y;
+    if (input.ski) {
+      // Smooth grounded curvature conserves 100%; airborne touchdown preserves 97%
+      redirectVelocityAlongSlope(actor.vel, n, wasGrounded ? 1.0 : 0.97);
+    } else {
+      redirectVelocityAlongSlope(actor.vel, n, 0);
+    }
+    actor.grounded = !wantsJet;
+    actor.skiing = actor.grounded && input.ski;
+  } else if (wasGrounded && !wantsJet && distAbove <= PHYSICS.GROUND_SNAP_DIST) {
+    const vn = actor.vel.x * n.x + actor.vel.y * n.y + actor.vel.z * n.z;
+    if (vn <= PHYSICS.CREST_LAUNCH_NORMAL_VEL) {
+      actor.pos.y = postSurface.y;
+      redirectVelocityAlongSlope(actor.vel, n, input.ski ? 1.0 : 0);
+      actor.grounded = true;
+      actor.skiing = input.ski;
+    } else {
+      actor.grounded = false;
+      actor.skiing = false;
+    }
+  } else {
+    actor.grounded = false;
+    actor.skiing = false;
+  }
+}
+
+export function getAltitudeAboveTerrain(pos: Vec3): number {
+  return Math.max(0, pos.y - getHeight(pos.x, pos.z));
+}
