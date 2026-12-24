@@ -2,3 +2,7 @@ node_modules/
 dist/
 .DS_Store
 *.log
+assets_raw/
+.tools/
+.venv-3d/
+*.blend1

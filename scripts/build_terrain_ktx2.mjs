@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+/**
+ * Starcrest v3 — Terrain 4-Layer KTX2 Texture Array Builder (STARCREST-010)
+ *
+ * Resizes the 4 CC0 terrain biomes (snow_02, cliff_side, forest_ground_04,
+ * brushed_concrete_03) to 1024x1024, packs linear ORH (R=AO, G=Roughness,
+ * B=Height/Displacement), and encodes 3 true 4-layer KTX2 texture arrays:
+ *   - public/textures/terrain_albedo.ktx2 (ETC1S, sRGB, mipmapped)
+ *   - public/textures/terrain_normal.ktx2 (UASTC + Zstd, linear, mipmapped)
+ *   - public/textures/terrain_orh.ktx2    (UASTC + Zstd, linear, mipmapped)
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+import { read as readKtx } from 'ktx-parse';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const CC0_DIR = path.join(PROJECT_ROOT, 'assets_raw', 'cc0');
+const STAGE_DIR = path.join(PROJECT_ROOT, 'assets_raw', 'terrain_stage');
+const OUT_DIR = path.join(PROJECT_ROOT, 'public', 'textures');
+const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
+const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
+
+const SIZE = 1024;
+const BIOMES = [
+  'snow_02',
+  'cliff_side',
+  'forest_ground_04',
+  'brushed_concrete_03',
+];
+
+fs.mkdirSync(STAGE_DIR, { recursive: true });
+fs.mkdirSync(OUT_DIR, { recursive: true });
+
+function findMap(biomeDir, baseName) {
+  for (const ext of ['png', 'jpg', 'jpeg']) {
+    const p = path.join(biomeDir, `${baseName}.${ext}`);
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error(`Missing map ${baseName} in ${biomeDir}`);
+}
+
+function ensureToktx() {
+  if (fs.existsSync(KTX_BIN)) return KTX_BIN;
+  const toolsDir = path.join(PROJECT_ROOT, '.tools', 'ktx');
+  const pkgPath = path.join(PROJECT_ROOT, '.tools', 'ktx.pkg');
+  const expandedDir = path.join(PROJECT_ROOT, '.tools', 'ktx_expanded');
+  fs.mkdirSync(toolsDir, { recursive: true });
+  console.log('Downloading KTX-Software v4.4.2 (arm64, zero-sudo)...');
+  execFileSync('curl', [
+    '-fsSL', '-o', pkgPath,
+    'https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Darwin-arm64.pkg',
+  ], { stdio: 'inherit' });
+  fs.rmSync(expandedDir, { recursive: true, force: true });
+  execFileSync('pkgutil', ['--expand-full', pkgPath, expandedDir], { stdio: 'inherit' });
+  fs.mkdirSync(path.join(toolsDir, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(toolsDir, 'lib'), { recursive: true });
+  execFileSync('bash', ['-c', `
+    find "${expandedDir}" -type f \\( -name toktx -o -name ktx -o -name ktxinfo -o -name ktxsc \\) -exec cp -f {} "${toolsDir}/bin/" \\;
+    find "${expandedDir}" \\( -type f -o -type l \\) -name "libktx*.dylib" -exec cp -a {} "${toolsDir}/lib/" \\;
+    chmod +x "${toolsDir}/bin/"*
+  `], { stdio: 'inherit' });
+  fs.rmSync(pkgPath, { force: true });
+  fs.rmSync(expandedDir, { recursive: true, force: true });
+  return KTX_BIN;
+}
+
+function runToktx(args) {
+  const bin = ensureToktx();
+  const env = {
+    ...process.env,
+    DYLD_LIBRARY_PATH: KTX_LIB + (process.env.DYLD_LIBRARY_PATH ? `:${process.env.DYLD_LIBRARY_PATH}` : ''),
+  };
+  execFileSync(bin, args, { stdio: 'inherit', env });
+}
+
+async function prepareBiomeLayers() {
+  const albedoFiles = [];
+  const normalFiles = [];
+  const orhFiles = [];
+
+  for (let i = 0; i < BIOMES.length; i++) {
+    const id = BIOMES[i];
+    const dir = path.join(CC0_DIR, id);
+    const diffPath = findMap(dir, 'Diffuse');
+    const norPath = findMap(dir, 'nor_gl');
+    const armPath = findMap(dir, 'arm');
+    const dispPath = findMap(dir, 'Displacement');
+
+    const albedoOut = path.join(STAGE_DIR, `layer_${i}_${id}_albedo.png`);
+    const normalOut = path.join(STAGE_DIR, `layer_${i}_${id}_normal.png`);
+    const orhOut = path.join(STAGE_DIR, `layer_${i}_${id}_orh.png`);
+
+    // 1. Albedo (1024x1024 RGB sRGB)
+    await sharp(diffPath)
+      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .removeAlpha()
+      .png({ compressionLevel: 6 })
+      .toFile(albedoOut);
+
+    // 2. OpenGL Normal (1024x1024 RGB linear)
+    await sharp(norPath)
+      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .removeAlpha()
+      .png({ compressionLevel: 6 })
+      .toFile(normalOut);
+
+    // 3. Packed ORH: R = AO (arm.r), G = Roughness (arm.g), B = Height (disp.r)
+    const armBuf = await sharp(armPath)
+      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .removeAlpha()
+      .raw()
+      .toBuffer();
+
+    const dispBuf = await sharp(dispPath)
+      .resize(SIZE, SIZE, { kernel: 'lanczos3' })
+      .grayscale()
+      .raw()
+      .toBuffer();
+
+    const orhRaw = Buffer.allocUnsafe(SIZE * SIZE * 3);
+    for (let p = 0; p < SIZE * SIZE; p++) {
+      const ao = armBuf[p * 3];
+      const rough = armBuf[p * 3 + 1];
+      const height = dispBuf[p];
+      orhRaw[p * 3] = ao;
+      orhRaw[p * 3 + 1] = rough;
+      orhRaw[p * 3 + 2] = height;
+    }
+
+    await sharp(orhRaw, { raw: { width: SIZE, height: SIZE, channels: 3 } })
+      .png({ compressionLevel: 6 })
+      .toFile(orhOut);
+
+    albedoFiles.push(albedoOut);
+    normalFiles.push(normalOut);
+    orhFiles.push(orhOut);
+    console.log(`  [STAGE] Layer ${i} (${id}): 1024x1024 albedo, nor_gl, ORH packed`);
+  }
+
+  return { albedoFiles, normalFiles, orhFiles };
+}
+
+function validateArrayKtx2(filePath, expectedLayers) {
+  const buf = fs.readFileSync(filePath);
+  const ktx = readKtx(new Uint8Array(buf));
+  if (ktx.layerCount !== expectedLayers) {
+    throw new Error(`${filePath}: expected ${expectedLayers} layers, got ${ktx.layerCount}`);
+  }
+  if (ktx.pixelWidth !== SIZE || ktx.pixelHeight !== SIZE) {
+    throw new Error(`${filePath}: unexpected size ${ktx.pixelWidth}x${ktx.pixelHeight}`);
+  }
+  const mb = (buf.length / (1024 * 1024)).toFixed(2);
+  console.log(
+    `  [VERIFY] ${path.basename(filePath)}: ${ktx.pixelWidth}x${ktx.pixelHeight} x ${ktx.layerCount} layers, ${ktx.levels.length} mips, ${mb} MB`
+  );
+}
+
+async function main() {
+  console.log('=== Starcrest v3 — Building 4-Layer Terrain KTX2 Arrays ===');
+  const { albedoFiles, normalFiles, orhFiles } = await prepareBiomeLayers();
+
+  const albedoKtx = path.join(OUT_DIR, 'terrain_albedo.ktx2');
+  const normalKtx = path.join(OUT_DIR, 'terrain_normal.ktx2');
+  const orhKtx = path.join(OUT_DIR, 'terrain_orh.ktx2');
+
+  console.log('Encoding terrain_albedo.ktx2 (ETC1S, sRGB, 4 layers, mipmaps)...');
+  runToktx([
+    '--t2', '--layers', '4', '--genmipmap',
+    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '192',
+    '--assign_oetf', 'srgb',
+    albedoKtx,
+    ...albedoFiles,
+  ]);
+
+  console.log('Encoding terrain_normal.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
+  runToktx([
+    '--t2', '--layers', '4', '--genmipmap',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.5', '--zcmp', '19',
+    '--assign_oetf', 'linear',
+    normalKtx,
+    ...normalFiles,
+  ]);
+
+  console.log('Encoding terrain_orh.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
+  runToktx([
+    '--t2', '--layers', '4', '--genmipmap',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.5', '--zcmp', '19',
+    '--assign_oetf', 'linear',
+    orhKtx,
+    ...orhFiles,
+  ]);
+
+  validateArrayKtx2(albedoKtx, 4);
+  validateArrayKtx2(normalKtx, 4);
+  validateArrayKtx2(orhKtx, 4);
+  console.log('=== Terrain KTX2 texture arrays ready! ===');
+}
+
+main().catch((err) => {
+  console.error('[build_terrain_ktx2] FAILED:', err);
+  process.exit(1);
+});
