@@ -1,5 +1,5 @@
 import { CTF, PHYSICS, WEAPONS } from './config';
-import { applyRadialImpulse, getAltitudeAboveTerrain } from './physics';
+import { applyRadialImpulse, getAltitudeAboveSupport } from './physics';
 import { getHeight, getNormal } from './terrain';
 import type {
   ActorState,
@@ -81,99 +81,269 @@ export function segmentSphereHit(
   return { hit, t, point: { x: px, y: py, z: pz } };
 }
 
+interface WorldHit {
+  t: number;
+  point: Vec3;
+  normal: Vec3;
+}
+
 function segmentBoxHit(
   a: Vec3,
   b: Vec3,
   colliders: WorldColliders
-): { hit: boolean; point: Vec3; normal: Vec3 } | null {
+): WorldHit | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+
+  let bestT = Infinity;
+  let bestNx = 0;
+  let bestNy = 1;
+  let bestNz = 0;
+
   for (let i = 0; i < colliders.boxes.length; i++) {
     const box = colliders.boxes[i];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const dz = b.z - a.z;
-
     let tmin = 0;
     let tmax = 1;
-    let hitNormal: Vec3 = { x: 0, y: 1, z: 0 };
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
 
-    const axes: Array<{
-      origin: number;
-      delta: number;
-      min: number;
-      max: number;
-      nNeg: Vec3;
-      nPos: Vec3;
-    }> = [
-      {
-        origin: a.x,
-        delta: dx,
-        min: box.minX,
-        max: box.maxX,
-        nNeg: { x: -1, y: 0, z: 0 },
-        nPos: { x: 1, y: 0, z: 0 },
-      },
-      {
-        origin: a.y,
-        delta: dy,
-        min: box.minY,
-        max: box.maxY,
-        nNeg: { x: 0, y: -1, z: 0 },
-        nPos: { x: 0, y: 1, z: 0 },
-      },
-      {
-        origin: a.z,
-        delta: dz,
-        min: box.minZ,
-        max: box.maxZ,
-        nNeg: { x: 0, y: 0, z: -1 },
-        nPos: { x: 0, y: 0, z: 1 },
-      },
-    ];
-
-    let missed = false;
-    for (let k = 0; k < 3; k++) {
-      const ax = axes[k];
-      if (Math.abs(ax.delta) < 1e-7) {
-        if (ax.origin < ax.min || ax.origin > ax.max) {
-          missed = true;
-          break;
-        }
-      } else {
-        const inv = 1 / ax.delta;
-        let t1 = (ax.min - ax.origin) * inv;
-        let t2 = (ax.max - ax.origin) * inv;
-        let nEnter = ax.nNeg;
-        if (t1 > t2) {
-          const tmp = t1;
-          t1 = t2;
-          t2 = tmp;
-          nEnter = ax.nPos;
-        }
-        if (t1 > tmin) {
-          tmin = t1;
-          hitNormal = nEnter;
-        }
-        if (t2 < tmax) tmax = t2;
-        if (tmin > tmax) {
-          missed = true;
-          break;
-        }
+    // X slab
+    if (Math.abs(dx) < 1e-7) {
+      if (a.x < box.minX || a.x > box.maxX) continue;
+    } else {
+      const inv = 1 / dx;
+      let t1 = (box.minX - a.x) * inv;
+      let t2 = (box.maxX - a.x) * inv;
+      let enx = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        enx = 1;
       }
+      if (t1 > tmin) {
+        tmin = t1;
+        nx = enx;
+        ny = 0;
+        nz = 0;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) continue;
     }
 
-    if (!missed && tmin >= 0 && tmin <= 1) {
-      return {
-        hit: true,
-        point: {
-          x: a.x + dx * tmin,
-          y: a.y + dy * tmin,
-          z: a.z + dz * tmin,
-        },
-        normal: hitNormal,
-      };
+    // Y slab
+    if (Math.abs(dy) < 1e-7) {
+      if (a.y < box.minY || a.y > box.maxY) continue;
+    } else {
+      const inv = 1 / dy;
+      let t1 = (box.minY - a.y) * inv;
+      let t2 = (box.maxY - a.y) * inv;
+      let eny = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        eny = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        nx = 0;
+        ny = eny;
+        nz = 0;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) continue;
+    }
+
+    // Z slab
+    if (Math.abs(dz) < 1e-7) {
+      if (a.z < box.minZ || a.z > box.maxZ) continue;
+    } else {
+      const inv = 1 / dz;
+      let t1 = (box.minZ - a.z) * inv;
+      let t2 = (box.maxZ - a.z) * inv;
+      let enz = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        enz = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        nx = 0;
+        ny = 0;
+        nz = enz;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) continue;
+    }
+
+    if (tmin >= 0 && tmin <= 1 && tmin < bestT) {
+      bestT = tmin;
+      bestNx = nx;
+      bestNy = ny;
+      bestNz = nz;
     }
   }
-  return null;
+
+  if (bestT > 1) return null;
+  return {
+    t: bestT,
+    point: {
+      x: a.x + dx * bestT,
+      y: a.y + dy * bestT,
+      z: a.z + dz * bestT,
+    },
+    normal: { x: bestNx, y: bestNy, z: bestNz },
+  };
+}
+
+function segmentRampHit(
+  a: Vec3,
+  b: Vec3,
+  colliders: WorldColliders
+): WorldHit | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+
+  let bestT = Infinity;
+  let bestNx = 0;
+  let bestNy = 1;
+  let bestNz = 0;
+
+  for (let i = 0; i < colliders.ramps.length; i++) {
+    const r = colliders.ramps[i];
+    let tmin = 0;
+    let tmax = 1;
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
+
+    // X slab
+    if (Math.abs(dx) < 1e-7) {
+      if (a.x < r.minX || a.x > r.maxX) continue;
+    } else {
+      const inv = 1 / dx;
+      let t1 = (r.minX - a.x) * inv;
+      let t2 = (r.maxX - a.x) * inv;
+      let enx = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        enx = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        nx = enx;
+        ny = 0;
+        nz = 0;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) continue;
+    }
+
+    // Z slab
+    if (Math.abs(dz) < 1e-7) {
+      if (a.z < r.minZ || a.z > r.maxZ) continue;
+    } else {
+      const inv = 1 / dz;
+      let t1 = (r.minZ - a.z) * inv;
+      let t2 = (r.maxZ - a.z) * inv;
+      let enz = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        enz = 1;
+      }
+      if (t1 > tmin) {
+        tmin = t1;
+        nx = 0;
+        ny = 0;
+        nz = enz;
+      }
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) continue;
+    }
+
+    // Bottom Y half-space (y >= minY)
+    const minY = Math.min(r.yStart, r.yEnd);
+    if (Math.abs(dy) < 1e-7) {
+      if (a.y < minY) continue;
+    } else {
+      const tBot = (minY - a.y) / dy;
+      if (dy > 0) {
+        if (tBot > tmin) {
+          tmin = tBot;
+          nx = 0;
+          ny = -1;
+          nz = 0;
+        }
+      } else {
+        if (tBot < tmax) tmax = tBot;
+      }
+      if (tmin > tmax) continue;
+    }
+
+    // Sloped top plane half-space: y - rampY(axis) <= 0
+    let slope: number;
+    let f0: number;
+    let df: number;
+    let snx = 0;
+    let snz = 0;
+    if (r.axis === 'z') {
+      slope = (r.yEnd - r.yStart) / Math.max(0.001, r.maxZ - r.minZ);
+      f0 = a.y - (r.yStart + slope * (a.z - r.minZ));
+      df = dy - slope * dz;
+      snz = -slope;
+    } else {
+      slope = (r.yEnd - r.yStart) / Math.max(0.001, r.maxX - r.minX);
+      f0 = a.y - (r.yStart + slope * (a.x - r.minX));
+      df = dy - slope * dx;
+      snx = -slope;
+    }
+
+    if (Math.abs(df) < 1e-7) {
+      if (f0 > 0) continue;
+    } else {
+      const tPlane = -f0 / df;
+      if (df < 0) {
+        if (tPlane > tmin) {
+          tmin = tPlane;
+          const invLen = 1 / Math.hypot(snx, 1, snz);
+          nx = snx * invLen;
+          ny = invLen;
+          nz = snz * invLen;
+        }
+      } else {
+        if (tPlane < tmax) tmax = tPlane;
+      }
+      if (tmin > tmax) continue;
+    }
+
+    if (tmin >= 0 && tmin <= 1 && tmin < bestT) {
+      bestT = tmin;
+      bestNx = nx;
+      bestNy = ny;
+      bestNz = nz;
+    }
+  }
+
+  if (bestT > 1) return null;
+  return {
+    t: bestT,
+    point: {
+      x: a.x + dx * bestT,
+      y: a.y + dy * bestT,
+      z: a.z + dz * bestT,
+    },
+    normal: { x: bestNx, y: bestNy, z: bestNz },
+  };
 }
 
 export function updateWeaponCooldowns(
@@ -292,6 +462,7 @@ function detonateProjectile(
   impactPos: Vec3,
   directVictim: ActorState | null,
   actors: ActorState[],
+  colliders: WorldColliders,
   events: WeaponEvent[]
 ): void {
   proj.active = false;
@@ -308,9 +479,12 @@ function detonateProjectile(
   if (directVictim && directVictim.alive) {
     const isSelf = directVictim.id === proj.ownerId;
     const isEnemy = directVictim.team !== proj.team;
-    const altitude = getAltitudeAboveTerrain(directVictim.pos);
+    const altitude = getAltitudeAboveSupport(directVictim.pos, colliders);
     const airshot =
-      proj.weapon === 'discus' && isEnemy && altitude > CTF.AIRSHOT_MIN_ALTITUDE;
+      proj.weapon === 'discus' &&
+      isEnemy &&
+      !directVictim.grounded &&
+      altitude > CTF.AIRSHOT_MIN_ALTITUDE;
 
     const dmg = isSelf ? Math.min(cfg.directDamage, cfg.selfDamageCap) : cfg.directDamage;
     applyDamageToActor(
@@ -393,9 +567,38 @@ export function stepProjectiles(
     p.pos.z += p.vel.z * dt;
     p.age += dt;
 
-    // 1. Swept segment-vs-sphere check against actors
+    // 1. Find earliest world impact across solid boxes, base ramps, and terrain
+    let bestWorldHit: WorldHit | null = segmentBoxHit(p.prevPos, p.pos, colliders);
+
+    const rampHit = segmentRampHit(p.prevPos, p.pos, colliders);
+    if (rampHit && (!bestWorldHit || rampHit.t < bestWorldHit.t)) {
+      bestWorldHit = rampHit;
+    }
+
+    const groundY = getHeight(p.pos.x, p.pos.z);
+    if (p.pos.y <= groundY) {
+      const prevGroundY = getHeight(p.prevPos.x, p.prevPos.z);
+      const prevClear = p.prevPos.y - prevGroundY;
+      const currClear = p.pos.y - groundY;
+      const terrainT =
+        prevClear <= 0
+          ? 0
+          : Math.max(0, Math.min(1, prevClear / Math.max(1e-6, prevClear - currClear)));
+      if (!bestWorldHit || terrainT < bestWorldHit.t) {
+        const hx = p.prevPos.x + (p.pos.x - p.prevPos.x) * terrainT;
+        const hz = p.prevPos.z + (p.pos.z - p.prevPos.z) * terrainT;
+        const hy = getHeight(hx, hz) + 0.05;
+        bestWorldHit = {
+          t: terrainT,
+          point: { x: hx, y: hy, z: hz },
+          normal: getNormal(hx, hz),
+        };
+      }
+    }
+
+    // 2. Swept segment-vs-sphere check against actors
     let bestVictim: ActorState | null = null;
-    let bestT = Infinity;
+    let bestActorT = Infinity;
     let bestHitPoint: Vec3 | null = null;
 
     for (let j = 0; j < actors.length; j++) {
@@ -410,63 +613,41 @@ export function stepProjectiles(
         z: actor.pos.z,
       };
       const res = segmentSphereHit(p.prevPos, p.pos, center, cfg.hitRadius);
-      if (res.hit && res.t < bestT) {
-        bestT = res.t;
+      if (res.hit && res.t < bestActorT) {
+        bestActorT = res.t;
         bestVictim = actor;
         bestHitPoint = res.point;
       }
     }
 
-    if (bestVictim && bestHitPoint) {
-      detonateProjectile(p, bestHitPoint, bestVictim, actors, events);
+    // 3. Resolve whichever impact occurred first along the swept segment
+    if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
+      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events);
       continue;
     }
 
-    // 2. Check solid base box colliders
-    const boxHit = segmentBoxHit(p.prevPos, p.pos, colliders);
-    if (boxHit) {
+    if (bestWorldHit) {
       if (p.bouncesLeft > 0) {
         p.bouncesLeft -= 1;
-        const vn =
-          p.vel.x * boxHit.normal.x +
-          p.vel.y * boxHit.normal.y +
-          p.vel.z * boxHit.normal.z;
-        p.vel.x = (p.vel.x - 2 * vn * boxHit.normal.x) * cfg.restitution;
-        p.vel.y = (p.vel.y - 2 * vn * boxHit.normal.y) * cfg.restitution;
-        p.vel.z = (p.vel.z - 2 * vn * boxHit.normal.z) * cfg.restitution;
-        p.pos.x = boxHit.point.x + boxHit.normal.x * 0.15;
-        p.pos.y = boxHit.point.y + boxHit.normal.y * 0.15;
-        p.pos.z = boxHit.point.z + boxHit.normal.z * 0.15;
-        events.push({ type: 'bounce', pos: { ...p.pos } });
-        continue;
-      }
-      detonateProjectile(p, boxHit.point, null, actors, events);
-      continue;
-    }
-
-    // 3. Check terrain heightfield impact
-    const groundY = getHeight(p.pos.x, p.pos.z);
-    if (p.pos.y <= groundY) {
-      const impactPos: Vec3 = { x: p.pos.x, y: groundY + 0.05, z: p.pos.z };
-      if (p.bouncesLeft > 0) {
-        p.bouncesLeft -= 1;
-        const n = getNormal(p.pos.x, p.pos.z);
+        const n = bestWorldHit.normal;
         const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
         p.vel.x = (p.vel.x - 2 * vn * n.x) * cfg.restitution;
         p.vel.y = (p.vel.y - 2 * vn * n.y) * cfg.restitution;
         p.vel.z = (p.vel.z - 2 * vn * n.z) * cfg.restitution;
-        p.pos.y = groundY + 0.15;
-        events.push({ type: 'bounce', pos: { ...impactPos } });
+        p.pos.x = bestWorldHit.point.x + n.x * 0.15;
+        p.pos.y = bestWorldHit.point.y + n.y * 0.15;
+        p.pos.z = bestWorldHit.point.z + n.z * 0.15;
+        events.push({ type: 'bounce', pos: { ...p.pos } });
         continue;
       }
-      detonateProjectile(p, impactPos, null, actors, events);
+      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events);
       continue;
     }
 
     // 4. Fuse / max age expiry
     if (p.age >= p.maxAge) {
       if (cfg.splashRadius > 0) {
-        detonateProjectile(p, p.pos, null, actors, events);
+        detonateProjectile(p, p.pos, null, actors, colliders, events);
       } else {
         p.active = false;
       }

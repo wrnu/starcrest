@@ -216,11 +216,11 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
       for (const ev of projEvents) {
         if (ev.type === 'kill') {
           const victim = bots.find((b) => b.id === ev.victimId);
-          if (victim) dropFlagForActor(ctf, victim, []);
+          if (victim) dropFlagForActor(ctf, victim, [], colliders);
         }
       }
 
-      const ctfEvents = stepCtf(ctf, bots, PHYSICS.FIXED_DT);
+      const ctfEvents = stepCtf(ctf, bots, PHYSICS.FIXED_DT, colliders);
       for (const ev of ctfEvents) {
         if (ev.type === 'flag_grab') grabs++;
         if (ev.type === 'flag_capture') captures++;
@@ -230,5 +230,57 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
     expect(peakBotSpeed).toBeGreaterThan(35);
     expect(grabs).toBeGreaterThan(0);
     expect(captures).toBeGreaterThan(0);
+  });
+
+  it('settles dropped flags on top of elevated base platforms and keeps them out of tower walls', () => {
+    const colliders = createBaseColliders();
+    const ctf = createCtfState();
+    const stand = BASES.azure_spire.flagStand; // platform topY = 16.4, terrain = 12.0
+
+    // Carrier grabs Azure Spire flag and dies right on the elevated flag platform
+    const ctCarrier = makeCombatant('ct_cap', 'crimson_talon', stand);
+    stepCtf(ctf, [ctCarrier], PHYSICS.FIXED_DT, colliders);
+    expect(ctf.flags.azure_spire.status).toBe('CARRIED');
+
+    ctCarrier.alive = false;
+    ctCarrier.vel = { x: 0, y: 0, z: 0 };
+    dropFlagForActor(ctf, ctCarrier, [], colliders);
+
+    // Simulate 2 seconds so the dropped flag arcs up and settles
+    for (let i = 0; i < 120; i++) {
+      stepCtf(ctf, [ctCarrier], PHYSICS.FIXED_DT, colliders);
+    }
+
+    expect(ctf.flags.azure_spire.status).toBe('DROPPED');
+    // Must rest on platform top (16.4 + 0.1 = 16.5), NOT buried at terrain (12.1)
+    expect(ctf.flags.azure_spire.pos.y).toBeCloseTo(stand.y + 0.1, 1);
+
+    // Defender standing on the platform can immediately return it
+    const asDefender = makeCombatant('as_def', 'azure_spire', stand);
+    const retEvents = stepCtf(ctf, [asDefender], PHYSICS.FIXED_DT, colliders);
+    expect(ctf.flags.azure_spire.status).toBe('AT_BASE');
+    expect(retEvents.some((e) => e.type === 'flag_return')).toBe(true);
+
+    // Carrier dies right beside a watch tower moving horizontally into it -> flag stays outside tower
+    const tower = colliders.boxes.find((b) => b.id === 'azure_spire_tower_0')!;
+    ctCarrier.alive = true;
+    ctCarrier.pos = { ...stand };
+    stepCtf(ctf, [ctCarrier], PHYSICS.FIXED_DT, colliders);
+    ctCarrier.pos = { x: tower.minX - 0.8, y: tower.minY, z: (tower.minZ + tower.maxZ) * 0.5 };
+    ctCarrier.vel = { x: 25, y: 0, z: 0 };
+    ctCarrier.alive = false;
+    dropFlagForActor(ctf, ctCarrier, [], colliders);
+
+    for (let i = 0; i < 120; i++) {
+      stepCtf(ctf, [ctCarrier], PHYSICS.FIXED_DT, colliders);
+    }
+    const fPos = ctf.flags.azure_spire.pos;
+    const insideTower =
+      fPos.x > tower.minX &&
+      fPos.x < tower.maxX &&
+      fPos.z > tower.minZ &&
+      fPos.z < tower.maxZ &&
+      fPos.y < tower.maxY;
+    expect(insideTower).toBe(false);
   });
 });

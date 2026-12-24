@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CTF, MAP, PHYSICS, WEAPONS } from '../config';
+import { BASES, createBaseColliders, CTF, MAP, PHYSICS, WEAPONS } from '../config';
 import {
   applyRadialImpulse,
   clampDelta,
@@ -224,6 +224,7 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
     enemy.id = 'enemy-1';
     enemy.team = 'azure_spire';
     enemy.pos.y = getHeight(0, -18) + 8.0; // Clearly airborne (> 2m)
+    enemy.grounded = false;
 
     const projectiles: ProjectileState[] = [];
     const fireEvents: WeaponEvent[] = [];
@@ -242,5 +243,153 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
     const airshotHit = allEvents.find((e) => e.type === 'hit' && e.airshot);
     expect(airshotHit).toBeDefined();
     expect(enemy.health).toBe(CTF.MAX_HEALTH - WEAPONS.discus.directDamage);
+  });
+
+  it('does not emit SKYSHOT airshot against grounded or low-hop enemy on elevated flag stand', () => {
+    const colliders = createBaseColliders();
+    const stand = BASES.azure_spire.flagStand; // topY = 16.4, terrain = 12.0
+
+    // Case A: grounded enemy standing on elevated flag stand
+    const shooter = makeActor(0, stand.z + 18);
+    shooter.pos.y = stand.y;
+    const groundedEnemy = makeActor(stand.x, stand.z);
+    groundedEnemy.id = 'enemy-stand';
+    groundedEnemy.team = 'azure_spire';
+    groundedEnemy.pos.y = stand.y;
+    groundedEnemy.grounded = true;
+
+    const projectiles: ProjectileState[] = [];
+    const aim = {
+      x: 0,
+      y: groundedEnemy.pos.y + 1.1 - (shooter.pos.y + 1.59),
+      z: groundedEnemy.pos.z - shooter.pos.z,
+    };
+    tryFireWeapon(shooter, aim, projectiles, { value: 1 }, []);
+
+    const eventsA: WeaponEvent[] = [];
+    for (let i = 0; i < 40 && projectiles.length > 0; i++) {
+      eventsA.push(...stepProjectiles(projectiles, [shooter, groundedEnemy], colliders, PHYSICS.FIXED_DT));
+    }
+    const directA = eventsA.find((e) => e.type === 'hit' && e.direct);
+    expect(directA).toBeDefined();
+    expect(directA && directA.type === 'hit' ? directA.airshot : true).toBe(false);
+
+    // Case B: enemy airborne > 2m above the elevated flag stand DOES trigger SKYSHOT
+    shooter.weaponCooldown = 0;
+    const flyingEnemy = makeActor(stand.x, stand.z);
+    flyingEnemy.id = 'enemy-high';
+    flyingEnemy.team = 'azure_spire';
+    flyingEnemy.pos.y = stand.y + 4.0;
+    flyingEnemy.grounded = false;
+
+    const aimHigh = {
+      x: 0,
+      y: flyingEnemy.pos.y + 1.1 - (shooter.pos.y + 1.59),
+      z: flyingEnemy.pos.z - shooter.pos.z,
+    };
+    tryFireWeapon(shooter, aimHigh, projectiles, { value: 2 }, []);
+
+    const eventsB: WeaponEvent[] = [];
+    for (let i = 0; i < 40 && projectiles.length > 0; i++) {
+      eventsB.push(...stepProjectiles(projectiles, [shooter, flyingEnemy], colliders, PHYSICS.FIXED_DT));
+    }
+    const directB = eventsB.find((e) => e.type === 'hit' && e.direct);
+    expect(directB).toBeDefined();
+    expect(directB && directB.type === 'hit' ? directB.airshot : false).toBe(true);
+  });
+
+  it('blocks fast projectiles with solid base walls before hitting enemies behind cover', () => {
+    const colliders = createBaseColliders();
+    // Azure Spire tower_0 spans x in [-19, -13], y in [12, 26], z in [-223, -217]
+    const tower = colliders.boxes.find((b) => b.id === 'azure_spire_tower_0')!;
+    expect(tower).toBeDefined();
+    const midY = (tower.minY + tower.maxY) * 0.5;
+    const midZ = (tower.minZ + tower.maxZ) * 0.5;
+
+    // Place fast chaingun projectile just outside tower.minX moving +X through tower toward enemy behind tower.maxX
+    const shooter = makeActor(tower.minX - 2, midZ);
+    shooter.pos.y = midY;
+    const enemy = makeActor(tower.maxX + 0.8, midZ);
+    enemy.id = 'cover-enemy';
+    enemy.team = 'azure_spire';
+    enemy.pos.y = midY - 0.9;
+
+    const proj: ProjectileState = {
+      id: 99,
+      weapon: 'chaingun',
+      ownerId: shooter.id,
+      team: shooter.team,
+      pos: { x: tower.minX - 0.5, y: midY, z: midZ },
+      prevPos: { x: tower.minX - 0.5, y: midY, z: midZ },
+      // Very fast velocity so a single fixed step spans across both the tower wall and enemy
+      vel: { x: 520, y: 0, z: 0 },
+      age: 0.2,
+      maxAge: 2.0,
+      bouncesLeft: 0,
+      active: true,
+    };
+
+    const events = stepProjectiles([proj], [shooter, enemy], colliders, PHYSICS.FIXED_DT);
+    expect(events.some((e) => e.type === 'hit')).toBe(false);
+    expect(enemy.health).toBe(CTF.MAX_HEALTH);
+    const explode = events.find((e) => e.type === 'explode');
+    expect(explode).toBeDefined();
+    if (explode && explode.type === 'explode') {
+      expect(explode.pos.x).toBeCloseTo(tower.minX, 2);
+    }
+  });
+
+  it('collides Arc Discus and Grenade projectiles with solid base ski ramps', () => {
+    const colliders = createBaseColliders();
+    // Crimson Talon north ski ramp: x in [-5, 5], z in [200, 214], yStart = 12, yEnd = 16.4
+    const ramp = colliders.ramps.find((r) => r.id === 'crimson_talon_ramp_n')!;
+    expect(ramp).toBeDefined();
+    const midZ = (ramp.minZ + ramp.maxZ) * 0.5; // 207 -> rampY = 14.2
+    const expectedRampY = (ramp.yStart + ramp.yEnd) * 0.5;
+
+    const player = makeActor(0, midZ);
+    player.pos.y = expectedRampY;
+
+    // 1. Arc Discus fired downward hits ramp surface (~14.2), not terrain beneath (12.0)
+    const discus: ProjectileState = {
+      id: 101,
+      weapon: 'discus',
+      ownerId: player.id,
+      team: player.team,
+      pos: { x: 0, y: expectedRampY + 1.4, z: midZ },
+      prevPos: { x: 0, y: expectedRampY + 1.4, z: midZ },
+      vel: { x: 0, y: -85, z: 0 },
+      age: 0.05,
+      maxAge: 4.5,
+      bouncesLeft: 0,
+      active: true,
+    };
+    const discusEvents = stepProjectiles([discus], [player], colliders, PHYSICS.FIXED_DT);
+    const explode = discusEvents.find((e) => e.type === 'explode');
+    expect(explode).toBeDefined();
+    if (explode && explode.type === 'explode') {
+      expect(explode.pos.y).toBeCloseTo(expectedRampY, 1);
+    }
+    expect(player.vel.y).toBeGreaterThan(5); // Disc-boost impulse applied from ramp impact
+
+    // 2. Grenade fired downward bounces off sloped ramp rather than falling through
+    const grenade: ProjectileState = {
+      id: 102,
+      weapon: 'grenade',
+      ownerId: player.id,
+      team: player.team,
+      pos: { x: 0, y: expectedRampY + 0.5, z: midZ },
+      prevPos: { x: 0, y: expectedRampY + 0.5, z: midZ },
+      vel: { x: 0, y: -40, z: 0 },
+      age: 0.2,
+      maxAge: 2.5,
+      bouncesLeft: 2,
+      active: true,
+    };
+    const grenEvents = stepProjectiles([grenade], [], colliders, PHYSICS.FIXED_DT);
+    expect(grenEvents.some((e) => e.type === 'bounce')).toBe(true);
+    expect(grenade.pos.y).toBeGreaterThan(expectedRampY);
+    expect(grenade.vel.y).toBeGreaterThan(0);
+    expect(grenade.vel.z).toBeLessThan(0); // Reflected down the north-facing ramp slope
   });
 });

@@ -68,12 +68,12 @@ export function applyRadialImpulse(
   return falloff;
 }
 
-interface SurfaceHit {
+export interface SurfaceHit {
   y: number;
   normal: Vec3;
 }
 
-function sampleSupportSurface(
+export function sampleSupportSurface(
   x: number,
   y: number,
   z: number,
@@ -395,4 +395,47 @@ export function stepActorPhysics(
 
 export function getAltitudeAboveTerrain(pos: Vec3): number {
   return Math.max(0, pos.y - getHeight(pos.x, pos.z));
+}
+
+export function getAltitudeAboveSupport(
+  pos: Vec3,
+  colliders: WorldColliders = EMPTY_COLLIDERS
+): number {
+  let supportY = getHeight(pos.x, pos.z);
+
+  for (let i = 0; i < colliders.ramps.length; i++) {
+    const r = colliders.ramps[i];
+    if (
+      pos.x >= r.minX - 0.3 &&
+      pos.x <= r.maxX + 0.3 &&
+      pos.z >= r.minZ - 0.3 &&
+      pos.z <= r.maxZ + 0.3
+    ) {
+      const t =
+        r.axis === 'z'
+          ? Math.max(0, Math.min(1, (pos.z - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
+          : Math.max(0, Math.min(1, (pos.x - r.minX) / Math.max(0.001, r.maxX - r.minX)));
+      const rampY = r.yStart + (r.yEnd - r.yStart) * t;
+      if (rampY <= pos.y + 0.5 && rampY > supportY) {
+        supportY = rampY;
+      }
+    }
+  }
+
+  const rad = PHYSICS.PLAYER_RADIUS;
+  for (let i = 0; i < colliders.boxes.length; i++) {
+    const b = colliders.boxes[i];
+    if (
+      pos.x + rad > b.minX &&
+      pos.x - rad < b.maxX &&
+      pos.z + rad > b.minZ &&
+      pos.z - rad < b.maxZ
+    ) {
+      if (b.maxY <= pos.y + 0.5 && b.maxY > supportY) {
+        supportY = b.maxY;
+      }
+    }
+  }
+
+  return Math.max(0, pos.y - supportY);
 }

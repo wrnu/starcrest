@@ -263,6 +263,9 @@ export class GameEngine {
 
   private readonly handleMouseDown = (e: MouseEvent): void => {
     if (this.paused) return;
+    if (document.pointerLockElement !== this.canvas && e.target === this.canvas) {
+      this.requestPointerLockSafe();
+    }
     if (e.button === 0) this.mouseLeft = true;
     if (e.button === 2) this.mouseRight = true;
   };
@@ -440,7 +443,7 @@ export class GameEngine {
         }
         if (victim) {
           const dropEvents: CtfEvent[] = [];
-          dropFlagForActor(this.ctf, victim, dropEvents);
+          dropFlagForActor(this.ctf, victim, dropEvents, this.world.colliders);
           this.handleCtfEvents(dropEvents);
         }
         const weaponName = WEAPONS[ev.weapon].name;
@@ -491,6 +494,7 @@ export class GameEngine {
       } else if (ev.type === 'match_end') {
         this.matchOver = true;
         this.paused = true;
+        this.accumulator = 0;
         this.sound.updateMovementLoops(false, false, 0, true);
         this.exitPointerLockSafe();
         const title =
@@ -539,7 +543,7 @@ export class GameEngine {
     this.handleWeaponEvents(fireEvents);
     this.handleWeaponEvents(projEvents);
 
-    const ctfEvents = stepCtf(this.ctf, this.actors, dt);
+    const ctfEvents = stepCtf(this.ctf, this.actors, dt, this.world.colliders);
     this.handleCtfEvents(ctfEvents);
 
     // Subtle trails behind discs and grenades
@@ -575,7 +579,7 @@ export class GameEngine {
 
     if (!this.paused && !this.matchOver) {
       this.accumulator += dt;
-      while (this.accumulator >= PHYSICS.FIXED_DT) {
+      while (this.accumulator >= PHYSICS.FIXED_DT && !this.paused && !this.matchOver) {
         this.stepSimulation(PHYSICS.FIXED_DT);
         this.accumulator -= PHYSICS.FIXED_DT;
       }
