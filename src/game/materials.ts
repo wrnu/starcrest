@@ -187,7 +187,9 @@ export function createPhotorealisticTerrainMaterial(
 
         // Sharpened triplanar projection for steep granite cliffs (layer 1 only)
         vec4 sampleTriplanarArray(highp sampler2DArray arr, vec3 wp, vec3 wn, float scale, float layer) {
-          vec3 bw = pow(abs(wn), vec3(4.0));
+          vec3 a = abs(wn);
+          vec3 a2 = a * a;
+          vec3 bw = a2 * a2;
           bw /= max(0.0001, bw.x + bw.y + bw.z);
           vec4 cx = texture(arr, vec3(wp.zy * scale, layer));
           vec4 cy = texture(arr, vec3(wp.xz * scale, layer));
@@ -196,7 +198,9 @@ export function createPhotorealisticTerrainMaterial(
         }
 
         vec3 sampleTriplanarRockNormalWorld(highp sampler2DArray arr, vec3 wp, vec3 wn, float scale) {
-          vec3 bw = pow(abs(wn), vec3(4.0));
+          vec3 a = abs(wn);
+          vec3 a2 = a * a;
+          vec3 bw = a2 * a2;
           bw /= max(0.0001, bw.x + bw.y + bw.z);
 
           vec3 nx = texture(arr, vec3(wp.zy * scale, 1.0)).xyz * 2.0 - 1.0;
@@ -207,7 +211,9 @@ export function createPhotorealisticTerrainMaterial(
           vec3 wx = vec3(wn.x, nx.y + wn.y, nx.x + wn.z);
           vec3 wy = vec3(ny.x + wn.x, wn.y, ny.y + wn.z);
           vec3 wz = vec3(nz.x + wn.x, nz.y + wn.y, wn.z);
-          return normalize(wx * bw.x + wy * bw.y + wz * bw.z);
+          vec3 rn = wx * bw.x + wy * bw.y + wz * bw.z;
+          float rnLen = length(rn);
+          return rnLen > 1e-4 ? rn / rnLen : wn;
         }`
       )
       .replace(
@@ -330,17 +336,27 @@ export function createPhotorealisticTerrainMaterial(
           horizWeight += wConcrete;
         }
 
-        vec3 tTan = normalize(vec3(tWorldN.y, -tWorldN.x, 0.0001));
-        vec3 tBitan = normalize(cross(tWorldN, tTan));
-        vec3 perturbedHorizN = normalize(tTan * nHoriz.x + tBitan * nHoriz.y + tWorldN);
+        vec3 rawTan = abs(tWorldN.z) < 0.999 ? vec3(tWorldN.y, -tWorldN.x, 0.0) : vec3(1.0, 0.0, 0.0);
+        float rawTanLen = length(rawTan);
+        vec3 tTan = rawTanLen > 1e-4 ? rawTan / rawTanLen : vec3(1.0, 0.0, 0.0);
+        vec3 rawBitan = cross(tWorldN, tTan);
+        float rawBitanLen = length(rawBitan);
+        vec3 tBitan = rawBitanLen > 1e-4 ? rawBitan / rawBitanLen : vec3(0.0, 0.0, 1.0);
+        vec3 rawPerturbed = tTan * nHoriz.x + tBitan * nHoriz.y + tWorldN;
+        float rawPertLen = length(rawPerturbed);
+        vec3 perturbedHorizN = rawPertLen > 1e-4 ? rawPerturbed / rawPertLen : tWorldN;
 
         vec3 finalWorldN = perturbedHorizN;
         if (wRock > 0.005) {
           vec3 rockWorldN = sampleTriplanarRockNormalWorld(uNormalArray, vWorldPos, tWorldN, 0.085);
-          finalWorldN = normalize(mix(perturbedHorizN, rockWorldN, wRock));
+          vec3 mixedN = mix(perturbedHorizN, rockWorldN, wRock);
+          float mixedLen = length(mixedN);
+          finalWorldN = mixedLen > 1e-4 ? mixedN / mixedLen : tWorldN;
         }
 
-        normal = normalize((viewMatrix * vec4(finalWorldN, 0.0)).xyz);`
+        vec3 viewN = (viewMatrix * vec4(finalWorldN, 0.0)).xyz;
+        float viewNLen = length(viewN);
+        normal = viewNLen > 1e-4 ? viewN / viewNLen : vec3(0.0, 0.0, 1.0);`
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -352,10 +368,16 @@ export function createPhotorealisticTerrainMaterial(
           if (sparkleFade > 0.01) {
             vec2 spCell = floor(tXZ * 18.0);
             vec2 spHash = scHash22(spCell + floor(cameraPosition.xz * 0.25));
-            vec3 microN = normalize(finalWorldN + vec3(spHash.x - 0.5, 0.35, spHash.y - 0.5) * 0.65);
-            vec3 viewDirW = normalize(cameraPosition - vWorldPos);
-            vec3 halfVec = normalize(uSunDir + viewDirW);
-            float glint = pow(max(dot(microN, halfVec), 0.0), 48.0);
+            vec3 rawMicro = finalWorldN + vec3(spHash.x - 0.5, 0.35, spHash.y - 0.5) * 0.65;
+            float microLen = length(rawMicro);
+            vec3 microN = microLen > 1e-4 ? rawMicro / microLen : finalWorldN;
+            vec3 toCamW = cameraPosition - vWorldPos;
+            float toCamWLen = length(toCamW);
+            vec3 viewDirW = toCamWLen > 1e-4 ? toCamW / toCamWLen : vec3(0.0, 1.0, 0.0);
+            vec3 rawHalf = uSunDir + viewDirW;
+            float halfLen = length(rawHalf);
+            vec3 halfVec = halfLen > 1e-4 ? rawHalf / halfLen : uSunDir;
+            float glint = pow(max(0.0001, dot(microN, halfVec)), 48.0);
             float sunLit = smoothstep(0.15, 0.55, dot(finalWorldN, uSunDir));
             float sparkleMask = step(0.86, spHash.x * spHash.y + 0.12);
             totalEmissiveRadiance += vec3(0.85, 0.95, 1.05) * glint * sparkleMask * sunLit * sparkleFade * wSnow * 0.65;

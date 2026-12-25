@@ -3,6 +3,7 @@ import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import {
   BloomEffect,
+  Effect,
   EffectComposer,
   EffectPass,
   RenderPass,
@@ -23,6 +24,11 @@ import {
   createPhotorealisticTerrainMaterial,
   type PhotorealisticTerrainMaterial,
 } from './materials';
+import {
+  createHdrSanitizeEffect,
+  patchBloomEffect,
+  patchN8AOPass,
+} from './postfxGuard';
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import { VfxSystem, type VfxTelemetry } from './vfx';
@@ -258,6 +264,7 @@ export class GameWorld {
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly n8aoPass: N8AOPostPass;
+  private readonly hdrSanitizeEffect: Effect;
   private readonly bloomEffect: BloomEffect;
   private readonly toneMappingEffect: ToneMappingEffect;
   private readonly effectPass: EffectPass;
@@ -451,18 +458,25 @@ export class GameWorld {
     this.n8aoPass.configuration.denoiseSamples = 4;
     this.n8aoPass.configuration.denoiseRadius = 8;
     this.n8aoPass.configuration.gammaCorrection = false;
+    // Prevent 2x redundant full-scene re-renders per frame from autoDetectTransparency
+    this.n8aoPass.configuration.transparencyAware = false;
+    (this.n8aoPass as unknown as { autoDetectTransparency?: boolean }).autoDetectTransparency = false;
+    patchN8AOPass(this.n8aoPass);
 
+    this.hdrSanitizeEffect = createHdrSanitizeEffect();
     this.bloomEffect = new BloomEffect({
       mipmapBlur: true,
       luminanceThreshold: 1.05,
       intensity: 0.34,
       radius: 0.55,
     });
+    patchBloomEffect(this.bloomEffect);
     this.toneMappingEffect = new ToneMappingEffect({
       mode: ToneMappingMode.AGX,
     });
     this.effectPass = new EffectPass(
       this.camera,
+      this.hdrSanitizeEffect,
       this.bloomEffect,
       this.toneMappingEffect
     );
@@ -526,7 +540,7 @@ export class GameWorld {
       this.scene.environmentIntensity = 1.0;
       this.scene.background = this.assets.envHdr;
       this.scene.backgroundBlurriness = 0.015;
-      this.scene.backgroundIntensity = 1.05;
+      this.scene.backgroundIntensity = 1.0;
       // Align HDRI sun azimuth cleanly with directional CSM sun
       this.scene.backgroundRotation.set(0, THREE.MathUtils.degToRad(38), 0);
       this.scene.environmentRotation.set(0, THREE.MathUtils.degToRad(38), 0);
@@ -1151,6 +1165,7 @@ export class GameWorld {
         ? Math.min(window.devicePixelRatio || 1, 2)
         : Math.min(window.devicePixelRatio || 1, 1.25);
     this.renderer.setPixelRatio(dpr);
+    this.composer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
 
     this.n8aoPass.enabled = quality === 'high';
     this.vfx.setQuality(quality);
@@ -1579,7 +1594,6 @@ export class GameWorld {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    this.n8aoPass.setSize(w, h);
     this.csm.updateFrustums();
   }
 
@@ -1611,6 +1625,7 @@ export class GameWorld {
     }
     this.pmremGenerator.dispose();
     this.n8aoPass.dispose();
+    this.hdrSanitizeEffect.dispose();
     this.bloomEffect.dispose();
     this.toneMappingEffect.dispose();
     this.effectPass.dispose();

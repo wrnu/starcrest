@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { clampHdrTextureRadiance } from './postfxGuard';
 import type { Team } from './types';
 
 export type ModelKey =
@@ -404,6 +405,7 @@ export async function loadGameAssets(
     rgbeLoader
       .loadAsync(`${normalizedBase}env/alps_field_2k.hdr`)
       .then((tex) => {
+        clampHdrTextureRadiance(tex, 512);
         tex.mapping = THREE.EquirectangularReflectionMapping;
         envHdr = tex;
       })

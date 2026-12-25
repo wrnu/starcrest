@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
@@ -7,6 +9,11 @@ import {
   RibbonRingHistory,
   stepTraumaDecay,
 } from '../vfx';
+import {
+  createExplosionDomeMaterial,
+  createJetpackFlameMaterial,
+  createRibbonMaterial,
+} from '../vfxShaders';
 
 describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST-017/018)', () => {
   it('allocates particles in ring order, overwrites oldest at capacity, and expires cleanly', () => {
@@ -98,5 +105,50 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
 
     // Zero/degenerate vector falls back to +Y
     expect(normalizeImpactNormal({ x: 0, y: 0, z: 0 })).toEqual({ x: 0, y: 1, z: 0 });
+  });
+
+  it('guards every custom GLSL pow() base against negative/zero inputs to prevent HalfFloat Bloom NaN blackouts (STARCREST-020)', () => {
+    const materials = [
+      { name: 'createJetpackFlameMaterial', mat: createJetpackFlameMaterial() },
+      { name: 'createExplosionDomeMaterial', mat: createExplosionDomeMaterial() },
+      { name: 'createRibbonMaterial(true)', mat: createRibbonMaterial(true) },
+      { name: 'createRibbonMaterial(false)', mat: createRibbonMaterial(false) },
+    ];
+
+    for (const { name, mat } of materials) {
+      const glsl = `${mat.vertexShader}\n${mat.fragmentShader}`;
+      const powMatches = [...glsl.matchAll(/\bpow\s*\(([^,]+),/g)];
+      expect(powMatches.length, `${name} should contain pow() calls to validate`).toBeGreaterThan(0);
+      for (const m of powMatches) {
+        const baseExpr = m[1].trim();
+        expect(
+          /^(max|clamp)\s*\(/.test(baseExpr),
+          `${name} has unguarded pow() base: pow(${baseExpr}, ...)`
+        ).toBe(true);
+        // Must strictly avoid pow(0.0, y) undefined edge case under GLSL ES 3.00 §8.2
+        expect(
+          baseExpr,
+          `${name} must clamp pow() base strictly above zero`
+        ).not.toMatch(/max\s*\(\s*0\.0\s*,|max\s*\([^,]+,\s*0\.0\s*\)/);
+      }
+      mat.dispose();
+    }
+
+    // Verify jetpack flame clamps MSAA-extrapolated vUv.y before pow()
+    const flame = createJetpackFlameMaterial();
+    expect(flame.fragmentShader).toContain('clamp(vUv.y, 0.0, 1.0)');
+    flame.dispose();
+
+    // Verify explosion dome clamps ndv and guards normalize(toCam)
+    const dome = createExplosionDomeMaterial();
+    expect(dome.vertexShader).not.toContain('normalize(cameraPosition - worldPos.xyz)');
+    expect(dome.fragmentShader).toContain('clamp(abs(dot(');
+    dome.dispose();
+
+    // Verify terrain shader in materials.ts has no unguarded GLSL pow() or anti-solar normalize()
+    const materialsSrc = readFileSync(resolve(__dirname, '../materials.ts'), 'utf8');
+    expect(materialsSrc).not.toContain('pow(abs(wn)');
+    expect(materialsSrc).not.toContain('normalize(uSunDir + viewDirW)');
+    expect(materialsSrc).not.toContain('pow(max(dot(microN, halfVec), 0.0)');
   });
 });

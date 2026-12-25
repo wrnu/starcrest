@@ -273,8 +273,12 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
                      * sin(position.z * 7.5 + uProgress * 9.0);
         vec3 displaced = position * (1.0 + wobble * 0.09 * (1.0 - uProgress * 0.4));
         vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
-        vNormalW = normalize(mat3(modelMatrix) * normal);
-        vViewDirW = normalize(cameraPosition - worldPos.xyz);
+        vec3 rawNormalW = mat3(modelMatrix) * normal;
+        float rawNormalLen = length(rawNormalW);
+        vNormalW = rawNormalLen > 1e-4 ? rawNormalW / rawNormalLen : vec3(0.0, 1.0, 0.0);
+        vec3 toCam = cameraPosition - worldPos.xyz;
+        float toCamLen = length(toCam);
+        vViewDirW = toCamLen > 1e-4 ? toCam / toCamLen : vec3(0.0, 1.0, 0.0);
         gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
     `,
@@ -288,8 +292,12 @@ export function createExplosionDomeMaterial(): THREE.ShaderMaterial {
       varying vec3 vLocalPos;
 
       void main() {
-        float ndv = abs(dot(normalize(vNormalW), normalize(vViewDirW)));
-        float fresnel = pow(1.0 - ndv, 2.1);
+        float nLen = length(vNormalW);
+        vec3 nW = nLen > 1e-4 ? vNormalW / nLen : vec3(0.0, 1.0, 0.0);
+        float vLen = length(vViewDirW);
+        vec3 vW = vLen > 1e-4 ? vViewDirW / vLen : vec3(0.0, 1.0, 0.0);
+        float ndv = clamp(abs(dot(nW, vW)), 0.0, 1.0);
+        float fresnel = pow(max(0.0001, 1.0 - ndv), 2.1);
         float turb = 0.5 + 0.5 * sin(vLocalPos.x * 11.0 + uProgress * 18.0) * cos(vLocalPos.y * 10.0 - uProgress * 14.0);
         vec3 col = mix(uColorCore, uColorEdge, clamp(fresnel * 0.85 + uProgress * 0.55, 0.0, 1.0));
         col *= (0.85 + 0.35 * turb);
@@ -369,10 +377,11 @@ export function createJetpackFlameMaterial(): THREE.ShaderMaterial {
       varying vec2 vUv;
 
       void main() {
-        float axial = vUv.y;
-        float scroll = sin(vUv.y * 18.0 + uTime * 34.0) * 0.5 + 0.5;
+        float axial = clamp(vUv.y, 0.0, 1.0);
+        if (axial <= 0.001) discard;
+        float scroll = sin(axial * 18.0 + uTime * 34.0) * 0.5 + 0.5;
         float shimmer = sin(vUv.x * 12.566 + uTime * 22.0) * 0.15 + 0.85;
-        float core = pow(axial, 1.35);
+        float core = pow(max(0.0001, axial), 1.35);
         vec3 outerCol = vec3(0.28, 1.45, 2.55);
         vec3 innerCol = vec3(1.65, 2.65, 3.10);
         vec3 col = mix(outerCol, innerCol, smoothstep(0.45, 0.95, axial) * (0.7 + 0.3 * scroll));
@@ -408,8 +417,9 @@ export function createRibbonMaterial(additive: boolean): THREE.ShaderMaterial {
       varying vec4 vColor;
       varying float vCross;
       void main() {
-        float edge = 1.0 - abs(vCross * 2.0 - 1.0);
-        float soft = pow(max(0.0, edge), 1.45);
+        float edge = clamp(1.0 - abs(vCross * 2.0 - 1.0), 0.0, 1.0);
+        if (edge <= 0.001) discard;
+        float soft = pow(max(0.0001, edge), 1.45);
         float alpha = vColor.a * soft;
         if (alpha < 0.008) discard;
         gl_FragColor = vec4(vColor.rgb, alpha);
