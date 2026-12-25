@@ -206,6 +206,7 @@ export class SoundEngine {
   // Scratch candidate arrays (zero hot-loop allocations)
   private readonly projCandidates: Array<{ proj: ProjectileState; distSq: number }> = [];
   private readonly botCandidates: Array<{ actor: ActorState; distSq: number }> = [];
+  private readonly activeProjIds = new Set<number>();
 
   /**
    * Must be called inside a user gesture (Deploy/Resume/click) to satisfy autoplay rules.
@@ -274,7 +275,7 @@ export class SoundEngine {
     this.uiBus.connect(this.masterBus);
     this.reverbSend.connect(this.reverbNode);
     this.reverbNode.connect(this.reverbReturn);
-    this.reverbReturn.connect(this.masterBus);
+    this.reverbReturn.connect(this.sfxBus);
 
     // Pre-allocate 24 spatial one-shot chains
     this.oneShotPool.length = 0;
@@ -506,7 +507,7 @@ export class SoundEngine {
     return this.muted;
   }
 
-  private silenceAllContinuousLoops(): void {
+  private silenceLocalLoops(): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     setAudioParamSmooth(this.skiSnowGain?.gain, 0, now, 0.03);
@@ -516,12 +517,26 @@ export class SoundEngine {
     setAudioParamSmooth(this.jetGain?.gain, 0, now, 0.03);
     setAudioParamSmooth(this.spinGain?.gain, 0, now, 0.03);
     setAudioParamSmooth(this.healGain?.gain, 0, now, 0.03);
-    const allSlots = [...this.projLoops, ...this.botLoops, ...this.beaconLoops];
-    for (let i = 0; i < allSlots.length; i++) {
-      allSlots[i].active = false;
-      setAudioParamSmooth(allSlots[i].dryGain.gain, 0, now, 0.03);
-      setAudioParamSmooth(allSlots[i].wetGain.gain, 0, now, 0.03);
-    }
+  }
+
+  private silenceWorldLoops(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const silenceSlots = (slots: SpatialLoopSlot[]): void => {
+      for (let i = 0; i < slots.length; i++) {
+        slots[i].active = false;
+        setAudioParamSmooth(slots[i].dryGain.gain, 0, now, 0.03);
+        setAudioParamSmooth(slots[i].wetGain.gain, 0, now, 0.03);
+      }
+    };
+    silenceSlots(this.projLoops);
+    silenceSlots(this.botLoops);
+    silenceSlots(this.beaconLoops);
+  }
+
+  private silenceAllContinuousLoops(): void {
+    this.silenceLocalLoops();
+    this.silenceWorldLoops();
   }
 
   /**
@@ -590,7 +605,8 @@ export class SoundEngine {
     gainLevel: number,
     playbackRate = 1.0,
     bus: 'ui' | 'sfx' = 'ui',
-    jitter = 0.03
+    jitter = 0.03,
+    reverbSendGain = 0
   ): void {
     if (!this.ctx || !this.bank || this.muted || this.paused || this.hidden) return;
     const buf = this.pickBuffer(key);
@@ -608,9 +624,19 @@ export class SoundEngine {
     g.gain.setValueAtTime(clamp(gainLevel, 0, 1.6), now);
     src.connect(g);
     g.connect(targetBus);
+
+    let gWet: GainNode | null = null;
+    if (reverbSendGain > 0 && this.reverbSend) {
+      gWet = this.ctx.createGain();
+      gWet.gain.setValueAtTime(clamp(reverbSendGain, 0, 1.0), now);
+      src.connect(gWet);
+      gWet.connect(this.reverbSend);
+    }
+
     src.onended = () => {
       src.disconnect();
       g.disconnect();
+      if (gWet) gWet.disconnect();
     };
     src.start(now);
   }
@@ -719,12 +745,17 @@ export class SoundEngine {
     surface: SurfaceType;
     chaingunSpinNorm: number;
     healing: boolean;
+    alive?: boolean;
     paused: boolean;
     dt: number;
   }): void {
     if (!this.ctx || !this.skiFilter) return;
     if (params.paused || this.paused || this.hidden) {
       this.silenceAllContinuousLoops();
+      return;
+    }
+    if (params.alive === false) {
+      this.silenceLocalLoops();
       return;
     }
     const now = this.ctx.currentTime;
@@ -888,7 +919,8 @@ export class SoundEngine {
 
     // 1. Projectiles (6 closest discus/grenade + whiz-by for hostile fast projectiles)
     this.projCandidates.length = 0;
-    const activeIds = new Set<number>();
+    const activeIds = this.activeProjIds;
+    activeIds.clear();
     for (let i = 0; i < projectiles.length; i++) {
       const p = projectiles[i];
       if (!p.active) continue;
@@ -1020,16 +1052,8 @@ export class SoundEngine {
       weapon === 'discus' ? 'fire_discus' : weapon === 'chaingun' ? 'fire_chaingun' : 'fire_grenade';
     if (isLocal) {
       const gain = weapon === 'chaingun' ? 0.44 : 0.72;
-      this.playLocalBuffer(key, gain, 1.0, 'sfx', 0.035);
-      // Add subtle alpine valley reverb tail even for local shots
-      this.playSpatialOneShot({
-        key,
-        pos,
-        gain: weapon === 'chaingun' ? 0.14 : 0.24,
-        maxDist: 80,
-        priority: 2,
-        applyDelay: false,
-      });
+      const wetSend = weapon === 'chaingun' ? 0.07 : 0.14;
+      this.playLocalBuffer(key, gain, 1.0, 'sfx', 0.035, wetSend);
       return;
     }
     this.playSpatialOneShot({

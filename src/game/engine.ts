@@ -919,7 +919,8 @@ export class GameEngine {
           ? this.player.chaingunSpin / WEAPONS.chaingun.spinUp
           : 0,
       healing: this.playerHealing,
-      paused: this.paused || !this.player.alive,
+      alive: this.player.alive,
+      paused: this.paused,
       dt,
     });
 

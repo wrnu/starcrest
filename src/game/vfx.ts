@@ -130,6 +130,18 @@ export class RibbonRingHistory {
 /**
  * Aligns a decal quad's local +Y normal to an arbitrary surface normal safely (including antiparallel -Y).
  */
+/**
+ * Safely normalizes an impact surface normal without corrupting horizontal wall normals
+ * (where y === 0). Falls back to +Y only for zero/non-finite vectors.
+ */
+export function normalizeImpactNormal(normal: Vec3): Vec3 {
+  const len = Math.hypot(normal.x, normal.y, normal.z);
+  if (!Number.isFinite(len) || len < 1e-5) {
+    return { x: 0, y: 1, z: 0 };
+  }
+  return { x: normal.x / len, y: normal.y / len, z: normal.z / len };
+}
+
 export function computeDecalQuaternion(normal: Vec3, twistRad = 0, out = new THREE.Quaternion()): THREE.Quaternion {
   const len = Math.hypot(normal.x, normal.y, normal.z);
   const nx = len > 1e-5 ? normal.x / len : 0;
@@ -251,6 +263,9 @@ export class VfxSystem {
   private readonly additiveBatch: ParticleBatch;
   private readonly alphaBatch: ParticleBatch;
 
+  private readonly domeGeo: THREE.SphereGeometry;
+  private readonly ringGeo: THREE.PlaneGeometry;
+  private readonly pillarGeo: THREE.CylinderGeometry;
   private readonly explosions: ExplosionSlot[] = [];
   private readonly explosionLights: ExplosionLightSlot[] = [];
 
@@ -290,6 +305,7 @@ export class VfxSystem {
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpCam = new THREE.Vector3();
   private readonly tmpSide = new THREE.Vector3();
+  private readonly activeProjIds = new Set<number>();
 
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.scene = scene;
@@ -302,18 +318,18 @@ export class VfxSystem {
     this.alphaBatch = this.createParticleBatch(MAX_ALPHA_PARTICLES, false, 'VfxAlphaParticles');
 
     // 3. 8 Pooled Fresnel Explosion Domes + Ground Shockwave Rings
-    const domeGeo = new THREE.SphereGeometry(1, 20, 14);
-    const ringGeo = new THREE.PlaneGeometry(2, 2);
-    ringGeo.rotateX(-Math.PI / 2);
+    this.domeGeo = new THREE.SphereGeometry(1, 20, 14);
+    this.ringGeo = new THREE.PlaneGeometry(2, 2);
+    this.ringGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < MAX_EXPLOSION_SLOTS; i++) {
       const domeMat = createExplosionDomeMaterial();
-      const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+      const domeMesh = new THREE.Mesh(this.domeGeo, domeMat);
       domeMesh.visible = false;
       domeMesh.frustumCulled = false;
       this.scene.add(domeMesh);
 
       const ringMat = createShockwaveRingMaterial();
-      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      const ringMesh = new THREE.Mesh(this.ringGeo, ringMat);
       ringMesh.visible = false;
       ringMesh.frustumCulled = false;
       this.scene.add(ringMesh);
@@ -420,8 +436,8 @@ export class VfxSystem {
     this.scene.add(this.snowMesh);
 
     // Objective vertical flag pillar pulse slots
-    const pillarGeo = new THREE.CylinderGeometry(1.1, 2.2, 75, 16, 1, true);
-    pillarGeo.translate(0, 37.5, 0);
+    this.pillarGeo = new THREE.CylinderGeometry(1.1, 2.2, 75, 16, 1, true);
+    this.pillarGeo.translate(0, 37.5, 0);
     for (let i = 0; i < 2; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: new THREE.Color(2.2, 0.8, 0.6),
@@ -432,7 +448,7 @@ export class VfxSystem {
         side: THREE.DoubleSide,
         toneMapped: false,
       });
-      const mesh = new THREE.Mesh(pillarGeo, mat);
+      const mesh = new THREE.Mesh(this.pillarGeo, mat);
       mesh.visible = false;
       this.scene.add(mesh);
       this.pillarPulses.push({ mesh, mat, active: false, age: 0, maxAge: 1.1 });
@@ -614,9 +630,10 @@ export class VfxSystem {
     surface: SurfaceType = 'snow'
   ): void {
     const scale = this.burstScale();
-    const nx = normal.x || 0;
-    const ny = normal.y || 1;
-    const nz = normal.z || 0;
+    const n = normalizeImpactNormal(normal);
+    const nx = n.x;
+    const ny = n.y;
+    const nz = n.z;
 
     if (weapon === 'chaingun' || radius <= 0.1) {
       const count = Math.max(3, Math.round(7 * scale));
@@ -698,7 +715,7 @@ export class VfxSystem {
       }
 
       slot.ringMesh.position.set(pos.x + nx * 0.12, pos.y + ny * 0.12, pos.z + nz * 0.12);
-      computeDecalQuaternion(normal, 0, slot.ringMesh.quaternion);
+      computeDecalQuaternion(n, 0, slot.ringMesh.quaternion);
       slot.ringMesh.scale.setScalar(0.8);
       slot.ringMesh.visible = true;
       break;
@@ -720,7 +737,7 @@ export class VfxSystem {
     }
 
     // 3. Surface Scorch Decal aligned to impact normal
-    this.spawnScorchDecal(pos, normal, isGrenade ? 4.4 : 3.4);
+    this.spawnScorchDecal(pos, n, isGrenade ? 4.4 : 3.4);
 
     // 4. Velocity-stretched HDR sparks / shrapnel
     const sparkCount = Math.round((isGrenade ? 36 : 28) * scale);
@@ -1097,7 +1114,8 @@ export class VfxSystem {
 
   /** Syncs dynamic camera-facing projectile ribbon trails (discus cyan, grenade smoke, chaingun amber). */
   syncProjectileRibbons(projectiles: readonly ProjectileState[]): void {
-    const activeIds = new Set<number>();
+    const activeIds = this.activeProjIds;
+    activeIds.clear();
     for (let i = 0; i < projectiles.length; i++) {
       const p = projectiles[i];
       if (!p.active) continue;
@@ -1341,11 +1359,11 @@ export class VfxSystem {
         continue;
       }
       const fade = d.age > d.maxAge - 3.0 ? Math.max(0, (d.maxAge - d.age) / 3.0) : 1.0;
-      const sc = d.scale * (0.85 + 0.15 * fade);
+      const sc = d.scale * fade;
       this.tmpScale.set(sc, sc, sc);
       this.tmpMat4.compose(d.pos, d.quat, this.tmpScale);
       this.decalMesh.setMatrixAt(activeDecals, this.tmpMat4);
-      this.decalMesh.setColorAt(activeDecals, this.tmpColor.setRGB(fade, fade, fade));
+      this.decalMesh.setColorAt(activeDecals, this.tmpColor.setRGB(1, 1, 1));
       activeDecals++;
     }
     this.decalMesh.count = activeDecals;
@@ -1383,6 +1401,10 @@ export class VfxSystem {
     for (let i = 0; i < this.explosions.length; i++) {
       if (this.explosions[i].active) activeExplosions++;
     }
+    let activePillars = 0;
+    for (let i = 0; i < this.pillarPulses.length; i++) {
+      if (this.pillarPulses[i].active) activePillars++;
+    }
     let vfxDrawCalls = 0;
     if (this.additiveBatch.mesh.visible) vfxDrawCalls++;
     if (this.alphaBatch.mesh.visible) vfxDrawCalls++;
@@ -1391,6 +1413,7 @@ export class VfxSystem {
     if (this.grenadeRibbon.mesh.visible) vfxDrawCalls++;
     if (this.chaingunRibbon.mesh.visible) vfxDrawCalls++;
     if (this.snowMesh.visible) vfxDrawCalls++;
+    vfxDrawCalls += activeExplosions * 2 + activePillars;
 
     return {
       additiveParticles: this.additiveBatch.allocator.count,
@@ -1419,6 +1442,12 @@ export class VfxSystem {
       l.active = false;
       l.light.visible = false;
     }
+    this.muzzleLight.visible = false;
+    this.muzzleLight.intensity = 0;
+    for (const p of this.pillarPulses) {
+      p.active = false;
+      p.mesh.visible = false;
+    }
     for (const d of this.decals) d.active = false;
     this.decalMesh.count = 0;
     this.decalMesh.visible = false;
@@ -1439,6 +1468,9 @@ export class VfxSystem {
     this.additiveBatch.mat.dispose();
     this.alphaBatch.geo.dispose();
     this.alphaBatch.mat.dispose();
+    this.domeGeo.dispose();
+    this.ringGeo.dispose();
+    this.pillarGeo.dispose();
     for (const s of this.explosions) {
       s.domeMat.dispose();
       s.ringMat.dispose();

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   computeDecalQuaternion,
+  normalizeImpactNormal,
   ParticleRingAllocator,
   RibbonRingHistory,
   stepTraumaDecay,
@@ -81,5 +82,21 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
     const r3 = stepTraumaDecay(1.8, 0, 1.85);
     expect(r3.trauma).toBe(1);
     expect(r3.shake).toBe(1);
+  });
+
+  it('preserves horizontal vertical-wall normals (y === 0) without corrupting y to 1', () => {
+    const eastWall = normalizeImpactNormal({ x: 1, y: 0, z: 0 });
+    expect(eastWall).toEqual({ x: 1, y: 0, z: 0 });
+
+    const southWall = normalizeImpactNormal({ x: 0, y: 0, z: -1 });
+    expect(southWall).toEqual({ x: 0, y: 0, z: -1 });
+
+    const unnormalizedWall = normalizeImpactNormal({ x: 3, y: 0, z: 4 });
+    expect(unnormalizedWall.x).toBeCloseTo(0.6, 5);
+    expect(unnormalizedWall.y).toBe(0);
+    expect(unnormalizedWall.z).toBeCloseTo(0.8, 5);
+
+    // Zero/degenerate vector falls back to +Y
+    expect(normalizeImpactNormal({ x: 0, y: 0, z: 0 })).toEqual({ x: 0, y: 1, z: 0 });
   });
 });

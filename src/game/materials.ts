@@ -168,11 +168,9 @@ export function createPhotorealisticTerrainMaterial(
         }
 
         // Fast 2-tap stochastic tile breakup (eliminates repeating grid artifacts across 960m)
-        vec4 sampleStochasticArray(highp sampler2DArray arr, vec2 uv, float layer) {
+        vec4 sampleStochasticArray(highp sampler2DArray arr, vec2 uv, vec2 duvdx, vec2 duvdy, float layer) {
           vec2 iuv = floor(uv);
           vec2 fuv = fract(uv);
-          vec2 duvdx = dFdx(uv);
-          vec2 duvdy = dFdy(uv);
 
           // Select primary cell + diagonal neighbor for smooth 2-tap stochastic blend
           vec2 offA = scHash22(iuv);
@@ -219,6 +217,8 @@ export function createPhotorealisticTerrainMaterial(
         float tSlope = 1.0 - clamp(tWorldN.y, 0.0, 1.0);
         float tY = vWorldPos.y;
         vec2 tXZ = vWorldPos.xz;
+        vec2 dXZdx = dFdx(tXZ);
+        vec2 dXZdy = dFdy(tXZ);
 
         float macroBreakup = sin(tXZ.x * 0.029 + cos(tXZ.y * 0.025) * 1.45) * 3.4
                            + cos(tXZ.y * 0.041 - tXZ.x * 0.017) * 2.2;
@@ -248,13 +248,13 @@ export function createPhotorealisticTerrainMaterial(
         vec3 orhConc = vec3(0.90, 0.72, 0.50);
 
         if (baseSnow > 0.005) {
-          orhSnow = sampleStochasticArray(uORHArray, tXZ * 0.095, 0.0).rgb;
+          orhSnow = sampleStochasticArray(uORHArray, tXZ * 0.095, dXZdx * 0.095, dXZdy * 0.095, 0.0).rgb;
         }
         if (baseRock > 0.005) {
           orhRock = sampleTriplanarArray(uORHArray, vWorldPos, tWorldN, 0.085, 1.0).rgb;
         }
         if (baseMeadow > 0.005) {
-          orhMeadow = sampleStochasticArray(uORHArray, tXZ * 0.11, 2.0).rgb;
+          orhMeadow = sampleStochasticArray(uORHArray, tXZ * 0.11, dXZdx * 0.11, dXZdy * 0.11, 2.0).rgb;
         }
         if (baseConc > 0.005) {
           orhConc = texture(uORHArray, vec3(tXZ * 0.125, 3.0)).rgb;
@@ -284,7 +284,7 @@ export function createPhotorealisticTerrainMaterial(
         vec3 colConcrete = vec3(0.0);
 
         if (wSnow > 0.005) {
-          colSnow = sampleStochasticArray(uAlbedoArray, tXZ * 0.095, 0.0).rgb;
+          colSnow = sampleStochasticArray(uAlbedoArray, tXZ * 0.095, dXZdx * 0.095, dXZdy * 0.095, 0.0).rgb;
           // Crisp alpine snow albedo boost & cool ambient tint
           colSnow = mix(colSnow, colSnow * vec3(0.95, 0.98, 1.04), 0.35);
         }
@@ -292,7 +292,7 @@ export function createPhotorealisticTerrainMaterial(
           colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, tWorldN, 0.085, 1.0).rgb;
         }
         if (wMeadow > 0.005) {
-          colMeadow = sampleStochasticArray(uAlbedoArray, tXZ * 0.11, 2.0).rgb;
+          colMeadow = sampleStochasticArray(uAlbedoArray, tXZ * 0.11, dXZdx * 0.11, dXZdy * 0.11, 2.0).rgb;
         }
         if (wConcrete > 0.005) {
           colConcrete = texture(uAlbedoArray, vec3(tXZ * 0.125, 3.0)).rgb;
@@ -315,12 +315,12 @@ export function createPhotorealisticTerrainMaterial(
         vec2 nHoriz = vec2(0.0);
         float horizWeight = 0.0;
         if (wSnow > 0.005) {
-          vec2 ns = (sampleStochasticArray(uNormalArray, tXZ * 0.095, 0.0).xy * 2.0 - 1.0) * 0.72;
+          vec2 ns = (sampleStochasticArray(uNormalArray, tXZ * 0.095, dXZdx * 0.095, dXZdy * 0.095, 0.0).xy * 2.0 - 1.0) * 0.72;
           nHoriz += ns * wSnow;
           horizWeight += wSnow;
         }
         if (wMeadow > 0.005) {
-          vec2 nm = (sampleStochasticArray(uNormalArray, tXZ * 0.11, 2.0).xy * 2.0 - 1.0) * 0.82;
+          vec2 nm = (sampleStochasticArray(uNormalArray, tXZ * 0.11, dXZdx * 0.11, dXZdy * 0.11, 2.0).xy * 2.0 - 1.0) * 0.82;
           nHoriz += nm * wMeadow;
           horizWeight += wMeadow;
         }

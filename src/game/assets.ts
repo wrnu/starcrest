@@ -100,6 +100,7 @@ const teamMaterialCache = new WeakMap<
   THREE.Material,
   Partial<Record<Team, THREE.Material>>
 >();
+const createdTeamMaterials = new Set<THREE.MeshStandardMaterial>();
 
 function createFallbackModel(key: ModelKey): THREE.Group {
   const group = new THREE.Group();
@@ -324,6 +325,7 @@ function getOrCreateTeamMaterial(
 
   mat.needsUpdate = true;
   entry[team] = mat;
+  createdTeamMaterials.add(mat);
   return mat;
 }
 
@@ -526,11 +528,18 @@ export function cloneAssetScene(
 /**
  * Clones a loaded model and binds cached faction-colored PBR materials.
  */
-function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): boolean {
+export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): boolean {
   const arr = Array.isArray(mat) ? mat : [mat];
   if (arr.length !== 1) return false;
   const n = (arr[0]?.name || '').toLowerCase();
-  return n.includes('glow') || n.includes('beacon') || n.includes('visor') || n.includes('accent') || n.includes('trim') || n.includes('plasma');
+  return (
+    n.includes('glow') ||
+    n.includes('beacon') ||
+    n.includes('visor') ||
+    n.includes('accent') ||
+    n.includes('teamtrim') ||
+    n.includes('plasma')
+  );
 }
 
 export function cloneTeamModel(
@@ -605,6 +614,14 @@ export function disposeGameAssets(assets: GameAssets): void {
       }
     });
   }
+
+  for (const mat of createdTeamMaterials) {
+    if (!seenMat.has(mat)) {
+      seenMat.add(mat);
+      mat.dispose();
+    }
+  }
+  createdTeamMaterials.clear();
 
   assets.ktx2Loader.dispose();
 }

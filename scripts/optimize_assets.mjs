@@ -250,6 +250,30 @@ function dirTotalBytes(dirPath) {
   return total;
 }
 
+function inspectAndAssertUVs(document, fileName) {
+  let totalPrims = 0;
+  let uvPrims = 0;
+  const missing = [];
+  for (const mesh of document.getRoot().listMeshes()) {
+    for (const prim of mesh.listPrimitives()) {
+      totalPrims++;
+      const hasUv = prim.getAttribute('TEXCOORD_0') !== null;
+      if (hasUv) uvPrims++;
+      const matName = prim.getMaterial()?.getName() || '';
+      const needsSharedUv = SHARED_MATERIAL_NAMES.has(matName);
+      const needsTrooperLod1Uv =
+        fileName === 'trooper_lod1.glb' && matName.toLowerCase().includes('teamarmor');
+      if ((needsSharedUv || needsTrooperLod1Uv) && !hasUv) {
+        missing.push(`${mesh.getName() || 'mesh'}[${matName}]`);
+      }
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(`UV regression in ${fileName}: missing TEXCOORD_0 on ${missing.join(', ')}`);
+  }
+  return { uvPrims, totalPrims };
+}
+
 async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexSize = 1024, stripAllTextures = false } = {}) {
   const document = await io.read(srcPath);
   if (stripAllTextures) {
@@ -264,7 +288,7 @@ async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexS
     stripSharedMaterialTextures(document);
   }
 
-  const transforms = [prune(), dedup(), weld()];
+  const transforms = [prune({ keepAttributes: true }), dedup(), weld()];
   if (simplifyRatio !== null) {
     transforms.push(
       simplify({ simplifier: MeshoptSimplifier, ratio: simplifyRatio, error: 0.015 })
@@ -276,12 +300,13 @@ async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexS
   );
   await document.transform(...transforms);
   const ktxCount = await compressEmbeddedTexturesToKtx2(document, maxTexSize);
+  const uvInfo = inspectAndAssertUVs(document, path.basename(dstPath));
   await io.write(dstPath, document);
 
   const tris = countTriangles(document);
   const bytes = fs.statSync(dstPath).size;
   const exts = document.getRoot().listExtensionsUsed().map((e) => e.extensionName);
-  return { tris, bytes, ktxCount, exts };
+  return { tris, bytes, ktxCount, exts, ...uvInfo };
 }
 
 async function main() {
@@ -316,8 +341,8 @@ async function main() {
     .sort();
 
   console.log('\n=== Starcrest v3 — Optimizing GLB Assets (Meshopt + KTX2) ===');
-  console.log('| Asset | Tris | Embedded KTX2 | Size (KB) | Extensions |');
-  console.log('| :--- | ---: | ---: | ---: | :--- |');
+  console.log('| Asset | Tris | UV0 | Embedded KTX2 | Size (KB) | Extensions |');
+  console.log('| :--- | ---: | ---: | ---: | ---: | :--- |');
 
   for (const file of files) {
     const src = path.join(IN_DIR, file);
@@ -326,7 +351,7 @@ async function main() {
     const stripAll = file === 'trooper_lod1.glb';
     const res = await optimizeGlb(io, src, dst, { maxTexSize: 1024, stripAllTextures: stripAll });
     console.log(
-      `| ${file} | ${res.tris} | ${res.ktxCount} | ${(res.bytes / 1024).toFixed(1)} | ${res.exts.join(', ')} |`
+      `| ${file} | ${res.tris} | ${res.uvPrims}/${res.totalPrims} | ${res.ktxCount} | ${(res.bytes / 1024).toFixed(1)} | ${res.exts.join(', ')} |`
     );
   }
 

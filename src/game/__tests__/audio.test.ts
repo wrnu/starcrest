@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SoundEngine,
   computeAirAbsorptionHz,
   computeDopplerRate,
   computeReverbSend,
@@ -134,5 +135,218 @@ describe('3D Spatial Audio physics & voice-pool allocation (STARCREST-015/016)',
     }
     expect(sawSnow).toBe(true);
     expect(sawGrass || sawRock).toBe(true);
+  });
+});
+
+describe('SoundEngine routing, dead-player loop handling & local weapon fire regressions', () => {
+  function createMockAudioContext() {
+    const connections: Array<{ from: string; to: string }> = [];
+    const makeParam = (init = 0) => ({
+      value: init,
+      setValueAtTime(v: number) {
+        this.value = v;
+      },
+      setTargetAtTime(v: number) {
+        this.value = v;
+      },
+    });
+    let nodeId = 0;
+    const makeNode = (kind: string) => {
+      const id = `${kind}_${++nodeId}`;
+      return {
+        _id: id,
+        _kind: kind,
+        connect(dest: { _id?: string }) {
+          connections.push({ from: id, to: dest?._id ?? 'unknown' });
+          return dest;
+        },
+        disconnect() {},
+      };
+    };
+
+    const ctx = {
+      sampleRate: 44100,
+      currentTime: 1.0,
+      state: 'running',
+      destination: makeNode('destination'),
+      listener: {
+        positionX: makeParam(),
+        positionY: makeParam(),
+        positionZ: makeParam(),
+        forwardX: makeParam(),
+        forwardY: makeParam(),
+        forwardZ: makeParam(-1),
+        upX: makeParam(),
+        upY: makeParam(1),
+        upZ: makeParam(),
+      },
+      resume: async () => {},
+      close: async () => {},
+      createBuffer(ch: number, len: number, sr: number) {
+        const channels = Array.from({ length: ch }, () => new Float32Array(len));
+        return {
+          numberOfChannels: ch,
+          length: len,
+          sampleRate: sr,
+          duration: len / sr,
+          getChannelData: (i: number) => channels[i],
+        };
+      },
+      createGain() {
+        return { ...makeNode('gain'), gain: makeParam(1) };
+      },
+      createBiquadFilter() {
+        return { ...makeNode('filter'), type: 'lowpass', frequency: makeParam(1000), Q: makeParam(1) };
+      },
+      createConvolver() {
+        return { ...makeNode('convolver'), buffer: null, normalize: true };
+      },
+      createDynamicsCompressor() {
+        return {
+          ...makeNode('compressor'),
+          threshold: makeParam(-12),
+          knee: makeParam(12),
+          ratio: makeParam(4),
+          attack: makeParam(0.01),
+          release: makeParam(0.1),
+        };
+      },
+      createPanner() {
+        return {
+          ...makeNode('panner'),
+          panningModel: 'HRTF',
+          distanceModel: 'inverse',
+          refDistance: 8,
+          maxDistance: 220,
+          rolloffFactor: 1,
+          positionX: makeParam(),
+          positionY: makeParam(),
+          positionZ: makeParam(),
+        };
+      },
+      createBufferSource() {
+        return {
+          ...makeNode('source'),
+          buffer: null,
+          loop: false,
+          playbackRate: makeParam(1),
+          onended: null as (() => void) | null,
+          start() {},
+          stop() {},
+        };
+      },
+    };
+    return { ctx, connections };
+  }
+
+  it('routes reverbReturn through sfxBus so SFX=0 mutes wet canyon reverb', async () => {
+    const { ctx, connections } = createMockAudioContext();
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = {
+      AudioContext: function MockAudioContext() {
+        return ctx;
+      },
+    };
+    try {
+      const engine = new SoundEngine();
+      await engine.unlock();
+      const intern = engine as unknown as {
+        reverbReturn: { _id: string };
+        sfxBus: { _id: string; gain: { value: number } };
+        masterBus: { _id: string };
+      };
+      expect(
+        connections.some(
+          (c) => c.from === intern.reverbReturn._id && c.to === intern.sfxBus._id
+        )
+      ).toBe(true);
+      expect(
+        connections.some(
+          (c) => c.from === intern.reverbReturn._id && c.to === intern.masterBus._id
+        )
+      ).toBe(false);
+
+      engine.setSettings({ sfxVolume: 0 });
+      expect(intern.sfxBus.gain.value).toBe(0);
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+
+  it('silences only local loops when player is dead while preserving active 3D world emitters', async () => {
+    const { ctx } = createMockAudioContext();
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = {
+      AudioContext: function MockAudioContext() {
+        return ctx;
+      },
+    };
+    try {
+      const engine = new SoundEngine();
+      await engine.unlock();
+      engine.setPaused(false);
+
+      const intern = engine as unknown as {
+        skiSnowGain: { gain: { value: number } };
+        jetGain: { gain: { value: number } };
+        projLoops: Array<{ active: boolean; dryGain: { gain: { value: number } } }>;
+      };
+      intern.projLoops[0].active = true;
+      intern.projLoops[0].dryGain.gain.value = 0.4;
+
+      // Dead but unpaused: silences local ski/jet loops without killing world 3D emitters
+      engine.updateLocalLoops({
+        skiing: true,
+        grounded: true,
+        jetting: true,
+        energy: 100,
+        maxEnergy: 100,
+        speedMs: 40,
+        altitudeY: 20,
+        carveRate: 0.5,
+        surface: 'snow',
+        chaingunSpinNorm: 0.8,
+        healing: true,
+        alive: false,
+        paused: false,
+        dt: 1 / 60,
+      });
+      expect(intern.skiSnowGain.gain.value).toBe(0);
+      expect(intern.jetGain.gain.value).toBe(0);
+      expect(intern.projLoops[0].active).toBe(true);
+      expect(intern.projLoops[0].dryGain.gain.value).toBe(0.4);
+
+      // Paused: silences both local and world loops
+      engine.updateLocalLoops({
+        skiing: false,
+        grounded: true,
+        jetting: false,
+        energy: 100,
+        maxEnergy: 100,
+        speedMs: 0,
+        altitudeY: 20,
+        carveRate: 0,
+        surface: 'snow',
+        chaingunSpinNorm: 0,
+        healing: false,
+        alive: true,
+        paused: true,
+        dt: 1 / 60,
+      });
+      expect(intern.projLoops[0].active).toBe(false);
+      expect(intern.projLoops[0].dryGain.gain.value).toBe(0);
+
+      // Local weapon fire must not consume a pooled spatial voice (single source + wet send)
+      engine.setPaused(false);
+      engine.playWeaponFire('discus', { x: 0, y: 20, z: 0 }, { x: 0, y: 20, z: 0 }, true);
+      expect(engine.getTelemetry().activeOneShotVoices).toBe(0);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
   });
 });

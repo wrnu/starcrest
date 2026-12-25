@@ -23,6 +23,7 @@ import {
   createPhotorealisticTerrainMaterial,
   type PhotorealisticTerrainMaterial,
 } from './materials';
+import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import { VfxSystem, type VfxTelemetry } from './vfx';
 import { createJetpackFlameMaterial } from './vfxShaders';
@@ -1281,7 +1282,12 @@ export class GameWorld {
         vis.skiSprayAccum += dt;
         if (vis.skiSprayAccum >= 0.055) {
           vis.skiSprayAccum = 0;
-          this.vfx.spawnSkiSpray(actor.pos, actor.vel, 'snow', Math.abs(vis.bankAngle) * 3.5);
+          this.vfx.spawnSkiSpray(
+            actor.pos,
+            actor.vel,
+            getSurfaceType(actor.pos, this.colliders),
+            Math.abs(vis.bankAngle) * 3.5
+          );
         }
       } else {
         vis.skiSprayAccum = 0;

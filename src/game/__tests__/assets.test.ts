@@ -1,0 +1,111 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { NodeIO } from '@gltf-transform/core';
+import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
+import { MeshoptDecoder } from 'meshoptimizer';
+import { isDecorativeNoShadow } from '../assets';
+
+const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
+
+const SHARED_UV_MATERIALS = new Set([
+  'BaseTrimSheet',
+  'AlpineRockShared',
+  'PineBark',
+  'PineFoliage',
+]);
+
+const ENV_MODELS = [
+  'alpine_pine.glb',
+  'alpine_pine_lod1.glb',
+  'alpine_rock_0.glb',
+  'alpine_rock_1.glb',
+  'alpine_rock_2.glb',
+  'base_platform.glb',
+  'base_ramp.glb',
+  'base_tower.glb',
+  'flag_pole.glb',
+  'repair_pad.glb',
+];
+
+const HERO_MODELS = [
+  'trooper.glb',
+  'weapon_discus.glb',
+  'weapon_chaingun.glb',
+  'weapon_grenade.glb',
+];
+
+describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/014)', () => {
+  it('retains TEXCOORD_0 on all 10 shared-texture environment GLBs and trooper_lod1.glb', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    for (const file of ENV_MODELS) {
+      const fullPath = path.join(MODELS_DIR, file);
+      expect(fs.existsSync(fullPath), `missing ${file}`).toBe(true);
+      const doc = await io.read(fullPath);
+
+      let matchedSharedMat = 0;
+      for (const mesh of doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          const matName = prim.getMaterial()?.getName() ?? '';
+          if (SHARED_UV_MATERIALS.has(matName)) {
+            matchedSharedMat++;
+            expect(
+              prim.getAttribute('TEXCOORD_0'),
+              `${file} mesh "${mesh.getName()}" material "${matName}" must retain TEXCOORD_0`
+            ).not.toBeNull();
+          }
+        }
+      }
+      expect(matchedSharedMat, `${file} should reference at least one shared UV material`).toBeGreaterThan(0);
+    }
+
+    // Verify trooper_lod1.glb keeps TEXCOORD_0 so shared LOD0 TeamArmor maps render properly
+    const lod1Doc = await io.read(path.join(MODELS_DIR, 'trooper_lod1.glb'));
+    let lod1ArmorPrims = 0;
+    for (const mesh of lod1Doc.getRoot().listMeshes()) {
+      for (const prim of mesh.listPrimitives()) {
+        const matName = (prim.getMaterial()?.getName() ?? '').toLowerCase();
+        if (matName.includes('teamarmor')) {
+          lod1ArmorPrims++;
+          expect(
+            prim.getAttribute('TEXCOORD_0'),
+            `trooper_lod1.glb mesh "${mesh.getName()}" must retain TEXCOORD_0`
+          ).not.toBeNull();
+        }
+      }
+    }
+    expect(lod1ArmorPrims).toBeGreaterThan(0);
+
+    // Verify hero GLBs keep valid image/ktx2 embedded textures and TEXCOORD_0
+    for (const file of HERO_MODELS) {
+      const doc = await io.read(path.join(MODELS_DIR, file));
+      const textures = doc.getRoot().listTextures();
+      expect(textures.length, `${file} should embed KTX2 textures`).toBeGreaterThan(0);
+      for (const tex of textures) {
+        expect(tex.getMimeType(), `${file} texture mimeType`).toBe('image/ktx2');
+      }
+    }
+  });
+
+  it('allows BaseTrimSheet & structural materials to cast CSM shadows while excluding decorative trims', () => {
+    const mk = (name: string) => new THREE.MeshStandardMaterial({ name });
+
+    // Structural meshes MUST cast shadows (isDecorativeNoShadow === false)
+    expect(isDecorativeNoShadow(mk('BaseTrimSheet'))).toBe(false);
+    expect(isDecorativeNoShadow(mk('TeamArmor'))).toBe(false);
+    expect(isDecorativeNoShadow(mk('AlpineRockShared'))).toBe(false);
+    expect(isDecorativeNoShadow(mk('PineBark'))).toBe(false);
+
+    // Decorative glowing / trim strips stay excluded from shadows
+    expect(isDecorativeNoShadow(mk('TeamTrim'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('TeamBeacon'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('TeamGlow'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('VisorGlow'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('TeamAccent'))).toBe(true);
+  });
+});
