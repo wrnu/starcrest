@@ -34,3 +34,9 @@ npm run dev       # Start local dev server at http://localhost:5173
 npm test          # Run Vitest physics, weapons, CTF, and AI tests
 npm run build     # Typecheck and create production bundle in dist/
 ```
+
+## License
+
+Starcrest's source code and original assets are licensed under the [MIT License](./LICENSE).
+
+Third-party CC0 1.0 Poly Haven environment/surface textures and bundled runtime decoders (`Basis Universal` under Apache-2.0 and `Meshoptimizer` under MIT) are credited in [ASSETS_ATTRIBUTION.md](./ASSETS_ATTRIBUTION.md).

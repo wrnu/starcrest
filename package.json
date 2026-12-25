@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.2.0",
   "description": "High-velocity alpine ski-jet Capture the Flag in WebGL",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
