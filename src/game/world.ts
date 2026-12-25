@@ -20,15 +20,27 @@ import {
 import { BASE_GEOMETRY, BASES, createBaseColliders, MAP } from './config';
 import type { AudioTelemetry } from './audio';
 import {
+  applyAerialPerspectiveFog,
+  buildSeamlessAlpineVistaGeometry,
+  createAtmosphereUniforms,
+  type AtmosphereUniforms,
+} from './atmosphere';
+import {
   createGlowSpriteTexture,
+  createMicroDetailTexture,
   createPhotorealisticTerrainMaterial,
+  enhanceMetalPbrMaterial,
+  injectAlpineSurfaceShader,
   type PhotorealisticTerrainMaterial,
 } from './materials';
 import {
+  createFilmicGradeEffect,
   createHdrSanitizeEffect,
   patchBloomEffect,
   patchN8AOPass,
 } from './postfxGuard';
+
+export { buildSeamlessAlpineVistaGeometry };
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import { VfxSystem, type VfxTelemetry } from './vfx';
@@ -96,88 +108,12 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function createAlpineMountainRing(): THREE.Mesh {
-  const radialSegs = 128;
-  const ringSegs = 14;
-  const innerR = 415;
-  const outerR = 960;
-
-  const vertCount = (radialSegs + 1) * (ringSegs + 1);
-  const positions = new Float32Array(vertCount * 3);
-  const colors = new Float32Array(vertCount * 3);
-  const indices: number[] = [];
-
-  const rockCol = new THREE.Color(0x3f4c58);
-  const slateCol = new THREE.Color(0x5d6e7e);
-  const snowCol = new THREE.Color(0xe6eff8);
-  const tmpCol = new THREE.Color();
-
-  let ptr = 0;
-  for (let r = 0; r <= ringSegs; r++) {
-    const rt = r / ringSegs;
-    const radius = innerR + (outerR - innerR) * rt;
-    const env = Math.sin(rt * Math.PI);
-    const peakEnv = Math.pow(env, 0.85);
-
-    for (let s = 0; s <= radialSegs; s++) {
-      const st = s / radialSegs;
-      const theta = st * Math.PI * 2;
-      const x = Math.cos(theta) * radius;
-      const z = Math.sin(theta) * radius;
-
-      const r1 = 1 - Math.abs(Math.sin(theta * 5.0 + 0.6));
-      const r2 = 1 - Math.abs(Math.sin(theta * 11.0 - 1.2 + rt * 1.4));
-      const r3 = 1 - Math.abs(Math.cos(theta * 21.0 + 0.4 - rt * 2.1));
-      const r4 = 0.5 + 0.5 * Math.sin(theta * 37.0 + rt * 4.0);
-      const ridge = r1 * r1 * 0.52 + r2 * r2 * 0.28 + r3 * r3 * 0.14 + r4 * 0.06;
-
-      const baseY = 18 * (1 - rt) - 10 * rt;
-      const y = baseY + peakEnv * (70 + ridge * 215);
-
-      positions[ptr * 3] = x;
-      positions[ptr * 3 + 1] = y;
-      positions[ptr * 3 + 2] = z;
-
-      const snowLine = 72 + Math.sin(theta * 7.0) * 18;
-      const snowFactor = THREE.MathUtils.smoothstep(y, snowLine, snowLine + 44);
-      const midFactor = THREE.MathUtils.smoothstep(y, 24, snowLine);
-      tmpCol.copy(rockCol).lerp(slateCol, midFactor).lerp(snowCol, snowFactor);
-
-      colors[ptr * 3] = tmpCol.r;
-      colors[ptr * 3 + 1] = tmpCol.g;
-      colors[ptr * 3 + 2] = tmpCol.b;
-      ptr++;
-    }
-  }
-
-  const stride = radialSegs + 1;
-  for (let r = 0; r < ringSegs; r++) {
-    for (let s = 0; s < radialSegs; s++) {
-      const a = r * stride + s;
-      const b = a + 1;
-      const c = a + stride;
-      const d = c + 1;
-      indices.push(a, b, c, b, d, c);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.9,
-    metalness: 0.03,
-    fog: true,
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
+function createSeamlessAlpineVista(material: THREE.Material): THREE.Mesh {
+  const geo = buildSeamlessAlpineVistaGeometry();
+  const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = false;
   mesh.castShadow = false;
-  mesh.name = 'AlpineMountainRing';
+  mesh.name = 'AlpineVistaSkirt';
   return mesh;
 }
 
@@ -251,22 +187,32 @@ export class GameWorld {
 
   private readonly assets: GameAssets;
   private readonly terrainMaterialBundle: PhotorealisticTerrainMaterial;
+  private readonly atmoUniforms: AtmosphereUniforms;
+  private readonly microDetailTex: THREE.DataTexture;
   private readonly glowSpriteTex: THREE.CanvasTexture;
   private readonly sunDir = new THREE.Vector3();
   private readonly pmremGenerator: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
 
-  // 3-Cascade Shadow Maps
+  // Dedicated 62-deg FOV First-Person Viewmodel Scene & Dynamic Muzzle Lighting
+  private readonly viewmodelScene: THREE.Scene;
+  private readonly viewmodelCamera: THREE.PerspectiveCamera;
+  private readonly viewmodelRenderPass: RenderPass;
+  private readonly muzzleLight: THREE.PointLight;
+  private muzzleLightIntensity = 0;
+
+  // 3-Cascade Shadow Maps & World Shader Registration
   private readonly csm: CSM;
   private readonly csmRegisteredMats = new WeakSet<THREE.Material>();
 
-  // Post-Processing: pmndrs/postprocessing + Half-Res N8AO + Mipmap Bloom + AgX
+  // Post-Processing: pmndrs/postprocessing + Half-Res N8AO + Viewmodel Pass + Bloom + AgX + FilmicGrade
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly n8aoPass: N8AOPostPass;
   private readonly hdrSanitizeEffect: Effect;
   private readonly bloomEffect: BloomEffect;
   private readonly toneMappingEffect: ToneMappingEffect;
+  private readonly filmicGradeEffect: Effect;
   private readonly effectPass: EffectPass;
   private quality: GraphicsQuality = 'high';
 
@@ -356,30 +302,33 @@ export class GameWorld {
 
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(90, w / h, 0.12, 1600);
+    this.camera = new THREE.PerspectiveCamera(90, w / h, 0.12, 2200);
 
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.microDetailTex = createMicroDetailTexture(maxAniso);
     this.glowSpriteTex = createGlowSpriteTexture();
 
     // Real 2K Alpine HDRI + PMREM IBL (with Preetham Sky fallback)
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
     this.setupAtmosphereAndSky();
+    this.atmoUniforms = createAtmosphereUniforms(this.sunDir);
 
-    // Ambient alpine bounce fill (HDRI IBL provides primary specular & sky irradiance)
-    const hemi = new THREE.HemisphereLight(0xc8e4ff, 0x3b4852, 0.42);
+    // Cool glacial alpine hemisphere bounce fill (HDRI IBL provides primary specular & sky irradiance)
+    const hemi = new THREE.HemisphereLight(0x9ad0ff, 0x36485c, 0.55);
     this.scene.add(hemi);
 
-    // 3-Cascade Shadow Maps (CSM) — texel-snapped per cascade
+    // 3-Cascade Shadow Maps (CSM) — crisper golden-morning alpine sun (22 deg elev, 38 deg azim)
     this.csm = new CSM({
-      maxFar: 260,
+      maxFar: 320,
       cascades: 3,
       mode: 'practical',
       parent: this.scene,
       shadowMapSize: 2048,
       lightDirection: this.sunDir.clone().negate(),
-      lightIntensity: 2.75,
+      lightIntensity: 3.05,
       lightNear: 1,
-      lightFar: 900,
+      lightFar: 950,
       lightMargin: 160,
       camera: this.camera,
     });
@@ -387,29 +336,26 @@ export class GameWorld {
     this.csm.updateFrustums();
     for (let i = 0; i < this.csm.lights.length; i++) {
       const light = this.csm.lights[i];
-      light.color.setHex(0xfff2de);
-      light.shadow.bias = -0.00025;
-      light.shadow.normalBias = 0.045;
+      light.color.setHex(0xfff1dc);
+      light.shadow.bias = -0.00022;
+      light.shadow.normalBias = 0.04;
     }
 
     // Subtle cool alpine bounce rim light
-    const rim = new THREE.DirectionalLight(0x7cc8ff, 0.36);
+    const rim = new THREE.DirectionalLight(0x7cc8ff, 0.42);
     rim.position.set(-190, 95, -160);
     this.scene.add(rim);
 
-    // Distant encircling snow-capped mountain peaks
-    const mountainRing = createAlpineMountainRing();
-    this.scene.add(mountainRing);
-
-    // 256x256 3-Binding sampler2DArray PBR Terrain (chained cleanly with CSM!)
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    // 256x256 3-Binding 1K sampler2DArray PBR Terrain + Seamless Alpine Vista Skirt (shared shader!)
     this.terrainMaterialBundle = createPhotorealisticTerrainMaterial(
       this.assets.terrainTextures,
-      maxAniso
+      maxAniso,
+      this.atmoUniforms
     );
     this.terrainMaterialBundle.setSunDirection(this.sunDir);
     this.registerTerrainMaterialWithCsm(this.terrainMaterialBundle);
     this.scene.add(createTerrainMesh(this.terrainMaterialBundle.material));
+    this.scene.add(createSeamlessAlpineVista(this.terrainMaterialBundle.material));
 
     // Instanced branch-card pines + BatchedMesh sculpted granite boulders
     this.scatterAlpineScenery();
@@ -424,17 +370,35 @@ export class GameWorld {
       azure_spire: this.createFlagVisual('azure_spire'),
     };
 
-    // Hero FPS weapon viewmodels attached to camera
+    // Dedicated 62-deg FOV First-Person Viewmodel Scene (zero 90-deg distortion, zero wall clip, dynamic muzzle reflections)
+    this.viewmodelScene = new THREE.Scene();
+    this.viewmodelScene.environment = this.scene.environment;
+    this.viewmodelScene.environmentIntensity = 1.25;
+    this.viewmodelScene.environmentRotation.copy(this.scene.environmentRotation);
+
+    const vmSun = new THREE.DirectionalLight(0xfff1dc, 2.95);
+    vmSun.position.copy(this.sunDir).multiplyScalar(24);
+    const vmHemi = new THREE.HemisphereLight(0x9ad0ff, 0x36485c, 0.62);
+    const vmRim = new THREE.DirectionalLight(0x7cc8ff, 0.48);
+    vmRim.position.set(-12, 6, -10);
+    this.viewmodelScene.add(vmSun, vmHemi, vmRim);
+
+    this.viewmodelCamera = new THREE.PerspectiveCamera(62, w / h, 0.03, 12);
+    this.muzzleLight = new THREE.PointLight(0x4eeeff, 0, 3.2, 2.0);
+    this.muzzleLight.position.set(0.22, -0.14, -0.82);
+    this.viewmodelCamera.add(this.muzzleLight);
+
     this.viewRig = this.buildWeaponViewmodels();
-    this.viewmodelRoot.position.set(0.30, -0.27, -0.52);
-    this.camera.add(this.viewmodelRoot);
+    this.viewmodelRoot.position.set(0.24, -0.22, -0.48);
+    this.viewmodelCamera.add(this.viewmodelRoot);
+    this.viewmodelScene.add(this.viewmodelCamera);
     this.scene.add(this.camera);
 
     // Initialize GPU-instanced VFX engine & pooled projectile meshes
     this.vfx = new VfxSystem(this.scene, this.camera);
     this.initPools();
 
-    // Post-Processing: pmndrs/postprocessing HalfFloat MSAA4 -> N8AOPostPass -> Bloom + AgX
+    // Post-Processing: HalfFloat MSAA4 -> N8AOPostPass -> Viewmodel Pass (depth-clear only) -> HdrSanitize + Bloom + AgX + FilmicGrade
     this.composer = new EffectComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
       multisampling: 4,
@@ -463,6 +427,12 @@ export class GameWorld {
     (this.n8aoPass as unknown as { autoDetectTransparency?: boolean }).autoDetectTransparency = false;
     patchN8AOPass(this.n8aoPass);
 
+    this.viewmodelRenderPass = new RenderPass(this.viewmodelScene, this.viewmodelCamera);
+    this.viewmodelRenderPass.clearPass.setClearFlags(false, true, false);
+    this.viewmodelRenderPass.clearPass.enabled = true;
+    this.viewmodelRenderPass.skipShadowMapUpdate = true;
+    this.viewmodelRenderPass.ignoreBackground = true;
+
     this.hdrSanitizeEffect = createHdrSanitizeEffect();
     this.bloomEffect = new BloomEffect({
       mipmapBlur: true,
@@ -474,15 +444,18 @@ export class GameWorld {
     this.toneMappingEffect = new ToneMappingEffect({
       mode: ToneMappingMode.AGX,
     });
+    this.filmicGradeEffect = createFilmicGradeEffect();
     this.effectPass = new EffectPass(
       this.camera,
       this.hdrSanitizeEffect,
       this.bloomEffect,
-      this.toneMappingEffect
+      this.toneMappingEffect,
+      this.filmicGradeEffect
     );
 
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.n8aoPass);
+    this.composer.addPass(this.viewmodelRenderPass);
     this.composer.addPass(this.effectPass);
     this.composer.setSize(w, h);
 
@@ -501,7 +474,7 @@ export class GameWorld {
       csmCompile.call(mat, shader, renderer);
       bundle.applyTerrainShader(shader);
     };
-    mat.customProgramCacheKey = () => 'starcrest-alpine-terrain-v3-csm';
+    mat.customProgramCacheKey = () => 'starcrest-alpine-terrain-v5-csm-atmo';
     mat.needsUpdate = true;
   }
 
@@ -513,6 +486,51 @@ export class GameWorld {
     ) {
       this.csmRegisteredMats.add(mat);
       this.csm.setupMaterial(mat);
+
+      const lower = (mat.name || '').toLowerCase();
+      if (lower.includes('alpinerockshared')) {
+        injectAlpineSurfaceShader(mat, {
+          snowMin: 0.56,
+          snowMax: 0.84,
+          snowStrength: 0.88,
+          snowRoughness: 0.56,
+        });
+      } else if (lower.includes('basetrimsheet')) {
+        enhanceMetalPbrMaterial(mat, this.microDetailTex, {
+          scale: 6.0,
+          normalStrength: 0.25,
+          roughVariation: 0.06,
+          specularAA: 0.28,
+        });
+        injectAlpineSurfaceShader(mat, {
+          snowMin: 0.68,
+          snowMax: 0.90,
+          snowStrength: 0.62,
+          snowRoughness: 0.58,
+        });
+      } else if (
+        lower.includes('teamarmor') ||
+        lower.includes('brushedtitanium') ||
+        lower.includes('gunmetal') ||
+        lower.includes('teamaccent')
+      ) {
+        enhanceMetalPbrMaterial(mat, this.microDetailTex, {
+          scale: 6.0,
+          normalStrength: 0.28,
+          roughVariation: 0.07,
+          specularAA: 0.28,
+        });
+      }
+
+      // Inject physical Rayleigh/Mie aerial perspective fog cleanly on all world materials
+      const prevCompile = mat.onBeforeCompile;
+      const prevKey = mat.customProgramCacheKey?.bind(mat);
+      const atmo = this.atmoUniforms;
+      mat.onBeforeCompile = (shader, renderer) => {
+        if (prevCompile) prevCompile.call(mat, shader, renderer);
+        applyAerialPerspectiveFog(shader, atmo);
+      };
+      mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|atmo-v5`;
       mat.needsUpdate = true;
     }
   }
@@ -529,15 +547,15 @@ export class GameWorld {
   }
 
   private setupAtmosphereAndSky(): void {
-    // Crisp golden-morning alpine sun (elevation 24 deg, azimuth 38 deg)
-    const phi = THREE.MathUtils.degToRad(90 - 24);
+    // Crisp golden-morning alpine sun (elevation 22 deg, azimuth 38 deg)
+    const phi = THREE.MathUtils.degToRad(90 - 22);
     const theta = THREE.MathUtils.degToRad(38);
     this.sunDir.setFromSphericalCoords(1, phi, theta).normalize();
 
     if (this.assets.envHdr) {
       this.envRT = this.pmremGenerator.fromEquirectangular(this.assets.envHdr);
       this.scene.environment = this.envRT.texture;
-      this.scene.environmentIntensity = 1.0;
+      this.scene.environmentIntensity = 1.15;
       this.scene.background = this.assets.envHdr;
       this.scene.backgroundBlurriness = 0.015;
       this.scene.backgroundIntensity = 1.0;
@@ -845,13 +863,13 @@ export class GameWorld {
       }
     }
 
-    // 2. ~120 Sculpted Granite Boulders across 3 variants in 1 BatchedMesh
+    // 2. ~220 Sculpted Granite Boulders & Ridge Outcrops across 3 variants in 1 BatchedMesh (0 extra draw calls)
     const rockTransforms: Array<{ matrix: THREE.Matrix4; variant: number }> = [];
-    const targetRocks = 120;
+    const targetRocks = 220;
 
     for (
       let attempt = 0;
-      attempt < 2400 && rockTransforms.length < targetRocks;
+      attempt < 4200 && rockTransforms.length < targetRocks;
       attempt++
     ) {
       const x = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 16);
@@ -1073,19 +1091,50 @@ export class GameWorld {
     };
   }
 
+  private enhanceViewmodelMaterials(root: THREE.Object3D): void {
+    const clonedMap = new Map<THREE.Material, THREE.Material>();
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const cloneMat = (m: THREE.Material): THREE.Material => {
+        const cached = clonedMap.get(m);
+        if (cached) return cached;
+        if (!(m instanceof THREE.MeshStandardMaterial)) return m;
+        const c = m.clone();
+        c.fog = false;
+        c.envMapIntensity = Math.max(1.25, c.envMapIntensity || 1.25);
+        const lower = (c.name || '').toLowerCase();
+        if (!lower.includes('plasma') && !lower.includes('amber') && !lower.includes('thermal')) {
+          enhanceMetalPbrMaterial(c, this.microDetailTex, {
+            scale: 9.0,
+            normalStrength: 0.36,
+            roughVariation: 0.09,
+            specularAA: 0.30,
+          });
+        }
+        clonedMap.set(m, c);
+        this.extraDisposables.push(c);
+        return c;
+      };
+      obj.material = Array.isArray(obj.material)
+        ? obj.material.map(cloneMat)
+        : cloneMat(obj.material);
+    });
+  }
+
   private buildWeaponViewmodels(): ViewmodelRig {
     const discus = cloneAssetScene(this.assets.models.weapon_discus, false, false);
     const chaingun = cloneAssetScene(this.assets.models.weapon_chaingun, false, false);
     const grenade = cloneAssetScene(this.assets.models.weapon_grenade, false, false);
 
-    this.setupCsmForObject(discus);
-    this.setupCsmForObject(chaingun);
-    this.setupCsmForObject(grenade);
+    this.enhanceViewmodelMaterials(discus);
+    this.enhanceViewmodelMaterials(chaingun);
+    this.enhanceViewmodelMaterials(grenade);
 
-    discus.scale.setScalar(0.86);
-    chaingun.scale.setScalar(0.82);
+    // Tuned proportions for dedicated 62-deg FOV viewmodel camera
+    discus.scale.setScalar(0.76);
+    chaingun.scale.setScalar(0.72);
     chaingun.position.set(0.02, -0.02, 0.04);
-    grenade.scale.setScalar(0.88);
+    grenade.scale.setScalar(0.78);
     grenade.position.set(0.0, -0.01, 0.02);
 
     chaingun.visible = false;
@@ -1165,7 +1214,6 @@ export class GameWorld {
         ? Math.min(window.devicePixelRatio || 1, 2)
         : Math.min(window.devicePixelRatio || 1, 1.25);
     this.renderer.setPixelRatio(dpr);
-    this.composer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
 
     this.n8aoPass.enabled = quality === 'high';
     this.vfx.setQuality(quality);
@@ -1428,11 +1476,19 @@ export class GameWorld {
     const raiseDrop = this.weaponSwitchRaise * this.weaponSwitchRaise * 0.16;
 
     this.viewmodelRoot.position.set(
-      0.30 + Math.cos(t) * sway,
-      -0.27 + Math.sin(t * 2) * sway * 0.55 - raiseDrop,
-      -0.52 + this.viewRecoil
+      0.24 + Math.cos(t) * sway,
+      -0.22 + Math.sin(t * 2) * sway * 0.55 - raiseDrop,
+      -0.48 + this.viewRecoil
     );
     this.viewmodelRoot.rotation.set(this.viewRecoil * 0.65 - raiseDrop * 1.4, 0, 0);
+
+    // Decay dynamic muzzle PointLight illuminating the weapon receiver & barrel
+    if (this.muzzleLightIntensity > 0.01) {
+      this.muzzleLightIntensity = Math.max(0, this.muzzleLightIntensity - dt * 42);
+      this.muzzleLight.intensity = this.muzzleLightIntensity;
+    } else if (this.muzzleLight.intensity !== 0) {
+      this.muzzleLight.intensity = 0;
+    }
   }
 
   triggerLandingDip(impactSpeed: number): void {
@@ -1541,6 +1597,13 @@ export class GameWorld {
   }
 
   spawnMuzzleFlashForPlayer(weapon: WeaponId): void {
+    // Dynamic muzzle light reflects off machined weapon receiver & spinning barrels
+    const flashHex =
+      weapon === 'discus' ? 0x4eeeff : weapon === 'chaingun' ? 0xffb347 : 0xff7a22;
+    this.muzzleLight.color.setHex(flashHex);
+    this.muzzleLightIntensity = weapon === 'chaingun' ? 6.5 : 9.0;
+    this.muzzleLight.intensity = this.muzzleLightIntensity;
+
     this.camera.updateMatrixWorld();
     const zOff = weapon === 'chaingun' ? -1.02 : weapon === 'discus' ? -0.92 : -0.88;
     const xOff = weapon === 'chaingun' ? 0.27 : 0.25;
@@ -1592,6 +1655,8 @@ export class GameWorld {
     const h = Math.max(1, window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.viewmodelCamera.aspect = w / h;
+    this.viewmodelCamera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
     this.csm.updateFrustums();
@@ -1607,6 +1672,10 @@ export class GameWorld {
 
   render(): void {
     this.csm.update();
+    // Sync viewmodel camera rotation with world camera so sun & HDRI reflections sweep across machined gunmetal
+    this.viewmodelCamera.quaternion.copy(this.camera.quaternion);
+    this.viewmodelCamera.updateMatrixWorld();
+    this.viewmodelRenderPass.enabled = this.viewmodelRoot.visible;
     this.composer.render();
   }
 
@@ -1617,6 +1686,7 @@ export class GameWorld {
     this.csm.remove();
     this.csm.dispose();
     this.terrainMaterialBundle.dispose();
+    this.microDetailTex.dispose();
     this.glowSpriteTex.dispose();
 
     if (this.envRT) {
@@ -1625,9 +1695,11 @@ export class GameWorld {
     }
     this.pmremGenerator.dispose();
     this.n8aoPass.dispose();
+    this.viewmodelRenderPass.dispose();
     this.hdrSanitizeEffect.dispose();
     this.bloomEffect.dispose();
     this.toneMappingEffect.dispose();
+    this.filmicGradeEffect.dispose();
     this.effectPass.dispose();
     this.composer.dispose();
 

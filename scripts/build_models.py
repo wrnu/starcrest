@@ -1073,19 +1073,19 @@ def build_alpine_rocks():
     links.new(tc.outputs["Object"], mapping.inputs["Vector"])
 
     rock_diff = nodes.new("ShaderNodeTexImage")
-    rock_diff.image = load_image(find_cc0_map("cliff_side", "Diffuse"), "sRGB")
+    rock_diff.image = load_image(find_cc0_map("dark_rock_02", "Diffuse"), "sRGB")
     rock_diff.projection = "BOX"
     rock_diff.projection_blend = 0.25
     links.new(mapping.outputs["Vector"], rock_diff.inputs["Vector"])
 
     rock_nor = nodes.new("ShaderNodeTexImage")
-    rock_nor.image = load_image(find_cc0_map("cliff_side", "nor_gl"), "Non-Color")
+    rock_nor.image = load_image(find_cc0_map("dark_rock_02", "nor_gl"), "Non-Color")
     rock_nor.projection = "BOX"
     rock_nor.projection_blend = 0.25
     links.new(mapping.outputs["Vector"], rock_nor.inputs["Vector"])
 
     rock_arm = nodes.new("ShaderNodeTexImage")
-    rock_arm.image = load_image(find_cc0_map("cliff_side", "arm"), "Non-Color")
+    rock_arm.image = load_image(find_cc0_map("dark_rock_02", "arm"), "Non-Color")
     rock_arm.projection = "BOX"
     rock_arm.projection_blend = 0.25
     links.new(mapping.outputs["Vector"], rock_arm.inputs["Vector"])
@@ -1102,19 +1102,33 @@ def build_alpine_rocks():
     links.new(geom.outputs["Normal"], sep_n.inputs["Vector"])
 
     snow_mask = nodes.new("ShaderNodeMapRange")
-    snow_mask.inputs["From Min"].default_value = 0.56
-    snow_mask.inputs["From Max"].default_value = 0.80
+    snow_mask.inputs["From Min"].default_value = 0.68
+    snow_mask.inputs["From Max"].default_value = 0.90
     snow_mask.inputs["To Min"].default_value = 0.0
-    snow_mask.inputs["To Max"].default_value = 0.92
+    snow_mask.inputs["To Max"].default_value = 0.42
     snow_mask.clamp = True
     links.new(sep_n.outputs["Z"], snow_mask.inputs["Value"])
+
+    # Cool slate-granite lift on dark_rock_02 + crisp snow cap so boulders match terrain cliffs
+    rock_hsv = nodes.new("ShaderNodeHueSaturation")
+    rock_hsv.inputs["Saturation"].default_value = 0.28
+    links.new(rock_diff.outputs["Color"], rock_hsv.inputs["Color"])
+    rock_lift = nodes.new("ShaderNodeVectorMath")
+    rock_lift.operation = "MULTIPLY"
+    rock_lift.inputs[1].default_value = (2.15, 2.30, 2.55)
+    links.new(rock_hsv.outputs["Color"], rock_lift.inputs[0])
+
+    snow_lift = nodes.new("ShaderNodeVectorMath")
+    snow_lift.operation = "MULTIPLY"
+    snow_lift.inputs[1].default_value = (1.65, 1.72, 1.85)
+    links.new(snow_diff.outputs["Color"], snow_lift.inputs[0])
 
     # Mix rock & snow albedo
     mix_col = nodes.new("ShaderNodeMix")
     mix_col.data_type = "RGBA"
     links.new(snow_mask.outputs["Result"], mix_col.inputs["Factor"])
-    links.new(rock_diff.outputs["Color"], mix_col.inputs["A"])
-    links.new(snow_diff.outputs["Color"], mix_col.inputs["B"])
+    links.new(rock_lift.outputs["Vector"], mix_col.inputs["A"])
+    links.new(snow_lift.outputs["Vector"], mix_col.inputs["B"])
     links.new(mix_col.outputs["Result"], bsdf.inputs["Base Color"])
 
     # Mix roughness

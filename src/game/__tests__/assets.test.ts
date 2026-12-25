@@ -81,13 +81,34 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     }
     expect(lod1ArmorPrims).toBeGreaterThan(0);
 
-    // Verify hero GLBs keep valid image/ktx2 embedded textures and TEXCOORD_0
+    // Verify v5 shared mechanical CC0 KTX2 textures exist for weapon barrels/drums/clamps & trooper hardware
+    const texDir = path.resolve(process.cwd(), 'public', 'textures');
+    for (const ktx of [
+      'mech_steel_albedo.ktx2',
+      'mech_steel_normal.ktx2',
+      'mech_steel_orm.ktx2',
+      'mech_rubber_albedo.ktx2',
+      'mech_rubber_normal.ktx2',
+      'mech_rubber_orm.ktx2',
+    ]) {
+      expect(fs.existsSync(path.join(texDir, ktx)), `missing ${ktx}`).toBe(true);
+    }
+
+    // Verify hero GLBs keep valid image/ktx2 embedded textures and TEXCOORD_0 on all primitives
     for (const file of HERO_MODELS) {
       const doc = await io.read(path.join(MODELS_DIR, file));
       const textures = doc.getRoot().listTextures();
       expect(textures.length, `${file} should embed KTX2 textures`).toBeGreaterThan(0);
       for (const tex of textures) {
         expect(tex.getMimeType(), `${file} texture mimeType`).toBe('image/ktx2');
+      }
+      for (const mesh of doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          expect(
+            prim.getAttribute('TEXCOORD_0'),
+            `${file} mesh "${mesh.getName()}" must retain TEXCOORD_0`
+          ).not.toBeNull();
+        }
       }
     }
   });

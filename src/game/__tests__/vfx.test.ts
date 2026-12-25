@@ -150,5 +150,9 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
     expect(materialsSrc).not.toContain('pow(abs(wn)');
     expect(materialsSrc).not.toContain('normalize(uSunDir + viewDirW)');
     expect(materialsSrc).not.toContain('pow(max(dot(microN, halfVec), 0.0)');
+    // Verify v5 atmosphere & postfx shaders also guard every GLSL pow() base strictly above zero
+    const atmoSrc = readFileSync(resolve(__dirname, '../atmosphere.ts'), 'utf8');
+    expect(atmoSrc).toContain('pow(max(0.0001, sunDot), 6.0)');
+    expect(atmoSrc).not.toContain('pow(clamp(dot(');
   });
 });

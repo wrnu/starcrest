@@ -26,11 +26,11 @@ const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
 
 const ALBEDO_SIZE = 1024;
-const DATA_SIZE = 512;
+const DATA_SIZE = 1024;
 const BIOMES = [
   'snow_02',
-  'cliff_side',
-  'forest_ground_04',
+  'dark_rock_02',
+  'aerial_grass_rock',
   'brushed_concrete_03',
 ];
 
@@ -97,11 +97,53 @@ async function prepareBiomeLayers() {
     const orhOut = path.join(STAGE_DIR, `layer_${i}_${id}_orh.png`);
 
     // 1. Albedo (1024x1024 RGB sRGB)
-    await sharp(diffPath)
-      .resize(ALBEDO_SIZE, ALBEDO_SIZE, { kernel: 'lanczos3' })
-      .removeAlpha()
-      .png({ compressionLevel: 6 })
-      .toFile(albedoOut);
+    if (id === 'snow_02' || id === 'dark_rock_02' || id === 'aerial_grass_rock') {
+      const rawBuf = await sharp(diffPath)
+        .resize(ALBEDO_SIZE, ALBEDO_SIZE, { kernel: 'lanczos3' })
+        .removeAlpha()
+        .raw()
+        .toBuffer();
+      for (let p = 0; p < rawBuf.length; p += 3) {
+        const sr = rawBuf[p] / 255;
+        const sg = rawBuf[p + 1] / 255;
+        const sb = rawBuf[p + 2] / 255;
+        let lr = sr <= 0.04045 ? sr / 12.92 : Math.pow((sr + 0.055) / 1.055, 2.4);
+        let lg = sg <= 0.04045 ? sg / 12.92 : Math.pow((sg + 0.055) / 1.055, 2.4);
+        let lb = sb <= 0.04045 ? sb / 12.92 : Math.pow((sb + 0.055) / 1.055, 2.4);
+        if (id === 'snow_02') {
+          // Crisp sunlit alpine snow (~215 sRGB mean, preserving micro-ripples)
+          lr = Math.min(0.96, lr * 1.42 + 0.16);
+          lg = Math.min(0.97, lg * 1.46 + 0.17);
+          lb = Math.min(0.99, lb * 1.54 + 0.19);
+        } else if (id === 'dark_rock_02') {
+          // Cool fractured alpine slate-granite (desaturate warm brown cast + lift dark cliffs cleanly)
+          const lum = 0.299 * lr + 0.587 * lg + 0.114 * lb;
+          lr = Math.min(0.85, (lum + (lr - lum) * 0.28) * 1.95 + 0.012);
+          lg = Math.min(0.85, (lum + (lg - lum) * 0.28) * 2.10 + 0.014);
+          lb = Math.min(0.88, (lum + (lb - lum) * 0.28) * 2.35 + 0.018);
+        } else if (id === 'aerial_grass_rock') {
+          // Shift dry yellow-olive meadow toward rich cool mossy sub-alpine tundra + granite scree
+          lr = Math.min(0.85, lr * 0.72);
+          lg = Math.min(0.85, lg * 0.94);
+          lb = Math.min(0.85, lb * 1.38 + 0.006);
+        }
+        const vals = [lr, lg, lb];
+        for (let c = 0; c < 3; c++) {
+          const v = Math.max(0, vals[c]);
+          const outSrgb = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+          rawBuf[p + c] = Math.max(0, Math.min(255, Math.round(outSrgb * 255)));
+        }
+      }
+      await sharp(rawBuf, { raw: { width: ALBEDO_SIZE, height: ALBEDO_SIZE, channels: 3 } })
+        .png({ compressionLevel: 6 })
+        .toFile(albedoOut);
+    } else {
+      await sharp(diffPath)
+        .resize(ALBEDO_SIZE, ALBEDO_SIZE, { kernel: 'lanczos3' })
+        .removeAlpha()
+        .png({ compressionLevel: 6 })
+        .toFile(albedoOut);
+    }
 
     // 2. OpenGL Normal (1024x1024 RGB linear)
     await sharp(norPath)
@@ -172,7 +214,7 @@ async function main() {
   console.log('Encoding terrain_albedo.ktx2 (ETC1S, sRGB, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '192',
+    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '210',
     '--assign_oetf', 'srgb',
     albedoKtx,
     ...albedoFiles,
@@ -190,7 +232,7 @@ async function main() {
   console.log('Encoding terrain_orh.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '3.0', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '4.8', '--zcmp', '19',
     '--assign_oetf', 'linear',
     orhKtx,
     ...orhFiles,

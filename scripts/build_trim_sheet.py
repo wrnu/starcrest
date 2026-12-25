@@ -131,13 +131,16 @@ def make_pbr_cc0_material(
     nor_tex.projection_blend = 0.15
     links.new(mapping.outputs["Vector"], nor_tex.inputs["Vector"])
 
-    # Tint CC0 albedo
-    mix_tint = nodes.new("ShaderNodeMix")
-    mix_tint.data_type = "RGBA"
-    mix_tint.blend_type = "MULTIPLY"
-    mix_tint.inputs["Factor"].default_value = 1.0
-    mix_tint.inputs["B"].default_value = tint
-    links.new(diff_tex.outputs["Color"], mix_tint.inputs["A"])
+    # Desaturate warm metal rust & lift linear reflectance for crisp aerospace PBR metals
+    hsv_trim = nodes.new("ShaderNodeHueSaturation")
+    hsv_trim.inputs["Saturation"].default_value = 0.22 if cc0_id in ("metal_plate_02", "blue_metal_plate") else 0.65
+    links.new(diff_tex.outputs["Color"], hsv_trim.inputs["Color"])
+
+    lin_gain = 3.8 if cc0_id == "metal_plate_02" else (5.0 if cc0_id == "blue_metal_plate" else 1.25)
+    mix_tint = nodes.new("ShaderNodeVectorMath")
+    mix_tint.operation = "MULTIPLY"
+    mix_tint.inputs[1].default_value = (tint[0] * lin_gain, tint[1] * lin_gain, tint[2] * lin_gain)
+    links.new(hsv_trim.outputs["Color"], mix_tint.inputs[0])
 
     # Pointiness edge-wear (instant, zero extra rays!)
     geom = nodes.new("ShaderNodeNewGeometry")
@@ -157,7 +160,7 @@ def make_pbr_cc0_material(
     edge_scale.inputs[1].default_value = edge_wear_strength
     links.new(edge_ramp.outputs["Color"], edge_scale.inputs[0])
     links.new(edge_scale.outputs["Value"], mix_edge.inputs["Factor"])
-    links.new(mix_tint.outputs["Result"], mix_edge.inputs["A"])
+    links.new(mix_tint.outputs["Vector"], mix_edge.inputs["A"])
     links.new(mix_edge.outputs["Result"], bsdf.inputs["Base Color"])
 
     # Roughness from ARM.G
@@ -224,33 +227,33 @@ def build_trim_sheet():
 
     mat_concrete = make_pbr_cc0_material(
         "TrimConcrete", "brushed_concrete_03",
-        tint=(0.76, 0.80, 0.84, 1.0), metallic=0.04, rough_mult=0.95, rough_bias=0.08,
-        uv_scale=0.65, edge_wear_strength=0.18
+        tint=(0.76, 0.81, 0.86, 1.0), metallic=0.04, rough_mult=0.95, rough_bias=0.06,
+        uv_scale=0.65, edge_wear_strength=0.22
     )
     mat_concrete_dark = make_pbr_cc0_material(
         "TrimConcreteRecess", "brushed_concrete_03",
-        tint=(0.34, 0.37, 0.42, 1.0), metallic=0.12, rough_mult=1.0, rough_bias=0.12,
-        uv_scale=0.75, edge_wear_strength=0.12
+        tint=(0.30, 0.34, 0.40, 1.0), metallic=0.12, rough_mult=1.0, rough_bias=0.10,
+        uv_scale=0.75, edge_wear_strength=0.14
     )
     mat_tread = make_pbr_cc0_material(
-        "TrimTreadDark", "metal_plate",
-        tint=(0.24, 0.27, 0.31, 1.0), metallic=0.55, rough_mult=0.9, rough_bias=0.18,
-        uv_scale=0.8, edge_wear_strength=0.32
+        "TrimTreadDark", "metal_plate_02",
+        tint=(0.36, 0.40, 0.46, 1.0), metallic=0.65, rough_mult=0.88, rough_bias=0.14,
+        uv_scale=0.9, edge_wear_strength=0.36
     )
     mat_titanium = make_pbr_cc0_material(
-        "TrimTitanium", "metal_plate",
-        tint=(0.68, 0.73, 0.79, 1.0), metallic=0.86, rough_mult=0.75, rough_bias=0.04,
-        uv_scale=0.7, edge_wear_strength=0.38
+        "TrimTitanium", "metal_plate_02",
+        tint=(0.82, 0.87, 0.92, 1.0), metallic=0.88, rough_mult=0.72, rough_bias=0.02,
+        uv_scale=0.8, edge_wear_strength=0.42
     )
     mat_dark_steel = make_pbr_cc0_material(
-        "TrimDarkSteel", "metal_plate",
-        tint=(0.28, 0.32, 0.37, 1.0), metallic=0.84, rough_mult=0.85, rough_bias=0.06,
-        uv_scale=0.75, edge_wear_strength=0.36
+        "TrimDarkSteel", "blue_metal_plate",
+        tint=(0.56, 0.62, 0.70, 1.0), metallic=0.86, rough_mult=0.80, rough_bias=0.04,
+        uv_scale=0.85, edge_wear_strength=0.40
     )
     mat_caution = make_pbr_cc0_material(
-        "TrimCaution", "metal_plate",
-        tint=(0.82, 0.56, 0.14, 1.0), metallic=0.25, rough_mult=0.85, rough_bias=0.12,
-        uv_scale=1.0, edge_wear_strength=0.25
+        "TrimCaution", "metal_plate_02",
+        tint=(0.94, 0.64, 0.14, 1.0), metallic=0.28, rough_mult=0.82, rough_bias=0.10,
+        uv_scale=1.0, edge_wear_strength=0.28
     )
 
     high_objs = []
@@ -420,9 +423,24 @@ def build_trim_sheet():
         print(f"    {img_name} ({bake_type}, {pass_samples} spp) baked in {time.time() - tp:.1f}s")
         return img
 
-    img_diff = run_bake("DIFFUSE", "trim_albedo_raw", "sRGB", pass_samples=2)
-    run_bake("NORMAL", "trim_normal", "Non-Color", pass_samples=2, out_path=os.path.join(TRIM_DIR, "trim_normal.png"))
-    img_ao = run_bake("AO", "trim_ao", "Non-Color", pass_samples=8)
+    # Bake true de-lit BaseColor via EMIT so metallic titanium/steel panels are NOT darkened by (1 - metallic)
+    saved_albedo_links = []
+    for o in high_objs:
+        mat = o.data.materials[0]
+        nt = mat.node_tree
+        out_n = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+        bsdf_n = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+        bc_sock = bsdf_n.inputs["Base Color"].links[0].from_socket
+        emit_bc = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(bc_sock, emit_bc.inputs["Color"])
+        nt.links.new(emit_bc.outputs["Emission"], out_n.inputs["Surface"])
+        saved_albedo_links.append((nt, out_n, bsdf_n, emit_bc))
+    img_diff = run_bake("EMIT", "trim_albedo_raw", "sRGB", pass_samples=1)
+    for nt, out_n, bsdf_n, emit_bc in saved_albedo_links:
+        nt.links.new(bsdf_n.outputs["BSDF"], out_n.inputs["Surface"])
+        nt.nodes.remove(emit_bc)
+    run_bake("NORMAL", "trim_normal", "Non-Color", pass_samples=1, out_path=os.path.join(TRIM_DIR, "trim_normal.png"))
+    img_ao = run_bake("AO", "trim_ao", "Non-Color", pass_samples=4)
     img_rough = run_bake("ROUGHNESS", "trim_rough", "Non-Color", pass_samples=1)
 
     saved_links = []

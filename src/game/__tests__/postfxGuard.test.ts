@@ -4,6 +4,7 @@ import { N8AOPostPass } from 'n8ao';
 import { describe, expect, it } from 'vitest';
 import {
   clampHdrTextureRadiance,
+  createFilmicGradeEffect,
   createHdrSanitizeEffect,
   patchBloomEffect,
   patchN8AOPass,
@@ -71,6 +72,11 @@ describe('Post-FX NaN/Inf & HDR HalfFloat hardening (STARCREST-020)', () => {
 
     const sanitizeEffect = createHdrSanitizeEffect();
     expect(sanitizeEffect.getFragmentShader()).toContain('isnan(inputColor.r) || isinf(inputColor.r)');
+
+    const filmicEffect = createFilmicGradeEffect();
+    expect(filmicEffect.getFragmentShader()).toContain('isnan(inputColor.r) || isinf(inputColor.r)');
+    expect(filmicEffect.getFragmentShader()).toContain('smoothstep(0.42, 1.85, r2)');
+    filmicEffect.dispose();
 
     bloom.dispose();
     sanitizeEffect.dispose();

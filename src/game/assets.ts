@@ -40,6 +40,8 @@ export interface SharedEnvTextures {
   rockShared: PbrKtx2Set;
   pineBough: PbrKtx2Set;
   pineBark: PbrKtx2Set;
+  mechSteel: PbrKtx2Set;
+  mechRubber: PbrKtx2Set;
 }
 
 export interface GameAssets {
@@ -82,15 +84,15 @@ const TEAM_PALETTE: Record<
 > = {
   crimson_talon: {
     armorHex: 0xb83024,
-    bakedArmorTint: 0xd86254,
-    accentHex: 0xe64a35,
+    bakedArmorTint: 0xe66454,
+    accentHex: 0xe84832,
     glowHex: 0xff5a3c,
     visorHex: 0xff5430,
   },
   azure_spire: {
     armorHex: 0x1d72cc,
-    bakedArmorTint: 0x58a2e8,
-    accentHex: 0x2692f2,
+    bakedArmorTint: 0x56a8f2,
+    accentHex: 0x2894f6,
     glowHex: 0x3ad8ff,
     visorHex: 0x3ae2ff,
   },
@@ -145,7 +147,7 @@ function configureKtx2Texture<T extends THREE.Texture>(
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  tex.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
@@ -235,6 +237,37 @@ function bindSharedEnvironmentMaterials(
           metalness: 0.0,
           aoIntensity: 0.9,
         });
+      } else if (name.includes('brushedtitanium')) {
+        applySharedPbrMaps(m, shared.mechSteel, {
+          normalScale: 0.95,
+          roughness: 0.92,
+          metalness: 1.0,
+          aoIntensity: 0.9,
+        });
+        m.color.setHex(0xe2eaf4);
+      } else if (name.includes('gunmetalbarrels') || name.includes('gunmetaldrum')) {
+        applySharedPbrMaps(m, shared.mechSteel, {
+          normalScale: 1.0,
+          roughness: 0.95,
+          metalness: 1.0,
+          aoIntensity: 0.95,
+        });
+        m.color.setHex(0x6c7480);
+      } else if (name.includes('darkundersuit')) {
+        applySharedPbrMaps(m, shared.mechRubber, {
+          normalScale: 0.9,
+          roughness: 1.0,
+          metalness: 1.0,
+          aoIntensity: 0.95,
+        });
+        m.color.setHex(0x404650);
+      } else if (name.includes('teamaccent')) {
+        applySharedPbrMaps(m, shared.mechSteel, {
+          normalScale: 0.85,
+          roughness: 0.9,
+          metalness: 0.85,
+          aoIntensity: 0.85,
+        });
       }
     }
   });
@@ -314,8 +347,9 @@ function getOrCreateTeamMaterial(
     mat.color.setHex(palette.visorHex);
     mat.emissive.setHex(palette.visorHex);
     mat.emissiveIntensity = Math.max(1.9, mat.emissiveIntensity || 2.0);
-    mat.roughness = 0.12;
-    mat.metalness = 0.25;
+    mat.roughness = 0.06;
+    mat.metalness = 0.35;
+    mat.envMapIntensity = 1.8;
   } else if (name.includes('teamaccent') || name.includes('teamtrim')) {
     mat.color.setHex(palette.accentHex);
     if (!mat.roughnessMap) mat.roughness = 0.34;
@@ -367,6 +401,12 @@ export async function loadGameAssets(
     ['pineBark', 'albedo', 'textures/pine_bark_albedo.ktx2', true],
     ['pineBark', 'normal', 'textures/pine_bark_normal.ktx2', false],
     ['pineBark', 'orm', 'textures/pine_bark_orm.ktx2', false],
+    ['mechSteel', 'albedo', 'textures/mech_steel_albedo.ktx2', true],
+    ['mechSteel', 'normal', 'textures/mech_steel_normal.ktx2', false],
+    ['mechSteel', 'orm', 'textures/mech_steel_orm.ktx2', false],
+    ['mechRubber', 'albedo', 'textures/mech_rubber_albedo.ktx2', true],
+    ['mechRubber', 'normal', 'textures/mech_rubber_normal.ktx2', false],
+    ['mechRubber', 'orm', 'textures/mech_rubber_orm.ktx2', false],
   ] as const;
 
   const terrainSpecs = [
@@ -393,6 +433,8 @@ export async function loadGameAssets(
     rockShared: { albedo: null, normal: null, orm: null },
     pineBough: { albedo: null, normal: null, orm: null },
     pineBark: { albedo: null, normal: null, orm: null },
+    mechSteel: { albedo: null, normal: null, orm: null },
+    mechRubber: { albedo: null, normal: null, orm: null },
   };
   let envHdr: THREE.DataTexture | null = null;
   let ktx2OkCount = 0;
@@ -465,8 +507,13 @@ export async function loadGameAssets(
               const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
               for (const m of mats) {
                 if (m instanceof THREE.MeshStandardMaterial) {
-                  m.envMapIntensity = Math.max(0.85, m.envMapIntensity || 1.0);
-                  if (m.map) m.map.anisotropy = Math.min(8, maxAniso);
+                  m.envMapIntensity = Math.max(1.0, m.envMapIntensity || 1.15);
+                  const texAniso = Math.min(16, Math.max(1, maxAniso));
+                  if (m.map) m.map.anisotropy = texAniso;
+                  if (m.normalMap) m.normalMap.anisotropy = texAniso;
+                  if (m.roughnessMap) m.roughnessMap.anisotropy = texAniso;
+                  if (m.metalnessMap) m.metalnessMap.anisotropy = texAniso;
+                  if (m.aoMap) m.aoMap.anisotropy = texAniso;
                 }
               }
             }

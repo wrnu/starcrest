@@ -194,6 +194,47 @@ export function createHdrSanitizeEffect(): Effect {
  * RGBA16F HalfFloat render targets to +Infinity when multiplied by exposure/intensity.
  * Returns the number of clamped/sanitized channels.
  */
+
+const FILMIC_GRADE_EFFECT_FRAGMENT = /* glsl */ `
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  bvec3 badRgb = bvec3(
+    isnan(inputColor.r) || isinf(inputColor.r),
+    isnan(inputColor.g) || isinf(inputColor.g),
+    isnan(inputColor.b) || isinf(inputColor.b)
+  );
+  vec3 c = mix(clamp(inputColor.rgb, vec3(0.0), vec3(1.0)), vec3(0.0), badRgb);
+
+  // Subtle 0.06 filmic S-curve micro-contrast
+  vec3 sCurve = c * c * (3.0 - 2.0 * c);
+  c = mix(c, sCurve, 0.06);
+
+  // Subtle alpine split-tone (crisp glacial cool shadows, golden sunlight highlights)
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  vec3 coolShadow = c * vec3(0.97, 0.99, 1.03);
+  vec3 warmHi = c * vec3(1.02, 1.005, 0.98);
+  c = mix(coolShadow, warmHi, smoothstep(0.18, 0.82, lum));
+
+  // Subtle 0.18 cinematic edge vignette
+  vec2 centered = uv * 2.0 - 1.0;
+  float r2 = dot(centered, centered);
+  float vig = 1.0 - smoothstep(0.42, 1.85, r2) * 0.18;
+  c = clamp(c * vig, vec3(0.0), vec3(1.0));
+
+  float safeA = (isnan(inputColor.a) || isinf(inputColor.a)) ? 1.0 : clamp(inputColor.a, 0.0, 1.0);
+  outputColor = vec4(c, safeA);
+}
+`;
+
+/**
+ * Zero-extra-pass filmic micro-contrast, alpine split-tone, and subtle edge vignette
+ * placed after ToneMappingEffect(AGX) inside the same single EffectPass (STARCREST-024).
+ */
+export function createFilmicGradeEffect(): Effect {
+  return new Effect('FilmicGradeEffect', FILMIC_GRADE_EFFECT_FRAGMENT, {
+    blendFunction: BlendFunction.SRC,
+  });
+}
+
 export function clampHdrTextureRadiance(
   tex: THREE.DataTexture,
   maxRadiance = 512

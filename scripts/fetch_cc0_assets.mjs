@@ -29,11 +29,13 @@ const HDRI_SPEC = {
 
 const TEXTURE_SPECS = [
   { id: 'snow_02', role: 'Terrain Biome 0 — Alpine Snow', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
-  { id: 'cliff_side', role: 'Terrain Biome 1 — Striated Granite Cliff & Sculpted Rocks', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
-  { id: 'forest_ground_04', role: 'Terrain Biome 2 — Sub-Alpine Meadow', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
-  { id: 'brushed_concrete_03', role: 'Terrain Biome 3 — Base Concrete & Trim Sheet', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'dark_rock_02', role: 'Terrain Biome 1 — Fractured Alpine Granite Cliff & Sculpted Rocks', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'aerial_grass_rock', role: 'Terrain Biome 2 — Sub-Alpine Mossy Rocky Meadow', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'brushed_concrete_03', role: 'Terrain Biome 3 — Base Concrete Apron & Trim Sheet', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
   { id: 'pine_bark', role: 'Alpine Pine Trunk Bark', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm'] },
-  { id: 'metal_plate', role: 'Base Trim Sheet Brushed Steel/Titanium', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm'] },
+  { id: 'metal_plate_02', role: 'Machined Brushed Steel / Gunmetal (Weapons, Trooper Hardware, Base Trim)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'blue_metal_plate', role: 'Scratched Anodized Alloy Sheet (Weapon Receivers, Trooper Armor, Base Trim)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'rubber_tiles', role: 'Matte Tactical Polymer / Knurled Grip & Ballistic Undersuit', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
 ];
 
 async function fetchJson(url) {
@@ -149,10 +151,10 @@ async function main() {
   const lines = [
     '# Starcrest Assets Attribution',
     '',
-    'All third-party surface textures and sky environments used in Starcrest v3 are sourced under the **CC0 1.0 Universal (Public Domain Dedication)** license from [Poly Haven](https://polyhaven.com/).',
+    'All third-party surface textures and sky environments used in Starcrest v5 are sourced under the **CC0 1.0 Universal (Public Domain Dedication)** license from [Poly Haven](https://polyhaven.com/).',
     'All 3D characters, weapons, outpost structures, and gameplay geometry are original Starcrest creations.',
     '',
-    '| Asset ID | Title | Usage in Starcrest v3 | Authors | License | Source |',
+    '| Asset ID | Title | Usage in Starcrest v5 | Authors | License | Source |',
     '| :--- | :--- | :--- | :--- | :--- | :--- |',
     ...attributions.map(
       (a) => `| \`${a.id}\` | ${a.name} | ${a.role} | ${a.authors} | CC0 1.0 | [Poly Haven](${a.url}) |`

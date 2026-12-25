@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainKtx2Set } from './assets';
+import { applyAerialPerspectiveFog, type AtmosphereUniforms } from './atmosphere';
 import { MAP } from './config';
 
 export interface PhotorealisticTerrainMaterial {
@@ -7,6 +8,20 @@ export interface PhotorealisticTerrainMaterial {
   applyTerrainShader: (shader: THREE.WebGLProgramParametersWithUniforms) => void;
   setSunDirection: (dir: THREE.Vector3) => void;
   dispose: () => void;
+}
+
+export interface MetalMicroDetailOptions {
+  scale?: number;
+  normalStrength?: number;
+  roughVariation?: number;
+  specularAA?: number;
+}
+
+export interface AlpineSurfaceOptions {
+  snowMin?: number;
+  snowMax?: number;
+  snowStrength?: number;
+  snowRoughness?: number;
 }
 
 function createFallbackArrayTexture(
@@ -37,27 +52,309 @@ function createFallbackArrayTexture(
 }
 
 /**
- * Starcrest v3 Photorealistic Alpine Terrain Shader (STARCREST-013)
+ * Generates a tileable 256x256 linear brushed-metal + fine-grain normal/roughness
+ * detail DataTexture (~256 KB VRAM, zero extra download) for AAA close-up weapon,
+ * trooper, and base trim micro-detail via Reoriented Normal Mapping (RNM).
+ *   R, G = tangent-space brushed/micro-grain normal X/Y (centered at 128)
+ *   B    = signed micro-roughness variation (centered at 128)
+ */
+export function createMicroDetailTexture(maxAnisotropy = 16): THREE.DataTexture {
+  const size = 256;
+  const height = new Float32Array(size * size);
+
+  // Deterministic tileable hash using periodic wrapping
+  const tileHash = (x: number, y: number, periodX: number, periodY: number, seed: number): number => {
+    const wx = ((x % periodX) + periodX) % periodX;
+    const wy = ((y % periodY) + periodY) % periodY;
+    let h = Math.imul(wx + 374761393, 668265263) ^ Math.imul(wy + 1274126177, 2246822519) ^ seed;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+
+  // Build tileable brushed anisotropic streaks + fine machined micro-grain heightfield
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Anisotropic horizontal brush streaks (stretch along U, fine along V)
+      const bx0 = Math.floor(x / 8);
+      const bx1 = (bx0 + 1) % (size / 8);
+      const bfx = (x % 8) / 8;
+      const bsx = bfx * bfx * (3 - 2 * bfx);
+      const brushA = tileHash(bx0, y, size / 8, size, 101);
+      const brushB = tileHash(bx1, y, size / 8, size, 101);
+      const brush = brushA * (1 - bsx) + brushB * bsx;
+
+      // Secondary finer brush streaks
+      const bx2 = Math.floor(x / 4);
+      const bx3 = (bx2 + 1) % (size / 4);
+      const bfx2 = (x % 4) / 4;
+      const brush2 =
+        tileHash(bx2, y, size / 4, size, 313) * (1 - bfx2) +
+        tileHash(bx3, y, size / 4, size, 313) * bfx2;
+
+      // Isotropic machined grain
+      const grain = tileHash(x, y, size, size, 733);
+
+      // Subtle periodic micro-scratches
+      const u = (x / size) * Math.PI * 2;
+      const v = (y / size) * Math.PI * 2;
+      const wave = 0.5 + 0.5 * Math.sin(v * 6.0 + Math.sin(u * 2.0) * 0.45);
+
+      height[y * size + x] = brush * 0.42 + brush2 * 0.28 + grain * 0.22 + wave * 0.08;
+    }
+  }
+
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+
+      const hL = height[y * size + xm];
+      const hR = height[y * size + xp];
+      const hD = height[ym * size + x];
+      const hU = height[yp * size + x];
+
+      const dx = (hL - hR) * 1.35;
+      const dy = (hD - hU) * 1.85;
+      const invLen = 1.0 / Math.hypot(dx, dy, 1.0);
+      const nx = dx * invLen;
+      const ny = dy * invLen;
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(height[y * size + x] * 255)));
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(16, Math.max(1, maxAnisotropy));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const METAL_DETAIL_MARKER = '// [starcrest-rnm-microdetail-v5]';
+const ALPINE_SNOW_MARKER = '// [starcrest-alpine-snow-v5]';
+
+function chainOnBeforeCompile(
+  mat: THREE.Material,
+  cacheTag: string,
+  hook: (shader: THREE.WebGLProgramParametersWithUniforms) => void
+): void {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey?.bind(mat);
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    hook(shader);
+  };
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}|${cacheTag}`;
+  mat.needsUpdate = true;
+}
+
+/**
+ * Enhances hard-surface PBR materials (weapons, trooper armor, base trim) with:
+ * - Reoriented Normal Mapping (RNM) brushed-metal & micro-grain detail
+ * - Tokuyoshi Geometric Specular Anti-Aliasing (screen-space normal derivative roughness broadening)
+ * Strictly NaN/Inf-safe (STARCREST-020 compliant) and composable with CSM & Aerial Fog.
+ */
+export function enhanceMetalPbrMaterial(
+  mat: THREE.MeshStandardMaterial,
+  detailTex: THREE.DataTexture,
+  options: MetalMicroDetailOptions = {}
+): void {
+  if ((mat.userData as Record<string, unknown>).__scMetalDetailApplied) return;
+  (mat.userData as Record<string, unknown>).__scMetalDetailApplied = true;
+
+  const scale = options.scale ?? 8.0;
+  const normalStrength = options.normalStrength ?? 0.34;
+  const roughVariation = options.roughVariation ?? 0.08;
+  const specularAA = options.specularAA ?? 0.28;
+
+  chainOnBeforeCompile(mat, `metal-rnm-${scale.toFixed(1)}`, (shader) => {
+    if (shader.fragmentShader.includes(METAL_DETAIL_MARKER)) return;
+
+    shader.uniforms.uScDetailMap = { value: detailTex };
+    shader.uniforms.uScDetailScale = { value: scale };
+    shader.uniforms.uScDetailStrength = { value: normalStrength };
+    shader.uniforms.uScDetailRoughVar = { value: roughVariation };
+    shader.uniforms.uScSpecAA = { value: specularAA };
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        ${METAL_DETAIL_MARKER}
+        uniform sampler2D uScDetailMap;
+        uniform float uScDetailScale;
+        uniform float uScDetailStrength;
+        uniform float uScDetailRoughVar;
+        uniform float uScSpecAA;`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        #ifdef USE_NORMALMAP_TANGENTSPACE
+          vec3 scDetailRoughSample = texture2D(uScDetailMap, vNormalMapUv * uScDetailScale).rgb;
+          roughnessFactor = clamp(roughnessFactor + (scDetailRoughSample.b - 0.5) * uScDetailRoughVar, 0.05, 0.98);
+        #endif
+        // Tokuyoshi Geometric Specular AA: widen roughness smoothly across sub-pixel normal curvature
+        vec3 scDndu = dFdx(vNormal);
+        vec3 scDndv = dFdy(vNormal);
+        float scNormalVar = clamp(max(dot(scDndu, scDndu), dot(scDndv, scDndv)), 0.0, 1.0);
+        float scKernelRoughSq = min(2.0 * scNormalVar * uScSpecAA, 0.18);
+        roughnessFactor = clamp(sqrt(clamp(roughnessFactor * roughnessFactor + scKernelRoughSq, 0.0004, 1.0)), 0.05, 0.98);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#ifdef USE_NORMALMAP_TANGENTSPACE
+          vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+          mapN.xy *= normalScale;
+          vec3 scDetSample = texture2D( uScDetailMap, vNormalMapUv * uScDetailScale ).rgb;
+          vec3 scDetN = vec3((scDetSample.xy * 2.0 - 1.0) * uScDetailStrength, 1.0);
+          float scDetLen = length(scDetN);
+          scDetN = scDetLen > 1e-4 ? scDetN / scDetLen : vec3(0.0, 0.0, 1.0);
+          float scMapLen = length(mapN);
+          vec3 scBaseN = scMapLen > 1e-4 ? mapN / scMapLen : vec3(0.0, 0.0, 1.0);
+          // Reoriented Normal Mapping (RNM)
+          vec3 scRnmT = vec3(scBaseN.xy, scBaseN.z + 1.0);
+          vec3 scRnmU = vec3(-scDetN.xy, scDetN.z);
+          vec3 scRnmN = scRnmT * dot(scRnmT, scRnmU) - scRnmU * scRnmT.z;
+          vec3 scWorldPert = tbn * scRnmN;
+          float scWorldPertLen = length(scWorldPert);
+          normal = scWorldPertLen > 1e-4 ? scWorldPert / scWorldPertLen : normal;
+        #else
+          #include <normal_fragment_maps>
+        #endif`
+      );
+  });
+}
+
+/**
+ * Injects world-space top-down alpine snow/frost accumulation onto boulders (BatchedMesh)
+ * and outpost architecture (BaseTrimSheet) so props anchor organically into Mistfall Valley.
+ * Handles Mesh, InstancedMesh, and BatchedMesh; strictly NaN-safe and CSM-compatible.
+ */
+export function injectAlpineSurfaceShader(
+  mat: THREE.MeshStandardMaterial,
+  options: AlpineSurfaceOptions = {}
+): void {
+  if ((mat.userData as Record<string, unknown>).__scAlpineSnowApplied) return;
+  (mat.userData as Record<string, unknown>).__scAlpineSnowApplied = true;
+
+  const snowMin = options.snowMin ?? 0.62;
+  const snowMax = options.snowMax ?? 0.88;
+  const snowStrength = options.snowStrength ?? 0.88;
+  const snowRoughness = options.snowRoughness ?? 0.58;
+
+  chainOnBeforeCompile(mat, `alpine-snow-${snowMin.toFixed(2)}-${snowStrength.toFixed(2)}`, (shader) => {
+    if (shader.fragmentShader.includes(ALPINE_SNOW_MARKER)) return;
+
+    shader.uniforms.uScSnowMin = { value: snowMin };
+    shader.uniforms.uScSnowMax = { value: snowMax };
+    shader.uniforms.uScSnowStrength = { value: snowStrength };
+    shader.uniforms.uScSnowRough = { value: snowRoughness };
+
+    if (!shader.vertexShader.includes('varying vec3 vScSurfWorldPos;')) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vScSurfWorldPos;
+          varying vec3 vScSurfWorldNormal;`
+        )
+        .replace(
+          '#include <project_vertex>',
+          `vec4 scSurfWp = vec4( transformed, 1.0 );
+          vec3 scSurfWn = objectNormal;
+          #ifdef USE_BATCHING
+            scSurfWp = batchingMatrix * scSurfWp;
+            scSurfWn = mat3( batchingMatrix ) * scSurfWn;
+          #endif
+          #ifdef USE_INSTANCING
+            scSurfWp = instanceMatrix * scSurfWp;
+            scSurfWn = mat3( instanceMatrix ) * scSurfWn;
+          #endif
+          scSurfWp = modelMatrix * scSurfWp;
+          scSurfWn = mat3( modelMatrix ) * scSurfWn;
+          float scSurfWnLen = length( scSurfWn );
+          vScSurfWorldNormal = scSurfWnLen > 1e-4 ? scSurfWn / scSurfWnLen : vec3( 0.0, 1.0, 0.0 );
+          vScSurfWorldPos = scSurfWp.xyz;
+          #include <project_vertex>`
+        );
+    }
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        ${ALPINE_SNOW_MARKER}
+        varying vec3 vScSurfWorldPos;
+        varying vec3 vScSurfWorldNormal;
+        uniform float uScSnowMin;
+        uniform float uScSnowMax;
+        uniform float uScSnowStrength;
+        uniform float uScSnowRough;
+        float scSurfSnowNoise(vec2 p) {
+          return sin(p.x * 0.42 + cos(p.y * 0.37) * 1.3) * 0.55
+               + cos(p.y * 0.91 - p.x * 0.63) * 0.45;
+        }`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float scSurfNLen = length(vScSurfWorldNormal);
+        vec3 scSurfN = scSurfNLen > 1e-4 ? vScSurfWorldNormal / scSurfNLen : vec3(0.0, 1.0, 0.0);
+        float scSnowN = scSurfSnowNoise(vScSurfWorldPos.xz) * 0.12;
+        float scTopSnow = smoothstep(uScSnowMin, uScSnowMax, scSurfN.y + scSnowN) * uScSnowStrength;
+        vec3 scSnowAlbedo = vec3(0.84, 0.90, 0.97);
+        diffuseColor.rgb = mix(diffuseColor.rgb, scSnowAlbedo, scTopSnow);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, uScSnowRough, scTopSnow);`
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.0, scTopSnow);`
+      );
+  });
+}
+
+/**
+ * Starcrest v5 AAA Photorealistic Alpine Terrain & Seamless Vista Shader (STARCREST-021/023)
  *
  * Uses ONLY 3 WebGL2 sampler2DArray bindings (uAlbedoArray, uNormalArray, uORHArray)
- * across 4 CC0 photogrammetry biomes:
- *   Layer 0: snow_02            (Alpine Snow)
- *   Layer 1: cliff_side         (Striated Alpine Granite)
- *   Layer 2: forest_ground_04   (Sub-Alpine Meadow / Moss)
- *   Layer 3: brushed_concrete_03 (Weathered Base Concrete)
+ * across 4 1024x1024 CC0 photogrammetry alpine biomes:
+ *   Layer 0: snow_02             (Crisp Sunlit Alpine Snow)
+ *   Layer 1: dark_rock_02        (Fractured Slate-Grey Alpine Granite)
+ *   Layer 2: aerial_grass_rock   (Mossy Sub-Alpine Rocky Tundra)
+ *   Layer 3: brushed_concrete_03 (Weathered Outpost Concrete Apron)
  *
  * Features:
- * - Stochastic 2-tap tile breakup (zero macro repetition across 960m valley)
- * - Height-based crevice splatting from uORHArray.b
- * - Early-out biome guards (if (w > 0.005))
- * - Sharpened triplanar projection ONLY on steep rock cliffs
- * - UDN/Whiteout world-space normal blending
- * - View-dependent crystalline snow micro-sparkles
- * - Cleanly chainable with Three.js 3-cascade CSM.setupMaterial()
+ * - Dual-frequency distance-blended tiling (near 0.145 / far 0.034 over 18m..95m)
+ * - 2-tap stochastic tile breakup + multi-octave world-space macro tonal variation
+ * - Height-based crevice splatting + sharpened triplanar granite cliff projection
+ * - Glacial-blue shadow snow subsurface tint + sunlit crystalline micro-sparkles
+ * - Tactical outpost concrete expansion joints, painted apron border & edge snowdrifts
+ * - Tokuyoshi geometric specular anti-aliasing
+ * - Physical Rayleigh/Mie height-exponential aerial perspective fog
+ * - Cleanly shared by both MistfallTerrain and AlpineVistaSkirt (zero seam!)
  */
 export function createPhotorealisticTerrainMaterial(
   terrainTextures: TerrainKtx2Set,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  atmoUniforms?: AtmosphereUniforms
 ): PhotorealisticTerrainMaterial {
   const fallbacks: THREE.DataArrayTexture[] = [];
 
@@ -66,9 +363,9 @@ export function createPhotorealisticTerrainMaterial(
     (() => {
       const t = createFallbackArrayTexture(
         [
-          [228, 236, 245, 255],
-          [102, 108, 114, 255],
-          [74, 96, 68, 255],
+          [222, 228, 238, 255],
+          [84, 88, 94, 255],
+          [74, 92, 62, 255],
           [134, 140, 146, 255],
         ],
         true
@@ -109,17 +406,18 @@ export function createPhotorealisticTerrainMaterial(
       return t;
     })();
 
-  albedoTex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
-  normalTex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
-  orhTex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  const aniso = Math.min(16, Math.max(1, maxAnisotropy));
+  albedoTex.anisotropy = aniso;
+  normalTex.anisotropy = aniso;
+  orhTex.anisotropy = aniso;
 
-  const sunDirUniform = { value: new THREE.Vector3(0.56, 0.41, 0.72).normalize() };
+  const sunDirUniform = { value: new THREE.Vector3(0.56, 0.37, 0.74).normalize() };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.9,
-    metalness: 0.03,
-    envMapIntensity: 0.92,
+    metalness: 0.02,
+    envMapIntensity: 0.98,
   });
 
   const applyTerrainShader = (
@@ -144,7 +442,9 @@ export function createPhotorealisticTerrainMaterial(
         `#include <begin_vertex>
         vec4 scWorldPos = modelMatrix * vec4(transformed, 1.0);
         vWorldPos = scWorldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+        vec3 scRawWn = mat3(modelMatrix) * objectNormal;
+        float scRawWnLen = length(scRawWn);
+        vWorldNormal = scRawWnLen > 1e-4 ? scRawWn / scRawWnLen : vec3(0.0, 1.0, 0.0);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -167,12 +467,11 @@ export function createPhotorealisticTerrainMaterial(
           return fract((p3.xx + p3.yz) * p3.zy);
         }
 
-        // Fast 2-tap stochastic tile breakup (eliminates repeating grid artifacts across 960m)
+        // Fast 2-tap stochastic tile breakup (eliminates repeating grid artifacts across 1550m vista)
         vec4 sampleStochasticArray(highp sampler2DArray arr, vec2 uv, vec2 duvdx, vec2 duvdy, float layer) {
           vec2 iuv = floor(uv);
           vec2 fuv = fract(uv);
 
-          // Select primary cell + diagonal neighbor for smooth 2-tap stochastic blend
           vec2 offA = scHash22(iuv);
           vec2 cellB = iuv + step(vec2(0.5), fuv) * 2.0 - 1.0;
           vec2 offB = scHash22(cellB);
@@ -185,7 +484,20 @@ export function createPhotorealisticTerrainMaterial(
           return mix(sA, sB, blend);
         }
 
-        // Sharpened triplanar projection for steep granite cliffs (layer 1 only)
+        // Dual-frequency distance-blended sampling (crisp pebbles/snow close up, zero macro tiling far away)
+        vec4 sampleDualFreqArray(highp sampler2DArray arr, vec2 xz, vec2 dXZdx, vec2 dXZdy, float nearS, float farS, float distBlend, float layer) {
+          if (distBlend <= 0.02) {
+            return sampleStochasticArray(arr, xz * nearS, dXZdx * nearS, dXZdy * nearS, layer);
+          }
+          if (distBlend >= 0.98) {
+            return sampleStochasticArray(arr, xz * farS, dXZdx * farS, dXZdy * farS, layer);
+          }
+          vec4 sNear = sampleStochasticArray(arr, xz * nearS, dXZdx * nearS, dXZdy * nearS, layer);
+          vec4 sFar = sampleStochasticArray(arr, xz * farS, dXZdx * farS, dXZdy * farS, layer);
+          return mix(sNear, sFar, distBlend);
+        }
+
+        // Sharpened triplanar projection for steep granite cliffs & alpine mountain peaks (layer 1)
         vec4 sampleTriplanarArray(highp sampler2DArray arr, vec3 wp, vec3 wn, float scale, float layer) {
           vec3 a = abs(wn);
           vec3 a2 = a * a;
@@ -207,7 +519,6 @@ export function createPhotorealisticTerrainMaterial(
           vec3 ny = texture(arr, vec3(wp.xz * scale, 1.0)).xyz * 2.0 - 1.0;
           vec3 nz = texture(arr, vec3(wp.xy * scale, 1.0)).xyz * 2.0 - 1.0;
 
-          // UDN / Whiteout projection per triplanar axis
           vec3 wx = vec3(wn.x, nx.y + wn.y, nx.x + wn.z);
           vec3 wy = vec3(ny.x + wn.x, wn.y, ny.y + wn.z);
           vec3 wz = vec3(nz.x + wn.x, nz.y + wn.y, wn.z);
@@ -219,27 +530,36 @@ export function createPhotorealisticTerrainMaterial(
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        vec3 tWorldN = normalize(vWorldNormal);
+        float tWnLen = length(vWorldNormal);
+        vec3 tWorldN = tWnLen > 1e-4 ? vWorldNormal / tWnLen : vec3(0.0, 1.0, 0.0);
         float tSlope = 1.0 - clamp(tWorldN.y, 0.0, 1.0);
         float tY = vWorldPos.y;
         vec2 tXZ = vWorldPos.xz;
         vec2 dXZdx = dFdx(tXZ);
         vec2 dXZdy = dFdy(tXZ);
+        float tCamDist = length(cameraPosition - vWorldPos);
+        float tDistBlend = smoothstep(18.0, 95.0, tCamDist);
 
-        float macroBreakup = sin(tXZ.x * 0.029 + cos(tXZ.y * 0.025) * 1.45) * 3.4
-                           + cos(tXZ.y * 0.041 - tXZ.x * 0.017) * 2.2;
+        // Multi-octave world-space wind-drift & geological macro variation
+        float windDrift = sin(tXZ.x * 0.022 + cos(tXZ.y * 0.019) * 1.55) * 3.8
+                        + cos(tXZ.y * 0.036 - tXZ.x * 0.015) * 2.4
+                        + sin((tXZ.x + tXZ.y) * 0.008) * 3.2;
 
-        // Smoothstep weathered concrete around Crimson Talon & Azure Spire base plateaus
+        // Tactical outpost concrete apron around Crimson Talon & Azure Spire base plateaus
         float dSouth = length(tXZ - vec2(0.0, uBaseZ));
         float dNorth = length(tXZ - vec2(0.0, -uBaseZ));
         float dBase = min(dSouth, dNorth);
-        float baseConc = 1.0 - smoothstep(uBaseFlatRadius - 4.0, uBaseFlatRadius + 9.0, dBase);
+        float apronDriftNoise = sin(tXZ.x * 0.14 + cos(tXZ.y * 0.12) * 1.4) * 2.6;
+        float baseConc = 1.0 - smoothstep(uBaseFlatRadius - 3.5, uBaseFlatRadius + 7.5 + apronDriftNoise, dBase);
 
-        // Coarse biome masks
-        float baseRock = smoothstep(0.10, 0.28, tSlope + macroBreakup * 0.011);
-        float snowLine = smoothstep(5.5, 20.0, tY + macroBreakup) * (1.0 - smoothstep(0.24, 0.44, tSlope));
-        float valleySnow = smoothstep(0.02, 0.13, tSlope) * 0.34 * smoothstep(-4.0, 10.0, tY);
-        float baseSnow = clamp(snowLine + valleySnow, 0.0, 1.0) * (1.0 - baseRock * 0.80);
+        // Authentic alpine biome distribution:
+        // - Fractured alpine granite on steep cliffs (> 0.14 slope) & rugged mountain crests
+        float baseRock = smoothstep(0.11, 0.34, tSlope + windDrift * 0.011);
+        // - Wind-swept alpine snow blankets ridges, bowls, higher drifts (tY > 1.5m) & flat shelves
+        float snowElev = smoothstep(1.5, 11.5, tY + windDrift * 0.95) * (1.0 - smoothstep(0.14, 0.32, tSlope));
+        float mountainSnow = smoothstep(42.0, 110.0, tY + windDrift * 2.2) * (1.0 - smoothstep(0.32, 0.56, tSlope));
+        float baseSnow = clamp(max(snowElev, mountainSnow), 0.0, 1.0) * (1.0 - baseRock * 0.78);
+        // - Mossy sub-alpine rocky meadow in sheltered low valley basins
         float baseMeadow = max(0.0, 1.0 - baseRock - baseSnow);
 
         float natScale = 1.0 - baseConc;
@@ -247,32 +567,33 @@ export function createPhotorealisticTerrainMaterial(
         baseSnow *= natScale;
         baseMeadow *= natScale;
 
-        // Early-out ORH (AO, Roughness, Height) fetches for height-crevice blending
-        vec3 orhSnow = vec3(0.95, 0.65, 0.55);
+        // Early-out ORH fetches (dual-frequency for snow & meadow; distance-adapted triplanar for granite)
+        vec3 orhSnow = vec3(0.95, 0.58, 0.55);
         vec3 orhRock = vec3(0.82, 0.85, 0.50);
         vec3 orhMeadow = vec3(0.84, 0.84, 0.45);
         vec3 orhConc = vec3(0.90, 0.72, 0.50);
+        float rockScale = mix(0.115, 0.032, tDistBlend);
 
         if (baseSnow > 0.005) {
-          orhSnow = sampleStochasticArray(uORHArray, tXZ * 0.095, dXZdx * 0.095, dXZdy * 0.095, 0.0).rgb;
+          orhSnow = sampleDualFreqArray(uORHArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).rgb;
         }
         if (baseRock > 0.005) {
-          orhRock = sampleTriplanarArray(uORHArray, vWorldPos, tWorldN, 0.085, 1.0).rgb;
+          orhRock = sampleTriplanarArray(uORHArray, vWorldPos, tWorldN, rockScale, 1.0).rgb;
         }
         if (baseMeadow > 0.005) {
-          orhMeadow = sampleStochasticArray(uORHArray, tXZ * 0.11, dXZdx * 0.11, dXZdy * 0.11, 2.0).rgb;
+          orhMeadow = sampleDualFreqArray(uORHArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb;
         }
         if (baseConc > 0.005) {
-          orhConc = texture(uORHArray, vec3(tXZ * 0.125, 3.0)).rgb;
+          orhConc = texture(uORHArray, vec3(tXZ * 0.15, 3.0)).rgb;
         }
 
-        // Height-based crevice splatting (snow settles into granite cracks & meadow dips)
-        float hSnow = baseSnow > 0.005 ? baseSnow + (orhSnow.b - 0.45) * 0.36 * baseSnow : 0.0;
-        float hRock = baseRock > 0.005 ? baseRock + (orhRock.b - 0.45) * 0.44 * baseRock : 0.0;
+        // Height-based crevice splatting (snow settles cleanly into granite fractures & meadow dips)
+        float hSnow = baseSnow > 0.005 ? baseSnow + (orhSnow.b - 0.42) * 0.38 * baseSnow : 0.0;
+        float hRock = baseRock > 0.005 ? baseRock + (orhRock.b - 0.45) * 0.46 * baseRock : 0.0;
         float hMeadow = baseMeadow > 0.005 ? baseMeadow + (orhMeadow.b - 0.45) * 0.32 * baseMeadow : 0.0;
         float hConc = baseConc > 0.005 ? baseConc + (orhConc.b - 0.45) * 0.25 * baseConc : 0.0;
 
-        float hMax = max(max(hSnow, hRock), max(hMeadow, hConc)) - 0.22;
+        float hMax = max(max(hSnow, hRock), max(hMeadow, hConc)) - 0.25;
         float wSnow = max(0.0, hSnow - hMax);
         float wRock = max(0.0, hRock - hMax);
         float wMeadow = max(0.0, hMeadow - hMax);
@@ -290,50 +611,67 @@ export function createPhotorealisticTerrainMaterial(
         vec3 colConcrete = vec3(0.0);
 
         if (wSnow > 0.005) {
-          colSnow = sampleStochasticArray(uAlbedoArray, tXZ * 0.095, dXZdx * 0.095, dXZdy * 0.095, 0.0).rgb;
-          // Crisp alpine snow albedo boost & cool ambient tint
-          colSnow = mix(colSnow, colSnow * vec3(0.95, 0.98, 1.04), 0.35);
+          colSnow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).rgb;
+          // Glacial-blue subsurface shadow tint on shaded snow slopes
+          float shadowFacing = 1.0 - smoothstep(-0.08, 0.48, dot(tWorldN, uSunDir));
+          colSnow = mix(colSnow, colSnow * vec3(0.76, 0.88, 1.06), shadowFacing * 0.65);
         }
         if (wRock > 0.005) {
-          colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, tWorldN, 0.085, 1.0).rgb;
+          colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, tWorldN, rockScale, 1.0).rgb;
         }
         if (wMeadow > 0.005) {
-          colMeadow = sampleStochasticArray(uAlbedoArray, tXZ * 0.11, dXZdx * 0.11, dXZdy * 0.11, 2.0).rgb;
+          colMeadow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb;
         }
         if (wConcrete > 0.005) {
-          colConcrete = texture(uAlbedoArray, vec3(tXZ * 0.125, 3.0)).rgb;
+          colConcrete = texture(uAlbedoArray, vec3(tXZ * 0.15, 3.0)).rgb;
+          // Procedural 4m concrete expansion-joint seams
+          vec2 slabGrid = abs(fract(tXZ * 0.25) - 0.5);
+          float jointLine = smoothstep(0.475, 0.498, max(slabGrid.x, slabGrid.y));
+          colConcrete *= (1.0 - jointLine * 0.28);
+          // Painted tactical apron perimeter stripe + dark edge contact weathering
+          float borderRing = smoothstep(uBaseFlatRadius - 2.6, uBaseFlatRadius - 2.1, dBase)
+                           * (1.0 - smoothstep(uBaseFlatRadius - 0.9, uBaseFlatRadius - 0.4, dBase));
+          colConcrete = mix(colConcrete, vec3(0.76, 0.62, 0.22), borderRing * 0.55);
+          // Natural wind-blown snowdrift encroachment around outer apron rim
+          float rimDrift = smoothstep(uBaseFlatRadius - 6.0, uBaseFlatRadius + 3.0, dBase + apronDriftNoise * 1.4);
+          colConcrete = mix(colConcrete, vec3(0.82, 0.88, 0.96), rimDrift * 0.48);
         }
 
         vec3 blendedAlbedo = colSnow * wSnow + colRock * wRock + colMeadow * wMeadow + colConcrete * wConcrete;
         float blendedAO = orhSnow.r * wSnow + orhRock.r * wRock + orhMeadow.r * wMeadow + orhConc.r * wConcrete;
-        float macroShade = 0.92 + 0.09 * sin(tXZ.x * 0.017) * cos(tXZ.y * 0.017);
-        diffuseColor.rgb *= blendedAlbedo * mix(0.62, 1.04, blendedAO) * macroShade;`
+        // Multi-octave world-space macro tonal variation (breaks up distant valley & mountain slopes)
+        float macroLow = sin(tXZ.x * 0.008 + cos(tXZ.y * 0.007) * 1.6) * 0.055
+                       + cos(tXZ.y * 0.021 - tXZ.x * 0.014) * 0.045;
+        float macroShade = 0.96 + macroLow;
+        diffuseColor.rgb *= blendedAlbedo * mix(0.60, 1.05, blendedAO) * macroShade;`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float rBlend = orhSnow.g * wSnow + orhRock.g * wRock + orhMeadow.g * wMeadow + orhConc.g * wConcrete;
-        roughnessFactor = clamp(rBlend, 0.28, 0.98);`
+        // Keep snow softly sheen-lit (0.48..0.68) while rock & meadow stay natural matte
+        float rCalib = mix(rBlend, clamp(rBlend * 0.86, 0.46, 0.72), wSnow);
+        // Tokuyoshi geometric specular AA on terrain normals
+        vec3 scTerrDdx = dFdx(vWorldNormal);
+        vec3 scTerrDdy = dFdy(vWorldNormal);
+        float scTerrVar = clamp(max(dot(scTerrDdx, scTerrDdx), dot(scTerrDdy, scTerrDdy)), 0.0, 1.0);
+        roughnessFactor = clamp(sqrt(clamp(rCalib * rCalib + min(scTerrVar * 0.35, 0.14), 0.08, 0.96)), 0.28, 0.98);`
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         vec2 nHoriz = vec2(0.0);
-        float horizWeight = 0.0;
         if (wSnow > 0.005) {
-          vec2 ns = (sampleStochasticArray(uNormalArray, tXZ * 0.095, dXZdx * 0.095, dXZdy * 0.095, 0.0).xy * 2.0 - 1.0) * 0.72;
+          vec2 ns = (sampleDualFreqArray(uNormalArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).xy * 2.0 - 1.0) * 0.78;
           nHoriz += ns * wSnow;
-          horizWeight += wSnow;
         }
         if (wMeadow > 0.005) {
-          vec2 nm = (sampleStochasticArray(uNormalArray, tXZ * 0.11, dXZdx * 0.11, dXZdy * 0.11, 2.0).xy * 2.0 - 1.0) * 0.82;
+          vec2 nm = (sampleDualFreqArray(uNormalArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).xy * 2.0 - 1.0) * 0.88;
           nHoriz += nm * wMeadow;
-          horizWeight += wMeadow;
         }
         if (wConcrete > 0.005) {
-          vec2 nc = (texture(uNormalArray, vec3(tXZ * 0.125, 3.0)).xy * 2.0 - 1.0) * 0.90;
+          vec2 nc = (texture(uNormalArray, vec3(tXZ * 0.15, 3.0)).xy * 2.0 - 1.0) * 0.92;
           nHoriz += nc * wConcrete;
-          horizWeight += wConcrete;
         }
 
         vec3 rawTan = abs(tWorldN.z) < 0.999 ? vec3(tWorldN.y, -tWorldN.x, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -348,7 +686,7 @@ export function createPhotorealisticTerrainMaterial(
 
         vec3 finalWorldN = perturbedHorizN;
         if (wRock > 0.005) {
-          vec3 rockWorldN = sampleTriplanarRockNormalWorld(uNormalArray, vWorldPos, tWorldN, 0.085);
+          vec3 rockWorldN = sampleTriplanarRockNormalWorld(uNormalArray, vWorldPos, tWorldN, rockScale);
           vec3 mixedN = mix(perturbedHorizN, rockWorldN, wRock);
           float mixedLen = length(mixedN);
           finalWorldN = mixedLen > 1e-4 ? mixedN / mixedLen : tWorldN;
@@ -363,10 +701,9 @@ export function createPhotorealisticTerrainMaterial(
         `#include <emissivemap_fragment>
         // Subtle view-dependent crystalline alpine snow micro-sparkles in direct sun
         if (wSnow > 0.30) {
-          float camDist = length(cameraPosition - vWorldPos);
-          float sparkleFade = 1.0 - smoothstep(14.0, 58.0, camDist);
+          float sparkleFade = 1.0 - smoothstep(14.0, 62.0, tCamDist);
           if (sparkleFade > 0.01) {
-            vec2 spCell = floor(tXZ * 18.0);
+            vec2 spCell = floor(tXZ * 20.0);
             vec2 spHash = scHash22(spCell + floor(cameraPosition.xz * 0.25));
             vec3 rawMicro = finalWorldN + vec3(spHash.x - 0.5, 0.35, spHash.y - 0.5) * 0.65;
             float microLen = length(rawMicro);
@@ -380,14 +717,19 @@ export function createPhotorealisticTerrainMaterial(
             float glint = pow(max(0.0001, dot(microN, halfVec)), 48.0);
             float sunLit = smoothstep(0.15, 0.55, dot(finalWorldN, uSunDir));
             float sparkleMask = step(0.86, spHash.x * spHash.y + 0.12);
-            totalEmissiveRadiance += vec3(0.85, 0.95, 1.05) * glint * sparkleMask * sunLit * sparkleFade * wSnow * 0.65;
+            totalEmissiveRadiance += vec3(0.88, 0.96, 1.08) * glint * sparkleMask * sunLit * sparkleFade * wSnow * 0.72;
           }
         }`
       );
+
+    if (atmoUniforms) {
+      applyAerialPerspectiveFog(shader, atmoUniforms);
+    }
   };
 
   material.onBeforeCompile = applyTerrainShader;
-  material.customProgramCacheKey = () => 'starcrest-alpine-terrain-v3';
+  material.customProgramCacheKey = () =>
+    atmoUniforms ? 'starcrest-alpine-terrain-v5-atmo' : 'starcrest-alpine-terrain-v5';
 
   return {
     material,
