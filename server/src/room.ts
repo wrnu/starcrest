@@ -23,6 +23,7 @@ const REMATCH_DELAY_SEC = 10.0;
 const RATE_LIMIT_TOKENS_PER_SEC = 75;
 const RATE_LIMIT_MAX_BURST = 24;
 const MAX_COMMANDS_PER_TICK = 2;
+const CATCHUP_QUEUE_THRESHOLD = 3;
 const MAX_QUEUE_LEN = 16;
 
 export interface RoomClientSocket {
@@ -51,6 +52,7 @@ export interface MatchRoomOptions {
   botBackfill: boolean;
   seed?: number;
   teamSize?: number;
+  autoStart?: boolean;
 }
 
 export class MatchRoom {
@@ -88,7 +90,9 @@ export class MatchRoom {
       botBackfill: this.botBackfill,
     });
     this.syncSlotAssignments();
-    this.startLoop();
+    if (opts.autoStart !== false) {
+      this.startLoop();
+    }
   }
 
   get humanCount(): number {
@@ -102,6 +106,27 @@ export class MatchRoom {
   getEmptyDurationMs(nowMs = Date.now()): number {
     if (this.clients.size > 0 || this.emptySinceMs === null) return 0;
     return Math.max(0, nowMs - this.emptySinceMs);
+  }
+
+  getEmptySinceMs(): number | null {
+    if (this.clients.size > 0) return null;
+    return this.emptySinceMs;
+  }
+
+  resendRoomJoined(clientId: string): boolean {
+    const player = this.clients.get(clientId);
+    if (!player) return false;
+    this.syncSlotAssignments();
+    player.socket.sendJson({
+      type: 'room_joined',
+      room: this.getSummary(),
+      localActorId: player.actorId,
+      localSlotId: player.slotId,
+      roster: this.getRoster(),
+      seed: this.sim.config.seed,
+    });
+    this.sendSnapshotToClient(player);
+    return true;
   }
 
   getSummary(): RoomSummary {
@@ -287,7 +312,12 @@ export class MatchRoom {
       player.lastQueuedSeq = cmd.seq;
       player.cmdQueue.push(cmd);
       if (player.cmdQueue.length > MAX_QUEUE_LEN) {
-        player.cmdQueue.shift();
+        const dropped = player.cmdQueue.shift()!;
+        const head = player.cmdQueue[0];
+        if (head) {
+          if (dropped.jumpPressed) head.jumpPressed = true;
+          if (dropped.fire && dropped.weapon === head.weapon) head.fire = true;
+        }
       }
     }
   }
@@ -346,7 +376,7 @@ export class MatchRoom {
     }
   }
 
-  private stepOneTick(): void {
+  stepOneTick(): void {
     // Handle post-match podium countdown -> automatic rematch
     if (this.sim.ctf.winner !== null) {
       if (this.rematchCountdownSec <= 0) {
@@ -368,24 +398,27 @@ export class MatchRoom {
       return;
     }
 
-    const humanInputs = new Map<string, PlayerCommand>();
+    const humanInputs = new Map<string, PlayerCommand[]>();
     const leadSecByActor = new Map<string, number>();
 
     for (const player of this.clients.values()) {
-      let processed = 0;
-      let latestCmd: PlayerCommand | undefined;
-      while (player.cmdQueue.length > 0 && processed < MAX_COMMANDS_PER_TICK) {
-        const next = player.cmdQueue.shift()!;
-        player.lastAckSeq = next.seq;
-        // Preserve edge-triggered jumpPressed if collapsing 2 commands in one catch-up tick
-        if (latestCmd && latestCmd.jumpPressed) {
-          next.jumpPressed = true;
+      // Execute 1 command per tick in steady state (keeping a 1-2 tick jitter cushion) or up to
+      // MAX_COMMANDS_PER_TICK (2) when catching up a >= 3-command backlog. Each popped command runs
+      // its own full FIXED_DT physics + cooldown + fire step inside MatchSimulation.step() so
+      // ackInputSeq stays 1:1 with physics steps and fire/jumpPressed clicks are never collapsed.
+      const toProcess =
+        player.cmdQueue.length >= CATCHUP_QUEUE_THRESHOLD
+          ? Math.min(MAX_COMMANDS_PER_TICK, player.cmdQueue.length)
+          : Math.min(1, player.cmdQueue.length);
+
+      if (toProcess > 0) {
+        const batch: PlayerCommand[] = [];
+        for (let p = 0; p < toProcess; p++) {
+          const next = player.cmdQueue.shift()!;
+          player.lastAckSeq = next.seq;
+          batch.push(next);
         }
-        latestCmd = next;
-        processed += 1;
-      }
-      if (latestCmd) {
-        humanInputs.set(player.actorId, latestCmd);
+        humanInputs.set(player.actorId, batch);
       }
       // Bounded spawn lead (half RTT, capped inside MatchSimulation at <= 60ms)
       if (player.socket.pingMs > 0) {

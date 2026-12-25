@@ -1,0 +1,306 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { BASES } from '../../game/config';
+import type { PlayerCommand } from '../../game/types';
+import {
+  decodeServerSnapshot,
+  PROTOCOL_VERSION,
+  type ServerControlMessage,
+  type ServerSnapshot,
+} from '../protocol';
+import { MatchRoom, type RoomClientSocket } from '../../../server/src/room';
+import { RoomManager } from '../../../server/src/roomManager';
+import { createStarcrestServer, type StarcrestServerHandle } from '../../../server/src/index';
+
+function makeCmd(seq: number, overrides: Partial<PlayerCommand> = {}): PlayerCommand {
+  return {
+    seq,
+    tick: seq,
+    forward: 0,
+    right: 0,
+    jumpPressed: false,
+    jet: false,
+    yaw: 0,
+    pitch: 0,
+    fire: false,
+    weapon: 'discus',
+    ...overrides,
+  };
+}
+
+function createFakeSocket(clientId: string, callsign: string): RoomClientSocket & {
+  jsonOut: ServerControlMessage[];
+  snapshots: ServerSnapshot[];
+} {
+  const jsonOut: ServerControlMessage[] = [];
+  const snapshots: ServerSnapshot[] = [];
+  return {
+    clientId,
+    callsign,
+    pingMs: 0,
+    jsonOut,
+    snapshots,
+    sendBinary(data: Uint8Array) {
+      const snap = decodeServerSnapshot(data);
+      if (snap) snapshots.push(snap);
+    },
+    sendJson(msg: ServerControlMessage) {
+      jsonOut.push(msg);
+    },
+  };
+}
+
+function connectWs(url: string): Promise<{
+  ws: WebSocket;
+  nextJson: (predicate?: (m: ServerControlMessage) => boolean) => Promise<ServerControlMessage>;
+  sendJson: (m: unknown) => void;
+}> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const queue: ServerControlMessage[] = [];
+    const waiters: Array<{
+      pred?: (m: ServerControlMessage) => boolean;
+      res: (m: ServerControlMessage) => void;
+    }> = [];
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const parsed = JSON.parse(data.toString('utf8')) as ServerControlMessage;
+      for (let i = 0; i < waiters.length; i++) {
+        const w = waiters[i];
+        if (!w.pred || w.pred(parsed)) {
+          waiters.splice(i, 1);
+          w.res(parsed);
+          return;
+        }
+      }
+      queue.push(parsed);
+    });
+
+    ws.once('error', reject);
+    ws.once('open', () => {
+      resolve({
+        ws,
+        sendJson(m: unknown) {
+          ws.send(JSON.stringify(m));
+        },
+        nextJson(pred?: (m: ServerControlMessage) => boolean) {
+          for (let i = 0; i < queue.length; i++) {
+            if (!pred || pred(queue[i])) {
+              return Promise.resolve(queue.splice(i, 1)[0]);
+            }
+          }
+          return new Promise<ServerControlMessage>((res, rej) => {
+            const timer = setTimeout(
+              () => rej(new Error('Timed out waiting for WS JSON message')),
+              3000
+            );
+            waiters.push({
+              pred,
+              res(msg) {
+                clearTimeout(timer);
+                res(msg);
+              },
+            });
+          });
+        },
+      });
+    });
+  });
+}
+
+describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
+  const handles: StarcrestServerHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) {
+      await handles.pop()!.close();
+    }
+  });
+
+  it('preserves fire clicks and 1:1 ackInputSeq physics steps during catch-up ticks', () => {
+    const room = new MatchRoom({
+      code: 'TEST',
+      name: 'Test Room',
+      privacy: 'private',
+      botBackfill: false,
+      seed: 1337,
+      autoStart: false,
+    });
+    const sock = createFakeSocket('c1', 'Vanguard');
+    expect(room.addClient(sock, 'crimson_talon').ok).toBe(true);
+
+    // Enqueue 3 commands (>= CATCHUP_QUEUE_THRESHOLD) with cmd1 firing and cmd2 not firing
+    room.handleClientInputs('c1', [
+      makeCmd(1, { forward: 1, jumpPressed: true, fire: true, weapon: 'discus' }),
+      makeCmd(2, { forward: 1, jumpPressed: false, fire: false, weapon: 'discus' }),
+      makeCmd(3, { forward: 1, jumpPressed: false, fire: false, weapon: 'discus' }),
+    ]);
+
+    // Tick 1 pops cmd1 + cmd2 and executes BOTH sequentially (2 FIXED_DT physics steps + discus fire)
+    room.stepOneTick();
+    expect(room.sim.projectiles.length).toBe(1);
+
+    // Compare immediately against a 1-cmd-per-tick reference room after 2 ticks (seq 1 + seq 2)
+    const refRoom = new MatchRoom({
+      code: 'REF1',
+      name: 'Ref Room',
+      privacy: 'private',
+      botBackfill: false,
+      seed: 1337,
+      autoStart: false,
+    });
+    const refSock = createFakeSocket('c1', 'Vanguard');
+    refRoom.addClient(refSock, 'crimson_talon');
+    refRoom.handleClientInputs('c1', [
+      makeCmd(1, { forward: 1, jumpPressed: true, fire: true, weapon: 'discus' }),
+    ]);
+    refRoom.stepOneTick();
+    refRoom.handleClientInputs('c1', [
+      makeCmd(2, { forward: 1, jumpPressed: false, fire: false, weapon: 'discus' }),
+    ]);
+    refRoom.stepOneTick();
+
+    const aCatchup = room.sim.getActorById('human_c1')!;
+    const aRef = refRoom.sim.getActorById('human_c1')!;
+    expect(aCatchup.pos.x).toBeCloseTo(aRef.pos.x, 5);
+    expect(aCatchup.pos.y).toBeCloseTo(aRef.pos.y, 5);
+    expect(aCatchup.pos.z).toBeCloseTo(aRef.pos.z, 5);
+    expect(aCatchup.vel.y).toBeCloseTo(aRef.vel.y, 5);
+    expect(aCatchup.ammo.discus).toBe(aRef.ammo.discus);
+
+    // Tick 2 executes cmd3; Tick 3 broadcasts snapshot with ackInputSeq = 3
+    room.stepOneTick();
+    room.stepOneTick();
+    const lastSnap = sock.snapshots[sock.snapshots.length - 1];
+    expect(lastSnap.ackInputSeq).toBe(3);
+
+    room.dispose();
+    refRoom.dispose();
+  });
+
+  it('evicts the oldest 0-human empty room at MAX_ROOMS capacity but preserves active rooms', () => {
+    const mgr = new RoomManager(2);
+    const r1 = mgr.createRoom({ name: 'Empty1', privacy: 'public', botBackfill: true });
+    const r2 = mgr.createRoom({ name: 'Active2', privacy: 'public', botBackfill: true });
+    expect(r1.ok && r2.ok).toBe(true);
+    if (!r1.ok || !r2.ok) return;
+
+    // Occupy r2 so only r1 is empty
+    r2.room.addClient(createFakeSocket('c1', 'Keeper'));
+
+    // Creating a 3rd room should evict empty r1 and succeed
+    const r3 = mgr.createRoom({ name: 'Fresh3', privacy: 'public', botBackfill: true });
+    expect(r3.ok).toBe(true);
+    expect(mgr.getRoom(r1.room.code)).toBeUndefined();
+    expect(mgr.getRoom(r2.room.code)).toBeDefined();
+
+    if (r3.ok) {
+      r3.room.addClient(createFakeSocket('c2', 'Keeper2'));
+    }
+    // Now both rooms are occupied -> 4th room must fail with MAX_ROOMS
+    const r4 = mgr.createRoom({ name: 'Blocked4', privacy: 'public', botBackfill: true });
+    expect(r4.ok).toBe(false);
+    if (!r4.ok) {
+      expect(r4.code).toBe('MAX_ROOMS');
+    }
+    mgr.dispose();
+  });
+
+  it('validates room_join/room_create before evicting live players and enforces room_create cooldown', async () => {
+    const srv = await createStarcrestServer({
+      port: 0,
+      host: '127.0.0.1',
+      maxRooms: 2,
+      roomCreateCooldownMs: 3000,
+    });
+    handles.push(srv);
+
+    const clientA = await connectWs(`ws://127.0.0.1:${srv.port}/ws`);
+    const clientB = await connectWs(`ws://127.0.0.1:${srv.port}/ws`);
+    try {
+      clientA.sendJson({ type: 'hello', protocolVersion: PROTOCOL_VERSION, callsign: 'Carrier' });
+      await clientA.nextJson((m) => m.type === 'welcome');
+      clientB.sendJson({ type: 'hello', protocolVersion: PROTOCOL_VERSION, callsign: 'Rival' });
+      await clientB.nextJson((m) => m.type === 'welcome');
+
+      clientA.sendJson({
+        type: 'room_create',
+        name: 'BaseRoom',
+        privacy: 'private',
+        botBackfill: false,
+      });
+      const joinedA = await clientA.nextJson((m) => m.type === 'room_joined');
+      expect(joinedA.type).toBe('room_joined');
+      if (joinedA.type !== 'room_joined') return;
+
+      const roomCode = joinedA.room.code;
+      const room = srv.rooms.getRoom(roomCode)!;
+      const actor = room.sim.getActorById(joinedA.localActorId)!;
+
+      // Give Carrier the enemy flag
+      const enemyFlagStand =
+        actor.team === 'crimson_talon'
+          ? BASES.azure_spire.flagStand
+          : BASES.crimson_talon.flagStand;
+      const enemyTeam = actor.team === 'crimson_talon' ? 'azure_spire' : 'crimson_talon';
+      actor.pos = { ...enemyFlagStand };
+      room.stepOneTick();
+      expect(room.sim.ctf.flags[enemyTeam].carrierId).toBe(actor.id);
+
+      // 1. Invalid room_join code must return ROOM_NOT_FOUND without evicting or dropping flag
+      clientA.sendJson({ type: 'room_join', code: 'ZZZZ' });
+      const notFound = await clientA.nextJson((m) => m.type === 'error');
+      expect(notFound.type === 'error' && notFound.code).toBe('ROOM_NOT_FOUND');
+      expect(room.humanCount).toBe(1);
+      expect(room.sim.ctf.flags[enemyTeam].carrierId).toBe(actor.id);
+
+      // 2. Joining the room you are already in must short-circuit without evicting or dropping flag
+      clientA.sendJson({ type: 'room_join', code: roomCode });
+      const rejoined = await clientA.nextJson((m) => m.type === 'room_joined');
+      expect(rejoined.type === 'room_joined' && rejoined.room.code).toBe(roomCode);
+      expect(room.humanCount).toBe(1);
+      expect(room.sim.ctf.flags[enemyTeam].carrierId).toBe(actor.id);
+
+      // 3. Spamming room_create within 3s cooldown must return RATE_LIMITED without evicting
+      clientA.sendJson({
+        type: 'room_create',
+        name: 'SpamRoom',
+        privacy: 'public',
+        botBackfill: true,
+      });
+      const rateLimited = await clientA.nextJson((m) => m.type === 'error');
+      expect(rateLimited.type === 'error' && rateLimited.code).toBe('RATE_LIMITED');
+      expect(srv.rooms.getRoomCount()).toBe(1);
+      expect(room.humanCount).toBe(1);
+      expect(room.sim.ctf.flags[enemyTeam].carrierId).toBe(actor.id);
+
+      // 4. Fill second room to maxRooms=2 and verify MAX_ROOMS error does not evict Client B
+      clientB.sendJson({
+        type: 'room_create',
+        name: 'SecondRoom',
+        privacy: 'private',
+        botBackfill: false,
+      });
+      const joinedB = await clientB.nextJson((m) => m.type === 'room_joined');
+      expect(joinedB.type).toBe('room_joined');
+      if (joinedB.type !== 'room_joined') return;
+      const roomB = srv.rooms.getRoom(joinedB.room.code)!;
+
+      // Fill roomB to 10/10 capacity using fake sockets, then verify Client A joining full roomB is NOT evicted
+      for (let i = 0; i < 9; i++) {
+        roomB.addClient(createFakeSocket(`fill_${i}`, `Filler${i}`));
+      }
+      expect(roomB.isFull()).toBe(true);
+
+      clientA.sendJson({ type: 'room_join', code: joinedB.room.code });
+      const fullErr = await clientA.nextJson((m) => m.type === 'error');
+      expect(fullErr.type === 'error' && fullErr.code).toBe('ROOM_FULL');
+      expect(room.humanCount).toBe(1);
+      expect(room.sim.ctf.flags[enemyTeam].carrierId).toBe(actor.id);
+    } finally {
+      clientA.ws.close();
+      clientB.ws.close();
+    }
+  });
+});

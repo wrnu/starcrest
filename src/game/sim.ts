@@ -374,7 +374,7 @@ export class MatchSimulation {
     if (targetHumans >= this.config.teamSize) {
       return { ok: false, reason: 'Target team is full' };
     }
-    if (targetHumans > otherHumans) {
+    if (targetHumans >= otherHumans) {
       return { ok: false, reason: 'Teams would become unbalanced' };
     }
 
@@ -529,7 +529,7 @@ export class MatchSimulation {
 
   step(
     dt: number,
-    humanInputs: ReadonlyMap<string, PlayerCommand>,
+    humanInputs: ReadonlyMap<string, PlayerCommand | readonly PlayerCommand[]>,
     leadSecByActor?: ReadonlyMap<string, number>
   ): SimEvent[] {
     this.tick += 1;
@@ -552,41 +552,67 @@ export class MatchSimulation {
         continue;
       }
 
-      const input =
-        actor.controller === 'human'
-          ? this.sanitizeCommand(actor, humanInputs.get(actor.id))
-          : computeBotInput(actor, this.actors, this.ctf, dt);
+      if (actor.controller === 'human') {
+        const entry = humanInputs.get(actor.id);
+        const cmds: readonly (PlayerCommand | undefined)[] = Array.isArray(entry)
+          ? entry.length > 0
+            ? entry
+            : [undefined]
+          : [entry as PlayerCommand | undefined];
 
-      stepActorPhysics(actor, input, dt, this.colliders);
-      updateWeaponCooldowns(actor, input.fire, dt);
+        for (let c = 0; c < cmds.length; c++) {
+          if (!actor.alive) break;
+          const input = this.sanitizeCommand(actor, cmds[c]);
+          stepActorPhysics(actor, input, dt, this.colliders);
+          updateWeaponCooldowns(actor, input.fire, dt);
 
-      if (input.fire) {
-        const lookDir = getLookDirection(actor.yaw, actor.pitch);
-        const proj = tryFireWeapon(
-          actor,
-          lookDir,
-          this.projectiles,
-          this.nextProjId,
-          fireEvents,
-          this.rng
-        );
+          if (input.fire) {
+            const lookDir = getLookDirection(actor.yaw, actor.pitch);
+            const proj = tryFireWeapon(
+              actor,
+              lookDir,
+              this.projectiles,
+              this.nextProjId,
+              fireEvents,
+              this.rng
+            );
 
-        if (proj && leadSecByActor) {
-          const rawLead = leadSecByActor.get(actor.id) ?? 0;
-          const leadSec = Number.isFinite(rawLead)
-            ? clamp(rawLead, 0, MAX_SERVER_SPAWN_LEAD_SEC)
-            : 0;
-          if (leadSec > 1e-4) {
-            const single = [proj];
-            const evs = stepProjectiles(single, this.actors, this.colliders, leadSec);
-            for (let k = 0; k < evs.length; k++) {
-              leadEvents.push(evs[k]);
-            }
-            if (!proj.active) {
-              const pIdx = this.projectiles.indexOf(proj);
-              if (pIdx !== -1) this.projectiles.splice(pIdx, 1);
+            if (proj) {
+              const baseLead = leadSecByActor?.get(actor.id) ?? 0;
+              const catchupLead = (cmds.length - 1 - c) * dt;
+              const rawLead = baseLead + catchupLead;
+              const leadSec = Number.isFinite(rawLead)
+                ? clamp(rawLead, 0, MAX_SERVER_SPAWN_LEAD_SEC)
+                : 0;
+              if (leadSec > 1e-4) {
+                const single = [proj];
+                const evs = stepProjectiles(single, this.actors, this.colliders, leadSec);
+                for (let k = 0; k < evs.length; k++) {
+                  leadEvents.push(evs[k]);
+                }
+                if (!proj.active) {
+                  const pIdx = this.projectiles.indexOf(proj);
+                  if (pIdx !== -1) this.projectiles.splice(pIdx, 1);
+                }
+              }
             }
           }
+        }
+      } else {
+        const input = computeBotInput(actor, this.actors, this.ctf, dt);
+        stepActorPhysics(actor, input, dt, this.colliders);
+        updateWeaponCooldowns(actor, input.fire, dt);
+
+        if (input.fire) {
+          const lookDir = getLookDirection(actor.yaw, actor.pitch);
+          tryFireWeapon(
+            actor,
+            lookDir,
+            this.projectiles,
+            this.nextProjId,
+            fireEvents,
+            this.rng
+          );
         }
       }
     }

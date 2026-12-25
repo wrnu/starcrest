@@ -183,6 +183,7 @@ interface ActorVisual {
   weaponMount: THREE.Group;
   weapons: Record<WeaponId, THREE.Group>;
   muzzleFlash: THREE.Group;
+  muzzleGeo: THREE.BufferGeometry;
   muzzleMat: THREE.ShaderMaterial;
   muzzleTimer: number;
   jetEmberAccum: number;
@@ -1111,7 +1112,11 @@ export class GameWorld {
     };
   }
 
-  private createMuzzleStarGroup(colorHex: number, size: number, length: number): { group: THREE.Group; mat: THREE.ShaderMaterial } {
+  private createMuzzleStarGroup(
+    colorHex: number,
+    size: number,
+    length: number
+  ): { group: THREE.Group; geo: THREE.BufferGeometry; mat: THREE.ShaderMaterial } {
     const group = new THREE.Group();
     const mat = createMuzzleStarMaterial(colorHex);
     const frontGeo = new THREE.PlaneGeometry(size, size);
@@ -1128,10 +1133,11 @@ export class GameWorld {
     const mergedGeo = mergeGeometries(parts, false);
     for (const g of parts) g.dispose();
 
-    const mesh = new THREE.Mesh(mergedGeo ?? new THREE.PlaneGeometry(size, size), mat);
+    const geo = mergedGeo ?? new THREE.PlaneGeometry(size, size);
+    const mesh = new THREE.Mesh(geo, mat);
     group.add(mesh);
     group.visible = false;
-    return { group, mat };
+    return { group, geo, mat };
   }
 
   private buildThirdPersonWeaponTemplate(source: THREE.Group): THREE.Group {
@@ -1280,7 +1286,11 @@ export class GameWorld {
     weaponMount.add(wDiscus, wChaingun, wGrenade);
 
     // 3rd-person directional 3D multi-fin muzzle flash cone for cinematic alpine firefights
-    const { group: muzzleFlash, mat: muzzleMat } = this.createMuzzleStarGroup(0xffc048, 0.52, 0.78);
+    const { group: muzzleFlash, geo: muzzleGeo, mat: muzzleMat } = this.createMuzzleStarGroup(
+      0xffc048,
+      0.52,
+      0.78
+    );
     muzzleFlash.position.set(0, 0.04, -0.68);
     weaponMount.add(muzzleFlash);
 
@@ -1303,6 +1313,7 @@ export class GameWorld {
       weaponMount,
       weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade },
       muzzleFlash,
+      muzzleGeo,
       muzzleMat,
       muzzleTimer: 0,
       jetEmberAccum: 0,
@@ -1374,8 +1385,8 @@ export class GameWorld {
     // Attach pixel-perfect viewmodel-space 3D multi-fin jagged star muzzle flashes to each weapon's MuzzlePoint!
     const attachMuzzle = (root: THREE.Group, fallbackPos: [number, number, number], hex: number, size: number, len: number, dur: number): ViewmodelMuzzleFx => {
       const mp = root.getObjectByName('MuzzlePoint');
-      const { group, mat } = this.createMuzzleStarGroup(hex, size, len);
-      this.extraDisposables.push(mat);
+      const { group, geo, mat } = this.createMuzzleStarGroup(hex, size, len);
+      this.extraDisposables.push(geo, mat);
       if (mp) {
         mp.add(group);
       } else {
@@ -1554,6 +1565,7 @@ export class GameWorld {
     vis.rig.commsMat?.dispose();
     vis.flameGeo.dispose();
     vis.flameMat.dispose();
+    vis.muzzleGeo.dispose();
     vis.muzzleMat.dispose();
   }
 

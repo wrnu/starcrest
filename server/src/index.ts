@@ -14,6 +14,7 @@ import { RoomManager } from './roomManager';
 
 const HEARTBEAT_MS = 15_000;
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
+const ROOM_CREATE_COOLDOWN_MS = 3_000;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -39,6 +40,7 @@ interface ClientSession extends RoomClientSocket {
   ws: WebSocket;
   isAlive: boolean;
   lastPingSentMs: number;
+  lastRoomCreateMs: number;
   room: MatchRoom | null;
 }
 
@@ -47,6 +49,7 @@ export interface StarcrestServerOptions {
   host?: string;
   distDir?: string;
   maxRooms?: number;
+  roomCreateCooldownMs?: number;
 }
 
 export interface StarcrestServerHandle {
@@ -91,6 +94,7 @@ export function createStarcrestServer(
 ): Promise<StarcrestServerHandle> {
   const startedAtMs = Date.now();
   const rooms = new RoomManager(options.maxRooms);
+  const roomCreateCooldownMs = options.roomCreateCooldownMs ?? ROOM_CREATE_COOLDOWN_MS;
   const distDir = resolveDistDir(options.distDir);
   let nextClientNum = 1;
 
@@ -210,6 +214,7 @@ export function createStarcrestServer(
       pingMs: 0,
       isAlive: true,
       lastPingSentMs: 0,
+      lastRoomCreateMs: 0,
       room: null,
       sendBinary(data: Uint8Array) {
         if (ws.readyState === WebSocket.OPEN) {
@@ -301,7 +306,19 @@ export function createStarcrestServer(
           break;
         }
         case 'room_create': {
-          leaveCurrentRoom();
+          const nowMs = Date.now();
+          if (
+            roomCreateCooldownMs > 0 &&
+            session.lastRoomCreateMs > 0 &&
+            nowMs - session.lastRoomCreateMs < roomCreateCooldownMs
+          ) {
+            session.sendJson({
+              type: 'error',
+              code: 'RATE_LIMITED',
+              message: 'Please wait a few seconds before creating another room.',
+            });
+            return;
+          }
           const created = rooms.createRoom({
             name: msg.name,
             privacy: msg.privacy,
@@ -315,8 +332,11 @@ export function createStarcrestServer(
             });
             return;
           }
+          session.lastRoomCreateMs = nowMs;
+          leaveCurrentRoom();
           const joined = created.room.addClient(session);
           if (!joined.ok) {
+            rooms.removeRoom(created.room.code);
             session.sendJson({
               type: 'error',
               code: joined.code,
@@ -328,7 +348,6 @@ export function createStarcrestServer(
           break;
         }
         case 'room_join': {
-          leaveCurrentRoom();
           let target: MatchRoom | undefined;
           if (msg.quickPlay || !msg.code) {
             const found = rooms.findOrCreateQuickPlayRoom();
@@ -353,6 +372,21 @@ export function createStarcrestServer(
             }
           }
 
+          if (target === session.room) {
+            target.resendRoomJoined(session.clientId);
+            return;
+          }
+
+          if (target.isFull()) {
+            session.sendJson({
+              type: 'error',
+              code: 'ROOM_FULL',
+              message: 'Room is full (10/10 players).',
+            });
+            return;
+          }
+
+          leaveCurrentRoom();
           const joined = target.addClient(session, msg.preferredTeam);
           if (!joined.ok) {
             session.sendJson({

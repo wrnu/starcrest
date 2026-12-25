@@ -169,4 +169,60 @@ describe('MatchSimulation (STARCREST-032)', () => {
     expect(dz).toBeGreaterThan(4.5);
     expect(dz).toBeLessThan(6.0);
   });
+
+  it('rejects equal-team stacking (1v1 -> 2v0, 2v2 -> 3v1) without dropping flags while allowing balanced switches', () => {
+    const sim = new MatchSimulation({ seed: 303, teamSize: 5, botBackfill: false });
+    const h1 = sim.addHumanPlayer('h1', 'SoloOne', 'crimson_talon');
+
+    // 1v0 -> 0v1 (solo player swapping teams) must still be allowed
+    expect(sim.switchTeam('h1', 'azure_spire').ok).toBe(true);
+    expect(h1.team).toBe('azure_spire');
+    expect(sim.switchTeam('h1', 'crimson_talon').ok).toBe(true);
+    expect(h1.team).toBe('crimson_talon');
+
+    // 1v1 -> 2v0 must be rejected and must NOT drop carried flag
+    const h2 = sim.addHumanPlayer('h2', 'Duelist', 'azure_spire');
+    h1.pos = { ...BASES.azure_spire.flagStand };
+    sim.step(PHYSICS.FIXED_DT, new Map());
+    expect(sim.ctf.flags.azure_spire.carrierId).toBe('h1');
+
+    const denied1v1 = sim.switchTeam('h1', 'azure_spire');
+    expect(denied1v1.ok).toBe(false);
+    expect(h1.team).toBe('crimson_talon');
+    expect(sim.ctf.flags.azure_spire.carrierId).toBe('h1');
+
+    // 2v2 -> 3v1 must also be rejected
+    sim.addHumanPlayer('h3', 'Wing1', 'crimson_talon');
+    sim.addHumanPlayer('h4', 'Wing2', 'azure_spire');
+    expect(sim.switchTeam('h2', 'crimson_talon').ok).toBe(false);
+    expect(h2.team).toBe('azure_spire');
+  });
+
+  it('executes catch-up command batches sequentially (preserving fire clicks and 1:1 physics steps)', () => {
+    const simBatch = new MatchSimulation({ seed: 808, teamSize: 5, botBackfill: false });
+    const simSerial = new MatchSimulation({ seed: 808, teamSize: 5, botBackfill: false });
+    simBatch.addHumanPlayer('h1', 'Pilot', 'crimson_talon');
+    simSerial.addHumanPlayer('h1', 'Pilot', 'crimson_talon');
+
+    const cmd1 = makeCmd(1, { forward: 1, jumpPressed: true, fire: true, weapon: 'discus' });
+    const cmd2 = makeCmd(2, { forward: 1, jumpPressed: false, fire: false, weapon: 'discus' });
+
+    simBatch.step(PHYSICS.FIXED_DT, new Map([['h1', [cmd1, cmd2]]]));
+
+    simSerial.step(PHYSICS.FIXED_DT, new Map([['h1', cmd1]]));
+    simSerial.step(PHYSICS.FIXED_DT, new Map([['h1', cmd2]]));
+
+    const aBatch = simBatch.getActorById('h1')!;
+    const aSerial = simSerial.getActorById('h1')!;
+
+    // Fire click on cmd1 must NOT be dropped by cmd2(fire=false)
+    expect(simBatch.projectiles.length).toBe(1);
+    expect(simSerial.projectiles.length).toBe(1);
+
+    // 2 sequential FIXED_DT physics steps must match 2 serial ticks 1:1
+    expect(aBatch.pos.x).toBeCloseTo(aSerial.pos.x, 5);
+    expect(aBatch.pos.y).toBeCloseTo(aSerial.pos.y, 5);
+    expect(aBatch.pos.z).toBeCloseTo(aSerial.pos.z, 5);
+    expect(aBatch.vel.y).toBeCloseTo(aSerial.vel.y, 5);
+  });
 });

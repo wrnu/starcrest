@@ -69,6 +69,9 @@ export class RoomManager {
   }): { ok: true; room: MatchRoom } | { ok: false; code: string; message: string } {
     this.sweepEmptyRooms();
     if (this.rooms.size >= this.maxRooms) {
+      this.evictOldestEmptyRoom();
+    }
+    if (this.rooms.size >= this.maxRooms) {
       return {
         ok: false,
         code: 'MAX_ROOMS',
@@ -107,6 +110,35 @@ export class RoomManager {
       privacy: 'public',
       botBackfill: true,
     });
+  }
+
+  evictOldestEmptyRoom(): boolean {
+    let oldestCode: string | null = null;
+    let oldestEmptySince = Infinity;
+    for (const [code, room] of this.rooms) {
+      if (room.humanCount > 0) continue;
+      const emptySince = room.getEmptySinceMs() ?? 0;
+      if (emptySince < oldestEmptySince) {
+        oldestEmptySince = emptySince;
+        oldestCode = code;
+      }
+    }
+    if (oldestCode === null) return false;
+    const victim = this.rooms.get(oldestCode);
+    if (victim) {
+      victim.dispose();
+      this.rooms.delete(oldestCode);
+      return true;
+    }
+    return false;
+  }
+
+  removeRoom(code: string): boolean {
+    const room = this.rooms.get(code);
+    if (!room) return false;
+    room.dispose();
+    this.rooms.delete(code);
+    return true;
   }
 
   sweepEmptyRooms(nowMs = Date.now()): void {
