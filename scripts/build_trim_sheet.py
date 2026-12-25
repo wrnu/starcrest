@@ -518,7 +518,7 @@ def build_pine_bough_atlas():
         mat = Matrix.Translation(mid) @ quat.to_matrix().to_4x4()
         bmesh.ops.transform(bm, matrix=mat, verts=ret["verts"])
 
-    def populate_twig_with_needles(p0, p1, needle_len, density, snow_prob=0.32):
+    def populate_twig_with_needles(p0, p1, needle_len, density, snow_prob=0.10):
         v0, v1 = Vector(p0), Vector(p1)
         axis = (v1 - v0).normalized()
         perp = axis.cross(Vector((0, 0, 1)))
@@ -535,12 +535,12 @@ def build_pine_bough_atlas():
                 n_len = needle_len * rng.uniform(0.75, 1.25)
                 tip = base + n_dir * n_len
                 r_pick = rng.random()
-                target_bm = bm_nd if r_pick < 0.36 else (bm_nm if r_pick < 0.78 else bm_nt)
-                add_tapered_seg(target_bm, base, tip, 0.013, 0.003, segs=4)
-            if rng.random() < snow_prob and t > 0.20:
-                sp = base + perp * rng.uniform(-0.07, 0.07) + Vector((0, 0, rng.uniform(0.035, 0.075)))
-                ret = bmesh.ops.create_icosphere(bm_sn, subdivisions=1, radius=rng.uniform(0.042, 0.090))
-                mat = Matrix.Translation(sp) @ Matrix.Diagonal((1.35, 1.15, 0.55, 1.0))
+                target_bm = bm_nd if r_pick < 0.38 else (bm_nm if r_pick < 0.80 else bm_nt)
+                add_tapered_seg(target_bm, base, tip, 0.0155, 0.0038, segs=4)
+            if rng.random() < snow_prob and t > 0.35:
+                sp = base + perp * rng.uniform(-0.04, 0.04) + Vector((0, 0, rng.uniform(0.025, 0.050)))
+                ret = bmesh.ops.create_icosphere(bm_sn, subdivisions=1, radius=rng.uniform(0.016, 0.032))
+                mat = Matrix.Translation(sp) @ Matrix.Diagonal((1.20, 1.05, 0.45, 1.0))
                 bmesh.ops.transform(bm_sn, matrix=mat, verts=ret["verts"])
 
     spine_pts = [
@@ -554,16 +554,16 @@ def build_pine_bough_atlas():
         r0 = 0.042 * (1.0 - i * 0.18)
         r1 = 0.042 * (1.0 - (i + 1) * 0.18)
         add_tapered_seg(bm_twig, spine_pts[i], spine_pts[i + 1], r0, max(0.010, r1), segs=6)
-        populate_twig_with_needles(spine_pts[i], spine_pts[i + 1], 0.18, 26, snow_prob=0.35)
+        populate_twig_with_needles(spine_pts[i], spine_pts[i + 1], 0.18, 26, snow_prob=0.10)
 
     branch_specs = [
-        (-0.78, -1, 0.76, 48, 0.30), (-0.76,  1, 0.74, 46, 0.30),
-        (-0.56, -1, 0.88, 54, 0.34), (-0.54,  1, 0.90, 52, 0.34),
-        (-0.34, -1, 0.86, 52, 0.36), (-0.32,  1, 0.84, 50, 0.36),
-        (-0.10, -1, 0.78, 48, 0.38), (-0.08,  1, 0.80, 47, 0.38),
-        ( 0.14, -1, 0.68, 44, 0.42), ( 0.16,  1, 0.66, 43, 0.42),
-        ( 0.38, -1, 0.54, 38, 0.44), ( 0.40,  1, 0.52, 38, 0.44),
-        ( 0.60, -1, 0.36, 32, 0.40), ( 0.62,  1, 0.36, 32, 0.40),
+        (-0.78, -1, 0.76, 48, 0.08), (-0.76,  1, 0.74, 46, 0.08),
+        (-0.56, -1, 0.88, 54, 0.09), (-0.54,  1, 0.90, 52, 0.09),
+        (-0.34, -1, 0.86, 52, 0.10), (-0.32,  1, 0.84, 50, 0.10),
+        (-0.10, -1, 0.78, 48, 0.11), (-0.08,  1, 0.80, 47, 0.11),
+        ( 0.14, -1, 0.68, 44, 0.12), ( 0.16,  1, 0.66, 43, 0.12),
+        ( 0.38, -1, 0.54, 38, 0.13), ( 0.40,  1, 0.52, 38, 0.13),
+        ( 0.60, -1, 0.36, 32, 0.14), ( 0.62,  1, 0.36, 32, 0.14),
     ]
     for ys, side, blen, ang_d, sp in branch_specs:
         ang = math.radians(ang_d) * side

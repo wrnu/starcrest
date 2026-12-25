@@ -152,7 +152,7 @@ function configureKtx2Texture<T extends THREE.Texture>(
   return tex;
 }
 
-function applySharedPbrMaps(
+export function applySharedPbrMaps(
   mat: THREE.MeshStandardMaterial,
   maps: PbrKtx2Set,
   options: {
@@ -184,6 +184,7 @@ function applySharedPbrMaps(
   if (options.alphaTest !== undefined) {
     mat.alphaTest = options.alphaTest;
     mat.transparent = false;
+    mat.depthWrite = true;
   }
   if (options.doubleSided) {
     mat.side = THREE.DoubleSide;

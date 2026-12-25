@@ -213,12 +213,18 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
 function stripSharedMaterialTextures(document) {
   let stripped = 0;
   for (const mat of document.getRoot().listMaterials()) {
-    if (SHARED_MATERIAL_NAMES.has(mat.getName())) {
+    const name = mat.getName();
+    if (SHARED_MATERIAL_NAMES.has(name)) {
       mat.setBaseColorTexture(null);
       mat.setNormalTexture(null);
       mat.setMetallicRoughnessTexture(null);
       mat.setOcclusionTexture(null);
       stripped++;
+    }
+    if (name === 'PineFoliage') {
+      mat.setAlphaMode('MASK');
+      mat.setAlphaCutoff(0.5);
+      mat.setDoubleSided(true);
     }
   }
   return stripped;
@@ -270,6 +276,15 @@ function inspectAndAssertUVs(document, fileName) {
   }
   if (missing.length > 0) {
     throw new Error(`UV regression in ${fileName}: missing TEXCOORD_0 on ${missing.join(', ')}`);
+  }
+  for (const mat of document.getRoot().listMaterials()) {
+    if (mat.getName() === 'PineFoliage') {
+      if (mat.getAlphaMode() !== 'MASK' || !(mat.getAlphaCutoff() > 0)) {
+        throw new Error(
+          `Material regression in ${fileName}: PineFoliage must use alphaMode=MASK with alphaCutoff>0 (got ${mat.getAlphaMode()}, cutoff=${mat.getAlphaCutoff()})`
+        );
+      }
+    }
   }
   return { uvPrims, totalPrims };
 }

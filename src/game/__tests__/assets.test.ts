@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { MeshoptDecoder } from 'meshoptimizer';
-import { isDecorativeNoShadow } from '../assets';
+import { applySharedPbrMaps, isDecorativeNoShadow } from '../assets';
 
 const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
 
@@ -107,5 +107,38 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(isDecorativeNoShadow(mk('TeamGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('VisorGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('TeamAccent'))).toBe(true);
+  });
+
+  it('normalizes PineFoliage to alphaMode=MASK in GLBs and restores depthWrite=true for alphaTest materials', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    for (const file of ['alpine_pine.glb', 'alpine_pine_lod1.glb']) {
+      const doc = await io.read(path.join(MODELS_DIR, file));
+      const foliageMats = doc
+        .getRoot()
+        .listMaterials()
+        .filter((m) => m.getName() === 'PineFoliage');
+      expect(foliageMats.length, `${file} should define PineFoliage`).toBeGreaterThan(0);
+      for (const mat of foliageMats) {
+        expect(mat.getAlphaMode(), `${file} PineFoliage must use MASK, never BLEND`).toBe('MASK');
+        expect(mat.getAlphaCutoff(), `${file} PineFoliage alphaCutoff`).toBeGreaterThan(0);
+      }
+    }
+
+    // Even if a material arrives from GLTFLoader with BLEND defaults (transparent=true, depthWrite=false),
+    // applySharedPbrMaps with alphaTest must re-enable depthWrite so terrain/sky cannot overwrite canopies.
+    const blendMat = new THREE.MeshStandardMaterial({
+      name: 'PineFoliage',
+      transparent: true,
+      depthWrite: false,
+    });
+    applySharedPbrMaps(blendMat, { albedo: null, normal: null, orm: null }, { alphaTest: 0.5, doubleSided: true });
+    expect(blendMat.alphaTest).toBe(0.5);
+    expect(blendMat.transparent).toBe(false);
+    expect(blendMat.depthWrite).toBe(true);
+    expect(blendMat.side).toBe(THREE.DoubleSide);
   });
 });
