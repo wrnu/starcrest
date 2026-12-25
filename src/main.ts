@@ -2,10 +2,19 @@ import './style.css';
 import { loadGameAssets } from './game/assets';
 import { DEFAULT_AUDIO_SETTINGS } from './game/audio';
 import { GameEngine } from './game/engine';
-import type { AudioSettings, GraphicsQuality, SpatialAudioMode } from './game/types';
+import type {
+  AudioSettings,
+  GraphicsQuality,
+  RoomPrivacy,
+  RoomSummary,
+  SpatialAudioMode,
+} from './game/types';
 import { GameWorld } from './game/world';
+import { NetClient } from './net/client';
+import { sanitizeCallsign, sanitizeRoomCode, sanitizeRoomName } from './net/protocol';
 
 const AUDIO_STORAGE_KEY = 'starcrest_audio_v1';
+const CALLSIGN_STORAGE_KEY = 'starcrest_callsign_v1';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
@@ -20,6 +29,39 @@ const playBtn = document.getElementById('play-btn') as HTMLButtonElement;
 const resumeBtn = document.getElementById('resume-btn') as HTMLButtonElement;
 const restartBtn = document.getElementById('restart-btn') as HTMLButtonElement;
 const rematchBtn = document.getElementById('rematch-btn') as HTMLButtonElement;
+const endLeaveBtn = document.getElementById('end-leave-btn') as HTMLButtonElement;
+
+// Lobby tabs & multiplayer controls
+const tabSolo = document.getElementById('tab-solo') as HTMLButtonElement;
+const tabMp = document.getElementById('tab-mp') as HTMLButtonElement;
+const panelSolo = document.getElementById('panel-solo') as HTMLElement;
+const panelMp = document.getElementById('panel-mp') as HTMLElement;
+
+const mpCallsignInput = document.getElementById('mp-callsign') as HTMLInputElement;
+const mpQuickPlayBtn = document.getElementById('mp-quickplay-btn') as HTMLButtonElement;
+const mpRoomNameInput = document.getElementById('mp-room-name') as HTMLInputElement;
+const mpPrivacySelect = document.getElementById('mp-privacy') as HTMLSelectElement;
+const mpBotBackfillWrap = document.getElementById('mp-bot-backfill-wrap') as HTMLElement;
+const mpBotBackfillCheck = document.getElementById('mp-bot-backfill') as HTMLInputElement;
+const mpCreateBtn = document.getElementById('mp-create-btn') as HTMLButtonElement;
+const mpJoinCodeInput = document.getElementById('mp-join-code') as HTMLInputElement;
+const mpJoinBtn = document.getElementById('mp-join-btn') as HTMLButtonElement;
+const mpRefreshBtn = document.getElementById('mp-refresh-btn') as HTMLButtonElement;
+const mpRoomListEl = document.getElementById('mp-room-list') as HTMLElement;
+const mpStatusEl = document.getElementById('mp-status') as HTMLElement;
+
+// Multiplayer pause controls
+const pauseEyebrow = document.getElementById('pause-eyebrow') as HTMLElement;
+const pauseMpBar = document.getElementById('pause-mp-bar') as HTMLElement;
+const pauseMpRoomLabel = document.getElementById('pause-mp-room-label') as HTMLElement;
+const pauseMpModeLabel = document.getElementById('pause-mp-mode-label') as HTMLElement;
+const pauseOfflineActions = document.getElementById('pause-offline-actions') as HTMLElement;
+const pauseMpActions = document.getElementById('pause-mp-actions') as HTMLElement;
+const mpResumeBtn = document.getElementById('mp-resume-btn') as HTMLButtonElement;
+const mpSwitchTeamBtn = document.getElementById('mp-switch-team-btn') as HTMLButtonElement;
+const mpCopyInviteBtn = document.getElementById('mp-copy-invite-btn') as HTMLButtonElement;
+const mpLeaveBtn = document.getElementById('mp-leave-btn') as HTMLButtonElement;
+const pauseMpToast = document.getElementById('pause-mp-toast') as HTMLElement;
 
 const startSens = document.getElementById('start-sens') as HTMLInputElement;
 const pauseSens = document.getElementById('pause-sens') as HTMLInputElement;
@@ -85,16 +127,207 @@ function saveAudioSettings(settings: AudioSettings): void {
   }
 }
 
+function loadStoredCallsign(): string {
+  try {
+    const raw = window.localStorage.getItem(CALLSIGN_STORAGE_KEY);
+    if (raw) return sanitizeCallsign(raw);
+  } catch {
+    // ignore
+  }
+  return 'Pilot';
+}
+
+function saveCallsign(callsign: string): void {
+  try {
+    window.localStorage.setItem(CALLSIGN_STORAGE_KEY, sanitizeCallsign(callsign));
+  } catch {
+    // ignore
+  }
+}
+
 let engine: GameEngine | null = null;
+let netClient: NetClient | null = null;
+let assetsReady = false;
 let started = false;
 let matchEnded = false;
+let mpBusy = false;
 let currentSens = Number(startSens.value);
 let currentFov = Number(startFov.value);
 let currentQuality: GraphicsQuality = (startQuality.value as GraphicsQuality) || 'high';
 let currentAudio: AudioSettings = loadStoredAudioSettings();
 
+// Deep-link `?room=CODE` support
+const urlParams = new URLSearchParams(window.location.search);
+const deepLinkRoomCode = sanitizeRoomCode(urlParams.get('room') ?? '').slice(0, 4);
+
+mpCallsignInput.value = loadStoredCallsign();
+if (deepLinkRoomCode) {
+  mpJoinCodeInput.value = deepLinkRoomCode;
+}
+
 playBtn.disabled = true;
 playBtn.textContent = 'LOADING MODELS 0%...';
+
+function setMpStatus(text: string, isError = false): void {
+  mpStatusEl.textContent = text;
+  mpStatusEl.className = isError ? 'mp-status error' : 'mp-status';
+}
+
+function setMpControlsDisabled(disabled: boolean): void {
+  mpQuickPlayBtn.disabled = disabled || !assetsReady;
+  mpCreateBtn.disabled = disabled || !assetsReady;
+  mpJoinBtn.disabled = disabled || !assetsReady;
+}
+
+function setActiveTab(tab: 'solo' | 'mp'): void {
+  const isMp = tab === 'mp';
+  tabSolo.classList.toggle('active', !isMp);
+  tabSolo.setAttribute('aria-selected', String(!isMp));
+  tabMp.classList.toggle('active', isMp);
+  tabMp.setAttribute('aria-selected', String(isMp));
+  panelSolo.classList.toggle('visible', !isMp);
+  panelMp.classList.toggle('visible', isMp);
+  if (isMp) {
+    void refreshPublicRooms();
+  }
+}
+
+function syncPrivacyUi(): void {
+  const isPrivate = mpPrivacySelect.value === 'private';
+  mpBotBackfillWrap.classList.toggle('hidden', !isPrivate);
+  if (!isPrivate) {
+    mpBotBackfillCheck.checked = true;
+  }
+}
+
+function renderRoomList(rooms: RoomSummary[]): void {
+  if (rooms.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'mp-room-empty';
+    empty.textContent = 'No public rooms active yet — click QUICK PLAY or CREATE ROOM.';
+    mpRoomListEl.replaceChildren(empty);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const r of rooms) {
+    const row = document.createElement('div');
+    row.className = 'mp-room-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'mp-room-name';
+    nameEl.textContent = r.name;
+
+    const codeEl = document.createElement('span');
+    codeEl.className = 'mp-room-code';
+    codeEl.textContent = r.code;
+
+    const popEl = document.createElement('span');
+    popEl.textContent = `${r.humanCount}/${r.maxHumans}`;
+
+    const scoreEl = document.createElement('span');
+    scoreEl.textContent = `${r.score.crimson_talon}-${r.score.azure_spire}`;
+
+    const joinBtn = document.createElement('button');
+    joinBtn.type = 'button';
+    joinBtn.className = 'mini-btn';
+    joinBtn.textContent = r.humanCount >= r.maxHumans ? 'FULL' : 'JOIN';
+    joinBtn.disabled = !assetsReady || mpBusy || r.humanCount >= r.maxHumans;
+    joinBtn.addEventListener('click', () => {
+      void launchMultiplayerAction(() => {
+        if (!netClient) throw new Error('Not connected');
+        return netClient.joinRoom({ code: r.code });
+      }, `Joining ${r.code}...`);
+    });
+
+    row.append(nameEl, codeEl, popEl, scoreEl, joinBtn);
+    frag.appendChild(row);
+  }
+  mpRoomListEl.replaceChildren(frag);
+}
+
+async function refreshPublicRooms(): Promise<void> {
+  try {
+    const res = await fetch('/api/rooms', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { rooms?: RoomSummary[] };
+    renderRoomList(Array.isArray(data.rooms) ? data.rooms : []);
+  } catch {
+    const empty = document.createElement('div');
+    empty.className = 'mp-room-empty';
+    empty.textContent = 'Multiplayer server offline (run `npm run dev:mp` for local play).';
+    mpRoomListEl.replaceChildren(empty);
+  }
+}
+
+function updatePauseOverlayForMode(): void {
+  const isMp = engine?.getMode() === 'multiplayer';
+  pauseEyebrow.textContent = isMp ? 'MULTIPLAYER LINK LIVE' : 'COMBAT LINK PAUSED';
+  pauseOfflineActions.classList.toggle('hidden', isMp);
+  pauseMpActions.classList.toggle('hidden', !isMp);
+  pauseMpBar.classList.toggle('hidden', !isMp);
+  pauseMpToast.textContent = '';
+
+  if (isMp) {
+    const room = engine?.getRoomInfo();
+    pauseMpRoomLabel.textContent = `ROOM ${room?.code ?? '----'}`;
+    pauseMpModeLabel.textContent = room?.botBackfill === false ? 'NO BOTS DUEL' : '5v5 CTF';
+  }
+}
+
+function updateUrlRoomParam(code: string | null): void {
+  try {
+    const url = new URL(window.location.href);
+    if (code) {
+      url.searchParams.set('room', code);
+    } else {
+      url.searchParams.delete('room');
+    }
+    window.history.replaceState({}, '', url.toString());
+  } catch {
+    // ignore history API failures
+  }
+}
+
+async function launchMultiplayerAction(
+  action: () => Promise<import('./net/client').RoomJoinedPayload>,
+  statusText: string
+): Promise<void> {
+  if (!engine || !assetsReady || mpBusy) return;
+  mpBusy = true;
+  setMpControlsDisabled(true);
+  setMpStatus(statusText);
+
+  try {
+    const callsign = sanitizeCallsign(mpCallsignInput.value);
+    mpCallsignInput.value = callsign;
+    saveCallsign(callsign);
+
+    if (!netClient) {
+      netClient = new NetClient();
+    }
+    await netClient.connect(callsign);
+    const joined = await action();
+
+    started = true;
+    matchEnded = false;
+    startOverlay.classList.remove('visible');
+    pauseOverlay.classList.remove('visible');
+    endOverlay.classList.remove('visible');
+    setMpStatus('');
+    updateUrlRoomParam(joined.room.code);
+    engine.startMultiplayer(netClient, joined);
+    updatePauseOverlayForMode();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setMpStatus(msg, true);
+  } finally {
+    mpBusy = false;
+    setMpControlsDisabled(false);
+  }
+}
 
 function syncSens(val: number): void {
   currentSens = val;
@@ -151,8 +384,66 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
   engine?.setAudioSettings(currentAudio);
 }
 
-// Initialize audio sliders from persisted settings immediately
+// Initialize audio sliders and tabs immediately
 syncAudio(currentAudio, false);
+syncPrivacyUi();
+if (deepLinkRoomCode) {
+  setActiveTab('mp');
+}
+
+tabSolo.addEventListener('click', () => setActiveTab('solo'));
+tabMp.addEventListener('click', () => setActiveTab('mp'));
+mpPrivacySelect.addEventListener('change', syncPrivacyUi);
+mpCallsignInput.addEventListener('change', () => {
+  const clean = sanitizeCallsign(mpCallsignInput.value);
+  mpCallsignInput.value = clean;
+  saveCallsign(clean);
+});
+mpJoinCodeInput.addEventListener('input', () => {
+  mpJoinCodeInput.value = sanitizeRoomCode(mpJoinCodeInput.value).slice(0, 4);
+});
+mpRefreshBtn.addEventListener('click', () => {
+  void refreshPublicRooms();
+});
+
+mpQuickPlayBtn.addEventListener('click', () => {
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.joinRoom({ quickPlay: true });
+  }, 'Connecting to Quick Play...');
+});
+
+mpCreateBtn.addEventListener('click', () => {
+  const privacy: RoomPrivacy = mpPrivacySelect.value === 'private' ? 'private' : 'public';
+  const botBackfill = privacy === 'private' ? mpBotBackfillCheck.checked : true;
+  const rawName = mpRoomNameInput.value.trim();
+  const name = rawName ? sanitizeRoomName(rawName) : undefined;
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.createRoom({ name, privacy, botBackfill });
+  }, 'Creating room...');
+});
+
+const handleJoinByCode = (): void => {
+  const code = sanitizeRoomCode(mpJoinCodeInput.value).slice(0, 4);
+  mpJoinCodeInput.value = code;
+  if (code.length < 4) {
+    setMpStatus('Enter a 4-character room code.', true);
+    return;
+  }
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.joinRoom({ code });
+  }, `Joining room ${code}...`);
+};
+
+mpJoinBtn.addEventListener('click', handleJoinByCode);
+mpJoinCodeInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    handleJoinByCode();
+  }
+});
 
 startSens.addEventListener('input', () => syncSens(Number(startSens.value)));
 pauseSens.addEventListener('input', () => syncSens(Number(pauseSens.value)));
@@ -197,7 +488,9 @@ playBtn.addEventListener('click', () => {
   startOverlay.classList.remove('visible');
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
-  engine.start();
+  updateUrlRoomParam(null);
+  engine.startOffline();
+  updatePauseOverlayForMode();
 });
 
 resumeBtn.addEventListener('click', () => {
@@ -205,6 +498,54 @@ resumeBtn.addEventListener('click', () => {
   pauseOverlay.classList.remove('visible');
   engine.start();
 });
+
+mpResumeBtn.addEventListener('click', () => {
+  if (!engine) return;
+  pauseOverlay.classList.remove('visible');
+  engine.start();
+});
+
+mpSwitchTeamBtn.addEventListener('click', () => {
+  if (!engine) return;
+  engine.switchTeam();
+  pauseMpToast.textContent = 'Team switch requested...';
+});
+
+mpCopyInviteBtn.addEventListener('click', () => {
+  const room = engine?.getRoomInfo();
+  if (!room) return;
+  const inviteUrl = new URL(window.location.href);
+  inviteUrl.searchParams.set('room', room.code);
+  const urlStr = inviteUrl.toString();
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard
+      .writeText(urlStr)
+      .then(() => {
+        pauseMpToast.textContent = `Invite copied: ?room=${room.code}`;
+      })
+      .catch(() => {
+        pauseMpToast.textContent = `Invite code: ${room.code}`;
+      });
+  } else {
+    pauseMpToast.textContent = `Invite code: ${room.code}`;
+  }
+});
+
+const handleLeaveMatch = (): void => {
+  if (!engine) return;
+  started = false;
+  matchEnded = false;
+  pauseOverlay.classList.remove('visible');
+  endOverlay.classList.remove('visible');
+  startOverlay.classList.add('visible');
+  updateUrlRoomParam(null);
+  engine.leaveMultiplayer();
+  netClient = null;
+  setActiveTab('mp');
+};
+
+mpLeaveBtn.addEventListener('click', handleLeaveMatch);
+endLeaveBtn.addEventListener('click', handleLeaveMatch);
 
 restartBtn.addEventListener('click', () => {
   if (!engine) return;
@@ -229,14 +570,35 @@ void loadGameAssets(renderer, (pct) => {
   engine = new GameEngine(canvas, renderer, hudRoot, assets, {
     onPauseChange: (paused) => {
       if (!started || matchEnded) return;
+      if (paused) updatePauseOverlayForMode();
       pauseOverlay.classList.toggle('visible', paused);
     },
-    onMatchEnd: (winner, summary) => {
+    onMatchEnd: (winner, summary, rematchCountdownSec) => {
       matchEnded = true;
       pauseOverlay.classList.remove('visible');
       endTitle.textContent = winner;
       endSummary.textContent = summary;
+      const isMp = engine?.getMode() === 'multiplayer';
+      rematchBtn.classList.toggle('hidden', isMp);
+      endLeaveBtn.classList.toggle('hidden', !isMp);
+      if (isMp && rematchCountdownSec !== undefined) {
+        endSummary.textContent = `${summary}`;
+      }
       endOverlay.classList.add('visible');
+    },
+    onMatchResume: () => {
+      matchEnded = false;
+      endOverlay.classList.remove('visible');
+      pauseOverlay.classList.remove('visible');
+    },
+    onNetError: (message) => {
+      if (pauseOverlay.classList.contains('visible')) {
+        pauseMpToast.textContent = message;
+      }
+    },
+    onLeaveMultiplayer: () => {
+      started = false;
+      matchEnded = false;
     },
   });
   engine.setSensitivity(currentSens);
@@ -244,8 +606,18 @@ void loadGameAssets(renderer, (pct) => {
   engine.setQuality(currentQuality);
   engine.setAudioSettings(currentAudio);
 
+  assetsReady = true;
   playBtn.disabled = false;
   playBtn.textContent = 'DEPLOY TO MISTFALL VALLEY';
+  setMpControlsDisabled(false);
+
+  if (deepLinkRoomCode.length === 4) {
+    setActiveTab('mp');
+    void launchMultiplayerAction(() => {
+      if (!netClient) throw new Error('Not connected');
+      return netClient.joinRoom({ code: deepLinkRoomCode });
+    }, `Joining invite room ${deepLinkRoomCode}...`);
+  }
 });
 
 window.addEventListener('beforeunload', () => {

@@ -12,6 +12,7 @@ function makeCombatant(id: string, team: Team, pos = BASES[team].center): ActorS
     id,
     name: id,
     team,
+    controller: id === 'player' ? 'human' : 'bot',
     isPlayer: id === 'player',
     role: 'capper',
     pos: { x: pos.x, y: pos.y, z: pos.z },

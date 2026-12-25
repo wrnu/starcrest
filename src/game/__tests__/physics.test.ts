@@ -20,6 +20,7 @@ function makeActor(x = 0, z = 0): ActorState {
     id: 'test-actor',
     name: 'Tester',
     team: 'crimson_talon',
+    controller: 'human',
     isPlayer: true,
     role: 'capper',
     pos: { x, y: getHeight(x, z), z },

@@ -17,71 +17,182 @@
 
       <!-- Start / Title Overlay -->
       <div id="start-overlay" class="overlay visible">
-        <div class="overlay-card">
+        <div class="overlay-card lobby-card">
           <div class="eyebrow">HIGH-VELOCITY ALPINE SKI-JET CTF</div>
           <h1 class="title">STAR<span class="accent">CREST</span></h1>
-          <p class="subtitle">
-            Press <strong>Space</strong> to Jump &mdash; tap <strong>Space</strong> repeatedly on
-            landing to Ski downhill, boost with <strong>RMB / Shift</strong>, and lead shots with
-            50% velocity inheritance.
-          </p>
-          <div class="controls-grid">
-            <div><kbd>W A S D</kbd> Move / Carve</div>
-            <div><kbd>Space</kbd> Jump &bull; Tap to Ski</div>
-            <div><kbd>RMB</kbd> / <kbd>Shift</kbd> Jetpack</div>
-            <div><kbd>LMB</kbd> Fire Weapon</div>
-            <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Wheel</kbd> Weapons</div>
-            <div><kbd>V</kbd> Quick-Comms</div>
-            <div><kbd>Tab</kbd> Scoreboard</div>
-            <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
+
+          <div class="lobby-tabs" role="tablist">
+            <button id="tab-solo" class="lobby-tab active" type="button" role="tab" aria-selected="true">
+              SOLO SKIRMISH
+            </button>
+            <button id="tab-mp" class="lobby-tab" type="button" role="tab" aria-selected="false">
+              MULTIPLAYER
+            </button>
           </div>
-          <div class="settings-row settings-row-3">
-            <label>
-              Sensitivity <span id="start-sens-val">1.0</span>
-              <input id="start-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
-            </label>
-            <label>
-              FOV <span id="start-fov-val">90°</span>
-              <input id="start-fov" type="range" min="75" max="115" step="1" value="90" />
-            </label>
-            <label>
-              Graphics Quality
-              <select id="start-quality" class="quality-select">
-                <option value="high" selected>HIGH (N8AO + 2K)</option>
-                <option value="balanced">BALANCED (1K Fast)</option>
-              </select>
-            </label>
+
+          <!-- Solo Skirmish Tab -->
+          <div id="panel-solo" class="lobby-panel visible">
+            <p class="subtitle">
+              Press <strong>Space</strong> to Jump &mdash; tap <strong>Space</strong> repeatedly on
+              landing to Ski downhill, boost with <strong>RMB / Shift</strong>, and lead shots with
+              50% velocity inheritance.
+            </p>
+            <div class="controls-grid">
+              <div><kbd>W A S D</kbd> Move / Carve</div>
+              <div><kbd>Space</kbd> Jump &bull; Tap to Ski</div>
+              <div><kbd>RMB</kbd> / <kbd>Shift</kbd> Jetpack</div>
+              <div><kbd>LMB</kbd> Fire Weapon</div>
+              <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Wheel</kbd> Weapons</div>
+              <div><kbd>V</kbd> Quick-Comms</div>
+              <div><kbd>Tab</kbd> Scoreboard</div>
+              <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
+            </div>
+            <div class="settings-row settings-row-3">
+              <label>
+                Sensitivity <span id="start-sens-val">1.0</span>
+                <input id="start-sens" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+              </label>
+              <label>
+                FOV <span id="start-fov-val">90°</span>
+                <input id="start-fov" type="range" min="75" max="115" step="1" value="90" />
+              </label>
+              <label>
+                Graphics Quality
+                <select id="start-quality" class="quality-select">
+                  <option value="high" selected>HIGH (N8AO + 2K)</option>
+                  <option value="balanced">BALANCED (1K Fast)</option>
+                </select>
+              </label>
+            </div>
+            <div class="settings-row settings-row-4">
+              <label>
+                Master <span id="start-master-val">80%</span>
+                <input id="start-master" type="range" min="0" max="100" step="5" value="80" />
+              </label>
+              <label>
+                SFX <span id="start-sfx-val">90%</span>
+                <input id="start-sfx" type="range" min="0" max="100" step="5" value="90" />
+              </label>
+              <label>
+                Ambient <span id="start-ambient-val">65%</span>
+                <input id="start-ambient" type="range" min="0" max="100" step="5" value="65" />
+              </label>
+              <label>
+                Spatial Audio
+                <select id="start-spatial" class="quality-select">
+                  <option value="hrtf" selected>HRTF 3D</option>
+                  <option value="stereo">Stereo</option>
+                </select>
+              </label>
+            </div>
+            <button id="play-btn" class="primary-btn" disabled>LOADING ASSETS 0%...</button>
           </div>
-          <div class="settings-row settings-row-4">
-            <label>
-              Master <span id="start-master-val">80%</span>
-              <input id="start-master" type="range" min="0" max="100" step="5" value="80" />
-            </label>
-            <label>
-              SFX <span id="start-sfx-val">90%</span>
-              <input id="start-sfx" type="range" min="0" max="100" step="5" value="90" />
-            </label>
-            <label>
-              Ambient <span id="start-ambient-val">65%</span>
-              <input id="start-ambient" type="range" min="0" max="100" step="5" value="65" />
-            </label>
-            <label>
-              Spatial Audio
-              <select id="start-spatial" class="quality-select">
-                <option value="hrtf" selected>HRTF 3D</option>
-                <option value="stereo">Stereo</option>
-              </select>
-            </label>
+
+          <!-- Multiplayer Tab -->
+          <div id="panel-mp" class="lobby-panel">
+            <div class="mp-top-row">
+              <label class="mp-field">
+                <span>CALLSIGN</span>
+                <input
+                  id="mp-callsign"
+                  class="text-input"
+                  type="text"
+                  maxlength="16"
+                  placeholder="Pilot"
+                  autocomplete="nickname"
+                />
+              </label>
+              <button id="mp-quickplay-btn" class="primary-btn mp-quickplay-btn" type="button" disabled>
+                QUICK PLAY (5v5 CTF)
+              </button>
+            </div>
+
+            <div class="mp-grid">
+              <!-- Create Room -->
+              <div class="mp-box">
+                <div class="mp-box-title">CREATE ROOM</div>
+                <label class="mp-field">
+                  <span>ROOM NAME (OPTIONAL)</span>
+                  <input
+                    id="mp-room-name"
+                    class="text-input"
+                    type="text"
+                    maxlength="24"
+                    placeholder="Mistfall Arena"
+                  />
+                </label>
+                <div class="mp-create-opts">
+                  <label class="mp-field">
+                    <span>PRIVACY</span>
+                    <select id="mp-privacy" class="quality-select">
+                      <option value="public" selected>Public (5v5 Backfill)</option>
+                      <option value="private">Private (Invite Code)</option>
+                    </select>
+                  </label>
+                  <label id="mp-bot-backfill-wrap" class="mp-toggle hidden">
+                    <input id="mp-bot-backfill" type="checkbox" checked />
+                    <span>AI Bot Backfill <small>(uncheck for No-Bots Duel)</small></span>
+                  </label>
+                </div>
+                <button id="mp-create-btn" class="secondary-btn mp-full-btn" type="button" disabled>
+                  CREATE &amp; DEPLOY
+                </button>
+              </div>
+
+              <!-- Join by Code -->
+              <div class="mp-box">
+                <div class="mp-box-title">JOIN BY ROOM CODE</div>
+                <p class="mp-hint">
+                  Enter a 4-character invite code (or open a <code>?room=CODE</code> invite link).
+                </p>
+                <div class="mp-join-row">
+                  <input
+                    id="mp-join-code"
+                    class="text-input mp-code-input"
+                    type="text"
+                    maxlength="4"
+                    placeholder="K7MP"
+                    autocomplete="off"
+                  />
+                  <button id="mp-join-btn" class="secondary-btn" type="button" disabled>
+                    JOIN
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Public Room Browser -->
+            <div class="mp-browser">
+              <div class="mp-browser-header">
+                <span class="mp-box-title">PUBLIC ROOM BROWSER</span>
+                <button id="mp-refresh-btn" class="mini-btn" type="button">REFRESH</button>
+              </div>
+              <div class="mp-room-head">
+                <span>ROOM</span>
+                <span>CODE</span>
+                <span>HUMANS</span>
+                <span>SCORE</span>
+                <span></span>
+              </div>
+              <div id="mp-room-list" class="mp-room-list">
+                <div class="mp-room-empty">Click REFRESH to browse active public rooms.</div>
+              </div>
+            </div>
+
+            <div id="mp-status" class="mp-status" aria-live="polite"></div>
           </div>
-          <button id="play-btn" class="primary-btn" disabled>LOADING ASSETS 0%...</button>
         </div>
       </div>
 
       <!-- Pause Overlay -->
       <div id="pause-overlay" class="overlay">
         <div class="overlay-card compact">
-          <div class="eyebrow">COMBAT LINK PAUSED</div>
+          <div id="pause-eyebrow" class="eyebrow">COMBAT LINK PAUSED</div>
           <h2 class="title small">PAUSED</h2>
+          <div id="pause-mp-bar" class="pause-mp-bar hidden">
+            <span id="pause-mp-room-label">ROOM ----</span>
+            <span id="pause-mp-mode-label">5v5 CTF</span>
+          </div>
           <div class="settings-row settings-row-3">
             <label>
               Sensitivity <span id="pause-sens-val">1.0</span>
@@ -120,10 +231,17 @@
               </select>
             </label>
           </div>
-          <div class="btn-row">
+          <div id="pause-offline-actions" class="btn-row">
             <button id="resume-btn" class="primary-btn">RESUME</button>
             <button id="restart-btn" class="secondary-btn">RESTART MATCH</button>
           </div>
+          <div id="pause-mp-actions" class="btn-row mp-pause-actions hidden">
+            <button id="mp-resume-btn" class="primary-btn">RESUME</button>
+            <button id="mp-switch-team-btn" class="secondary-btn" type="button">SWITCH TEAM</button>
+            <button id="mp-copy-invite-btn" class="secondary-btn" type="button">COPY INVITE</button>
+            <button id="mp-leave-btn" class="secondary-btn danger-btn" type="button">LEAVE MATCH</button>
+          </div>
+          <div id="pause-mp-toast" class="mp-status"></div>
         </div>
       </div>
 
@@ -133,7 +251,12 @@
           <div class="eyebrow">MATCH COMPLETE</div>
           <h2 id="end-title" class="title small">CRIMSON TALON VICTORY</h2>
           <p id="end-summary" class="subtitle"></p>
-          <button id="rematch-btn" class="primary-btn">PLAY REMATCH</button>
+          <div class="btn-row">
+            <button id="rematch-btn" class="primary-btn">PLAY REMATCH</button>
+            <button id="end-leave-btn" class="secondary-btn danger-btn hidden" type="button">
+              LEAVE MATCH
+            </button>
+          </div>
         </div>
       </div>
     </div>

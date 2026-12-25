@@ -7,3 +7,4 @@ assets_raw/
 .venv-3d/
 *.blend1
 __pycache__/
+server/dist/

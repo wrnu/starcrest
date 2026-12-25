@@ -30,10 +30,30 @@ Carve downhill across **Mistfall Valley**, boost over crests with your jetpack, 
 ## Development
 ```bash
 npm install
-npm run dev       # Start local dev server at http://localhost:5173
-npm test          # Run Vitest physics, weapons, CTF, and AI tests
-npm run build     # Typecheck and create production bundle in dist/
+npm run dev          # Start offline Vite client at http://localhost:5173
+npm run dev:mp       # Start Vite client (:5173) + authoritative 60 Hz WS server (:8080)
+npm test             # Run Vitest physics, weapons, CTF, AI, and multiplayer netcode tests
+npm run build        # Typecheck and create production client bundle in dist/
+npm run server:build # Typecheck and compile authoritative server into server/dist/
+npm run server:start # Run single-origin production server (serves dist/ + /ws + /health on :8080)
 ```
+
+## Multiplayer & Single-Container Deployment
+Starcrest v7 runs an authoritative 60 Hz Node.js WebSocket server (`server/`) executing the exact same TypeScript simulation (`src/game/sim.ts`) as offline Solo Skirmish, supporting **5v5 CTF with automatic AI bot backfill** plus **Private "No Bots" duels** (`?room=CODE` invite links, room browser, and synchronized `[V]` tactical voice comms).
+
+### Local / LAN Play
+```bash
+npm run dev:mp
+# Open http://localhost:5173 (or share your LAN IP:5173) -> MULTIPLAYER tab
+```
+
+### Single-Container Docker (Fly.io / Railway / Render / VPS)
+```bash
+docker build -t starcrest .
+docker run --rm -p 8080:8080 starcrest
+# Open http://localhost:8080 (health check: http://localhost:8080/health)
+```
+For Fly.io, copy `fly.toml.example` to `fly.toml`, choose your app name/region, and run `fly deploy`.
 
 ## License
 

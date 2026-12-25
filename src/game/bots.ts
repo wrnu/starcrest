@@ -1,82 +1,105 @@
 import { BASES, CTF, MAP, PHYSICS, WEAPONS } from './config';
 import { getEnemyTeam, type CtfState } from './ctf';
 import { getAltitudeAboveTerrain } from './physics';
-import { getNormal } from './terrain';
+import { getHeight, getNormal } from './terrain';
 import type { ActorState, BotRole, MoveInput, Team, Vec3, WeaponId } from './types';
 
-interface BotRosterEntry {
+export interface BotRosterEntry {
   name: string;
   role: BotRole;
 }
 
-const CRIMSON_TALON_BOTS: BotRosterEntry[] = [
-  { name: 'Valkyrie', role: 'capper' },
-  { name: 'Kestrel', role: 'chaser' },
-  { name: 'Corsair', role: 'defender' },
-  { name: 'Warden', role: 'defender' },
-];
+export const BOT_ROSTERS: Record<Team, BotRosterEntry[]> = {
+  crimson_talon: [
+    { name: 'Valkyrie', role: 'capper' },
+    { name: 'Kestrel', role: 'chaser' },
+    { name: 'Corsair', role: 'defender' },
+    { name: 'Warden', role: 'defender' },
+    { name: 'Raptor', role: 'capper' },
+  ],
+  azure_spire: [
+    { name: 'Iceman', role: 'capper' },
+    { name: 'Phantom', role: 'capper' },
+    { name: 'Striker', role: 'chaser' },
+    { name: 'Aegis', role: 'defender' },
+    { name: 'Bulwark', role: 'defender' },
+  ],
+};
 
-const AZURE_SPIRE_BOTS: BotRosterEntry[] = [
-  { name: 'Iceman', role: 'capper' },
-  { name: 'Phantom', role: 'capper' },
-  { name: 'Striker', role: 'chaser' },
-  { name: 'Aegis', role: 'defender' },
-  { name: 'Bulwark', role: 'defender' },
-];
+export function createSingleBot(
+  team: Team,
+  slotIndex: number,
+  existingIds?: Set<string>,
+  spawnOffset = 0
+): ActorState {
+  const roster = BOT_ROSTERS[team];
+  const idx = ((slotIndex % roster.length) + roster.length) % roster.length;
+  const entry = roster[idx];
+  const spawns = BASES[team].spawns;
+  const spawn = spawns[(idx + spawnOffset) % spawns.length];
+  const groundY = getHeight(spawn.x, spawn.z);
+
+  let idNum = idx + 1;
+  let id = `${team}_bot_${idNum}`;
+  if (existingIds) {
+    while (existingIds.has(id)) {
+      idNum += 1;
+      id = `${team}_bot_${idNum}`;
+    }
+  }
+
+  return {
+    id,
+    name: entry.name,
+    team,
+    controller: 'bot',
+    isPlayer: false,
+    role: entry.role,
+    pos: { x: spawn.x, y: Math.max(spawn.y, groundY), z: spawn.z },
+    vel: { x: 0, y: 0, z: 0 },
+    yaw: team === 'crimson_talon' ? 0 : Math.PI,
+    pitch: 0,
+    grounded: true,
+    skiing: false,
+    jetting: false,
+    jumpBufferTimer: 0,
+    coyoteTimer: 0,
+    skiPulseTimer: 0,
+    skiChainTimer: 0,
+    skiChain: 0,
+    energy: PHYSICS.MAX_ENERGY,
+    jetRechargeTimer: 0,
+    health: CTF.MAX_HEALTH,
+    maxHealth: CTF.MAX_HEALTH,
+    alive: true,
+    respawnTimer: 0,
+    weapon: 'discus',
+    weaponCooldown: 0,
+    chaingunSpin: 0,
+    ammo: {
+      discus: WEAPONS.discus.maxAmmo,
+      chaingun: WEAPONS.chaingun.maxAmmo,
+      grenade: WEAPONS.grenade.maxAmmo,
+    },
+    kills: 0,
+    deaths: 0,
+    caps: 0,
+    outOfBounds: false,
+    botTimer: idx * 1.3,
+    botWaypointIndex: 0,
+  };
+}
 
 export function createTeamBots(): ActorState[] {
   const bots: ActorState[] = [];
-
-  const addTeam = (team: Team, roster: BotRosterEntry[], spawnOffset: number) => {
-    for (let i = 0; i < roster.length; i++) {
-      const entry = roster[i];
-      const spawn = BASES[team].spawns[(i + spawnOffset) % BASES[team].spawns.length];
-      bots.push({
-        id: `${team}_bot_${i + 1}`,
-        name: entry.name,
-        team,
-        isPlayer: false,
-        role: entry.role,
-        pos: { x: spawn.x, y: spawn.y, z: spawn.z },
-        vel: { x: 0, y: 0, z: 0 },
-        yaw: team === 'crimson_talon' ? 0 : Math.PI,
-        pitch: 0,
-        grounded: true,
-        skiing: false,
-        jetting: false,
-        jumpBufferTimer: 0,
-        coyoteTimer: 0,
-        skiPulseTimer: 0,
-        skiChainTimer: 0,
-        skiChain: 0,
-        energy: PHYSICS.MAX_ENERGY,
-        jetRechargeTimer: 0,
-        health: CTF.MAX_HEALTH,
-        maxHealth: CTF.MAX_HEALTH,
-        alive: true,
-        respawnTimer: 0,
-        weapon: 'discus',
-        weaponCooldown: 0,
-        chaingunSpin: 0,
-        ammo: {
-          discus: WEAPONS.discus.maxAmmo,
-          chaingun: WEAPONS.chaingun.maxAmmo,
-          grenade: WEAPONS.grenade.maxAmmo,
-        },
-        kills: 0,
-        deaths: 0,
-        caps: 0,
-        outOfBounds: false,
-        botTimer: i * 1.3,
-        botWaypointIndex: 0,
-      });
-    }
-  };
-
   // Player takes Crimson Talon spawn 0; 4 CT bots take spawns 1..4
-  addTeam('crimson_talon', CRIMSON_TALON_BOTS, 1);
+  for (let i = 0; i < 4; i++) {
+    bots.push(createSingleBot('crimson_talon', i, undefined, 1));
+  }
   // 5 Azure Spire bots take spawns 0..4
-  addTeam('azure_spire', AZURE_SPIRE_BOTS, 0);
+  for (let i = 0; i < 5; i++) {
+    bots.push(createSingleBot('azure_spire', i, undefined, 0));
+  }
   return bots;
 }
 

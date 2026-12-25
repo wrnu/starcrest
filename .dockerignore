@@ -1,0 +1,10 @@
+node_modules/
+dist/
+server/dist/
+assets_raw/
+.tools/
+.venv-3d/
+.git/
+*.log
+*.blend1
+.DS_Store

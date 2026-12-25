@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ACTOR_VOICE_COOLDOWN_SEC,
   computeVoiceEnvelope,
   GLOBAL_VOICE_COOLDOWN_SEC,
   resolveVoicePersona,
+  VoiceCommsEngine,
   VoiceDirector,
   type VoiceManifest,
 } from '../voice';
@@ -110,5 +111,41 @@ describe('Sci-Fi Trooper Voice Pack, Personas & Tactical VoiceDirector (STARCRES
       if (e > peak) peak = e;
     }
     expect(peak).toBeGreaterThan(0.5);
+  });
+
+  it('falls back to radio comms cue when decodeVoiceArrayBuffer resolves to null', async () => {
+    const playFlagCue = vi.fn();
+    const playVoiceBuffer = vi.fn();
+    const fakeSound = {
+      decodeVoiceArrayBuffer: vi.fn().mockResolvedValue(null),
+      playVoiceBuffer,
+      playFlagCue,
+      stopActiveVoice: vi.fn(),
+    } as unknown as import('../audio').SoundEngine;
+
+    const engine = new VoiceCommsEngine(fakeSound);
+    // Inject a pre-fetched raw buffer for deploy_01 to exercise the null-decode path
+    (engine as unknown as { rawBuffers: Map<string, ArrayBuffer> }).rawBuffers.set(
+      'deploy_01',
+      new ArrayBuffer(16)
+    );
+
+    engine.trigger(
+      {
+        actorId: 'bot_1',
+        actorName: 'Valkyrie',
+        team: 'crimson_talon',
+        role: 'capper',
+        category: 'deploy',
+        preferredLineId: 'deploy_01',
+        pos: { x: 0, y: 0, z: 0 },
+      },
+      { x: 0, y: 0, z: 0 }
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(playVoiceBuffer).not.toHaveBeenCalled();
+    expect(playFlagCue).toHaveBeenCalledWith('comms');
   });
 });

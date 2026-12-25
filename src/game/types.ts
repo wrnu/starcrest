@@ -10,11 +10,23 @@ export type WeaponId = 'discus' | 'chaingun' | 'grenade';
 
 export type BotRole = 'capper' | 'chaser' | 'defender';
 
+export type ActorController = 'human' | 'bot';
+
 export type FlagStatus = 'AT_BASE' | 'CARRIED' | 'DROPPED';
 
 export type SurfaceType = 'snow' | 'rock' | 'grass' | 'metal';
 
 export type SpatialAudioMode = 'hrtf' | 'stereo';
+
+export type QuickCommKey = 'S' | 'C' | 'D' | 'T' | 'A' | 'H';
+
+export type RoomPrivacy = 'public' | 'private';
+
+export type NetConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting';
 
 export interface AudioSettings {
   masterVolume: number; // 0..1
@@ -61,10 +73,18 @@ export interface MoveInput {
   fire: boolean;
 }
 
+export interface PlayerCommand extends MoveInput {
+  seq: number; // monotonic uint32 per client
+  tick: number; // client local tick
+  weapon: WeaponId; // requested active weapon
+  clientTimeMs?: number; // optional low 32-bit monotonic ms
+}
+
 export interface ActorState {
   id: string;
   name: string;
   team: Team;
+  controller: ActorController;
   isPlayer: boolean;
   role: BotRole;
   pos: Vec3;
@@ -145,6 +165,40 @@ export interface ScoreRow {
   deaths: number;
   caps: number;
   isPlayer: boolean;
+  controller?: ActorController;
+  pingMs?: number;
+}
+
+export interface RoomSummary {
+  code: string;
+  name: string;
+  privacy: RoomPrivacy;
+  botBackfill: boolean;
+  humanCount: number;
+  maxHumans: number;
+  score: Record<Team, number>;
+  matchTimeRemaining: number;
+}
+
+export interface RosterEntry {
+  slotId: number;
+  actorId: string;
+  name: string;
+  team: Team;
+  controller: ActorController;
+  role: BotRole;
+}
+
+export interface NetHudStatus {
+  mode: 'offline' | 'multiplayer';
+  state: NetConnectionState;
+  pingMs: number;
+  roomCode: string;
+  roomName?: string;
+  botBackfill: boolean;
+  humanCount: number;
+  maxHumans: number;
+  disconnectReason?: string;
 }
 
 export interface ActiveCommState {
@@ -192,6 +246,7 @@ export interface HudSnapshot {
   muted: boolean;
   carryingEnemyFlag: boolean;
   activeComm: ActiveCommState | null;
+  net?: NetHudStatus;
 }
 
 export type GraphicsQuality = 'high' | 'balanced';

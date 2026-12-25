@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "rootDir": "..",
+    "outDir": "./dist",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "../src/game/types.ts",
+    "../src/game/config.ts",
+    "../src/game/terrain.ts",
+    "../src/game/surface.ts",
+    "../src/game/physics.ts",
+    "../src/game/weapons.ts",
+    "../src/game/ctf.ts",
+    "../src/game/bots.ts",
+    "../src/game/sim.ts",
+    "../src/net/protocol.ts"
+  ]
+}

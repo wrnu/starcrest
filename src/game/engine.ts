@@ -1,17 +1,15 @@
 import * as THREE from 'three';
 import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
-import { resolveVoicePersona, VoiceCommsEngine } from './voice';
-import { computeBotInput, createTeamBots } from './bots';
 import { BASES, CTF, PHYSICS, WEAPON_ORDER, WEAPONS } from './config';
 import {
   createCtfState,
-  dropFlagForActor,
-  stepCtf,
+  getEnemyTeam,
   type CtfEvent,
   type CtfState,
 } from './ctf';
-import { clampDelta, getLookDirection, stepActorPhysics } from './physics';
+import { clampDelta, getLookDirection } from './physics';
+import { MatchSimulation, QUICK_COMMS, type SimEvent } from './sim';
 import { getSurfaceType } from './surface';
 import { getHeight } from './terrain';
 import type {
@@ -22,32 +20,47 @@ import type {
   HudSnapshot,
   IffMarker,
   MoveInput,
+  NetConnectionState,
+  NetHudStatus,
+  PlayerCommand,
   ProjectileState,
+  QuickCommKey,
+  RoomSummary,
+  RosterEntry,
   Team,
   Vec3,
   WeaponId,
 } from './types';
+import { resolveVoicePersona, VoiceCommsEngine } from './voice';
+import type { WeaponEvent } from './weapons';
 import {
-  stepProjectiles,
-  tryFireWeapon,
-  updateWeaponCooldowns,
-  type WeaponEvent,
-} from './weapons';
-import { GameWorld, type CameraFxOffsets, type TestFxKind } from './world';
+  GameWorld,
+  type CameraFxOffsets,
+  type NetDebugTelemetry,
+  type TestFxKind,
+} from './world';
+import type { NetClient, RoomJoinedPayload } from '../net/client';
+import { SnapshotInterpolator } from '../net/interpolation';
+import { ClientPredictor } from '../net/prediction';
+import type { ServerSnapshot, SnapshotActor } from '../net/protocol';
 import { HudRenderer } from '../ui/hud';
 
 export interface EngineCallbacks {
   onPauseChange: (paused: boolean) => void;
-  onMatchEnd: (winner: string, summary: string) => void;
+  onMatchEnd: (winner: string, summary: string, rematchCountdownSec?: number) => void;
+  onMatchResume?: () => void;
+  onNetStateChange?: (state: NetConnectionState, reason?: string) => void;
+  onNetError?: (message: string) => void;
+  onLeaveMultiplayer?: () => void;
 }
 
-const COMMS_LINES: Record<string, { text: string; lineId: string }> = {
-  KeyS: { text: 'Scrap!', lineId: 'quick_comms_01' },
-  KeyC: { text: 'I have the flag—cover me!', lineId: 'quick_comms_02' },
-  KeyD: { text: 'Defend our flag!', lineId: 'quick_comms_03' },
-  KeyT: { text: 'Thanks—owe you one!', lineId: 'quick_comms_04' },
-  KeyA: { text: 'Attack their base!', lineId: 'quick_comms_05' },
-  KeyH: { text: 'Need cover, coming in hot!', lineId: 'quick_comms_06' },
+const KEY_CODE_TO_COMM: Record<string, QuickCommKey> = {
+  KeyS: 'S',
+  KeyC: 'C',
+  KeyD: 'D',
+  KeyT: 'T',
+  KeyA: 'A',
+  KeyH: 'H',
 };
 
 const REPAIR_PADS: Vec3[] = [
@@ -80,15 +93,31 @@ export class GameEngine {
   private lastTime = 0;
   private accumulator = 0;
 
+  // Offline vs Multiplayer state
+  private mode: 'offline' | 'multiplayer' = 'offline';
+  private sim: MatchSimulation;
+  private localPlayerId = 'player';
+  private localSlotId = -1;
   private player!: ActorState;
   private actors: ActorState[] = [];
   private projectiles: ProjectileState[] = [];
-  private ctf!: CtfState;
+  private ctf: CtfState = createCtfState();
 
-  private nextProjId = { value: 1 };
+  // Multiplayer netcode components
+  private netClient: NetClient | null = null;
+  private netState: NetConnectionState = 'disconnected';
+  private netDisconnectReason = '';
+  private roomInfo: RoomSummary | null = null;
+  private readonly predictor = new ClientPredictor();
+  private readonly interpolator = new SnapshotInterpolator();
+  private readonly rosterBySlot = new Map<number, RosterEntry>();
+  private readonly pingByActorId = new Map<string, number>();
+  private readonly actorPool = new Map<string, ActorState>();
+  private mpMatchEndNotified = false;
+  private lastServerTick = 0;
+
   private nextFeedId = 1;
-  private spawnCounter = 0;
-
+  private offlineCmdSeq = 1;
   private feed: FeedEvent[] = [];
   private hitmarkerTimer = 0;
   private hitmarkerAirshot = false;
@@ -130,20 +159,48 @@ export class GameEngine {
     this.voice = new VoiceCommsEngine(this.sound);
     this.voice.prefetch();
     this.callbacks = callbacks;
+    this.sim = new MatchSimulation({ seed: 1337, teamSize: 5, botBackfill: true });
 
     this.world.registerDebugHooks({
       getAudioTelemetry: () => this.sound.getTelemetry(),
+      getNetTelemetry: () => this.getNetDebugTelemetry(),
       triggerTestFx: (kind) => this.handleDebugTriggerTestFx(kind),
     });
 
-    this.resetMatchState();
+    this.resetOfflineMatchState();
     this.syncCamera({ roll: 0, shakePitch: 0, shakeYaw: 0, shakeRoll: 0, dipY: 0 });
     this.world.updateSunShadowFocus(this.player.pos);
-    this.world.syncActors(this.actors, 0);
+    this.world.syncActors(this.actors, 0, this.localPlayerId);
     this.world.syncFlags(this.ctf.flags, 0);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
     this.bindEvents();
+  }
+
+  getMode(): 'offline' | 'multiplayer' {
+    return this.mode;
+  }
+
+  getRoomInfo(): RoomSummary | null {
+    return this.roomInfo;
+  }
+
+  private getNetDebugTelemetry(): NetDebugTelemetry {
+    const humanCount =
+      this.mode === 'multiplayer'
+        ? this.actors.filter((a) => a.controller === 'human').length
+        : 1;
+    return {
+      netMode: this.mode,
+      netState: this.mode === 'multiplayer' ? this.netState : 'disconnected',
+      roomCode: this.roomInfo?.code ?? '',
+      pingMs: this.netClient ? this.netClient.getPingMs() : 0,
+      botBackfill: this.roomInfo ? this.roomInfo.botBackfill : true,
+      humanCount,
+      ackSeq: this.predictor.lastAckSeq,
+      interpDelayMs: Math.round(this.interpolator.getDelayMs()),
+      reconcileErrorM: Number(this.predictor.lastReconcileErrorM.toFixed(4)),
+    };
   }
 
   private handleDebugTriggerTestFx(kind: TestFxKind): void {
@@ -157,20 +214,28 @@ export class GameEngine {
       const pos: Vec3 = { x, y, z };
       const weapon: WeaponId = kind === 'grenade_blast' ? 'grenade' : 'discus';
       const surface = getSurfaceType(pos, this.world.colliders);
-      this.world.spawnExplosion(pos, weapon === 'grenade' ? 9.5 : 8.5, weapon, { x: 0, y: 1, z: 0 }, surface);
+      this.world.spawnExplosion(
+        pos,
+        weapon === 'grenade' ? 9.5 : 8.5,
+        weapon,
+        { x: 0, y: 1, z: 0 },
+        surface
+      );
       this.world.vfx.addTrauma(weapon === 'grenade' ? 0.55 : 0.38);
       this.sound.playExplosion(pos, this.player.pos, weapon === 'grenade');
     } else if (kind === 'voice_comm') {
-      const speaker = this.actors.find((a) => !a.isPlayer && a.alive) ?? this.player;
+      const speaker =
+        this.actors.find((a) => a.id !== this.localPlayerId && a.alive) ?? this.player;
+      const isLocal = speaker.id === this.localPlayerId;
       this.voice.trigger(
         {
           actorId: speaker.id,
           actorName: speaker.name,
           team: speaker.team,
-          role: speaker.isPlayer ? 'player' : speaker.role,
+          role: isLocal ? 'player' : speaker.role,
           category: 'flag_grab',
           pos: speaker.pos,
-          isPlayer: speaker.isPlayer,
+          isPlayer: isLocal,
         },
         this.player.pos
       );
@@ -200,18 +265,66 @@ export class GameEngine {
     this.hud.render(this.buildHudSnapshot());
   }
 
-  private createPlayer(): ActorState {
-    const spawn = BASES.crimson_talon.spawns[0];
-    const groundY = getHeight(spawn.x, spawn.z);
+  private clearHudTransientState(): void {
+    this.feed = [];
+    this.hitmarkerTimer = 0;
+    this.hitmarkerAirshot = false;
+    this.killConfirmTimer = 0;
+    this.damageIndicatorTimer = 0;
+    this.damageIndicatorAngle = 0;
+    this.bannerTimer = 0;
+    this.bannerText = '';
+    this.commsOpen = false;
+    this.scoreboardVisible = false;
+    this.jumpTapQueued = false;
+    this.accumulator = 0;
+    this.footstepDist = 0;
+    this.dryFireTimer = 0;
+    this.playerHealing = false;
+    this.world.vfx.clearAll();
+    this.voice.reset();
+  }
+
+  private resetOfflineMatchState(): void {
+    this.mode = 'offline';
+    this.roomInfo = null;
+    this.netState = 'disconnected';
+    this.netDisconnectReason = '';
+    this.matchOver = false;
+    this.mpMatchEndNotified = false;
+    this.localPlayerId = 'player';
+    this.localSlotId = -1;
+    this.offlineCmdSeq = 1;
+    this.world.clearActors();
+
+    this.sim = new MatchSimulation({ seed: 1337, teamSize: 5, botBackfill: true });
+    this.player = this.sim.addHumanPlayer('player', 'You', 'crimson_talon');
+    this.player.isPlayer = true;
+    // Drain synthetic join roster event on fresh offline start
+    this.sim.drainPendingEvents();
+
+    this.actors = this.sim.actors;
+    this.projectiles = this.sim.projectiles;
+    this.ctf = this.sim.ctf;
+
+    this.clearHudTransientState();
+    this.prevYaw = this.player.yaw;
+    this.pushFeed('CTF Match Started — First to 5 Captures!', 'alert');
+  }
+
+  private createActorShellFromRoster(entry: RosterEntry): ActorState {
+    const sp = BASES[entry.team].spawns[0];
+    const gy = getHeight(sp.x, sp.z);
     return {
-      id: 'player',
-      name: 'You',
-      team: 'crimson_talon',
-      isPlayer: true,
-      role: 'capper',
-      pos: { x: spawn.x, y: Math.max(spawn.y, groundY), z: spawn.z },
+      id: entry.actorId,
+      name: entry.name,
+      team: entry.team,
+      controller: entry.controller,
+      isPlayer: entry.actorId === this.localPlayerId,
+      role: entry.role,
+      pos: { x: sp.x, y: Math.max(sp.y, gy), z: sp.z },
       vel: { x: 0, y: 0, z: 0 },
-      yaw: 0,
+      yaw: entry.team === 'crimson_talon' ? 0 : Math.PI,
       pitch: -0.05,
       grounded: true,
       skiing: false,
@@ -244,71 +357,348 @@ export class GameEngine {
     };
   }
 
-  private resetMatchState(): void {
-    this.matchOver = false;
-    this.player = this.createPlayer();
-    const bots = createTeamBots();
-    this.actors = [this.player, ...bots];
-    this.projectiles = [];
-    this.ctf = createCtfState();
-    this.feed = [];
-    this.hitmarkerTimer = 0;
-    this.hitmarkerAirshot = false;
-    this.killConfirmTimer = 0;
-    this.damageIndicatorTimer = 0;
-    this.damageIndicatorAngle = 0;
-    this.bannerTimer = 0;
-    this.commsOpen = false;
-    this.scoreboardVisible = false;
-    this.jumpTapQueued = false;
-    this.accumulator = 0;
+  private applyRoster(roster: RosterEntry[], room?: RoomSummary): void {
+    if (room) {
+      this.roomInfo = room;
+    }
+    this.rosterBySlot.clear();
+    const activeIds = new Set<string>();
 
-    this.prevYaw = this.player.yaw;
-    this.footstepDist = 0;
-    this.dryFireTimer = 0;
-    this.playerHealing = false;
+    for (let i = 0; i < roster.length; i++) {
+      const r = roster[i];
+      this.rosterBySlot.set(r.slotId, r);
+      activeIds.add(r.actorId);
+      if (r.actorId === this.localPlayerId) {
+        this.localSlotId = r.slotId;
+      }
+      const existing = this.actorPool.get(r.actorId);
+      if (existing) {
+        existing.name = r.name;
+        existing.team = r.team;
+        existing.controller = r.controller;
+        existing.role = r.role;
+        existing.isPlayer = r.actorId === this.localPlayerId;
+      } else {
+        this.actorPool.set(r.actorId, this.createActorShellFromRoster(r));
+      }
+    }
 
-    this.world.vfx.clearAll();
-    this.voice.reset();
-    this.pushFeed('CTF Match Started — First to 5 Captures!', 'alert');
+    for (const id of this.actorPool.keys()) {
+      if (!activeIds.has(id)) {
+        this.actorPool.delete(id);
+        this.pingByActorId.delete(id);
+      }
+    }
+
+    const local = this.actorPool.get(this.localPlayerId);
+    if (local) {
+      this.player = local;
+    }
+    this.actors = Array.from(this.actorPool.values());
   }
 
-  private respawnActor(actor: ActorState): void {
-    const spawns = BASES[actor.team].spawns;
-    const sp = spawns[this.spawnCounter++ % spawns.length];
-    const gy = getHeight(sp.x, sp.z);
-    actor.pos.x = sp.x;
-    actor.pos.y = Math.max(sp.y, gy);
-    actor.pos.z = sp.z;
-    actor.vel.x = 0;
-    actor.vel.y = 0;
-    actor.vel.z = 0;
-    actor.yaw = actor.team === 'crimson_talon' ? 0 : Math.PI;
-    actor.pitch = 0;
-    actor.grounded = true;
-    actor.skiing = false;
-    actor.jetting = false;
-    actor.jumpBufferTimer = 0;
-    actor.coyoteTimer = 0;
-    actor.skiPulseTimer = 0;
-    actor.skiChainTimer = 0;
-    actor.skiChain = 0;
-    actor.energy = PHYSICS.MAX_ENERGY;
-    actor.jetRechargeTimer = 0;
-    actor.health = actor.maxHealth;
-    actor.alive = true;
-    actor.respawnTimer = 0;
-    actor.weaponCooldown = 0;
-    actor.chaingunSpin = 0;
-    actor.ammo.discus = WEAPONS.discus.maxAmmo;
-    actor.ammo.chaingun = WEAPONS.chaingun.maxAmmo;
-    actor.ammo.grenade = WEAPONS.grenade.maxAmmo;
-    actor.botWaypointIndex = 0;
-
-    if (actor.isPlayer) {
-      this.damageIndicatorTimer = 0;
-      this.sound.playRespawn();
+  startOffline(): void {
+    if (this.mode === 'multiplayer') {
+      this.detachNetClient(true);
     }
+    this.resetOfflineMatchState();
+    this.start();
+  }
+
+  startMultiplayer(netClient: NetClient, joined: RoomJoinedPayload): void {
+    this.detachNetClient(false);
+    this.mode = 'multiplayer';
+    this.netClient = netClient;
+    this.netState = netClient.getState();
+    this.netDisconnectReason = '';
+    this.roomInfo = joined.room;
+    this.localPlayerId = joined.localActorId;
+    this.localSlotId = joined.localSlotId;
+    this.matchOver = false;
+    this.mpMatchEndNotified = false;
+    this.lastServerTick = 0;
+
+    this.predictor.reset();
+    this.interpolator.reset();
+    this.actorPool.clear();
+    this.pingByActorId.clear();
+    this.world.clearActors();
+    this.ctf = createCtfState();
+    this.projectiles = [];
+
+    this.applyRoster(joined.roster, joined.room);
+    if (!this.player) {
+      this.player = this.createActorShellFromRoster({
+        slotId: joined.localSlotId,
+        actorId: joined.localActorId,
+        name: 'Pilot',
+        team: 'crimson_talon',
+        controller: 'human',
+        role: 'capper',
+      });
+      this.actorPool.set(this.player.id, this.player);
+      this.actors = [this.player];
+    }
+
+    this.clearHudTransientState();
+    this.prevYaw = this.player.yaw;
+
+    netClient.setCallbacks({
+      onStateChange: (state, reason) => {
+        this.netState = state;
+        this.netDisconnectReason = reason ?? '';
+        this.callbacks.onNetStateChange?.(state, reason);
+      },
+      onSnapshot: (snap, recvTimeMs) => {
+        this.handleServerSnapshot(snap, recvTimeMs);
+      },
+      onSimEvents: (events) => {
+        this.handleSimEvents(events, true);
+      },
+      onRosterUpdate: (roster, room) => {
+        this.applyRoster(roster, room);
+      },
+      onRejoined: (payload) => {
+        this.localPlayerId = payload.localActorId;
+        this.localSlotId = payload.localSlotId;
+        this.roomInfo = payload.room;
+        this.predictor.reset();
+        this.interpolator.reset();
+        this.actorPool.clear();
+        this.world.clearActors();
+        this.applyRoster(payload.roster, payload.room);
+        this.pushFeed(`Reconnected to ${payload.room.name} [${payload.room.code}]`, 'alert');
+      },
+      onError: (_code, message) => {
+        this.pushFeed(`[SERVER] ${message}`, 'alert');
+        this.callbacks.onNetError?.(message);
+      },
+    });
+
+    const modeTag = joined.room.botBackfill ? '5v5 CTF' : 'NO BOTS DUEL';
+    this.pushFeed(
+      `Joined ${joined.room.name} [${joined.room.code}] (${modeTag})`,
+      'alert'
+    );
+
+    this.start();
+  }
+
+  leaveMultiplayer(): void {
+    if (this.mode !== 'multiplayer') return;
+    this.detachNetClient(true);
+    this.paused = true;
+    this.exitPointerLockSafe();
+    this.sound.setPaused(true);
+    this.resetOfflineMatchState();
+    this.syncCamera({ roll: 0, shakePitch: 0, shakeYaw: 0, shakeRoll: 0, dipY: 0 });
+    this.world.syncActors(this.actors, 0, this.localPlayerId);
+    this.world.syncFlags(this.ctf.flags, 0);
+    this.world.render();
+    this.hud.render(this.buildHudSnapshot());
+    this.callbacks.onLeaveMultiplayer?.();
+  }
+
+  switchTeam(): void {
+    if (this.mode !== 'multiplayer' || !this.netClient) return;
+    const target = getEnemyTeam(this.player.team);
+    this.netClient.switchTeam(target);
+  }
+
+  private detachNetClient(leaveAndDisconnect: boolean): void {
+    if (!this.netClient) return;
+    const client = this.netClient;
+    this.netClient = null;
+    client.setCallbacks({});
+    if (leaveAndDisconnect) {
+      client.leaveRoom();
+      client.disconnect();
+    }
+  }
+
+  private handleServerSnapshot(snap: ServerSnapshot, recvTimeMs: number): void {
+    if (this.mode !== 'multiplayer') return;
+    this.lastServerTick = snap.serverTick;
+    this.interpolator.pushSnapshot(snap, recvTimeMs);
+
+    // Update live pings for scoreboard
+    for (let i = 0; i < snap.actors.length; i++) {
+      const a = snap.actors[i];
+      const entry = this.rosterBySlot.get(a.slotId);
+      if (entry) {
+        this.pingByActorId.set(entry.actorId, a.pingMs);
+      }
+    }
+
+    // Reconcile local player via ClientPredictor
+    const authLocal = snap.actors.find((a) => a.slotId === this.localSlotId);
+    if (authLocal) {
+      const prevAlive = this.player.alive;
+      this.predictor.reconcile(this.player, authLocal, snap.ackInputSeq, this.world.colliders);
+      if (!prevAlive && this.player.alive) {
+        this.damageIndicatorTimer = 0;
+        this.sound.playRespawn();
+      }
+    }
+
+    this.predictor.reconcileCosmeticProjectiles(snap.projectiles, this.localSlotId);
+
+    // Handle multiplayer rematch reset when server clears matchEnded
+    if (snap.matchEnded) {
+      if (!this.mpMatchEndNotified) {
+        this.mpMatchEndNotified = true;
+        this.matchOver = true;
+        this.exitPointerLockSafe();
+        const winner = snap.winner ?? 'draw';
+        const title =
+          winner === 'draw'
+            ? 'MATCH DRAW'
+            : `${BASES[winner].name.toUpperCase()} VICTORY`;
+        const summary = `Final Score — Crimson Talon ${snap.score.crimson_talon} : ${snap.score.azure_spire} Azure Spire | Your Stats: ${this.player.caps} Caps, ${this.player.kills} Kills, ${this.player.deaths} Deaths`;
+        this.callbacks.onMatchEnd(title, summary, snap.rematchCountdownSec);
+      } else {
+        const winner = snap.winner ?? 'draw';
+        const title =
+          winner === 'draw'
+            ? 'MATCH DRAW'
+            : `${BASES[winner].name.toUpperCase()} VICTORY`;
+        const summary = `Final Score — Crimson Talon ${snap.score.crimson_talon} : ${snap.score.azure_spire} Azure Spire | Rematch in ${Math.ceil(snap.rematchCountdownSec)}s`;
+        this.callbacks.onMatchEnd(title, summary, snap.rematchCountdownSec);
+      }
+    } else if (this.mpMatchEndNotified) {
+      // Server started a new match automatically!
+      this.mpMatchEndNotified = false;
+      this.matchOver = false;
+        this.world.vfx.clearAll();
+      this.pushFeed('Rematch Started — First to 5 Captures!', 'alert');
+      this.callbacks.onMatchResume?.();
+    }
+  }
+
+  private applyInterpolatedSnapshot(nowMs: number): void {
+    const sample = this.interpolator.sample(nowMs);
+    if (!sample) return;
+
+    this.ctf.score.crimson_talon = sample.score.crimson_talon;
+    this.ctf.score.azure_spire = sample.score.azure_spire;
+    this.ctf.matchTimeRemaining = sample.matchTimeRemaining;
+    this.ctf.winner = sample.winner;
+
+    const teams: Team[] = ['crimson_talon', 'azure_spire'];
+    for (const t of teams) {
+      const sf = sample.flags[t];
+      const cf = this.ctf.flags[t];
+      cf.status = sf.status;
+      cf.dropTimer = sf.dropTimer;
+      cf.pos.x = sf.pos.x;
+      cf.pos.y = sf.pos.y;
+      cf.pos.z = sf.pos.z;
+      cf.vel.x = sf.vel.x;
+      cf.vel.y = sf.vel.y;
+      cf.vel.z = sf.vel.z;
+      cf.carrierId =
+        sf.carrierSlotId >= 0 ? (this.rosterBySlot.get(sf.carrierSlotId)?.actorId ?? null) : null;
+    }
+
+    const activeActors: ActorState[] = [];
+    for (let i = 0; i < sample.actors.length; i++) {
+      const sa = sample.actors[i];
+      const meta = this.rosterBySlot.get(sa.slotId);
+      const actorId = meta ? meta.actorId : `slot_${sa.slotId}`;
+
+      if (actorId === this.localPlayerId) {
+        activeActors.push(this.player);
+        continue;
+      }
+
+      let actor = this.actorPool.get(actorId);
+      if (!actor) {
+        actor = this.createActorShellFromRoster(
+          meta ?? {
+            slotId: sa.slotId,
+            actorId,
+            name: sa.controller === 'human' ? 'Pilot' : 'Trooper',
+            team: sa.team,
+            controller: sa.controller,
+            role: sa.role,
+          }
+        );
+        this.actorPool.set(actorId, actor);
+      }
+
+      this.copySnapshotIntoRemoteActor(actor, sa, meta);
+      activeActors.push(actor);
+    }
+
+    if (!activeActors.includes(this.player)) {
+      activeActors.unshift(this.player);
+    }
+    this.actors = activeActors;
+
+    // Combine interpolated authoritative projectiles + local cosmetic projectiles
+    const combinedProj: ProjectileState[] = [];
+    for (let i = 0; i < sample.projectiles.length; i++) {
+      const sp = sample.projectiles[i];
+      const ownerId = this.rosterBySlot.get(sp.ownerSlotId)?.actorId ?? `slot_${sp.ownerSlotId}`;
+      const cfg = WEAPONS[sp.weapon];
+      combinedProj.push({
+        id: sp.id,
+        weapon: sp.weapon,
+        ownerId,
+        team: sp.team,
+        pos: sp.pos,
+        prevPos: sp.pos,
+        vel: sp.vel,
+        age: sp.age,
+        maxAge: cfg.maxAge,
+        bouncesLeft: sp.bouncesLeft,
+        active: true,
+      });
+    }
+    const cosmetics = this.predictor.getCosmeticProjectiles();
+    for (let i = 0; i < cosmetics.length; i++) {
+      combinedProj.push(cosmetics[i]);
+    }
+    this.projectiles = combinedProj;
+  }
+
+  private copySnapshotIntoRemoteActor(
+    actor: ActorState,
+    sa: SnapshotActor,
+    meta?: RosterEntry
+  ): void {
+    if (meta) {
+      actor.name = meta.name;
+    }
+    actor.team = sa.team;
+    actor.controller = sa.controller;
+    actor.isPlayer = false;
+    actor.role = sa.role;
+    actor.alive = sa.alive;
+    actor.grounded = sa.grounded;
+    actor.skiing = sa.skiing;
+    actor.jetting = sa.jetting;
+    actor.outOfBounds = sa.outOfBounds;
+    actor.skiChain = sa.skiChain;
+    actor.pos.x = sa.pos.x;
+    actor.pos.y = sa.pos.y;
+    actor.pos.z = sa.pos.z;
+    actor.vel.x = sa.vel.x;
+    actor.vel.y = sa.vel.y;
+    actor.vel.z = sa.vel.z;
+    actor.yaw = sa.yaw;
+    actor.pitch = sa.pitch;
+    actor.health = sa.health;
+    actor.energy = sa.energy;
+    actor.weapon = sa.weapon;
+    actor.ammo.discus = sa.ammo.discus;
+    actor.ammo.chaingun = sa.ammo.chaingun;
+    actor.ammo.grenade = sa.ammo.grenade;
+    actor.weaponCooldown = sa.weaponCooldown;
+    actor.respawnTimer = sa.respawnTimer;
+    actor.kills = sa.kills;
+    actor.deaths = sa.deaths;
+    actor.caps = sa.caps;
   }
 
   private pushFeed(text: string, kind: FeedEvent['kind'] = 'normal'): void {
@@ -374,23 +764,28 @@ export class GameEngine {
     }
 
     if (!e.repeat) {
-      if (this.commsOpen && COMMS_LINES[e.code]) {
-        const entry = COMMS_LINES[e.code];
+      const commKey = KEY_CODE_TO_COMM[e.code];
+      if (this.commsOpen && commKey) {
         this.commsOpen = false;
-        this.pushFeed(`[COMMS] You: "${entry.text}"`, 'comms');
-        this.voice.trigger(
-          {
-            actorId: this.player.id,
-            actorName: 'You',
-            team: this.player.team,
-            role: 'player',
-            category: 'quick_comms',
-            pos: this.player.pos,
-            isPlayer: true,
-            preferredLineId: entry.lineId,
-          },
-          this.player.pos
-        );
+        if (this.mode === 'multiplayer' && this.netClient) {
+          this.netClient.sendQuickComm(commKey);
+        } else {
+          const entry = QUICK_COMMS[commKey];
+          this.pushFeed(`[COMMS] ${this.player.name}: "${entry.text}"`, 'comms');
+          this.voice.trigger(
+            {
+              actorId: this.player.id,
+              actorName: this.player.name,
+              team: this.player.team,
+              role: 'player',
+              category: 'quick_comms',
+              pos: this.player.pos,
+              isPlayer: true,
+              preferredLineId: entry.lineId,
+            },
+            this.player.pos
+          );
+        }
         return;
       }
       if (e.code === 'KeyV') {
@@ -492,9 +887,21 @@ export class GameEngine {
     this.scoreboardVisible = false;
     this.sound.unlock();
     this.voice.ensureLoaded();
-    const lead = this.actors.find((a) => !a.isPlayer && a.team === this.player.team && a.alive);
+    const lead = this.actors.find(
+      (a) => a.id !== this.localPlayerId && a.team === this.player.team && a.alive
+    );
     if (lead) {
-      this.voice.trigger({ actorId: lead.id, actorName: lead.name, team: lead.team, role: lead.role, category: 'deploy', pos: lead.pos }, this.player.pos);
+      this.voice.trigger(
+        {
+          actorId: lead.id,
+          actorName: lead.name,
+          team: lead.team,
+          role: lead.controller === 'human' ? 'player' : lead.role,
+          category: 'deploy',
+          pos: lead.pos,
+        },
+        this.player.pos
+      );
     }
     this.sound.setPaused(false);
     this.requestPointerLockSafe();
@@ -515,19 +922,29 @@ export class GameEngine {
     this.mouseRight = false;
     this.commsOpen = false;
     this.scoreboardVisible = false;
-    this.sound.setPaused(true);
+    // In multiplayer, Esc opens a non-blocking menu — keep match audio alive at lower focus or unpaused
+    if (this.mode === 'offline') {
+      this.sound.setPaused(true);
+    } else {
+      this.exitPointerLockSafe();
+    }
     this.callbacks.onPauseChange(true);
   }
 
   restart(): void {
+    if (this.mode === 'multiplayer') {
+      this.start();
+      return;
+    }
     this.accumulator = 0;
-    this.resetMatchState();
+    this.resetOfflineMatchState();
     this.start();
   }
 
   dispose(): void {
     this.running = false;
     cancelAnimationFrame(this.rafId);
+    this.detachNetClient(true);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('keydown', this.handleKeyDown);
@@ -568,6 +985,18 @@ export class GameEngine {
   }
 
   private getPlayerInput(): MoveInput {
+    if (this.paused || this.matchOver) {
+      this.jumpTapQueued = false;
+      return {
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: false,
+        yaw: this.player.yaw,
+        pitch: this.player.pitch,
+        fire: false,
+      };
+    }
     const forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
     const right = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
     const jumpPressed = this.jumpTapQueued;
@@ -587,7 +1016,7 @@ export class GameEngine {
     for (let i = 0; i < this.actors.length; i++) {
       if (this.actors[i].id === id) return this.actors[i];
     }
-    return undefined;
+    return this.actorPool.get(id);
   }
 
   private computeRelativeDamageAngle(sourcePos: Vec3): number {
@@ -602,23 +1031,76 @@ export class GameEngine {
     return Math.atan2(dotRight, dotFwd);
   }
 
-  private handleWeaponEvents(events: WeaponEvent[]): void {
+  private triggerLocalFireFeedback(weapon: WeaponId, pos: Vec3): void {
+    this.world.triggerWeaponRecoil(weapon === 'chaingun' ? 0.03 : 0.095, weapon);
+    this.world.spawnMuzzleFlashForPlayer(weapon);
+    const fireTrauma = weapon === 'grenade' ? 0.2 : weapon === 'discus' ? 0.16 : 0.045;
+    this.world.vfx.addTrauma(fireTrauma);
+    this.sound.playWeaponFire(weapon, pos, this.player.pos, true);
+  }
+
+  private handleSimEvents(events: SimEvent[], fromNetwork: boolean): void {
+    const weaponEvents: WeaponEvent[] = [];
+    const ctfEvents: CtfEvent[] = [];
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.kind === 'weapon') {
+        weaponEvents.push(ev.event);
+      } else if (ev.kind === 'ctf') {
+        ctfEvents.push(ev.event);
+      } else if (ev.kind === 'comms') {
+        const isLocal = ev.actorId === this.localPlayerId;
+        this.pushFeed(`[COMMS] ${ev.actorName}: "${ev.text}"`, 'comms');
+        this.voice.trigger(
+          {
+            actorId: ev.actorId,
+            actorName: ev.actorName,
+            team: ev.team,
+            role: ev.role,
+            category: 'quick_comms',
+            pos: ev.pos,
+            isPlayer: isLocal,
+            preferredLineId: ev.lineId,
+          },
+          this.player.pos
+        );
+      } else if (ev.kind === 'roster') {
+        const teamName = BASES[ev.team].name;
+        if (ev.action === 'join') {
+          this.pushFeed(`${ev.actorName} joined ${teamName}`, 'normal');
+        } else if (ev.action === 'leave') {
+          this.pushFeed(`${ev.actorName} left the match`, 'normal');
+        } else if (ev.action === 'team_switch') {
+          this.pushFeed(`${ev.actorName} switched to ${teamName}`, 'alert');
+        }
+      }
+    }
+
+    if (weaponEvents.length > 0) {
+      this.handleWeaponEvents(weaponEvents, fromNetwork);
+    }
+    if (ctfEvents.length > 0) {
+      this.handleCtfEvents(ctfEvents, fromNetwork);
+    }
+  }
+
+  private handleWeaponEvents(events: WeaponEvent[], fromNetwork: boolean): void {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'fire') {
-        const isLocal = ev.shooterId === this.player.id;
+        const isLocal = ev.shooterId === this.localPlayerId;
         if (isLocal) {
-          this.world.triggerWeaponRecoil(ev.weapon === 'chaingun' ? 0.03 : 0.095, ev.weapon);
-          this.world.spawnMuzzleFlashForPlayer(ev.weapon);
-          const fireTrauma =
-            ev.weapon === 'grenade' ? 0.2 : ev.weapon === 'discus' ? 0.16 : 0.045;
-          this.world.vfx.addTrauma(fireTrauma);
+          // In multiplayer, local fire VFX/SFX already played instantaneously on cosmetic prediction
+          if (!fromNetwork) {
+            this.triggerLocalFireFeedback(ev.weapon, ev.pos);
+          }
         } else {
           const shooter = this.findActorById(ev.shooterId);
           const dir = shooter ? getLookDirection(shooter.yaw, shooter.pitch) : { x: 0, y: 0, z: -1 };
           this.world.triggerActorRecoil(ev.shooterId, ev.weapon === 'chaingun' ? 0.35 : 0.92);
           this.world.spawnMuzzleFlashForActor(ev.shooterId, ev.pos, dir, ev.weapon);
-          if (shooter && Math.random() < 0.14) {
+          if (shooter && shooter.controller === 'bot' && Math.random() < 0.14) {
             this.voice.trigger(
               {
                 actorId: shooter.id,
@@ -631,8 +1113,8 @@ export class GameEngine {
               this.player.pos
             );
           }
+          this.sound.playWeaponFire(ev.weapon, ev.pos, this.player.pos, false);
         }
-        this.sound.playWeaponFire(ev.weapon, ev.pos, this.player.pos, isLocal);
       } else if (ev.type === 'bounce') {
         this.sound.playBounce(ev.pos, this.player.pos, ev.surface ?? 'rock');
       } else if (ev.type === 'explode') {
@@ -655,7 +1137,7 @@ export class GameEngine {
           this.sound.playBulletImpact(ev.pos, surface);
         }
       } else if (ev.type === 'hit') {
-        if (ev.attackerId === this.player.id && ev.victimId !== this.player.id) {
+        if (ev.attackerId === this.localPlayerId && ev.victimId !== this.localPlayerId) {
           this.hitmarkerTimer = 0.24;
           this.hitmarkerAirshot = ev.airshot;
           if (ev.airshot) {
@@ -671,11 +1153,11 @@ export class GameEngine {
             this.sound.playHitmarker(ev.direct);
           }
         }
-        if (ev.victimId === this.player.id) {
+        if (ev.victimId === this.localPlayerId) {
           this.sound.playDamageTaken(ev.damage);
           this.world.vfx.addTrauma(clamp(ev.damage / 75, 0.12, 0.55));
           const src = ev.shooterPos ?? this.findActorById(ev.attackerId)?.pos;
-          if (src && ev.attackerId !== this.player.id) {
+          if (src && ev.attackerId !== this.localPlayerId) {
             this.damageIndicatorAngle = this.computeRelativeDamageAngle(src);
             this.damageIndicatorTimer = 0.85;
           }
@@ -692,7 +1174,7 @@ export class GameEngine {
                   actorId: victim.id,
                   actorName: victim.name,
                   team: victim.team,
-                  role: victim.role,
+                  role: victim.controller === 'human' ? 'player' : victim.role,
                   category: 'under_fire',
                   pos: victim.pos,
                 },
@@ -705,8 +1187,8 @@ export class GameEngine {
         const attacker = this.findActorById(ev.attackerId);
         const victim = this.findActorById(ev.victimId);
         if (attacker && victim && attacker.id !== victim.id) {
-          attacker.kills += 1;
-          if (attacker.id === this.player.id) {
+          const isAttackerLocal = attacker.id === this.localPlayerId;
+          if (isAttackerLocal) {
             this.killConfirmTimer = 0.45;
             this.hitmarkerTimer = Math.max(this.hitmarkerTimer, 0.35);
             this.sound.playKillConfirm();
@@ -714,24 +1196,19 @@ export class GameEngine {
           this.voice.trigger(
             {
               actorId: attacker.id,
-              actorName: attacker.isPlayer ? 'You' : attacker.name,
+              actorName: attacker.name,
               team: attacker.team,
-              role: attacker.isPlayer ? 'player' : attacker.role,
+              role: attacker.controller === 'human' ? 'player' : attacker.role,
               category: ev.airshot ? 'skyshot' : 'kill',
               pos: attacker.pos,
-              isPlayer: attacker.isPlayer,
+              isPlayer: isAttackerLocal,
             },
             this.player.pos
           );
         }
-        if (victim) {
-          if (victim.id === this.player.id) {
-            this.sound.playDeath();
-            this.damageIndicatorTimer = 0;
-          }
-          const dropEvents: CtfEvent[] = [];
-          dropFlagForActor(this.ctf, victim, dropEvents, this.world.colliders);
-          this.handleCtfEvents(dropEvents);
+        if (victim && victim.id === this.localPlayerId) {
+          this.sound.playDeath();
+          this.damageIndicatorTimer = 0;
         }
         const weaponName = WEAPONS[ev.weapon].name;
         if (attacker && victim) {
@@ -748,7 +1225,7 @@ export class GameEngine {
     }
   }
 
-  private handleCtfEvents(events: CtfEvent[]): void {
+  private handleCtfEvents(events: CtfEvent[], fromNetwork: boolean): void {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'flag_grab') {
@@ -758,10 +1235,11 @@ export class GameEngine {
         this.world.vfx.spawnFlagBurst(this.ctf.flags[ev.team].pos, ev.team);
         const grabber = this.findActorById(ev.actorId);
         if (ev.team === this.player.team) {
-          // Enemy stole OUR flag: an allied squadmate calls the defensive alert ("Enemy took our flag!")
           const ally =
-            this.actors.find((a) => !a.isPlayer && a.team === this.player.team && a.alive) ??
-            this.actors.find((a) => !a.isPlayer && a.team === this.player.team);
+            this.actors.find(
+              (a) => a.id !== this.localPlayerId && a.team === this.player.team && a.alive
+            ) ??
+            this.actors.find((a) => a.id !== this.localPlayerId && a.team === this.player.team);
           if (ally) {
             const persona = resolveVoicePersona(ally.name);
             this.voice.trigger(
@@ -769,7 +1247,7 @@ export class GameEngine {
                 actorId: ally.id,
                 actorName: ally.name,
                 team: ally.team,
-                role: ally.role,
+                role: ally.controller === 'human' ? 'player' : ally.role,
                 category: 'flag_grab',
                 preferredLineId: persona === 'heavy_m' ? 'flag_grab_04' : 'flag_grab_03',
                 pos: ally.pos,
@@ -778,23 +1256,23 @@ export class GameEngine {
             );
           }
         } else if (grabber) {
-          // Player or ally stole the ENEMY flag: carrier calls the offensive grab ("I've got their flag!")
-          const persona = resolveVoicePersona(grabber.isPlayer ? 'You' : grabber.name);
+          const isLocal = grabber.id === this.localPlayerId;
+          const persona = resolveVoicePersona(grabber.name);
           this.voice.trigger(
             {
               actorId: grabber.id,
-              actorName: grabber.isPlayer ? 'You' : grabber.name,
+              actorName: grabber.name,
               team: grabber.team,
-              role: grabber.isPlayer ? 'player' : grabber.role,
+              role: grabber.controller === 'human' ? 'player' : grabber.role,
               category: 'flag_grab',
               preferredLineId: persona === 'recon_f' ? 'flag_grab_02' : 'flag_grab_01',
               pos: grabber.pos,
-              isPlayer: grabber.isPlayer,
+              isPlayer: isLocal,
             },
             this.player.pos
           );
         }
-        if (ev.actorId === this.player.id) {
+        if (ev.actorId === this.localPlayerId) {
           this.bannerText = 'YOU HAVE THE ENEMY FLAG!';
           this.bannerTimer = 2.0;
         }
@@ -822,21 +1300,22 @@ export class GameEngine {
         this.world.vfx.spawnFlagBurst(BASES[ev.scoringTeam].flagStand, ev.scoringTeam);
         const capper = this.findActorById(ev.actorId);
         if (capper) {
+          const isLocal = capper.id === this.localPlayerId;
           this.world.triggerActorCelebrate(capper.id);
           this.voice.trigger(
             {
               actorId: capper.id,
-              actorName: capper.isPlayer ? 'You' : capper.name,
+              actorName: capper.name,
               team: capper.team,
-              role: capper.isPlayer ? 'player' : capper.role,
+              role: capper.controller === 'human' ? 'player' : capper.role,
               category: 'flag_capture',
               pos: capper.pos,
-              isPlayer: capper.isPlayer,
+              isPlayer: isLocal,
             },
             this.player.pos
           );
         }
-      } else if (ev.type === 'match_end') {
+      } else if (ev.type === 'match_end' && !fromNetwork) {
         this.matchOver = true;
         this.paused = true;
         this.accumulator = 0;
@@ -852,82 +1331,48 @@ export class GameEngine {
     }
   }
 
-  private stepSimulation(dt: number): void {
-    const fireEvents: WeaponEvent[] = [];
-
-    const playerWasGrounded = this.player.grounded;
-    const playerPrevVy = this.player.vel.y;
-    const playerWasJetting = this.player.jetting;
-    const playerPrevSkiChain = this.player.skiChain;
-    const playerPrevDiscusCd = this.player.weapon === 'discus' ? this.player.weaponCooldown : 0;
-    const playerPrevHealth = this.player.health;
-
-    // Update all actors (player + 9 AI bots)
-    for (let i = 0; i < this.actors.length; i++) {
-      const actor = this.actors[i];
-      if (!actor.alive) {
-        actor.respawnTimer = Math.max(0, actor.respawnTimer - dt);
-        if (actor.respawnTimer <= 0) {
-          this.respawnActor(actor);
-        }
-        continue;
-      }
-
-      const input = actor.isPlayer
-        ? this.getPlayerInput()
-        : computeBotInput(actor, this.actors, this.ctf, dt);
-
-      stepActorPhysics(actor, input, dt, this.world.colliders);
-      updateWeaponCooldowns(actor, input.fire, dt);
-
-      if (input.fire) {
-        if (actor.isPlayer && actor.ammo[actor.weapon] <= 0 && this.dryFireTimer <= 0) {
-          this.dryFireTimer = 0.35;
-          this.sound.playDryFire();
-        }
-        const lookDir = getLookDirection(actor.yaw, actor.pitch);
-        tryFireWeapon(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
-      }
+  private stepLocalFoleyAndTimers(
+    dt: number,
+    playerWasAlive: boolean,
+    playerWasGrounded: boolean,
+    playerPrevVy: number,
+    playerWasJetting: boolean,
+    playerPrevSkiChain: number,
+    playerPrevDiscusCd: number,
+    playerPrevHealth: number
+  ): void {
+    if (!playerWasAlive && this.player.alive) {
+      this.damageIndicatorTimer = 0;
+      this.sound.playRespawn();
     }
 
-    const projEvents = stepProjectiles(
-      this.projectiles,
-      this.actors,
-      this.world.colliders,
-      dt
-    );
-    this.handleWeaponEvents(fireEvents);
-    this.handleWeaponEvents(projEvents);
-
-    const ctfEvents = stepCtf(this.ctf, this.actors, dt, this.world.colliders);
-    this.handleCtfEvents(ctfEvents);
-
-    // Player foley & edge-triggered movement audio/VFX
     if (this.player.alive) {
       const surface = getSurfaceType(this.player.pos, this.world.colliders);
       const horizSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
 
-      // Jump push
-      if (playerWasGrounded && !this.player.grounded && this.player.vel.y > 4.0 && !this.player.jetting) {
+      if (
+        playerWasGrounded &&
+        !this.player.grounded &&
+        this.player.vel.y > 4.0 &&
+        !this.player.jetting
+      ) {
         this.sound.playJump();
       }
-      // Ski-tap catch edge-bite
       if (this.player.skiChain > playerPrevSkiChain) {
-        this.sound.playSkiCatch(Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z));
+        this.sound.playSkiCatch(
+          Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z)
+        );
       }
-      // Landing impact + camera spring dip
       if (!playerWasGrounded && this.player.grounded && playerPrevVy < -3.5) {
         const impact = -playerPrevVy;
         this.sound.playLanding(impact, surface);
         this.world.triggerLandingDip(impact);
       }
-      // Jetpack ignite / stop
       if (!playerWasJetting && this.player.jetting) {
         this.sound.playJetIgnite();
       } else if (playerWasJetting && !this.player.jetting) {
         this.sound.playJetStop();
       }
-      // Arc Discus ready chime
       if (
         this.player.weapon === 'discus' &&
         playerPrevDiscusCd > 0 &&
@@ -936,7 +1381,6 @@ export class GameEngine {
       ) {
         this.sound.playDiscusReady();
       }
-      // Grounded walking footsteps
       if (this.player.grounded && !this.player.skiing && horizSpeed > 1.8) {
         this.footstepDist += horizSpeed * dt;
         if (this.footstepDist >= 2.45) {
@@ -947,7 +1391,6 @@ export class GameEngine {
         this.footstepDist = Math.min(this.footstepDist, 1.4);
       }
 
-      // Local player ski carve spray & jet embers
       if (this.player.skiing && this.player.grounded && horizSpeed > 12) {
         this.playerSkiSprayAccum += dt;
         if (this.playerSkiSprayAccum >= 0.045) {
@@ -969,7 +1412,6 @@ export class GameEngine {
       this.playerHealing = false;
     }
 
-    // Repair pad emerald healing motes for any standing trooper
     this.repairMoteAccum += dt;
     if (this.repairMoteAccum >= 0.14) {
       this.repairMoteAccum = 0;
@@ -987,12 +1429,12 @@ export class GameEngine {
       }
     }
 
-
-    // Decay HUD & audio timers
     if (this.dryFireTimer > 0) this.dryFireTimer = Math.max(0, this.dryFireTimer - dt);
     if (this.hitmarkerTimer > 0) this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - dt);
     if (this.killConfirmTimer > 0) this.killConfirmTimer = Math.max(0, this.killConfirmTimer - dt);
-    if (this.damageIndicatorTimer > 0) this.damageIndicatorTimer = Math.max(0, this.damageIndicatorTimer - dt);
+    if (this.damageIndicatorTimer > 0) {
+      this.damageIndicatorTimer = Math.max(0, this.damageIndicatorTimer - dt);
+    }
     if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
     for (let i = this.feed.length - 1; i >= 0; i--) {
       this.feed[i].timeLeft -= dt;
@@ -1002,6 +1444,64 @@ export class GameEngine {
     }
   }
 
+  private stepSimulation(dt: number, nowMs: number): void {
+    const playerWasAlive = this.player.alive;
+    const playerWasGrounded = this.player.grounded;
+    const playerPrevVy = this.player.vel.y;
+    const playerWasJetting = this.player.jetting;
+    const playerPrevSkiChain = this.player.skiChain;
+    const playerPrevDiscusCd = this.player.weapon === 'discus' ? this.player.weaponCooldown : 0;
+    const playerPrevHealth = this.player.health;
+
+    const input = this.getPlayerInput();
+    if (input.fire && this.player.alive && this.player.ammo[this.player.weapon] <= 0 && this.dryFireTimer <= 0) {
+      this.dryFireTimer = 0.35;
+      this.sound.playDryFire();
+    }
+
+    if (this.mode === 'offline') {
+      const cmd: PlayerCommand = {
+        ...input,
+        seq: this.offlineCmdSeq++,
+        tick: this.sim.tick + 1,
+        weapon: this.player.weapon,
+      };
+      const inputs = new Map<string, PlayerCommand>();
+      inputs.set(this.player.id, cmd);
+
+      const events = this.sim.step(dt, inputs);
+      this.actors = this.sim.actors;
+      this.projectiles = this.sim.projectiles;
+      this.ctf = this.sim.ctf;
+      this.handleSimEvents(events, false);
+    } else {
+      const { bundle, firedCosmetic } = this.predictor.recordAndPredict(
+        this.player,
+        input,
+        dt,
+        this.world.colliders,
+        nowMs
+      );
+      this.predictor.stepCosmeticProjectiles(dt);
+      this.netClient?.sendInputPacket(bundle);
+
+      if (firedCosmetic) {
+        this.triggerLocalFireFeedback(firedCosmetic.weapon, firedCosmetic.pos);
+      }
+    }
+
+    this.stepLocalFoleyAndTimers(
+      dt,
+      playerWasAlive,
+      playerWasGrounded,
+      playerPrevVy,
+      playerWasJetting,
+      playerPrevSkiChain,
+      playerPrevDiscusCd,
+      playerPrevHealth
+    );
+  }
+
   private readonly loop = (now: number): void => {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.loop);
@@ -1009,16 +1509,30 @@ export class GameEngine {
     const dt = clampDelta((now - this.lastTime) / 1000);
     this.lastTime = now;
 
-    if (!this.paused && !this.matchOver) {
+    // In multiplayer, simulation & networking keep running even while Esc pause menu is open
+    const shouldStep =
+      this.mode === 'multiplayer' ? true : !this.paused && !this.matchOver;
+
+    if (shouldStep) {
       this.accumulator += dt;
-      while (this.accumulator >= PHYSICS.FIXED_DT && !this.paused && !this.matchOver) {
-        this.stepSimulation(PHYSICS.FIXED_DT);
+      while (
+        this.accumulator >= PHYSICS.FIXED_DT &&
+        (this.mode === 'multiplayer' || (!this.paused && !this.matchOver))
+      ) {
+        this.stepSimulation(PHYSICS.FIXED_DT, now);
         this.accumulator -= PHYSICS.FIXED_DT;
       }
     }
 
+    if (this.mode === 'multiplayer') {
+      this.predictor.decayRenderOffset(dt);
+      this.applyInterpolatedSnapshot(now);
+    }
+
     const speedMs = Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z);
-    const carveRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const carveRight = this.paused
+      ? 0
+      : (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
     const yawRate = dt > 1e-4 ? (this.player.yaw - this.prevYaw) / dt : 0;
     this.prevYaw = this.player.yaw;
 
@@ -1031,7 +1545,6 @@ export class GameEngine {
 
     this.syncCamera(camFx);
 
-    // Sync 3D HRTF AudioListener + continuous local & world Doppler emitters
     this.world.camera.getWorldDirection(this.tmpCamFwd);
     this.tmpCamUp.set(0, 1, 0).applyQuaternion(this.world.camera.quaternion).normalize();
     this.tmpListenerPos.x = this.world.camera.position.x;
@@ -1067,7 +1580,7 @@ export class GameEngine {
           : 0,
       healing: this.playerHealing,
       alive: this.player.alive,
-      paused: this.paused,
+      paused: this.mode === 'offline' ? this.paused : false,
       dt,
     });
 
@@ -1076,27 +1589,39 @@ export class GameEngine {
       this.actors,
       this.ctf.flags,
       REPAIR_PADS,
-      this.player.id,
+      this.localPlayerId,
       this.player.team
     );
 
     this.world.updateSunShadowFocus(this.player.pos);
     this.voice.step(dt);
-    // Occasional high-speed alpine ski callout from fast skiing bots
+
     if (!this.paused && !this.matchOver && Math.random() < dt * 0.25) {
       for (let k = 0; k < this.actors.length; k++) {
         const a = this.actors[k];
-        if (a.isPlayer || !a.alive || !a.skiing) continue;
+        if (a.id === this.localPlayerId || a.controller !== 'bot' || !a.alive || !a.skiing) {
+          continue;
+        }
         if (Math.hypot(a.vel.x, a.vel.z) > 32) {
           this.voice.trigger(
-            { actorId: a.id, actorName: a.name, team: a.team, role: a.role, category: 'ski_boost', pos: a.pos },
+            {
+              actorId: a.id,
+              actorName: a.name,
+              team: a.team,
+              role: a.role,
+              category: 'ski_boost',
+              pos: a.pos,
+            },
             this.player.pos
           );
           break;
         }
       }
     }
-    this.world.syncActors(this.actors, dt, (actorId) => this.voice.getActorVoicePulse(actorId));
+
+    this.world.syncActors(this.actors, dt, this.localPlayerId, (actorId) =>
+      this.voice.getActorVoicePulse(actorId)
+    );
     this.world.syncFlags(this.ctf.flags, dt);
     this.world.syncProjectiles(this.projectiles);
     this.world.updateVfx(dt);
@@ -1114,10 +1639,13 @@ export class GameEngine {
 
   private syncCamera(fx: CameraFxOffsets): void {
     if (this.world.isShowcaseCameraActive()) return;
+    const ox = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.x : 0;
+    const oy = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.y : 0;
+    const oz = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.z : 0;
     this.world.camera.position.set(
-      this.player.pos.x,
-      this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT + fx.dipY,
-      this.player.pos.z
+      this.player.pos.x + ox,
+      this.player.pos.y + oy + PHYSICS.PLAYER_EYE_HEIGHT + fx.dipY,
+      this.player.pos.z + oz
     );
     this.world.camera.rotation.order = 'YXZ';
     this.world.camera.rotation.y = this.player.yaw + fx.shakeYaw;
@@ -1158,7 +1686,7 @@ export class GameEngine {
 
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
-      if (a.isPlayer || !a.alive) continue;
+      if (a.id === this.localPlayerId || !a.alive) continue;
       const dist = Math.hypot(
         a.pos.x - this.player.pos.x,
         a.pos.y - this.player.pos.y,
@@ -1182,11 +1710,37 @@ export class GameEngine {
     return markers;
   }
 
+  private buildNetHudStatus(): NetHudStatus | undefined {
+    if (this.mode !== 'multiplayer') return undefined;
+    const unstable = this.netClient?.isConnectionUnstable() ?? false;
+    const reason =
+      this.netState === 'disconnected'
+        ? this.netDisconnectReason || 'Disconnected'
+        : this.netState === 'reconnecting'
+          ? this.netDisconnectReason || 'Reconnecting...'
+          : unstable && this.lastServerTick > 0
+            ? 'CONNECTION UNSTABLE'
+            : undefined;
+    const humanCount = this.actors.filter((a) => a.controller === 'human').length;
+    return {
+      mode: 'multiplayer',
+      state: this.netState,
+      pingMs: this.netClient ? this.netClient.getPingMs() : 0,
+      roomCode: this.roomInfo?.code ?? '',
+      roomName: this.roomInfo?.name,
+      botBackfill: this.roomInfo?.botBackfill ?? true,
+      humanCount,
+      maxHumans: this.roomInfo?.maxHumans ?? 10,
+      disconnectReason: reason,
+    };
+  }
+
   private buildHudSnapshot(): HudSnapshot {
     const speedMs = Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z);
-    const enemyFlag = this.ctf.flags.azure_spire;
+    const enemyTeam = getEnemyTeam(this.player.team);
+    const enemyFlag = this.ctf.flags[enemyTeam];
     const carryingEnemyFlag =
-      enemyFlag.status === 'CARRIED' && enemyFlag.carrierId === this.player.id;
+      enemyFlag.status === 'CARRIED' && enemyFlag.carrierId === this.localPlayerId;
 
     const lowHealthAlpha =
       this.player.alive && this.player.health < 30
@@ -1198,6 +1752,8 @@ export class GameEngine {
       this.player.alive && speedMs > 32
         ? clamp((speedMs - 32) / 28, 0, 1) * 0.65
         : 0;
+
+    const localPing = this.netClient ? this.netClient.getPingMs() : 0;
 
     return {
       speedMs,
@@ -1239,12 +1795,20 @@ export class GameEngine {
         kills: a.kills,
         deaths: a.deaths,
         caps: a.caps,
-        isPlayer: a.isPlayer,
+        isPlayer: a.id === this.localPlayerId,
+        controller: a.controller,
+        pingMs:
+          this.mode === 'multiplayer' && a.controller === 'human'
+            ? a.id === this.localPlayerId
+              ? localPing
+              : (this.pingByActorId.get(a.id) ?? 0)
+            : undefined,
       })),
       commsOpen: this.commsOpen,
       muted: this.sound.isMuted(),
       carryingEnemyFlag,
       activeComm: this.voice.getActiveCommState(),
+      net: this.buildNetHudStatus(),
     };
   }
 }

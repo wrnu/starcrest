@@ -897,3 +897,405 @@ kbd {
   color: #e6f6ff;
   letter-spacing: 0.02em;
 }
+
+/* Starcrest v7 — Multiplayer Lobby, Pause Controls & HUD Telemetry */
+.hidden {
+  display: none !important;
+}
+
+.lobby-card {
+  width: min(720px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+.lobby-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.lobby-tab {
+  padding: 9px 14px;
+  border-radius: 5px;
+  border: 1px solid rgba(82, 229, 255, 0.28);
+  background: rgba(8, 19, 25, 0.82);
+  color: #96c7bc;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.lobby-tab.active {
+  background: rgba(69, 255, 154, 0.16);
+  border-color: var(--hud-green);
+  color: #f0fff8;
+  box-shadow: inset 0 0 14px rgba(69, 255, 154, 0.14);
+}
+
+.lobby-panel {
+  display: none;
+}
+
+.lobby-panel.visible {
+  display: block;
+}
+
+.text-input {
+  width: 100%;
+  background: rgba(6, 15, 20, 0.94);
+  color: #e9fff5;
+  border: 1px solid rgba(69, 255, 154, 0.36);
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  user-select: text;
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--hud-cyan);
+  box-shadow: 0 0 0 2px rgba(82, 229, 255, 0.18);
+}
+
+.mp-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 14px;
+}
+
+.mp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #9fd2c4;
+  text-align: left;
+}
+
+.mp-quickplay-btn {
+  padding: 10px 14px;
+}
+
+.mp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.mp-box {
+  background: rgba(5, 12, 16, 0.82);
+  border: 1px solid rgba(82, 229, 255, 0.22);
+  border-radius: 6px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+
+.mp-box-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--hud-cyan);
+}
+
+.mp-create-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mp-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #c8efe0;
+  cursor: pointer;
+}
+
+.mp-toggle small {
+  color: #84b4a8;
+}
+
+.mp-toggle input[type='checkbox'] {
+  accent-color: var(--hud-green);
+  width: 15px;
+  height: 15px;
+}
+
+.mp-full-btn {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 12px;
+}
+
+.mp-hint {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #9ec5b9;
+}
+
+.mp-hint code {
+  font-family: var(--font-mono);
+  color: var(--hud-green);
+}
+
+.mp-join-row {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.mp-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  text-align: center;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.mp-browser {
+  background: rgba(5, 12, 16, 0.82);
+  border: 1px solid rgba(82, 229, 255, 0.22);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.mp-browser-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.mini-btn {
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(69, 255, 154, 0.4);
+  background: rgba(16, 36, 42, 0.9);
+  color: #d6fff0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.mini-btn:hover:not(:disabled) {
+  background: rgba(34, 72, 82, 0.95);
+}
+
+.mini-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mp-room-head,
+.mp-room-row {
+  display: grid;
+  grid-template-columns: 1.5fr 66px 70px 64px 62px;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 5px 4px;
+}
+
+.mp-room-head {
+  color: #7da69c;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.mp-room-list {
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.mp-room-row {
+  color: #dffef0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.mp-room-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-room-code {
+  color: var(--hud-cyan);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.mp-room-empty {
+  padding: 12px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #82aaa0;
+  text-align: center;
+}
+
+.mp-status {
+  margin-top: 10px;
+  min-height: 16px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--hud-cyan);
+  text-align: center;
+}
+
+.mp-status.error {
+  color: var(--hud-red);
+}
+
+.pause-mp-bar {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--hud-cyan);
+}
+
+.pause-mp-bar span {
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(82, 229, 255, 0.35);
+  background: rgba(12, 28, 36, 0.8);
+}
+
+.mp-pause-actions {
+  flex-wrap: wrap;
+}
+
+.mp-pause-actions .primary-btn,
+.mp-pause-actions .secondary-btn {
+  flex: 1 1 44%;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.danger-btn {
+  border-color: rgba(255, 77, 94, 0.55);
+  color: #ffc5cc;
+  background: rgba(58, 16, 22, 0.82);
+}
+
+.danger-btn:hover {
+  background: rgba(88, 22, 32, 0.92);
+}
+
+/* Multiplayer HUD Pill & Connection Banner */
+.hud-net-pill {
+  top: 14px;
+  right: 18px;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: #cff7ea;
+}
+
+.hud-net-pill.visible {
+  display: flex;
+}
+
+.net-ping {
+  color: var(--hud-green);
+  font-weight: 700;
+}
+
+.net-sep {
+  color: rgba(255, 255, 255, 0.3);
+}
+
+.net-room {
+  color: var(--hud-cyan);
+  font-weight: 700;
+}
+
+.net-nobots {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(255, 190, 69, 0.2);
+  border: 1px solid var(--hud-amber);
+  color: var(--hud-amber);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.net-status-banner {
+  position: absolute;
+  top: 106px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 4px;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  font-weight: 700;
+  display: none;
+}
+
+.net-status-banner.visible {
+  display: block;
+}
+
+.net-status-banner.warn {
+  background: rgba(255, 190, 69, 0.22);
+  border: 1px solid var(--hud-amber);
+  color: #ffe9b8;
+}
+
+.net-status-banner.danger {
+  background: rgba(255, 77, 94, 0.25);
+  border: 1px solid var(--hud-red);
+  color: #ffd6da;
+}
+
+/* Scoreboard Multiplayer Ping & [BOT] Badge */
+.sb-row.mp {
+  grid-template-columns: 1fr 38px 34px 34px 48px;
+}
+
+.sb-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-bot-pill {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(140, 190, 176, 0.16);
+  border: 1px solid rgba(140, 190, 176, 0.4);
+  color: #9fd0c2;
+  letter-spacing: 0.06em;
+}
+
+.sb-ping-cell {
+  color: #93d6c4;
+}

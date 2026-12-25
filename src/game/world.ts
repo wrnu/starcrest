@@ -90,6 +90,18 @@ export interface CameraFxOffsets {
   dipY: number;
 }
 
+export interface NetDebugTelemetry {
+  netMode: 'offline' | 'multiplayer';
+  netState: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+  roomCode: string;
+  pingMs: number;
+  botBackfill: boolean;
+  humanCount: number;
+  ackSeq: number;
+  interpDelayMs: number;
+  reconcileErrorM: number;
+}
+
 export interface StarcrestDebugApi {
   getRenderStats: () => RenderStats;
   setShowcaseCamera: (
@@ -99,6 +111,15 @@ export interface StarcrestDebugApi {
   clearShowcaseCamera: () => void;
   readonly audio: AudioTelemetry | null;
   readonly vfx: VfxTelemetry;
+  readonly netMode: 'offline' | 'multiplayer';
+  readonly netState: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+  readonly roomCode: string;
+  readonly pingMs: number;
+  readonly botBackfill: boolean;
+  readonly humanCount: number;
+  readonly ackSeq: number;
+  readonly interpDelayMs: number;
+  readonly reconcileErrorM: number;
   triggerTestFx: (kind: TestFxKind) => void;
 }
 
@@ -149,11 +170,13 @@ function createTerrainMesh(material: THREE.Material): THREE.Mesh {
 }
 
 interface ActorVisual {
+  team: Team;
   group: THREE.Group;
   lod0Root: THREE.Group;
   lod1Root: THREE.Group;
   rig: TrooperRigNodes;
   anim: TrooperAnimState;
+  flameGeo: THREE.BufferGeometry;
   flameL: THREE.Mesh;
   flameR: THREE.Mesh;
   flameMat: THREE.ShaderMaterial;
@@ -249,7 +272,9 @@ export class GameWorld {
   private landingDipVel = 0;
   private shakeClock = 0;
   private debugAudioGetter: (() => AudioTelemetry) | null = null;
+  private debugNetGetter: (() => NetDebugTelemetry) | null = null;
   private debugTriggerFx: ((kind: TestFxKind) => void) | null = null;
+  private readonly activeActorIds = new Set<string>();
 
   // First-person hero weapon viewmodels
   private readonly viewmodelRoot = new THREE.Group();
@@ -639,9 +664,11 @@ export class GameWorld {
 
   registerDebugHooks(hooks: {
     getAudioTelemetry?: () => AudioTelemetry;
+    getNetTelemetry?: () => NetDebugTelemetry;
     triggerTestFx?: (kind: TestFxKind) => void;
   }): void {
     if (hooks.getAudioTelemetry) this.debugAudioGetter = hooks.getAudioTelemetry;
+    if (hooks.getNetTelemetry) this.debugNetGetter = hooks.getNetTelemetry;
     if (hooks.triggerTestFx) this.debugTriggerFx = hooks.triggerTestFx;
   }
 
@@ -678,6 +705,33 @@ export class GameWorld {
       },
       get vfx(): VfxTelemetry {
         return self.vfx.getTelemetry();
+      },
+      get netMode() {
+        return self.debugNetGetter ? self.debugNetGetter().netMode : 'offline';
+      },
+      get netState() {
+        return self.debugNetGetter ? self.debugNetGetter().netState : 'disconnected';
+      },
+      get roomCode() {
+        return self.debugNetGetter ? self.debugNetGetter().roomCode : '';
+      },
+      get pingMs() {
+        return self.debugNetGetter ? self.debugNetGetter().pingMs : 0;
+      },
+      get botBackfill() {
+        return self.debugNetGetter ? self.debugNetGetter().botBackfill : true;
+      },
+      get humanCount() {
+        return self.debugNetGetter ? self.debugNetGetter().humanCount : 1;
+      },
+      get ackSeq() {
+        return self.debugNetGetter ? self.debugNetGetter().ackSeq : 0;
+      },
+      get interpDelayMs() {
+        return self.debugNetGetter ? self.debugNetGetter().interpDelayMs : 0;
+      },
+      get reconcileErrorM() {
+        return self.debugNetGetter ? self.debugNetGetter().reconcileErrorM : 0;
       },
       triggerTestFx: (kind: TestFxKind) => {
         if (self.debugTriggerFx) {
@@ -1165,8 +1219,6 @@ export class GameWorld {
     lod1Root.visible = false;
 
     const rig = bindTrooperRig(lod0Root);
-    if (rig.visorMat) this.extraDisposables.push(rig.visorMat);
-    if (rig.commsMat) this.extraDisposables.push(rig.commsMat);
 
     // Cast CSM shadows ONLY from the primary TeamArmor SkinnedMesh primitive (1 shadow draw call per cascade!)
     const legacyShadowParts = new Set(['hipsarmor', 'chestarmor', 'headarmor', 'thigharmorl', 'thigharmorr', 'shinarmorl', 'shinarmorr']);
@@ -1231,7 +1283,6 @@ export class GameWorld {
     const { group: muzzleFlash, mat: muzzleMat } = this.createMuzzleStarGroup(0xffc048, 0.52, 0.78);
     muzzleFlash.position.set(0, 0.04, -0.68);
     weaponMount.add(muzzleFlash);
-    this.extraDisposables.push(muzzleMat);
 
     let seed = 0;
     for (let k = 0; k < actor.id.length; k++) seed += actor.id.charCodeAt(k);
@@ -1239,11 +1290,13 @@ export class GameWorld {
 
     this.scene.add(group);
     return {
+      team: actor.team,
       group,
       lod0Root,
       lod1Root,
       rig,
       anim,
+      flameGeo,
       flameL,
       flameR,
       flameMat,
@@ -1484,19 +1537,54 @@ export class GameWorld {
     if (vis) triggerTrooperCelebrate(vis.anim);
   }
 
+  private disposeActorVisual(vis: ActorVisual): void {
+    this.scene.remove(vis.group);
+    const disposedSkeletons = new Set<THREE.Skeleton>();
+    const disposeSkeletonsIn = (root: THREE.Object3D): void => {
+      root.traverse((obj) => {
+        if (obj instanceof THREE.SkinnedMesh && obj.skeleton && !disposedSkeletons.has(obj.skeleton)) {
+          disposedSkeletons.add(obj.skeleton);
+          obj.skeleton.dispose();
+        }
+      });
+    };
+    disposeSkeletonsIn(vis.lod0Root);
+    disposeSkeletonsIn(vis.lod1Root);
+    vis.rig.visorMat?.dispose();
+    vis.rig.commsMat?.dispose();
+    vis.flameGeo.dispose();
+    vis.flameMat.dispose();
+    vis.muzzleMat.dispose();
+  }
+
+  clearActors(): void {
+    for (const vis of this.actorVisuals.values()) {
+      this.disposeActorVisual(vis);
+    }
+    this.actorVisuals.clear();
+  }
+
   syncActors(
     actors: ActorState[],
     dt = 1 / 60,
+    localPlayerId = 'player',
     voicePulseGetter?: (actorId: string) => number
   ): void {
     const t = performance.now() * 0.02;
     const camPos = this.camera.position;
+    this.activeActorIds.clear();
 
     for (let i = 0; i < actors.length; i++) {
       const actor = actors[i];
-      if (actor.isPlayer) continue;
+      if (actor.id === localPlayerId) continue;
+      this.activeActorIds.add(actor.id);
 
       let vis = this.actorVisuals.get(actor.id);
+      if (vis && vis.team !== actor.team) {
+        this.disposeActorVisual(vis);
+        this.actorVisuals.delete(actor.id);
+        vis = undefined;
+      }
       if (!vis) {
         vis = this.createActorVisual(actor);
         this.actorVisuals.set(actor.id, vis);
@@ -1599,6 +1687,14 @@ export class GameWorld {
       vis.weapons.discus.visible = actor.weapon === 'discus';
       vis.weapons.chaingun.visible = actor.weapon === 'chaingun';
       vis.weapons.grenade.visible = actor.weapon === 'grenade';
+    }
+
+    // Dispose and remove rigs for disconnected actors or local player swap
+    for (const [id, vis] of this.actorVisuals) {
+      if (!this.activeActorIds.has(id)) {
+        this.disposeActorVisual(vis);
+        this.actorVisuals.delete(id);
+      }
     }
   }
 
@@ -2007,14 +2103,21 @@ export class GameWorld {
     this.effectPass.dispose();
     this.composer.dispose();
 
+    this.clearActors();
+
     for (let i = 0; i < this.extraDisposables.length; i++) {
       this.extraDisposables[i].dispose();
     }
 
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
+    const disposedSkeletons = new Set<THREE.Skeleton>();
     const disposeObjectTree = (root: THREE.Object3D): void => {
       root.traverse((obj) => {
+        if (obj instanceof THREE.SkinnedMesh && obj.skeleton && !disposedSkeletons.has(obj.skeleton)) {
+          disposedSkeletons.add(obj.skeleton);
+          obj.skeleton.dispose();
+        }
         if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
           if ('geometry' in obj && obj.geometry && !disposedGeos.has(obj.geometry)) {
             disposedGeos.add(obj.geometry);

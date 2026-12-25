@@ -990,7 +990,7 @@ export class SoundEngine {
     this.botCandidates.length = 0;
     for (let i = 0; i < actors.length; i++) {
       const a = actors[i];
-      if (a.isPlayer || !a.alive) continue;
+      if (a.id === playerId || !a.alive) continue;
       if (!a.jetting && !a.skiing) continue;
       const dx = a.pos.x - this.listenerPos.x;
       const dy = a.pos.y - this.listenerPos.y;

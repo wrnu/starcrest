@@ -1,0 +1,131 @@
+import type { RoomPrivacy, RoomSummary } from '../../src/game/types';
+import { sanitizeRoomCode, sanitizeRoomName } from '../../src/net/protocol';
+import { MatchRoom } from './room';
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const EMPTY_GC_MS = 60_000;
+
+export class RoomManager {
+  private readonly rooms = new Map<string, MatchRoom>();
+  private readonly maxRooms: number;
+  private gcTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(maxRooms?: number) {
+    const envMax = Number(process.env.MAX_ROOMS);
+    this.maxRooms =
+      maxRooms ?? (Number.isFinite(envMax) && envMax > 0 ? Math.floor(envMax) : 24);
+    this.gcTimer = setInterval(() => this.sweepEmptyRooms(), 5000);
+    this.gcTimer.unref?.();
+  }
+
+  private generateCode(): string {
+    for (let attempt = 0; attempt < 64; attempt++) {
+      let code = '';
+      for (let i = 0; i < 4; i++) {
+        code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+      }
+      if (!this.rooms.has(code)) return code;
+    }
+    // Fallback deterministic 4-char search
+    for (let i = 0; i < 10000; i++) {
+      const code = `R${String(i).padStart(3, '0')}`;
+      if (!this.rooms.has(code)) return code;
+    }
+    throw new Error('Unable to allocate room code');
+  }
+
+  getRoomCount(): number {
+    return this.rooms.size;
+  }
+
+  getTotalHumans(): number {
+    let total = 0;
+    for (const r of this.rooms.values()) {
+      total += r.humanCount;
+    }
+    return total;
+  }
+
+  getRoom(rawCode: string): MatchRoom | undefined {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return undefined;
+    return this.rooms.get(code);
+  }
+
+  listPublicRooms(): RoomSummary[] {
+    const list: RoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.privacy !== 'public') continue;
+      list.push(room.getSummary());
+    }
+    list.sort((a, b) => b.humanCount - a.humanCount || a.code.localeCompare(b.code));
+    return list;
+  }
+
+  createRoom(opts: {
+    name?: string;
+    privacy: RoomPrivacy;
+    botBackfill: boolean;
+  }): { ok: true; room: MatchRoom } | { ok: false; code: string; message: string } {
+    this.sweepEmptyRooms();
+    if (this.rooms.size >= this.maxRooms) {
+      return {
+        ok: false,
+        code: 'MAX_ROOMS',
+        message: 'Server room capacity reached. Try Quick Play or join an existing room.',
+      };
+    }
+
+    const code = this.generateCode();
+    const privacy: RoomPrivacy = opts.privacy === 'private' ? 'private' : 'public';
+    const botBackfill = privacy === 'private' ? Boolean(opts.botBackfill) : true;
+    const name = opts.name ? sanitizeRoomName(opts.name) : `Mistfall ${code}`;
+
+    const room = new MatchRoom({
+      code,
+      name,
+      privacy,
+      botBackfill,
+    });
+    this.rooms.set(code, room);
+    return { ok: true, room };
+  }
+
+  findOrCreateQuickPlayRoom():
+    | { ok: true; room: MatchRoom }
+    | { ok: false; code: string; message: string } {
+    let best: MatchRoom | null = null;
+    for (const room of this.rooms.values()) {
+      if (room.privacy !== 'public' || room.isFull()) continue;
+      if (!best || room.humanCount > best.humanCount) {
+        best = room;
+      }
+    }
+    if (best) return { ok: true, room: best };
+    return this.createRoom({
+      name: 'Public Mistfall 5v5',
+      privacy: 'public',
+      botBackfill: true,
+    });
+  }
+
+  sweepEmptyRooms(nowMs = Date.now()): void {
+    for (const [code, room] of this.rooms) {
+      if (room.getEmptyDurationMs(nowMs) >= EMPTY_GC_MS) {
+        room.dispose();
+        this.rooms.delete(code);
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.gcTimer) {
+      clearInterval(this.gcTimer);
+      this.gcTimer = null;
+    }
+    for (const room of this.rooms.values()) {
+      room.dispose();
+    }
+    this.rooms.clear();
+  }
+}

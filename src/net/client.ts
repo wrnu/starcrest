@@ -1,0 +1,481 @@
+import type { SimEvent } from '../game/sim';
+import type {
+  NetConnectionState,
+  PlayerCommand,
+  QuickCommKey,
+  RoomPrivacy,
+  RoomSummary,
+  RosterEntry,
+  Team,
+} from '../game/types';
+import {
+  decodeServerSnapshot,
+  encodeClientInput,
+  isServerControlMessage,
+  PROTOCOL_VERSION,
+  sanitizeCallsign,
+  type ClientControlMessage,
+  type ServerControlMessage,
+  type ServerSnapshot,
+} from './protocol';
+import { BrowserWebSocketTransport, type INetTransport } from './transport';
+
+export interface RoomJoinedPayload {
+  room: RoomSummary;
+  localActorId: string;
+  localSlotId: number;
+  roster: RosterEntry[];
+  seed: number;
+}
+
+export interface NetClientCallbacks {
+  onStateChange?: (state: NetConnectionState, reason?: string) => void;
+  onSnapshot?: (snapshot: ServerSnapshot, recvTimeMs: number) => void;
+  onSimEvents?: (events: SimEvent[]) => void;
+  onRosterUpdate?: (roster: RosterEntry[], room?: RoomSummary) => void;
+  onRejoined?: (payload: RoomJoinedPayload) => void;
+  onRoomList?: (rooms: RoomSummary[]) => void;
+  onError?: (code: string, message: string) => void;
+}
+
+export type TransportFactory = (url: string, onOpen: () => void) => INetTransport;
+
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000];
+const PING_INTERVAL_MS = 1000;
+
+export function resolveWebSocketUrl(overrideUrl?: string): string {
+  if (overrideUrl) return overrideUrl;
+  if (typeof window !== 'undefined' && window.location) {
+    const params = new URLSearchParams(window.location.search);
+    const paramServer = params.get('server');
+    if (paramServer && (paramServer.startsWith('ws://') || paramServer.startsWith('wss://'))) {
+      return paramServer;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+  return 'ws://127.0.0.1:8080/ws';
+}
+
+export class NetClient {
+  private readonly url: string;
+  private readonly transportFactory: TransportFactory;
+  private readonly inputScratch = new ArrayBuffer(64);
+  private callbacks: NetClientCallbacks;
+
+  private transport: INetTransport | null = null;
+  private state: NetConnectionState = 'disconnected';
+  private clientId = '';
+  private callsign = 'Pilot';
+  private activeRoomCode = '';
+  private manualDisconnect = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  private pingMs = 0;
+  private clockOffsetMs = 0;
+  private lastSnapshotTimeMs = 0;
+
+  private pendingWelcome: {
+    resolve: () => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  private pendingJoin: {
+    resolve: (payload: RoomJoinedPayload) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  private pendingRoomList: {
+    resolve: (rooms: RoomSummary[]) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  constructor(
+    callbacks: NetClientCallbacks = {},
+    overrideUrl?: string,
+    transportFactory?: TransportFactory
+  ) {
+    this.callbacks = callbacks;
+    this.url = resolveWebSocketUrl(overrideUrl);
+    this.transportFactory =
+      transportFactory ?? ((u, onOpen) => new BrowserWebSocketTransport(u, onOpen));
+  }
+
+  setCallbacks(callbacks: NetClientCallbacks): void {
+    this.callbacks = callbacks;
+  }
+
+  getState(): NetConnectionState {
+    return this.state;
+  }
+
+  getPingMs(): number {
+    return Math.round(this.pingMs);
+  }
+
+  getClockOffsetMs(): number {
+    return this.clockOffsetMs;
+  }
+
+  getClientId(): string {
+    return this.clientId;
+  }
+
+  getRoomCode(): string {
+    return this.activeRoomCode;
+  }
+
+  isConnectionUnstable(nowMs = performance.now()): boolean {
+    if (this.state !== 'connected' || !this.activeRoomCode || this.lastSnapshotTimeMs === 0) {
+      return false;
+    }
+    return nowMs - this.lastSnapshotTimeMs > 650;
+  }
+
+  private setState(next: NetConnectionState, reason?: string): void {
+    if (this.state === next && !reason) return;
+    this.state = next;
+    this.callbacks.onStateChange?.(next, reason);
+  }
+
+  async connect(callsign: string): Promise<void> {
+    this.callsign = sanitizeCallsign(callsign);
+    this.manualDisconnect = false;
+    this.clearReconnectTimer();
+
+    if (this.transport && this.transport.readyState === 'open' && this.clientId) {
+      // Refresh callsign via hello
+      this.sendControl({
+        type: 'hello',
+        protocolVersion: PROTOCOL_VERSION,
+        callsign: this.callsign,
+      });
+      return;
+    }
+
+    this.closeTransportOnly();
+    this.setState('connecting');
+
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingWelcome = null;
+        this.closeTransportOnly();
+        this.setState('disconnected', 'Connection timed out');
+        reject(new Error('Could not reach Starcrest multiplayer server.'));
+      }, 6000);
+
+      this.pendingWelcome = { resolve, reject, timer };
+
+      let transport: INetTransport;
+      try {
+        transport = this.transportFactory(this.url, () => {
+          transport.sendJson({
+            type: 'hello',
+            protocolVersion: PROTOCOL_VERSION,
+            callsign: this.callsign,
+          } satisfies ClientControlMessage);
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingWelcome = null;
+        this.setState('disconnected', 'Failed to open WebSocket');
+        reject(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+
+      this.transport = transport;
+      this.bindTransport(transport);
+    });
+  }
+
+  private bindTransport(transport: INetTransport): void {
+    transport.onBinary((data) => {
+      if (transport !== this.transport) return;
+      const snap = decodeServerSnapshot(data);
+      if (!snap) return;
+      const nowMs = performance.now();
+      this.lastSnapshotTimeMs = nowMs;
+      this.callbacks.onSnapshot?.(snap, nowMs);
+    });
+
+    transport.onJson((raw) => {
+      if (transport !== this.transport) return;
+      if (!isServerControlMessage(raw)) return;
+      this.handleServerMessage(raw);
+    });
+
+    transport.onError(() => {
+      if (transport !== this.transport) return;
+      if (this.pendingWelcome) {
+        const pw = this.pendingWelcome;
+        this.pendingWelcome = null;
+        clearTimeout(pw.timer);
+        pw.reject(new Error('Unable to connect to multiplayer server.'));
+      }
+    });
+
+    transport.onClose((_code, reason) => {
+      if (transport !== this.transport) return;
+      this.stopPingLoop();
+      this.transport = null;
+
+      if (this.pendingWelcome) {
+        const pw = this.pendingWelcome;
+        this.pendingWelcome = null;
+        clearTimeout(pw.timer);
+        pw.reject(new Error(reason || 'Connection closed during handshake.'));
+      }
+      if (this.pendingJoin) {
+        const pj = this.pendingJoin;
+        this.pendingJoin = null;
+        clearTimeout(pj.timer);
+        pj.reject(new Error(reason || 'Disconnected while joining room.'));
+      }
+      if (this.pendingRoomList) {
+        const pr = this.pendingRoomList;
+        this.pendingRoomList = null;
+        clearTimeout(pr.timer);
+        pr.reject(new Error('Disconnected while fetching rooms.'));
+      }
+
+      if (!this.manualDisconnect && this.activeRoomCode) {
+        this.scheduleReconnect();
+      } else {
+        this.setState('disconnected', reason || undefined);
+      }
+    });
+  }
+
+  private handleServerMessage(msg: ServerControlMessage): void {
+    switch (msg.type) {
+      case 'welcome': {
+        this.clientId = msg.clientId;
+        this.reconnectAttempt = 0;
+        this.setState('connected');
+        this.startPingLoop();
+        this.sendPing();
+        if (this.pendingWelcome) {
+          const pw = this.pendingWelcome;
+          this.pendingWelcome = null;
+          clearTimeout(pw.timer);
+          pw.resolve();
+        }
+        break;
+      }
+      case 'room_list': {
+        if (this.pendingRoomList) {
+          const pr = this.pendingRoomList;
+          this.pendingRoomList = null;
+          clearTimeout(pr.timer);
+          pr.resolve(msg.rooms);
+        }
+        this.callbacks.onRoomList?.(msg.rooms);
+        break;
+      }
+      case 'room_joined': {
+        this.activeRoomCode = msg.room.code;
+        this.lastSnapshotTimeMs = performance.now();
+        const payload: RoomJoinedPayload = {
+          room: msg.room,
+          localActorId: msg.localActorId,
+          localSlotId: msg.localSlotId,
+          roster: msg.roster,
+          seed: msg.seed,
+        };
+        if (this.pendingJoin) {
+          const pj = this.pendingJoin;
+          this.pendingJoin = null;
+          clearTimeout(pj.timer);
+          pj.resolve(payload);
+        } else {
+          // Reconnect rejoin succeeded (server assigns fresh clientId/localActorId/localSlotId)
+          this.callbacks.onRejoined?.(payload);
+        }
+        break;
+      }
+      case 'roster_update': {
+        this.callbacks.onRosterUpdate?.(msg.roster, msg.room);
+        break;
+      }
+      case 'sim_events': {
+        this.callbacks.onSimEvents?.(msg.events);
+        break;
+      }
+      case 'pong': {
+        const now = performance.now();
+        const rtt = Math.max(0, Math.min(1000, now - msg.clientTimeMs));
+        this.pingMs = this.pingMs === 0 ? rtt : this.pingMs * 0.75 + rtt * 0.25;
+        const estOffset = msg.serverTimeMs + rtt * 0.5 - now;
+        this.clockOffsetMs =
+          this.clockOffsetMs === 0 ? estOffset : this.clockOffsetMs * 0.85 + estOffset * 0.15;
+        break;
+      }
+      case 'error': {
+        if (this.pendingJoin) {
+          const pj = this.pendingJoin;
+          this.pendingJoin = null;
+          clearTimeout(pj.timer);
+          pj.reject(new Error(msg.message));
+        }
+        this.callbacks.onError?.(msg.code, msg.message);
+        break;
+      }
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectAttempt >= RECONNECT_DELAYS_MS.length) {
+      this.activeRoomCode = '';
+      this.setState('disconnected', 'Lost connection to server');
+      return;
+    }
+    const delayMs = RECONNECT_DELAYS_MS[this.reconnectAttempt++];
+    this.setState('reconnecting', `Reconnecting (${this.reconnectAttempt}/${RECONNECT_DELAYS_MS.length})...`);
+    this.clearReconnectTimer();
+    this.reconnectTimer = setTimeout(() => {
+      if (this.manualDisconnect || !this.activeRoomCode) return;
+      const code = this.activeRoomCode;
+      this.connect(this.callsign)
+        .then(() => {
+          if (!this.manualDisconnect && code) {
+            this.sendControl({ type: 'room_join', code });
+          }
+        })
+        .catch(() => {
+          if (!this.manualDisconnect && this.activeRoomCode) {
+            this.scheduleReconnect();
+          }
+        });
+    }, delayMs);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.pingTimer = setInterval(() => this.sendPing(), PING_INTERVAL_MS);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private sendPing(): void {
+    this.sendControl({ type: 'ping', clientTimeMs: performance.now() });
+  }
+
+  private sendControl(msg: ClientControlMessage): void {
+    if (!this.transport || this.transport.readyState !== 'open') return;
+    this.transport.sendJson(msg);
+  }
+
+  async requestRoomList(): Promise<RoomSummary[]> {
+    if (!this.transport || this.transport.readyState !== 'open') {
+      throw new Error('Not connected');
+    }
+    return new Promise<RoomSummary[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRoomList = null;
+        reject(new Error('Room list request timed out'));
+      }, 4000);
+      this.pendingRoomList = { resolve, reject, timer };
+      this.sendControl({ type: 'room_list' });
+    });
+  }
+
+  async createRoom(opts: {
+    name?: string;
+    privacy: RoomPrivacy;
+    botBackfill: boolean;
+  }): Promise<RoomJoinedPayload> {
+    if (!this.transport || this.transport.readyState !== 'open') {
+      throw new Error('Not connected');
+    }
+    return new Promise<RoomJoinedPayload>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingJoin = null;
+        reject(new Error('Create room timed out'));
+      }, 5000);
+      this.pendingJoin = { resolve, reject, timer };
+      this.sendControl({
+        type: 'room_create',
+        name: opts.name,
+        privacy: opts.privacy,
+        botBackfill: opts.botBackfill,
+      });
+    });
+  }
+
+  async joinRoom(opts: {
+    code?: string;
+    quickPlay?: boolean;
+    preferredTeam?: Team;
+  }): Promise<RoomJoinedPayload> {
+    if (!this.transport || this.transport.readyState !== 'open') {
+      throw new Error('Not connected');
+    }
+    return new Promise<RoomJoinedPayload>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingJoin = null;
+        reject(new Error('Join room timed out'));
+      }, 5000);
+      this.pendingJoin = { resolve, reject, timer };
+      this.sendControl({
+        type: 'room_join',
+        code: opts.code,
+        quickPlay: opts.quickPlay,
+        preferredTeam: opts.preferredTeam,
+      });
+    });
+  }
+
+  leaveRoom(): void {
+    this.activeRoomCode = '';
+    this.sendControl({ type: 'room_leave' });
+  }
+
+  switchTeam(team: Team): void {
+    this.sendControl({ type: 'team_switch', team });
+  }
+
+  sendQuickComm(key: QuickCommKey): void {
+    this.sendControl({ type: 'quick_comms', key });
+  }
+
+  sendInputPacket(commands: readonly PlayerCommand[]): void {
+    if (!this.transport || this.transport.readyState !== 'open' || commands.length === 0) return;
+    const encoded = encodeClientInput(commands, this.inputScratch);
+    this.transport.sendBinary(encoded);
+  }
+
+  private closeTransportOnly(): void {
+    this.stopPingLoop();
+    if (this.transport) {
+      const prev = this.transport;
+      this.transport = null;
+      prev.close(1000, 'Client closing');
+    }
+  }
+
+  disconnect(): void {
+    this.manualDisconnect = true;
+    this.activeRoomCode = '';
+    this.clientId = '';
+    this.clearReconnectTimer();
+    this.closeTransportOnly();
+    this.setState('disconnected');
+  }
+}

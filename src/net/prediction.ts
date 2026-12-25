@@ -1,0 +1,362 @@
+import { PHYSICS, WEAPONS } from '../game/config';
+import { getLookDirection, stepActorPhysics } from '../game/physics';
+import type {
+  ActorState,
+  MoveInput,
+  PlayerCommand,
+  ProjectileState,
+  Vec3,
+  WorldColliders,
+} from '../game/types';
+import { computeInheritedVelocity, updateWeaponCooldowns } from '../game/weapons';
+import type { SnapshotActor, SnapshotProjectile } from './protocol';
+
+const RING_CAPACITY = 128;
+const SMALL_ERROR_THRESHOLD_M = 0.05;
+const SNAP_ERROR_THRESHOLD_M = 6.0;
+const SMOOTH_DECAY_LAMBDA = 14.0;
+const COSMETIC_PROJ_TTL_SEC = 0.25;
+
+export interface PredictedFrame {
+  seq: number;
+  cmd: PlayerCommand;
+  pos: Vec3;
+  vel: Vec3;
+  yaw: number;
+  pitch: number;
+}
+
+export interface ReconcileResult {
+  errorMeters: number;
+  snapped: boolean;
+  replayedCount: number;
+}
+
+export class ClientPredictor {
+  private readonly history: PredictedFrame[] = [];
+  private readonly recentCmds: PlayerCommand[] = [];
+  private readonly cosmeticProjectiles: ProjectileState[] = [];
+
+  private nextSeq = 1;
+  private localTick = 0;
+  private nextCosmeticId = -1;
+
+  lastAckSeq = 0;
+  lastReconcileErrorM = 0;
+  readonly renderErrorOffset: Vec3 = { x: 0, y: 0, z: 0 };
+
+  reset(): void {
+    this.history.length = 0;
+    this.recentCmds.length = 0;
+    this.cosmeticProjectiles.length = 0;
+    this.nextSeq = 1;
+    this.localTick = 0;
+    this.nextCosmeticId = -1;
+    this.lastAckSeq = 0;
+    this.lastReconcileErrorM = 0;
+    this.renderErrorOffset.x = 0;
+    this.renderErrorOffset.y = 0;
+    this.renderErrorOffset.z = 0;
+  }
+
+  getHistoryLength(): number {
+    return this.history.length;
+  }
+
+  getCosmeticProjectiles(): readonly ProjectileState[] {
+    return this.cosmeticProjectiles;
+  }
+
+  /**
+   * Records a local fixed-step input command, runs local ski-jet physics prediction,
+   * and returns the 1..3 redundant commands to transmit in ClientInputPacket.
+   */
+  recordAndPredict(
+    actor: ActorState,
+    input: MoveInput,
+    dt: number,
+    colliders: WorldColliders,
+    nowMs = 0
+  ): { cmd: PlayerCommand; bundle: PlayerCommand[]; firedCosmetic: ProjectileState | null } {
+    const seq = this.nextSeq++;
+    const tick = ++this.localTick;
+    const cmd: PlayerCommand = {
+      seq,
+      tick,
+      forward: input.forward,
+      right: input.right,
+      jumpPressed: input.jumpPressed,
+      jet: input.jet,
+      yaw: input.yaw,
+      pitch: input.pitch,
+      fire: input.fire,
+      weapon: actor.weapon,
+      clientTimeMs: Math.floor(nowMs) >>> 0,
+    };
+
+    if (actor.alive) {
+      stepActorPhysics(actor, cmd, dt, colliders);
+      updateWeaponCooldowns(actor, cmd.fire, dt);
+    }
+
+    let firedCosmetic: ProjectileState | null = null;
+    if (cmd.fire && actor.alive) {
+      const cfg = WEAPONS[actor.weapon];
+      if (
+        actor.weaponCooldown <= 0 &&
+        actor.ammo[actor.weapon] > 0 &&
+        (cfg.spinUp <= 0 || actor.chaingunSpin >= cfg.spinUp)
+      ) {
+        firedCosmetic = this.spawnCosmeticProjectile(actor);
+        actor.weaponCooldown = cfg.cooldown;
+        actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+      }
+    }
+
+    this.history.push({
+      seq,
+      cmd,
+      pos: { x: actor.pos.x, y: actor.pos.y, z: actor.pos.z },
+      vel: { x: actor.vel.x, y: actor.vel.y, z: actor.vel.z },
+      yaw: actor.yaw,
+      pitch: actor.pitch,
+    });
+    if (this.history.length > RING_CAPACITY) {
+      this.history.shift();
+    }
+
+    this.recentCmds.push(cmd);
+    if (this.recentCmds.length > 3) {
+      this.recentCmds.shift();
+    }
+
+    return {
+      cmd,
+      bundle: this.recentCmds.slice(),
+      firedCosmetic,
+    };
+  }
+
+  private spawnCosmeticProjectile(actor: ActorState): ProjectileState {
+    const cfg = WEAPONS[actor.weapon];
+    const dir = getLookDirection(actor.yaw, actor.pitch);
+    const muzzlePos: Vec3 = {
+      x: actor.pos.x + dir.x * 1.05,
+      y: actor.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.16 + dir.y * 1.05,
+      z: actor.pos.z + dir.z * 1.05,
+    };
+    const vel = computeInheritedVelocity(dir, cfg.muzzleSpeed, actor.vel, cfg.inheritance);
+    const proj: ProjectileState = {
+      id: this.nextCosmeticId--,
+      weapon: actor.weapon,
+      ownerId: actor.id,
+      team: actor.team,
+      pos: { ...muzzlePos },
+      prevPos: { ...muzzlePos },
+      vel,
+      age: 0,
+      maxAge: COSMETIC_PROJ_TTL_SEC,
+      bouncesLeft: cfg.bounces,
+      active: true,
+    };
+    this.cosmeticProjectiles.push(proj);
+    return proj;
+  }
+
+  stepCosmeticProjectiles(dt: number): void {
+    if (dt <= 0 || this.cosmeticProjectiles.length === 0) return;
+    let write = 0;
+    for (let i = 0; i < this.cosmeticProjectiles.length; i++) {
+      const p = this.cosmeticProjectiles[i];
+      const cfg = WEAPONS[p.weapon];
+      p.prevPos.x = p.pos.x;
+      p.prevPos.y = p.pos.y;
+      p.prevPos.z = p.pos.z;
+      p.vel.y -= cfg.gravity * dt;
+      p.pos.x += p.vel.x * dt;
+      p.pos.y += p.vel.y * dt;
+      p.pos.z += p.vel.z * dt;
+      p.age += dt;
+      if (p.age < p.maxAge && p.active) {
+        this.cosmeticProjectiles[write++] = p;
+      }
+    }
+    this.cosmeticProjectiles.length = write;
+  }
+
+  reconcileCosmeticProjectiles(
+    serverProjectiles: readonly SnapshotProjectile[],
+    localSlotId: number
+  ): void {
+    if (this.cosmeticProjectiles.length === 0) return;
+    let write = 0;
+    for (let i = 0; i < this.cosmeticProjectiles.length; i++) {
+      const c = this.cosmeticProjectiles[i];
+      let matched = false;
+      for (let j = 0; j < serverProjectiles.length; j++) {
+        const sp = serverProjectiles[j];
+        if (sp.ownerSlotId !== localSlotId || sp.weapon !== c.weapon) continue;
+        const dist = Math.hypot(
+          sp.pos.x - c.pos.x,
+          sp.pos.y - c.pos.y,
+          sp.pos.z - c.pos.z
+        );
+        if (dist < 18 || Math.abs(sp.age - c.age) < 0.14) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        this.cosmeticProjectiles[write++] = c;
+      }
+    }
+    this.cosmeticProjectiles.length = write;
+  }
+
+  /**
+   * Reconciles local predicted actor state against an authoritative server snapshot
+   * at `ackInputSeq`, replaying all unacknowledged buffered commands cleanly.
+   */
+  reconcile(
+    localActor: ActorState,
+    auth: SnapshotActor,
+    ackInputSeq: number,
+    colliders: WorldColliders
+  ): ReconcileResult {
+    this.lastAckSeq = ackInputSeq;
+
+    const prevX = localActor.pos.x;
+    const prevY = localActor.pos.y;
+    const prevZ = localActor.pos.z;
+    const prevAlive = localActor.alive;
+    const prevTeam = localActor.team;
+    const savedYaw = localActor.yaw;
+    const savedPitch = localActor.pitch;
+    const savedWeapon = localActor.weapon;
+    const savedSpin = localActor.chaingunSpin;
+
+    // 1. Copy authoritative server state at ackInputSeq
+    localActor.team = auth.team;
+    localActor.role = auth.role;
+    localActor.alive = auth.alive;
+    localActor.grounded = auth.grounded;
+    localActor.skiing = auth.skiing;
+    localActor.jetting = auth.jetting;
+    localActor.outOfBounds = auth.outOfBounds;
+    localActor.skiChain = auth.skiChain;
+    localActor.skiChainTimer = auth.skiChain > 0 ? PHYSICS.SKI_CHAIN_WINDOW_SEC : 0;
+    localActor.pos.x = auth.pos.x;
+    localActor.pos.y = auth.pos.y;
+    localActor.pos.z = auth.pos.z;
+    localActor.vel.x = auth.vel.x;
+    localActor.vel.y = auth.vel.y;
+    localActor.vel.z = auth.vel.z;
+    localActor.health = auth.health;
+    localActor.energy = auth.energy;
+    localActor.ammo.discus = auth.ammo.discus;
+    localActor.ammo.chaingun = auth.ammo.chaingun;
+    localActor.ammo.grenade = auth.ammo.grenade;
+    localActor.weaponCooldown = auth.weaponCooldown;
+    localActor.jumpBufferTimer = auth.jumpBufferTimer;
+    localActor.skiPulseTimer = auth.skiPulseTimer;
+    localActor.coyoteTimer = auth.coyoteTimer;
+    localActor.respawnTimer = auth.respawnTimer;
+    localActor.kills = auth.kills;
+    localActor.deaths = auth.deaths;
+    localActor.caps = auth.caps;
+
+    const respawnedOrSwapped = (!prevAlive && auth.alive) || prevTeam !== auth.team;
+    if (respawnedOrSwapped || !auth.alive) {
+      localActor.yaw = auth.yaw;
+      localActor.pitch = auth.pitch;
+      localActor.weapon = auth.weapon;
+      localActor.chaingunSpin = 0;
+    } else {
+      localActor.yaw = savedYaw;
+      localActor.pitch = savedPitch;
+      localActor.weapon = savedWeapon;
+      localActor.chaingunSpin = savedSpin;
+    }
+
+    // 2. Drop acknowledged commands from history
+    let dropCount = 0;
+    while (dropCount < this.history.length && this.history[dropCount].seq <= ackInputSeq) {
+      dropCount++;
+    }
+    if (dropCount > 0) {
+      this.history.splice(0, dropCount);
+    }
+
+    // 3. Replay all unacknowledged buffered commands on top of authoritative state
+    let replayedCount = 0;
+    if (localActor.alive && !respawnedOrSwapped) {
+      for (let i = 0; i < this.history.length; i++) {
+        const entry = this.history[i];
+        localActor.weapon = entry.cmd.weapon;
+        stepActorPhysics(localActor, entry.cmd, PHYSICS.FIXED_DT, colliders);
+        updateWeaponCooldowns(localActor, entry.cmd.fire, PHYSICS.FIXED_DT);
+        entry.pos.x = localActor.pos.x;
+        entry.pos.y = localActor.pos.y;
+        entry.pos.z = localActor.pos.z;
+        entry.vel.x = localActor.vel.x;
+        entry.vel.y = localActor.vel.y;
+        entry.vel.z = localActor.vel.z;
+        replayedCount++;
+      }
+      // Keep latest live mouse look even if no newer command was queued yet
+      localActor.yaw = savedYaw;
+      localActor.pitch = savedPitch;
+    } else if (respawnedOrSwapped) {
+      this.history.length = 0;
+    }
+
+    // 4. Compute reconciliation error & apply smooth decay or hard snap
+    const errX = prevX - localActor.pos.x;
+    const errY = prevY - localActor.pos.y;
+    const errZ = prevZ - localActor.pos.z;
+    const errMag = Math.hypot(errX, errY, errZ);
+    this.lastReconcileErrorM = errMag;
+
+    let snapped = false;
+    if (!localActor.alive || respawnedOrSwapped || errMag > SNAP_ERROR_THRESHOLD_M) {
+      this.renderErrorOffset.x = 0;
+      this.renderErrorOffset.y = 0;
+      this.renderErrorOffset.z = 0;
+      snapped = errMag > SNAP_ERROR_THRESHOLD_M || respawnedOrSwapped;
+    } else if (errMag >= SMALL_ERROR_THRESHOLD_M) {
+      this.renderErrorOffset.x += errX;
+      this.renderErrorOffset.y += errY;
+      this.renderErrorOffset.z += errZ;
+      const totalMag = Math.hypot(
+        this.renderErrorOffset.x,
+        this.renderErrorOffset.y,
+        this.renderErrorOffset.z
+      );
+      if (totalMag > SNAP_ERROR_THRESHOLD_M) {
+        const scale = SNAP_ERROR_THRESHOLD_M / totalMag;
+        this.renderErrorOffset.x *= scale;
+        this.renderErrorOffset.y *= scale;
+        this.renderErrorOffset.z *= scale;
+      }
+    }
+
+    return { errorMeters: errMag, snapped, replayedCount };
+  }
+
+  decayRenderOffset(dt: number): void {
+    if (dt <= 0) return;
+    const factor = Math.exp(-SMOOTH_DECAY_LAMBDA * dt);
+    this.renderErrorOffset.x *= factor;
+    this.renderErrorOffset.y *= factor;
+    this.renderErrorOffset.z *= factor;
+    if (
+      Math.abs(this.renderErrorOffset.x) < 0.002 &&
+      Math.abs(this.renderErrorOffset.y) < 0.002 &&
+      Math.abs(this.renderErrorOffset.z) < 0.002
+    ) {
+      this.renderErrorOffset.x = 0;
+      this.renderErrorOffset.y = 0;
+      this.renderErrorOffset.z = 0;
+    }
+  }
+}

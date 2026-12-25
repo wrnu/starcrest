@@ -43,6 +43,11 @@ export class HudRenderer {
   private readonly ctFlagEl: HTMLElement;
   private readonly asFlagEl: HTMLElement;
   private readonly timerEl: HTMLElement;
+  private readonly netPillEl: HTMLElement;
+  private readonly netPingEl: HTMLElement;
+  private readonly netRoomEl: HTMLElement;
+  private readonly netNoBotsEl: HTMLElement;
+  private readonly netBannerEl: HTMLElement;
   private readonly speedMsEl: HTMLElement;
   private readonly speedKmhEl: HTMLElement;
   private readonly badgeSkiEl: HTMLElement;
@@ -71,6 +76,7 @@ export class HudRenderer {
   private readonly weaponSlots: Map<string, { el: HTMLElement; ammoEl: HTMLElement }> = new Map();
   private readonly iffPool: HTMLElement[] = [];
   private lastFeedSignature = '';
+  private lastScoreboardSignature = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -93,6 +99,14 @@ export class HudRenderer {
         </div>
       </div>
 
+      <div class="hud-panel hud-net-pill" id="hud-net-pill">
+        <span class="net-ping" id="hud-net-ping">PING 0ms</span>
+        <span class="net-sep">&bull;</span>
+        <span class="net-room" id="hud-net-room">ROOM ----</span>
+        <span class="net-nobots" id="hud-net-nobots">NO BOTS</span>
+      </div>
+
+      <div class="net-status-banner" id="hud-net-banner"></div>
       <div class="boundary-warning" id="hud-boundary">OUT OF BOUNDS &mdash; RETURNING TO VALLEY</div>
       <div class="banner-toast" id="hud-banner"></div>
       <div class="respawn-banner" id="hud-respawn"></div>
@@ -177,6 +191,11 @@ export class HudRenderer {
     this.ctFlagEl = this.root.querySelector('#hud-ct-flag') as HTMLElement;
     this.asFlagEl = this.root.querySelector('#hud-as-flag') as HTMLElement;
     this.timerEl = this.root.querySelector('#hud-timer') as HTMLElement;
+    this.netPillEl = this.root.querySelector('#hud-net-pill') as HTMLElement;
+    this.netPingEl = this.root.querySelector('#hud-net-ping') as HTMLElement;
+    this.netRoomEl = this.root.querySelector('#hud-net-room') as HTMLElement;
+    this.netNoBotsEl = this.root.querySelector('#hud-net-nobots') as HTMLElement;
+    this.netBannerEl = this.root.querySelector('#hud-net-banner') as HTMLElement;
     this.speedMsEl = this.root.querySelector('#hud-speed-ms') as HTMLElement;
     this.speedKmhEl = this.root.querySelector('#hud-speed-kmh') as HTMLElement;
     this.badgeSkiEl = this.root.querySelector('#badge-ski') as HTMLElement;
@@ -196,7 +215,9 @@ export class HudRenderer {
     this.tacticalCommSpeakerEl = this.root.querySelector('#tcomm-speaker') as HTMLElement;
     this.tacticalCommRoleEl = this.root.querySelector('#tcomm-role') as HTMLElement;
     this.tacticalCommTextEl = this.root.querySelector('#tcomm-text') as HTMLElement;
-    this.tacticalCommBars = Array.from(this.root.querySelectorAll('#tcomm-wave span')) as HTMLElement[];
+    this.tacticalCommBars = Array.from(
+      this.root.querySelectorAll('#tcomm-wave span')
+    ) as HTMLElement[];
     this.scoreboardEl = this.root.querySelector('#hud-scoreboard') as HTMLElement;
     this.sbCtEl = this.root.querySelector('#sb-ct-rows') as HTMLElement;
     this.sbAsEl = this.root.querySelector('#sb-as-rows') as HTMLElement;
@@ -208,30 +229,92 @@ export class HudRenderer {
       const cfg = WEAPONS[id];
       const row = document.createElement('div');
       row.className = 'weapon-slot';
-      row.innerHTML = `<span>[${cfg.key}] ${cfg.name}</span><span class="weapon-ammo">${cfg.maxAmmo}</span>`;
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = `[${cfg.key}] ${cfg.name}`;
+      const ammoSpan = document.createElement('span');
+      ammoSpan.className = 'weapon-ammo';
+      ammoSpan.textContent = String(cfg.maxAmmo);
+      row.append(labelSpan, ammoSpan);
       weaponsEl.appendChild(row);
-      this.weaponSlots.set(id, {
-        el: row,
-        ammoEl: row.querySelector('.weapon-ammo') as HTMLElement,
-      });
+      this.weaponSlots.set(id, { el: row, ammoEl: ammoSpan });
     }
 
     for (let i = 0; i < 16; i++) {
       const el = document.createElement('div');
       el.className = 'iff-marker';
       el.style.display = 'none';
-      el.innerHTML = `<span class="iff-label"></span><div class="iff-chevron"></div>`;
+      const label = document.createElement('span');
+      label.className = 'iff-label';
+      const chev = document.createElement('div');
+      chev.className = 'iff-chevron';
+      el.append(label, chev);
       this.iffLayerEl.appendChild(el);
       this.iffPool.push(el);
     }
   }
 
-  render(snap: HudSnapshot): void {
-    // Low-health crimson radial pulse & high-speed wind-lines
-    this.lowHealthEl.style.opacity = snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0';
-    this.speedLinesEl.style.opacity = snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0';
+  private renderScoreboardTeam(
+    container: HTMLElement,
+    rows: HudSnapshot['scoreboard'],
+    team: Team,
+    showPing: boolean
+  ): void {
+    const filtered = rows
+      .filter((r) => r.team === team)
+      .sort((a, b) => b.caps - a.caps || b.kills - a.kills);
 
-    // Directional crimson damage arc rotated around reticle
+    const frag = document.createDocumentFragment();
+    const header = document.createElement('div');
+    header.className = showPing ? 'sb-row header mp' : 'sb-row header';
+    const headers = showPing ? ['NAME', 'CAP', 'K', 'D', 'PING'] : ['NAME', 'CAP', 'K', 'D'];
+    for (const h of headers) {
+      const span = document.createElement('span');
+      span.textContent = h;
+      header.appendChild(span);
+    }
+    frag.appendChild(header);
+
+    for (const r of filtered) {
+      const row = document.createElement('div');
+      row.className = `${showPing ? 'sb-row mp' : 'sb-row'}${r.isPlayer ? ' me' : ''}`;
+
+      const nameCell = document.createElement('span');
+      nameCell.className = 'sb-name-cell';
+      nameCell.appendChild(document.createTextNode(r.name));
+      if (r.controller === 'bot') {
+        const botPill = document.createElement('span');
+        botPill.className = 'sb-bot-pill';
+        botPill.textContent = 'BOT';
+        nameCell.appendChild(botPill);
+      }
+
+      const capCell = document.createElement('span');
+      capCell.textContent = String(r.caps);
+      const killsCell = document.createElement('span');
+      killsCell.textContent = String(r.kills);
+      const deathsCell = document.createElement('span');
+      deathsCell.textContent = String(r.deaths);
+
+      row.append(nameCell, capCell, killsCell, deathsCell);
+
+      if (showPing) {
+        const pingCell = document.createElement('span');
+        pingCell.className = 'sb-ping-cell';
+        pingCell.textContent = r.controller === 'human' ? `${r.pingMs ?? 0}ms` : '—';
+        row.appendChild(pingCell);
+      }
+      frag.appendChild(row);
+    }
+
+    container.replaceChildren(frag);
+  }
+
+  render(snap: HudSnapshot): void {
+    this.lowHealthEl.style.opacity =
+      snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0';
+    this.speedLinesEl.style.opacity =
+      snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0';
+
     if (snap.damageIndicatorTimer > 0) {
       const alpha = Math.min(1, snap.damageIndicatorTimer / 0.85);
       const deg = (snap.damageIndicatorAngle * 180) / Math.PI;
@@ -247,6 +330,32 @@ export class HudRenderer {
     this.ctFlagEl.textContent = formatFlagPill(snap.flagStatus.crimson_talon);
     this.asFlagEl.textContent = formatFlagPill(snap.flagStatus.azure_spire);
     this.timerEl.textContent = formatTimer(snap.matchTimeRemaining);
+
+    // Multiplayer compact top-right status pill & connection warning banner
+    if (snap.net && snap.net.mode === 'multiplayer') {
+      this.netPillEl.className = 'hud-panel hud-net-pill visible';
+      this.netPingEl.textContent = `PING ${Math.round(snap.net.pingMs)}ms`;
+      this.netRoomEl.textContent = `ROOM ${snap.net.roomCode || '----'}`;
+      this.netNoBotsEl.style.display = snap.net.botBackfill ? 'none' : 'inline-block';
+
+      if (snap.net.state === 'disconnected') {
+        this.netBannerEl.textContent = 'DISCONNECTED — PRESS ESC TO RETURN TO LOBBY';
+        this.netBannerEl.className = 'net-status-banner visible danger';
+      } else if (snap.net.state === 'reconnecting') {
+        this.netBannerEl.textContent = (
+          snap.net.disconnectReason || 'RECONNECTING...'
+        ).toUpperCase();
+        this.netBannerEl.className = 'net-status-banner visible warn';
+      } else if (snap.net.disconnectReason) {
+        this.netBannerEl.textContent = snap.net.disconnectReason.toUpperCase();
+        this.netBannerEl.className = 'net-status-banner visible warn';
+      } else {
+        this.netBannerEl.className = 'net-status-banner';
+      }
+    } else {
+      this.netPillEl.className = 'hud-panel hud-net-pill';
+      this.netBannerEl.className = 'net-status-banner';
+    }
 
     // Speed & state badges
     this.speedMsEl.textContent = String(Math.round(snap.speedMs));
@@ -266,7 +375,7 @@ export class HudRenderer {
     this.energyFillEl.style.width = `${enPct}%`;
     this.muteBadgeEl.textContent = snap.muted ? 'MUTED' : 'SFX ON';
 
-    // Warnings, upgraded hitmarker tiers (white hit / amber-crimson kill / radiant cyan Skyshot), banners
+    // Warnings, hitmarkers, banners
     this.boundaryEl.className = snap.outOfBounds
       ? 'boundary-warning visible'
       : 'boundary-warning';
@@ -316,7 +425,10 @@ export class HudRenderer {
       const nowPhase = performance.now() * 0.018;
       for (let i = 0; i < this.tacticalCommBars.length; i++) {
         const w = 0.25 + 0.75 * Math.abs(Math.sin(nowPhase + i * 0.92));
-        const hPct = Math.max(14, Math.min(100, Math.round((0.15 + c.envelope * 0.85 * w) * 100)));
+        const hPct = Math.max(
+          14,
+          Math.min(100, Math.round((0.15 + c.envelope * 0.85 * w) * 100))
+        );
         this.tacticalCommBars[i].style.height = `${hPct}%`;
       }
     } else {
@@ -324,22 +436,26 @@ export class HudRenderer {
     }
 
     // Quick-Comms menu
-    this.commsEl.className = snap.commsOpen ? 'hud-panel hud-comms visible' : 'hud-panel hud-comms';
+    this.commsEl.className = snap.commsOpen
+      ? 'hud-panel hud-comms visible'
+      : 'hud-panel hud-comms';
 
-    // Event feed
+    // Event feed (strictly textContent — zero innerHTML XSS risk)
     let feedSig = '';
     for (let i = 0; i < snap.feed.length; i++) {
       feedSig += `${snap.feed[i].id},`;
     }
     if (feedSig !== this.lastFeedSignature) {
       this.lastFeedSignature = feedSig;
-      let feedHtml = '';
+      const frag = document.createDocumentFragment();
       for (let i = 0; i < snap.feed.length; i++) {
         const ev = snap.feed[i];
-        const cls = ev.kind === 'normal' ? 'feed-item' : `feed-item ${ev.kind}`;
-        feedHtml += `<div class="${cls}">${ev.text}</div>`;
+        const div = document.createElement('div');
+        div.className = ev.kind === 'normal' ? 'feed-item' : `feed-item ${ev.kind}`;
+        div.textContent = ev.text;
+        frag.appendChild(div);
       }
-      this.feedEl.innerHTML = feedHtml;
+      this.feedEl.replaceChildren(frag);
     }
 
     // 3D-projected IFF markers
@@ -358,24 +474,22 @@ export class HudRenderer {
       this.iffPool[i].style.display = 'none';
     }
 
-    // Scoreboard
+    // Scoreboard (strictly safe DOM nodes + textContent)
     this.scoreboardEl.className = snap.scoreboardVisible
       ? 'hud-panel scoreboard-overlay visible'
       : 'hud-panel scoreboard-overlay';
     if (snap.scoreboardVisible) {
-      const renderRows = (team: Team) => {
-        const rows = snap.scoreboard
-          .filter((r) => r.team === team)
-          .sort((a, b) => b.caps - a.caps || b.kills - a.kills);
-        let html =
-          '<div class="sb-row header"><span>NAME</span><span>CAP</span><span>K</span><span>D</span></div>';
-        for (const r of rows) {
-          html += `<div class="sb-row${r.isPlayer ? ' me' : ''}"><span>${r.name}</span><span>${r.caps}</span><span>${r.kills}</span><span>${r.deaths}</span></div>`;
-        }
-        return html;
-      };
-      this.sbCtEl.innerHTML = renderRows('crimson_talon');
-      this.sbAsEl.innerHTML = renderRows('azure_spire');
+      const showPing = snap.net?.mode === 'multiplayer';
+      let sbSig = `${showPing ? 'mp' : 'sp'}:`;
+      for (let i = 0; i < snap.scoreboard.length; i++) {
+        const r = snap.scoreboard[i];
+        sbSig += `${r.id}:${r.name}:${r.team}:${r.caps}:${r.kills}:${r.deaths}:${r.pingMs ?? ''}:${r.controller ?? ''};`;
+      }
+      if (sbSig !== this.lastScoreboardSignature) {
+        this.lastScoreboardSignature = sbSig;
+        this.renderScoreboardTeam(this.sbCtEl, snap.scoreboard, 'crimson_talon', showPing);
+        this.renderScoreboardTeam(this.sbAsEl, snap.scoreboard, 'azure_spire', showPing);
+      }
     }
   }
 }

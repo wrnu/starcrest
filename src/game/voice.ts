@@ -65,6 +65,7 @@ const PERSONA_BY_NAME: Record<string, VoicePersona> = {
   iceman: 'command_m',
   kestrel: 'recon_f',
   phantom: 'recon_f',
+  raptor: 'recon_f',
   warden: 'heavy_m',
   striker: 'heavy_m',
   bulwark: 'heavy_m',
@@ -388,7 +389,10 @@ export class VoiceCommsEngine {
         this.sound
           .decodeVoiceArrayBuffer(raw.slice(0))
           .then((decoded) => {
-            if (!decoded) return;
+            if (!decoded) {
+              this.sound.playFlagCue('comms');
+              return;
+            }
             this.buffers.set(entryId, decoded);
             this.rawBuffers.delete(entryId);
             if (this.director.getActivePlayback() === playback) {
