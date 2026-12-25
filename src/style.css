@@ -812,3 +812,88 @@ kbd {
   background: var(--hud-cyan);
   box-shadow: 0 0 14px var(--hud-cyan), 0 0 24px rgba(82, 229, 255, 0.8);
 }
+
+/* Starcrest v6 — Live Trooper Tactical Comms Banner (STARCREST-027) */
+.hud-tactical-comm {
+  top: 76px;
+  left: 18px;
+  width: 318px;
+  padding: 9px 13px;
+  border-left: 3px solid var(--hud-cyan);
+  background: rgba(7, 15, 22, 0.82);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: translateX(-14px);
+  transition: opacity 0.16s ease, transform 0.18s ease;
+  pointer-events: none;
+}
+
+.hud-tactical-comm.visible {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.hud-tactical-comm.crimson {
+  border-left-color: #ff5844;
+  box-shadow: 0 0 18px rgba(255, 88, 68, 0.24);
+}
+
+.hud-tactical-comm.azure {
+  border-left-color: #3ad8ff;
+  box-shadow: 0 0 18px rgba(58, 216, 255, 0.24);
+}
+
+.tcomm-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.tcomm-speaker {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #f3fbff;
+}
+
+.hud-tactical-comm.crimson .tcomm-speaker {
+  color: #ff8e7e;
+}
+
+.hud-tactical-comm.azure .tcomm-speaker {
+  color: #7ee6ff;
+}
+
+.tcomm-role {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: #88b4c4;
+}
+
+.tcomm-wave {
+  margin-left: auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 15px;
+}
+
+.tcomm-wave span {
+  width: 3px;
+  height: 25%;
+  border-radius: 1.5px;
+  background: #52e5ff;
+  transition: height 0.05s linear;
+}
+
+.hud-tactical-comm.crimson .tcomm-wave span {
+  background: #ff6b57;
+}
+
+.tcomm-text {
+  font-size: 12.5px;
+  line-height: 1.32;
+  color: #e6f6ff;
+  letter-spacing: 0.02em;
+}

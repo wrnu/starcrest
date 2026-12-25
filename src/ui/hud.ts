@@ -58,6 +58,11 @@ export class HudRenderer {
   private readonly bannerEl: HTMLElement;
   private readonly feedEl: HTMLElement;
   private readonly commsEl: HTMLElement;
+  private readonly tacticalCommEl: HTMLElement;
+  private readonly tacticalCommSpeakerEl: HTMLElement;
+  private readonly tacticalCommRoleEl: HTMLElement;
+  private readonly tacticalCommTextEl: HTMLElement;
+  private readonly tacticalCommBars: HTMLElement[];
   private readonly scoreboardEl: HTMLElement;
   private readonly sbCtEl: HTMLElement;
   private readonly sbAsEl: HTMLElement;
@@ -100,12 +105,25 @@ export class HudRenderer {
 
       <div class="hud-feed" id="hud-feed"></div>
 
+      <div class="hud-panel hud-tactical-comm" id="hud-tactical-comm">
+        <div class="tcomm-header">
+          <span class="tcomm-speaker" id="tcomm-speaker">VALKYRIE</span>
+          <span class="tcomm-role" id="tcomm-role">CAPPER</span>
+          <div class="tcomm-wave" id="tcomm-wave">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+        <div class="tcomm-text" id="tcomm-text"></div>
+      </div>
+
       <div class="hud-panel hud-comms" id="hud-comms">
-        <div class="comms-title">QUICK-COMMS</div>
+        <div class="comms-title">TACTICAL RADIO [V]</div>
         <div class="comms-row"><kbd>S</kbd> Scrap!</div>
-        <div class="comms-row"><kbd>C</kbd> I have the flag!</div>
+        <div class="comms-row"><kbd>C</kbd> I have the flag—cover me!</div>
         <div class="comms-row"><kbd>D</kbd> Defend our flag!</div>
-        <div class="comms-row"><kbd>T</kbd> Thanks!</div>
+        <div class="comms-row"><kbd>T</kbd> Thanks—owe you one!</div>
+        <div class="comms-row"><kbd>A</kbd> Attack their base!</div>
+        <div class="comms-row"><kbd>H</kbd> Need cover, coming in hot!</div>
       </div>
 
       <div class="hud-panel hud-vitals">
@@ -174,6 +192,11 @@ export class HudRenderer {
     this.bannerEl = this.root.querySelector('#hud-banner') as HTMLElement;
     this.feedEl = this.root.querySelector('#hud-feed') as HTMLElement;
     this.commsEl = this.root.querySelector('#hud-comms') as HTMLElement;
+    this.tacticalCommEl = this.root.querySelector('#hud-tactical-comm') as HTMLElement;
+    this.tacticalCommSpeakerEl = this.root.querySelector('#tcomm-speaker') as HTMLElement;
+    this.tacticalCommRoleEl = this.root.querySelector('#tcomm-role') as HTMLElement;
+    this.tacticalCommTextEl = this.root.querySelector('#tcomm-text') as HTMLElement;
+    this.tacticalCommBars = Array.from(this.root.querySelectorAll('#tcomm-wave span')) as HTMLElement[];
     this.scoreboardEl = this.root.querySelector('#hud-scoreboard') as HTMLElement;
     this.sbCtEl = this.root.querySelector('#sb-ct-rows') as HTMLElement;
     this.sbAsEl = this.root.querySelector('#sb-as-rows') as HTMLElement;
@@ -280,6 +303,24 @@ export class HudRenderer {
       if (!slot) continue;
       slot.el.className = id === snap.weapon ? 'weapon-slot active' : 'weapon-slot';
       slot.ammoEl.textContent = String(snap.ammo[id]);
+    }
+
+    // Live Trooper Tactical Comms Banner with real-time 7-bar audio waveform
+    if (snap.activeComm) {
+      const c = snap.activeComm;
+      const teamCls = c.team === 'crimson_talon' ? 'crimson' : 'azure';
+      this.tacticalCommEl.className = `hud-panel hud-tactical-comm visible ${teamCls}`;
+      this.tacticalCommSpeakerEl.textContent = c.speakerName.toUpperCase();
+      this.tacticalCommRoleEl.textContent = `// ${c.role === 'player' ? 'VANGUARD' : c.role.toUpperCase()}`;
+      this.tacticalCommTextEl.textContent = `"${c.text}"`;
+      const nowPhase = performance.now() * 0.018;
+      for (let i = 0; i < this.tacticalCommBars.length; i++) {
+        const w = 0.25 + 0.75 * Math.abs(Math.sin(nowPhase + i * 0.92));
+        const hPct = Math.max(14, Math.min(100, Math.round((0.15 + c.envelope * 0.85 * w) * 100)));
+        this.tacticalCommBars[i].style.height = `${hPct}%`;
+      }
+    } else {
+      this.tacticalCommEl.className = 'hud-panel hud-tactical-comm';
     }
 
     // Quick-Comms menu

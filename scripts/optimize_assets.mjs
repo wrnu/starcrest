@@ -44,7 +44,7 @@ const TEX_DIR = path.join(PROJECT_ROOT, 'public', 'textures');
 const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
 
-const MAX_BUDGET_BYTES = 28 * 1024 * 1024;
+const MAX_BUDGET_BYTES = 44 * 1024 * 1024;
 const SHARED_MATERIAL_NAMES = new Set([
   'BaseTrimSheet',
   'AlpineRockShared',
@@ -54,6 +54,7 @@ const SHARED_MATERIAL_NAMES = new Set([
   'GunmetalBarrels',
   'GunmetalDrum',
   'DarkUndersuit',
+  'CarbonUndersuit',
   'TeamAccent',
 ]);
 
@@ -74,7 +75,7 @@ function nextPow2Down(n, min = 128, max = 1024) {
   return p;
 }
 
-async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false, keepAlpha = false, rdo = 2.8 } = {}) {
+async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false, keepAlpha = false, rdo = 2.2, qlevel = 240 } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'starcrest-atlas-'));
   try {
     const tmpPng = path.join(tmpDir, 'in.png');
@@ -92,7 +93,7 @@ async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false
     } else {
       runToktx([
         '--t2', '--genmipmap',
-        '--encode', 'etc1s', '--clevel', '3', '--qlevel', '215',
+        '--encode', 'etc1s', '--clevel', '3', '--qlevel', String(qlevel),
         '--assign_oetf', 'srgb',
         dstPath, tmpPng,
       ]);
@@ -112,30 +113,34 @@ async function buildSharedEnvironmentKtx2() {
   };
 
   const jobs = [
-    // Base Trim Sheet (1024x1024)
-    { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 1024, linear: false },
-    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 1024, linear: true, rdo: 2.4 },
-    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 1024, linear: true, rdo: 3.4 },
+    // Base Trim Sheet (2048x2048 — 4x v5 resolution for razor-sharp sci-fi outposts!)
+    { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 2048, linear: false, qlevel: 245 },
+    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 2048, linear: true, rdo: 1.9 },
+    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 2048, linear: true, rdo: 2.4 },
     // Shared Sculpted Granite Rock Atlas (1024x1024)
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false },
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 2.4 },
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_orm.png'),    dst: path.join(TEX_DIR, 'rock_shared_orm.ktx2'),    size: 1024, linear: true, rdo: 3.2 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 1.9 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_orm.png'),    dst: path.join(TEX_DIR, 'rock_shared_orm.ktx2'),    size: 1024, linear: true, rdo: 2.2 },
     // Pine Bough Alpha Card Atlas (1024x1024 RGBA for crisp needles)
-    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_albedo.png'), dst: path.join(TEX_DIR, 'pine_bough_albedo.ktx2'), size: 1024, linear: false, keepAlpha: true },
-    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_normal.png'), dst: path.join(TEX_DIR, 'pine_bough_normal.ktx2'), size: 1024, linear: true, rdo: 4.0 },
-    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_orm.png'),    dst: path.join(TEX_DIR, 'pine_bough_orm.ktx2'),    size: 1024, linear: true, rdo: 4.0 },
-    // Pine Bark CC0 (512x512)
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'Diffuse'), dst: path.join(TEX_DIR, 'pine_bark_albedo.ktx2'), size: 512, linear: false },
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 512, linear: true, rdo: 2.8 },
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'arm'),     dst: path.join(TEX_DIR, 'pine_bark_orm.ktx2'),    size: 512, linear: true, rdo: 2.8 },
-    // Shared Mechanical Brushed Steel / Gunmetal CC0 (512x512, shared by weapon barrels/drums/clamps & trooper hardware)
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_albedo.png'), dst: path.join(TEX_DIR, 'mech_steel_albedo.ktx2'), size: 512, linear: false },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_normal.png'), dst: path.join(TEX_DIR, 'mech_steel_normal.ktx2'), size: 512, linear: true, rdo: 2.2 },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_orm.png'),    dst: path.join(TEX_DIR, 'mech_steel_orm.ktx2'),    size: 512, linear: true, rdo: 2.2 },
-    // Shared Ballistic Polymer / Knurled Rubber CC0 (512x512, shared by trooper undersuit & joints)
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_albedo.png'), dst: path.join(TEX_DIR, 'mech_rubber_albedo.ktx2'), size: 512, linear: false },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_normal.png'), dst: path.join(TEX_DIR, 'mech_rubber_normal.ktx2'), size: 512, linear: true, rdo: 2.4 },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_orm.png'),    dst: path.join(TEX_DIR, 'mech_rubber_orm.ktx2'),    size: 512, linear: true, rdo: 2.4 },
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_albedo.png'), dst: path.join(TEX_DIR, 'pine_bough_albedo.ktx2'), size: 1024, linear: false, keepAlpha: true, qlevel: 240 },
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_normal.png'), dst: path.join(TEX_DIR, 'pine_bough_normal.ktx2'), size: 1024, linear: true, rdo: 2.6 },
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_orm.png'),    dst: path.join(TEX_DIR, 'pine_bough_orm.ktx2'),    size: 1024, linear: true, rdo: 2.8 },
+    // Pine Bark CC0 (1024x1024)
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'Diffuse'), dst: path.join(TEX_DIR, 'pine_bark_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 1024, linear: true, rdo: 2.2 },
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'arm'),     dst: path.join(TEX_DIR, 'pine_bark_orm.ktx2'),    size: 1024, linear: true, rdo: 2.4 },
+    // Shared Mechanical Brushed Steel / Gunmetal CC0 (1024x1024)
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_albedo.png'), dst: path.join(TEX_DIR, 'mech_steel_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_normal.png'), dst: path.join(TEX_DIR, 'mech_steel_normal.ktx2'), size: 1024, linear: true, rdo: 1.8 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_orm.png'),    dst: path.join(TEX_DIR, 'mech_steel_orm.ktx2'),    size: 1024, linear: true, rdo: 2.0 },
+    // Shared Ballistic Polymer / Knurled Rubber CC0 (1024x1024)
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_albedo.png'), dst: path.join(TEX_DIR, 'mech_rubber_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_normal.png'), dst: path.join(TEX_DIR, 'mech_rubber_normal.ktx2'), size: 1024, linear: true, rdo: 2.0 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_orm.png'),    dst: path.join(TEX_DIR, 'mech_rubber_orm.ktx2'),    size: 1024, linear: true, rdo: 2.2 },
+    // Shared Woven Carbon-Fiber Atlas (1024x1024, trooper joints/undersuit & CNC weapon grips)
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_albedo.png'), dst: path.join(TEX_DIR, 'mech_carbon_albedo.ktx2'), size: 1024, linear: false, qlevel: 245 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_normal.png'), dst: path.join(TEX_DIR, 'mech_carbon_normal.ktx2'), size: 1024, linear: true, rdo: 1.8 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_orm.png'),    dst: path.join(TEX_DIR, 'mech_carbon_orm.ktx2'),    size: 1024, linear: true, rdo: 2.0 },
   ];
 
   console.log('=== Encoding Shared Environment PBR KTX2 Atlases -> public/textures/ ===');
@@ -186,8 +191,9 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
       const dstKtx = path.join(tmpDir, `tex_${i}.ktx2`);
 
       const meta = await sharp(Buffer.from(img)).metadata();
-      const targetW = nextPow2Down(Math.min(meta.width || 512, maxTexSize), 128, maxTexSize);
-      const targetH = nextPow2Down(Math.min(meta.height || 512, maxTexSize), 128, maxTexSize);
+      const capSize = role === 'srgb' ? Math.max(maxTexSize, 2048) : maxTexSize;
+      const targetW = nextPow2Down(Math.min(meta.width || 512, capSize), 128, capSize);
+      const targetH = nextPow2Down(Math.min(meta.height || 512, capSize), 128, capSize);
 
       const hasAlpha = Boolean(meta.hasAlpha);
       let pipeline = sharp(Buffer.from(img)).resize(targetW, targetH, { kernel: 'lanczos3' });
@@ -205,7 +211,7 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
       } else {
         runToktx([
           '--t2', '--genmipmap',
-          '--encode', 'etc1s', '--clevel', '3', '--qlevel', '220',
+          '--encode', 'etc1s', '--clevel', '3', '--qlevel', '245',
           '--assign_oetf', 'srgb',
           dstKtx, srcPng,
         ]);
@@ -316,7 +322,7 @@ async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexS
     stripSharedMaterialTextures(document);
   }
 
-  const transforms = [prune({ keepAttributes: true }), dedup(), weld()];
+  const transforms = [prune({ keepAttributes: true, keepLeaves: true }), dedup(), weld()];
   if (simplifyRatio !== null) {
     transforms.push(
       simplify({ simplifier: MeshoptSimplifier, ratio: simplifyRatio, error: 0.015 })
@@ -391,14 +397,15 @@ async function main() {
   const modelsBytes = dirTotalBytes(OUT_DIR);
   const texturesBytes = dirTotalBytes(TEX_DIR);
   const envBytes = dirTotalBytes(path.join(PROJECT_ROOT, 'public', 'env'));
-  const grandTotal = modelsBytes + texturesBytes + envBytes;
+  const audioBytes = dirTotalBytes(path.join(PROJECT_ROOT, 'public', 'audio'));
+  const grandTotal = modelsBytes + texturesBytes + envBytes + audioBytes;
 
   console.log('');
   console.log(
-    `Budget Audit: models=${(modelsBytes / 1048576).toFixed(2)} MB | textures=${(texturesBytes / 1048576).toFixed(2)} MB | env=${(envBytes / 1048576).toFixed(2)} MB | TOTAL=${(grandTotal / 1048576).toFixed(2)} MB / 28.00 MB`
+    `Budget Audit: models=${(modelsBytes / 1048576).toFixed(2)} MB | textures=${(texturesBytes / 1048576).toFixed(2)} MB | env=${(envBytes / 1048576).toFixed(2)} MB | audio=${(audioBytes / 1048576).toFixed(2)} MB | TOTAL=${(grandTotal / 1048576).toFixed(2)} MB / 44.00 MB`
   );
   if (grandTotal > MAX_BUDGET_BYTES) {
-    throw new Error(`Asset budget exceeded: ${(grandTotal / 1048576).toFixed(2)} MB > 28.00 MB`);
+    throw new Error(`Asset budget exceeded: ${(grandTotal / 1048576).toFixed(2)} MB > 44.00 MB`);
   }
 }
 

@@ -166,6 +166,8 @@ export class SoundEngine {
   private sfxBus: GainNode | null = null;
   private ambientBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
+  private radioBus: GainNode | null = null;
+  private activeVoiceSource: AudioBufferSourceNode | null = null;
   private reverbSend: GainNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturn: GainNode | null = null;
@@ -262,6 +264,7 @@ export class SoundEngine {
     this.sfxBus = ctx.createGain();
     this.ambientBus = ctx.createGain();
     this.uiBus = ctx.createGain();
+    this.radioBus = ctx.createGain();
     this.reverbSend = ctx.createGain();
     this.reverbReturn = ctx.createGain();
     this.reverbReturn.gain.value = 0.62;
@@ -273,6 +276,7 @@ export class SoundEngine {
     this.sfxBus.connect(this.masterBus);
     this.ambientBus.connect(this.masterBus);
     this.uiBus.connect(this.masterBus);
+    this.radioBus.connect(this.masterBus);
     this.reverbSend.connect(this.reverbNode);
     this.reverbNode.connect(this.reverbReturn);
     this.reverbReturn.connect(this.sfxBus);
@@ -485,7 +489,8 @@ export class SoundEngine {
     this.paused = paused;
     this.applyBusVolumes();
     if (paused) {
-      this.silenceAllContinuousLoops();
+      this.stopActiveVoice();
+    this.silenceAllContinuousLoops();
     }
   }
 
@@ -493,7 +498,8 @@ export class SoundEngine {
     this.hidden = hidden;
     this.applyBusVolumes();
     if (hidden) {
-      this.silenceAllContinuousLoops();
+      this.stopActiveVoice();
+    this.silenceAllContinuousLoops();
     }
   }
 
@@ -751,7 +757,8 @@ export class SoundEngine {
   }): void {
     if (!this.ctx || !this.skiFilter) return;
     if (params.paused || this.paused || this.hidden) {
-      this.silenceAllContinuousLoops();
+      this.stopActiveVoice();
+    this.silenceAllContinuousLoops();
       return;
     }
     if (params.alive === false) {
@@ -1232,7 +1239,88 @@ export class SoundEngine {
     };
   }
 
+
+  async decodeVoiceArrayBuffer(data: ArrayBuffer): Promise<AudioBuffer | null> {
+    if (!this.ctx) return null;
+    try {
+      return await this.ctx.decodeAudioData(data.slice(0));
+    } catch {
+      return null;
+    }
+  }
+
+  stopActiveVoice(): void {
+    if (this.activeVoiceSource) {
+      try {
+        this.activeVoiceSource.stop();
+        this.activeVoiceSource.disconnect();
+      } catch {
+        // already stopped
+      }
+      this.activeVoiceSource = null;
+    }
+    if (this.ctx && this.ambientBus) {
+      setAudioParamSmooth(this.ambientBus.gain, this.settings.ambientVolume, this.ctx.currentTime, 0.08);
+    }
+  }
+
+  playVoiceBuffer(
+    buffer: AudioBuffer,
+    opts: { pos: Vec3; spatial: boolean; radioMix: number; durationSec: number }
+  ): void {
+    if (!this.ctx || !this.radioBus || !this.sfxBus || this.muted || this.paused || this.hidden) return;
+    if (this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.stopActiveVoice();
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    // Radio bus feed (clear helmet comms)
+    if (opts.radioMix > 0.02) {
+      const rGain = ctx.createGain();
+      rGain.gain.value = clamp(opts.radioMix, 0, 1.2) * 0.85;
+      src.connect(rGain);
+      rGain.connect(this.radioBus);
+    }
+
+    // 3D HRTF spatial trooper helmet projection when nearby (< 75m)
+    if (opts.spatial && isFiniteVec3(opts.pos)) {
+      const panner = this.createPanner(ctx, 4, 85, 1.15);
+      this.setPannerPosition(panner, opts.pos, now, true);
+      const sGain = ctx.createGain();
+      sGain.gain.value = 0.92;
+      src.connect(panner);
+      panner.connect(sGain);
+      sGain.connect(this.sfxBus);
+    }
+
+    // Duck ambient wind subtly by -2.5dB (~0.75x) while trooper speaks
+    if (this.ambientBus) {
+      const ducked = this.settings.ambientVolume * 0.75;
+      setAudioParamSmooth(this.ambientBus.gain, ducked, now, 0.04);
+      const dur = Math.max(0.5, buffer.duration || opts.durationSec);
+      this.ambientBus.gain.setTargetAtTime(this.settings.ambientVolume, now + dur, 0.12);
+    }
+
+    src.onended = () => {
+      if (this.activeVoiceSource === src) {
+        this.activeVoiceSource = null;
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+
+    this.activeVoiceSource = src;
+    src.start(now);
+  }
+
   dispose(): void {
+    this.stopActiveVoice();
     this.silenceAllContinuousLoops();
     if (this.ctx) {
       this.ctx.close().catch(() => {});

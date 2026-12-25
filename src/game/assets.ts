@@ -42,6 +42,7 @@ export interface SharedEnvTextures {
   pineBark: PbrKtx2Set;
   mechSteel: PbrKtx2Set;
   mechRubber: PbrKtx2Set;
+  mechCarbon: PbrKtx2Set;
 }
 
 export interface GameAssets {
@@ -253,6 +254,22 @@ function bindSharedEnvironmentMaterials(
           aoIntensity: 0.95,
         });
         m.color.setHex(0x6c7480);
+      } else if (name.includes('carbonundersuit')) {
+        applySharedPbrMaps(m, shared.mechCarbon, {
+          normalScale: 1.05,
+          roughness: 1.0,
+          metalness: 1.0,
+          aoIntensity: 0.95,
+        });
+        m.color.setHex(0xffffff);
+      } else if (name.includes('opticglass')) {
+        m.transparent = true;
+        m.opacity = 0.62;
+        m.roughness = 0.04;
+        m.metalness = 0.35;
+        m.side = THREE.DoubleSide;
+        m.depthWrite = false;
+        m.needsUpdate = true;
       } else if (name.includes('darkundersuit')) {
         applySharedPbrMaps(m, shared.mechRubber, {
           normalScale: 0.9,
@@ -321,7 +338,8 @@ function getOrCreateTeamMaterial(
     name.includes('teamtrim') ||
     name.includes('teamglow') ||
     name.includes('teambeacon') ||
-    name.includes('visorglow');
+    name.includes('visorglow') ||
+    name.includes('commsglow');
 
   if (!isTeamSensitive || !(srcMat instanceof THREE.MeshStandardMaterial)) {
     return srcMat;
@@ -338,7 +356,12 @@ function getOrCreateTeamMaterial(
   const palette = TEAM_PALETTE[team];
   const mat = srcMat.clone();
 
-  if (name.includes('teamglow') || name.includes('teambeacon')) {
+  if (name.includes('commsglow')) {
+    mat.color.setHex(palette.visorHex);
+    mat.emissive.setHex(palette.visorHex);
+    mat.emissiveIntensity = 1.6;
+    mat.roughness = 0.14;
+  } else if (name.includes('teamglow') || name.includes('teambeacon')) {
     mat.color.setHex(palette.glowHex);
     mat.emissive.setHex(palette.glowHex);
     mat.emissiveIntensity = Math.max(1.75, mat.emissiveIntensity || 1.85);
@@ -407,6 +430,9 @@ export async function loadGameAssets(
     ['mechRubber', 'albedo', 'textures/mech_rubber_albedo.ktx2', true],
     ['mechRubber', 'normal', 'textures/mech_rubber_normal.ktx2', false],
     ['mechRubber', 'orm', 'textures/mech_rubber_orm.ktx2', false],
+    ['mechCarbon', 'albedo', 'textures/mech_carbon_albedo.ktx2', true],
+    ['mechCarbon', 'normal', 'textures/mech_carbon_normal.ktx2', false],
+    ['mechCarbon', 'orm', 'textures/mech_carbon_orm.ktx2', false],
   ] as const;
 
   const terrainSpecs = [
@@ -435,6 +461,7 @@ export async function loadGameAssets(
     pineBark: { albedo: null, normal: null, orm: null },
     mechSteel: { albedo: null, normal: null, orm: null },
     mechRubber: { albedo: null, normal: null, orm: null },
+    mechCarbon: { albedo: null, normal: null, orm: null },
   };
   let envHdr: THREE.DataTexture | null = null;
   let ktx2OkCount = 0;
@@ -588,7 +615,10 @@ export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): bo
     n.includes('visor') ||
     n.includes('accent') ||
     n.includes('teamtrim') ||
-    n.includes('plasma')
+    n.includes('plasma') ||
+    n.includes('opticglass') ||
+    n.includes('commandglow') ||
+    n.includes('commsglow')
   );
 }
 

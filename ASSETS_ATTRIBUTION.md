@@ -18,3 +18,8 @@ All 3D characters, weapons, outpost structures, and gameplay geometry are origin
 ## Runtime Decoders
 - **Basis Universal KTX2 Transcoder** (`public/decoders/basis/`): Apache-2.0, bundled from `three@0.172.0`.
 - **Meshoptimizer Decoder** (`public/decoders/meshopt_decoder.module.js`): MIT, bundled from `three@0.172.0`.
+
+## Starcrest v6 Procedural & Synthesized Runtime Assets (Original / MIT)
+- **`public/textures/mech_carbon_{albedo,normal,orm}.ktx2`**: Procedurally synthesized 1024×1024 2×2 twill/hex woven carbon-fiber PBR atlas (`scripts/process_hero_sculpts.py`).
+- **`public/models/{trooper,trooper_lod1,weapon_discus,weapon_chaingun,weapon_grenade,base_*}.glb`**: Original hard-surface Blender 5.3.1 procedural geometry baked with the CC0 1.0 Poly Haven materials listed above (`scripts/process_hero_sculpts.py`, `scripts/build_models.py`).
+- **`public/audio/voices/*.mp3` & `manifest.json`**: 40 original Starcrest tactical squad voice callouts synthesized locally via macOS Speech Synthesis + `ffmpeg` helmet-radio DSP (`scripts/build_voice_pack.mjs`).

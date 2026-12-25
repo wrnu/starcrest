@@ -1,0 +1,677 @@
+import * as THREE from 'three';
+import type { Vec3 } from './types';
+
+export const DEATH_COLLAPSE_DURATION = 1.35;
+
+export interface TrooperRigNodes {
+  hips: THREE.Object3D | null;
+  spine: THREE.Object3D | null;
+  chest: THREE.Object3D | null;
+  neck: THREE.Object3D | null;
+  head: THREE.Object3D | null;
+  helmetVisor: THREE.Object3D | null;
+  commsBeacon: THREE.Object3D | null;
+  jetpack: THREE.Object3D | null;
+  wingL: THREE.Object3D | null;
+  wingR: THREE.Object3D | null;
+  nozzleL: THREE.Object3D | null;
+  nozzleR: THREE.Object3D | null;
+  shoulderL: THREE.Object3D | null;
+  elbowL: THREE.Object3D | null;
+  shoulderR: THREE.Object3D | null;
+  elbowR: THREE.Object3D | null;
+  weaponMount: THREE.Object3D | null;
+  hipL: THREE.Object3D | null;
+  kneeL: THREE.Object3D | null;
+  ankleL: THREE.Object3D | null;
+  hipR: THREE.Object3D | null;
+  kneeR: THREE.Object3D | null;
+  ankleR: THREE.Object3D | null;
+  hipsRestY: number;
+  visorMat: THREE.MeshStandardMaterial | null;
+  commsMat: THREE.MeshStandardMaterial | null;
+}
+
+export interface TrooperAnimState {
+  // Smoothly damped locomotion blend weights (sum to ~1)
+  wIdle: number;
+  wRun: number;
+  wSki: number;
+  wJet: number;
+  wAir: number;
+
+  // Continuous kinematic phases & damped orientation
+  stridePhase: number;
+  breathPhase: number;
+  bankAngle: number;
+  pitchLean: number;
+  aimPitch: number;
+  headScanYaw: number;
+  headScanTimer: number;
+  headScanTarget: number;
+
+  // Dynamic impulse layers
+  landingCompression: number;
+  landingVel: number;
+  recoilImpulse: number;
+  hitFlinch: number;
+  hitDirX: number;
+  hitDirZ: number;
+  celebrateTimer: number;
+  voicePulse: number;
+
+  // Edge detection & cinematic death collapse
+  wasGrounded: boolean;
+  lastVelY: number;
+  wasAlive: boolean;
+  deathTimer: number;
+  deathDirYaw: number;
+  deathPos: Vec3;
+
+  // Smoothed joint angles (prevents any snap on state transitions)
+  hipsY: number;
+  hipsPitch: number;
+  hipsYaw: number;
+  hipsRoll: number;
+  spinePitch: number;
+  spineYaw: number;
+  chestPitch: number;
+  chestYaw: number;
+  headPitch: number;
+  headYaw: number;
+  headRoll: number;
+  wingSpread: number;
+  shLPitch: number;
+  shLRoll: number;
+  shLYaw: number;
+  elLPitch: number;
+  shRPitch: number;
+  shRRoll: number;
+  elRPitch: number;
+  hipLPitch: number;
+  hipLRoll: number;
+  kneeLPitch: number;
+  ankleLPitch: number;
+  hipRPitch: number;
+  hipRRoll: number;
+  kneeRPitch: number;
+  ankleRPitch: number;
+}
+
+export interface TrooperAnimInput {
+  alive: boolean;
+  grounded: boolean;
+  skiing: boolean;
+  jetting: boolean;
+  pos: Vec3;
+  vel: Vec3;
+  yaw: number;
+  pitch: number;
+  voicePulse?: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function damp(current: number, target: number, lambda: number, dt: number): number {
+  if (dt <= 0) return current;
+  const t = 1 - Math.exp(-lambda * dt);
+  return current + (target - current) * t;
+}
+
+export function bindTrooperRig(root: THREE.Object3D): TrooperRigNodes {
+  const hips = root.getObjectByName('Hips') ?? root.getObjectByName('Torso') ?? null;
+  let visorMat: THREE.MeshStandardMaterial | null = null;
+  let commsMat: THREE.MeshStandardMaterial | null = null;
+
+  // Clone per-actor emissive visor & comms materials so speaking pulses affect ONLY this trooper
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mat = obj.material;
+    if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+    const lower = (mat.name || '').toLowerCase();
+    if (lower.includes('visorglow')) {
+      const cloned = mat.clone();
+      obj.material = cloned;
+      visorMat = cloned;
+    } else if (lower.includes('commsglow')) {
+      const cloned = mat.clone();
+      obj.material = cloned;
+      commsMat = cloned;
+    }
+  });
+
+  return {
+    hips,
+    spine: root.getObjectByName('Spine') ?? null,
+    chest: root.getObjectByName('Chest') ?? null,
+    neck: root.getObjectByName('Neck') ?? null,
+    head: root.getObjectByName('Head') ?? null,
+    helmetVisor: root.getObjectByName('HelmetVisor') ?? null,
+    commsBeacon: root.getObjectByName('CommsBeacon') ?? null,
+    jetpack: root.getObjectByName('Jetpack') ?? null,
+    wingL: root.getObjectByName('WingL') ?? null,
+    wingR: root.getObjectByName('WingR') ?? null,
+    nozzleL: root.getObjectByName('NozzleL') ?? null,
+    nozzleR: root.getObjectByName('NozzleR') ?? null,
+    shoulderL: root.getObjectByName('ShoulderL') ?? root.getObjectByName('LeftArm') ?? null,
+    elbowL: root.getObjectByName('ElbowL') ?? null,
+    shoulderR: root.getObjectByName('ShoulderR') ?? root.getObjectByName('RightArm') ?? null,
+    elbowR: root.getObjectByName('ElbowR') ?? null,
+    weaponMount: root.getObjectByName('WeaponMount') ?? null,
+    hipL: root.getObjectByName('HipL') ?? root.getObjectByName('LeftLeg') ?? null,
+    kneeL: root.getObjectByName('KneeL') ?? null,
+    ankleL: root.getObjectByName('AnkleL') ?? null,
+    hipR: root.getObjectByName('HipR') ?? root.getObjectByName('RightLeg') ?? null,
+    kneeR: root.getObjectByName('KneeR') ?? null,
+    ankleR: root.getObjectByName('AnkleR') ?? null,
+    hipsRestY: hips ? hips.position.y : 0.96,
+    visorMat,
+    commsMat,
+  };
+}
+
+export function createTrooperAnimState(seed = 0, hipsRestY = 0.96): TrooperAnimState {
+  return {
+    wIdle: 1,
+    wRun: 0,
+    wSki: 0,
+    wJet: 0,
+    wAir: 0,
+    stridePhase: seed * 1.37,
+    breathPhase: seed * 2.13,
+    bankAngle: 0,
+    pitchLean: 0,
+    aimPitch: 0,
+    headScanYaw: 0,
+    headScanTimer: 1.2 + (seed % 3) * 0.7,
+    headScanTarget: 0,
+    landingCompression: 0,
+    landingVel: 0,
+    recoilImpulse: 0,
+    hitFlinch: 0,
+    hitDirX: 0,
+    hitDirZ: 1,
+    celebrateTimer: 0,
+    voicePulse: 0,
+    wasGrounded: true,
+    lastVelY: 0,
+    wasAlive: true,
+    deathTimer: 0,
+    deathDirYaw: 0,
+    deathPos: { x: 0, y: 0, z: 0 },
+    hipsY: hipsRestY,
+    hipsPitch: 0,
+    hipsYaw: 0,
+    hipsRoll: 0,
+    spinePitch: -0.05,
+    spineYaw: 0,
+    chestPitch: -0.04,
+    chestYaw: 0,
+    headPitch: 0,
+    headYaw: 0,
+    headRoll: 0,
+    wingSpread: 0,
+    shLPitch: 0.72,
+    shLRoll: -0.24,
+    shLYaw: -0.45,
+    elLPitch: 0.85,
+    shRPitch: 0.88,
+    shRRoll: 0.08,
+    elRPitch: 0.32,
+    hipLPitch: 0.10,
+    hipLRoll: -0.05,
+    kneeLPitch: -0.18,
+    ankleLPitch: 0.08,
+    hipRPitch: -0.08,
+    hipRRoll: 0.05,
+    kneeRPitch: -0.14,
+    ankleRPitch: 0.06,
+  };
+}
+
+export function triggerTrooperRecoil(state: TrooperAnimState, strength = 0.85): void {
+  state.recoilImpulse = clamp(Math.max(state.recoilImpulse, strength), 0, 1);
+}
+
+export function triggerTrooperHitFlinch(
+  state: TrooperAnimState,
+  dirX: number,
+  dirZ: number,
+  strength = 0.85
+): void {
+  const len = Math.hypot(dirX, dirZ);
+  if (len > 1e-4) {
+    state.hitDirX = dirX / len;
+    state.hitDirZ = dirZ / len;
+  }
+  state.hitFlinch = clamp(Math.max(state.hitFlinch, strength), 0, 1);
+}
+
+export function triggerTrooperCelebrate(state: TrooperAnimState): void {
+  state.celebrateTimer = 1.4;
+}
+
+/**
+ * Updates damped multi-layer kinematic pose synthesis for one articulated 19-node exo-trooper.
+ * Returns `true` if the trooper should remain visible (alive OR still playing cinematic death collapse).
+ */
+export function updateTrooperAnimation(
+  rig: TrooperRigNodes,
+  state: TrooperAnimState,
+  input: TrooperAnimInput,
+  dtRaw: number
+): boolean {
+  const dt = clamp(dtRaw, 0, 0.08);
+  const restY = rig.hipsRestY;
+
+  // Handle alive -> dead transition (cinematic 1.35s directional collapse!)
+  if (state.wasAlive && !input.alive) {
+    state.wasAlive = false;
+    state.deathTimer = 0.001;
+    state.deathDirYaw = input.yaw;
+    state.deathPos.x = input.pos.x;
+    state.deathPos.y = input.pos.y;
+    state.deathPos.z = input.pos.z;
+    state.voicePulse = 0;
+  } else if (!state.wasAlive && input.alive) {
+    // Respawn: reset cleanly to athletic ready pose
+    state.wasAlive = true;
+    state.deathTimer = 0;
+    state.landingCompression = 0;
+    state.landingVel = 0;
+    state.hitFlinch = 0;
+    state.recoilImpulse = 0;
+    state.hipsY = restY;
+    state.hipsPitch = 0;
+    state.hipsYaw = 0;
+    state.hipsRoll = 0;
+  }
+
+  // Cinematic Death Collapse (0..1.35s)
+  if (!input.alive) {
+    if (state.deathTimer <= 0 || state.deathTimer >= DEATH_COLLAPSE_DURATION) {
+      return false;
+    }
+    state.deathTimer = Math.min(DEATH_COLLAPSE_DURATION, state.deathTimer + dt);
+    const p = clamp(state.deathTimer / DEATH_COLLAPSE_DURATION, 0, 1);
+    // Stage 1 (0..0.28): dramatic upper-body stagger + knee buckle
+    // Stage 2 (0.28..0.85): twisting gravity drop to snow/deck with organic limb splay
+    const buckle = Math.sin(clamp(p / 0.35, 0, 1) * Math.PI * 0.5);
+    const fall = clamp((p - 0.16) / 0.72, 0, 1);
+    const fallEase = fall * fall * (3 - 2 * fall);
+
+    state.hipsY = restY - buckle * 0.16 - fallEase * (restY - 0.22);
+    state.hipsPitch = -buckle * 0.22 + fallEase * 1.42; // pitch backward onto back/side
+    state.hipsRoll = fallEase * 0.42;
+    state.hipsYaw = fallEase * 0.35;
+    state.spinePitch = buckle * 0.28 - fallEase * 0.15;
+    state.chestPitch = buckle * 0.22;
+    state.headPitch = -0.35 * fallEase;
+    state.headRoll = 0.38 * fallEase;
+    state.hipLPitch = 0.45 * buckle - 0.25 * fallEase;
+    state.kneeLPitch = -0.95 * buckle + 0.55 * fallEase;
+    state.hipRPitch = 0.25 * buckle + 0.15 * fallEase;
+    state.kneeRPitch = -0.75 * buckle + 0.40 * fallEase;
+    state.shLPitch = 0.30 - 0.65 * fallEase;
+    state.shLRoll = -0.25 - 0.68 * fallEase;
+    state.shRPitch = 0.45 - 0.55 * fallEase;
+    state.shRRoll = 0.15 + 0.62 * fallEase;
+    state.wingSpread = damp(state.wingSpread, 0, 8, dt);
+
+    applyRigTransforms(rig, state, 0, true, p);
+    return state.deathTimer < DEATH_COLLAPSE_DURATION;
+  }
+
+  // --- ALIVE MULTI-LAYER PROCEDURAL ANIMATION ---
+  const horizSpeed = Math.hypot(input.vel.x, input.vel.z);
+  const fwdX = -Math.sin(input.yaw);
+  const fwdZ = -Math.cos(input.yaw);
+  const rightX = Math.cos(input.yaw);
+  const rightZ = -Math.sin(input.yaw);
+  const fwdSpeed = input.vel.x * fwdX + input.vel.z * fwdZ;
+  const lateralSpeed = input.vel.x * rightX + input.vel.z * rightZ;
+
+  // Touchdown detection -> spring-damped landing squat impulse
+  if (!state.wasGrounded && input.grounded && state.lastVelY < -4.0) {
+    const impact = clamp(Math.abs(state.lastVelY) / 18.0, 0.25, 1.0);
+    state.landingCompression = Math.max(state.landingCompression, impact);
+    state.landingVel = 0;
+  }
+  state.wasGrounded = input.grounded;
+  state.lastVelY = input.vel.y;
+
+  // Critically-damped spring rebound for landing squat
+  if (state.landingCompression > 0.001 || Math.abs(state.landingVel) > 0.001) {
+    const springK = 54.0;
+    const damping = 11.5;
+    const accel = -springK * state.landingCompression - damping * state.landingVel;
+    state.landingVel += accel * dt;
+    state.landingCompression = clamp(state.landingCompression + state.landingVel * dt, -0.12, 1.0);
+    if (Math.abs(state.landingCompression) < 0.002 && Math.abs(state.landingVel) < 0.01) {
+      state.landingCompression = 0;
+      state.landingVel = 0;
+    }
+  }
+
+  // Decay impulse layers smoothly
+  state.recoilImpulse = Math.max(0, state.recoilImpulse - dt * 6.8);
+  state.hitFlinch = Math.max(0, state.hitFlinch - dt * 4.2);
+  state.celebrateTimer = Math.max(0, state.celebrateTimer - dt);
+  state.voicePulse = damp(state.voicePulse, clamp(input.voicePulse ?? 0, 0, 1), 16, dt);
+
+  // Target locomotion state weights (exclusive targets, smoothly blended!)
+  let tIdle = 0;
+  let tRun = 0;
+  let tSki = 0;
+  let tJet = 0;
+  let tAir = 0;
+  if (input.jetting) {
+    tJet = 1;
+  } else if (input.skiing && horizSpeed > 5.0) {
+    tSki = 1;
+  } else if (!input.grounded) {
+    tAir = 1;
+  } else if (horizSpeed > 0.8) {
+    tRun = clamp((horizSpeed - 0.8) / 4.5, 0, 1);
+    tIdle = 1 - tRun;
+  } else {
+    tIdle = 1;
+  }
+
+  const blendSpeed = 10.5;
+  state.wIdle = damp(state.wIdle, tIdle, blendSpeed, dt);
+  state.wRun = damp(state.wRun, tRun, blendSpeed, dt);
+  state.wSki = damp(state.wSki, tSki, blendSpeed, dt);
+  state.wJet = damp(state.wJet, tJet, blendSpeed, dt);
+  state.wAir = damp(state.wAir, tAir, blendSpeed, dt);
+  const wSum = Math.max(0.0001, state.wIdle + state.wRun + state.wSki + state.wJet + state.wAir);
+  const wI = state.wIdle / wSum;
+  const wR = state.wRun / wSum;
+  const wS = state.wSki / wSum;
+  const wJ = state.wJet / wSum;
+  const wA = state.wAir / wSum;
+
+  // Advance continuous phases
+  state.breathPhase += dt * 2.15;
+  const strideRate = clamp(horizSpeed * 0.92, 4.2, 13.5);
+  state.stridePhase += dt * strideRate * Math.max(wR, 0.08);
+
+  // Periodic tactical helmet scanning when idle
+  state.headScanTimer -= dt;
+  if (state.headScanTimer <= 0) {
+    state.headScanTimer = 1.6 + Math.abs(Math.sin(state.breathPhase * 3.1)) * 2.2;
+    state.headScanTarget = Math.sin(state.breathPhase * 1.7) * 0.34;
+  }
+  state.headScanYaw = damp(state.headScanYaw, state.headScanTarget * wI, 3.8, dt);
+
+  // Smooth alpine carve banking & pitch lean
+  const targetBank =
+    wS * clamp(-lateralSpeed * 0.017, -0.38, 0.38) +
+    wJ * clamp(-lateralSpeed * 0.014, -0.30, 0.30) +
+    wR * clamp(-lateralSpeed * 0.008, -0.12, 0.12);
+  state.bankAngle = damp(state.bankAngle, targetBank, 9.0, dt);
+
+  const speedLean = clamp(fwdSpeed / 28.0, -0.25, 0.42);
+  state.pitchLean = damp(state.pitchLean, speedLean, 8.0, dt);
+  state.aimPitch = damp(state.aimPitch, clamp(input.pitch, -0.95, 0.95), 14.0, dt);
+
+  // --- SYNTHESIZE BLENDED TARGET ANGLES ---
+  const breath = Math.sin(state.breathPhase);
+  const ph = state.stridePhase;
+  const sL = Math.sin(ph);
+  const sR = Math.sin(ph + Math.PI);
+  // Natural anatomical knee bend peaks just after foot lift
+  const runKneeL = -Math.max(0, Math.sin(ph - 0.65)) * 1.15 - 0.14;
+  const runKneeR = -Math.max(0, Math.sin(ph + Math.PI - 0.65)) * 1.15 - 0.14;
+  const runHipL = sL * 0.62 + 0.08;
+  const runHipR = sR * 0.62 + 0.08;
+  const runAnkleL = -runKneeL * 0.42 - sL * 0.18;
+  const runAnkleR = -runKneeR * 0.42 - sR * 0.18;
+  const runBounce = Math.abs(Math.cos(ph)) * 0.055;
+
+  // Landing impact squat delta
+  const landDrop = Math.max(0, state.landingCompression) * 0.24;
+  const landHip = Math.max(0, state.landingCompression) * 0.48;
+  const landKnee = -Math.max(0, state.landingCompression) * 0.92;
+  const landAnkle = Math.max(0, state.landingCompression) * 0.40;
+
+  // Hips height & orientation
+  const tgtHipsY =
+    restY +
+    wI * (breath * 0.012 - 0.02) +
+    wR * (runBounce - 0.04) +
+    wS * -0.18 +
+    wJ * 0.04 +
+    wA * -0.05 -
+    landDrop;
+
+  const tgtHipsPitch =
+    wI * -0.03 +
+    wR * (-0.08 - state.pitchLean * 0.16) +
+    wS * -0.22 +
+    wJ * (-0.28 - state.pitchLean * 0.28) +
+    wA * -0.10 -
+    landHip * 0.18;
+
+  const tgtHipsYaw =
+    wI * 0.14 +
+    wR * (Math.sin(ph) * 0.14) +
+    wS * clamp(-state.bankAngle * 0.45, -0.22, 0.22);
+
+  // Spine & Chest (distribute aim pitch + counter-rotate against pelvis stride + recoil + flinch)
+  const flinchPitch = state.hitFlinch * 0.36;
+  const flinchRoll = state.hitFlinch * state.hitDirX * 0.28;
+  const recoilKick = state.recoilImpulse * 0.14;
+
+  const tgtSpinePitch =
+    wI * (-0.03 + breath * 0.025) +
+    wR * -0.10 +
+    wS * -0.26 +
+    wJ * -0.12 +
+    wA * -0.08 +
+    state.aimPitch * 0.25 +
+    flinchPitch +
+    recoilKick * 0.45;
+
+  const tgtSpineYaw =
+    wI * -0.08 +
+    wR * (-Math.sin(ph) * 0.16);
+
+  const tgtChestPitch =
+    wI * (-0.02 + breath * 0.03) +
+    wR * -0.06 +
+    wS * -0.18 +
+    wJ * -0.06 +
+    state.aimPitch * 0.35 +
+    flinchPitch * 0.65 +
+    recoilKick * 0.55;
+
+  const tgtChestYaw = wI * -0.06 + wR * (-Math.sin(ph) * 0.12);
+
+  // Head tracks aim elevation + idle scan + conversational speech nod/tilt
+  const voiceTilt = state.voicePulse * Math.sin(state.breathPhase * 7.5) * 0.09;
+  const tgtHeadPitch = clamp(state.aimPitch * 0.40 - tgtSpinePitch * 0.22 + state.voicePulse * 0.05, -0.52, 0.52);
+  const tgtHeadYaw = state.headScanYaw;
+  const tgtHeadRoll = voiceTilt - state.bankAngle * 0.35;
+
+  // Jetpack articulated aero wings flare dramatically during jetpack flight & ski boosts
+  const tgtWingSpread = wJ * 0.44 + wS * 0.24 + wA * 0.16;
+
+  // Legs: athletic staggered stance (idle), full stride (run), deep carved ski tuck, heroic airborne trail
+  const tgtHipLPitch =
+    wI * 0.14 +
+    wR * runHipL +
+    wS * (0.58 + state.bankAngle * 0.25) +
+    wJ * 0.38 +
+    wA * 0.32 +
+    landHip;
+  const tgtKneeLPitch =
+    wI * -0.24 +
+    wR * runKneeL +
+    wS * -1.08 +
+    wJ * -0.78 +
+    wA * -0.68 +
+    landKnee;
+  const tgtAnkleLPitch =
+    wI * 0.10 +
+    wR * runAnkleL +
+    wS * 0.46 +
+    wJ * -0.28 +
+    wA * -0.12 +
+    landAnkle;
+
+  const tgtHipRPitch =
+    wI * -0.10 +
+    wR * runHipR +
+    wS * (0.44 - state.bankAngle * 0.25) +
+    wJ * -0.26 +
+    wA * -0.16 +
+    landHip;
+  const tgtKneeRPitch =
+    wI * -0.18 +
+    wR * runKneeR +
+    wS * -0.96 +
+    wJ * -0.34 +
+    wA * -0.38 +
+    landKnee;
+  const tgtAnkleRPitch =
+    wI * 0.08 +
+    wR * runAnkleR +
+    wS * 0.42 +
+    wJ * -0.36 +
+    wA * -0.18 +
+    landAnkle;
+
+  const tgtHipLRoll = wI * -0.06 + wS * -0.12 + wJ * -0.08;
+  const tgtHipRRoll = wI * 0.06 + wS * 0.12 + wJ * 0.08;
+
+  // Arms: two-handed tactical rifle hold (idle/run), flared balance arm (ski/jet), celebrate fist-pump!
+  const celeb = state.celebrateTimer > 0 ? Math.sin(clamp(state.celebrateTimer / 1.4, 0, 1) * Math.PI) : 0;
+  const tgtShLPitch =
+    wI * (0.76 + breath * 0.03) +
+    wR * (0.68 - sL * 0.18) +
+    wS * -0.34 +
+    wJ * -0.28 +
+    wA * 0.22 +
+    celeb * 1.95;
+  const tgtShLRoll =
+    wI * -0.26 +
+    wR * -0.22 +
+    wS * -0.46 +
+    wJ * -0.52 +
+    wA * -0.32 -
+    celeb * 0.35;
+  const tgtShLYaw = wI * -0.44 + wR * -0.36;
+  const tgtElLPitch =
+    wI * 0.88 +
+    wR * 0.82 +
+    wS * 0.42 +
+    wJ * 0.35 +
+    wA * 0.55 +
+    celeb * 0.45;
+
+  const aimArmPitch = clamp(state.aimPitch * 0.55, -0.55, 0.55);
+  const tgtShRPitch =
+    wI * (0.86 + breath * 0.02) +
+    wR * (0.84 + sR * 0.10) +
+    wS * 0.96 +
+    wJ * 0.88 +
+    wA * 0.82 +
+    aimArmPitch +
+    state.recoilImpulse * 0.24;
+  const tgtShRRoll = 0.08 + flinchRoll * 0.5;
+  const tgtElRPitch =
+    wI * 0.34 +
+    wR * 0.38 +
+    wS * 0.44 +
+    wJ * 0.30 +
+    wA * 0.34 +
+    state.recoilImpulse * 0.30;
+
+  // Critically-damped interpolation of every joint (silky movie-like motion, zero snaps!)
+  const jRate = 13.5;
+  state.hipsY = damp(state.hipsY, tgtHipsY, jRate, dt);
+  state.hipsPitch = damp(state.hipsPitch, tgtHipsPitch, jRate, dt);
+  state.hipsYaw = damp(state.hipsYaw, tgtHipsYaw, jRate, dt);
+  state.hipsRoll = damp(state.hipsRoll, state.bankAngle + flinchRoll, jRate, dt);
+  state.spinePitch = damp(state.spinePitch, tgtSpinePitch, jRate, dt);
+  state.spineYaw = damp(state.spineYaw, tgtSpineYaw, jRate, dt);
+  state.chestPitch = damp(state.chestPitch, tgtChestPitch, jRate, dt);
+  state.chestYaw = damp(state.chestYaw, tgtChestYaw, jRate, dt);
+  state.headPitch = damp(state.headPitch, tgtHeadPitch, 15, dt);
+  state.headYaw = damp(state.headYaw, tgtHeadYaw, 11, dt);
+  state.headRoll = damp(state.headRoll, tgtHeadRoll, 11, dt);
+  state.wingSpread = damp(state.wingSpread, tgtWingSpread, 11, dt);
+
+  state.shLPitch = damp(state.shLPitch, tgtShLPitch, jRate, dt);
+  state.shLRoll = damp(state.shLRoll, tgtShLRoll, jRate, dt);
+  state.shLYaw = damp(state.shLYaw, tgtShLYaw, jRate, dt);
+  state.elLPitch = damp(state.elLPitch, tgtElLPitch, jRate, dt);
+  state.shRPitch = damp(state.shRPitch, tgtShRPitch, 16, dt);
+  state.shRRoll = damp(state.shRRoll, tgtShRRoll, 14, dt);
+  state.elRPitch = damp(state.elRPitch, tgtElRPitch, 16, dt);
+
+  state.hipLPitch = damp(state.hipLPitch, tgtHipLPitch, jRate, dt);
+  state.hipLRoll = damp(state.hipLRoll, tgtHipLRoll, jRate, dt);
+  state.kneeLPitch = damp(state.kneeLPitch, tgtKneeLPitch, jRate, dt);
+  state.ankleLPitch = damp(state.ankleLPitch, tgtAnkleLPitch, jRate, dt);
+
+  state.hipRPitch = damp(state.hipRPitch, tgtHipRPitch, jRate, dt);
+  state.hipRRoll = damp(state.hipRRoll, tgtHipRRoll, jRate, dt);
+  state.kneeRPitch = damp(state.kneeRPitch, tgtKneeRPitch, jRate, dt);
+  state.ankleRPitch = damp(state.ankleRPitch, tgtAnkleRPitch, jRate, dt);
+
+  applyRigTransforms(rig, state, state.voicePulse, false, 0);
+  return true;
+}
+
+function applyRigTransforms(
+  rig: TrooperRigNodes,
+  s: TrooperAnimState,
+  voicePulse: number,
+  dying: boolean,
+  deathProgress: number
+): void {
+  if (rig.hips) {
+    rig.hips.position.y = s.hipsY;
+    rig.hips.rotation.set(s.hipsPitch, s.hipsYaw, s.hipsRoll);
+  }
+  if (rig.spine) rig.spine.rotation.set(s.spinePitch, s.spineYaw, 0);
+  if (rig.chest) rig.chest.rotation.set(s.chestPitch, s.chestYaw, 0);
+  if (rig.head) rig.head.rotation.set(s.headPitch, s.headYaw, s.headRoll);
+
+  if (rig.wingL) rig.wingL.rotation.set(0, -s.wingSpread, s.wingSpread * 0.55);
+  if (rig.wingR) rig.wingR.rotation.set(0, s.wingSpread, -s.wingSpread * 0.55);
+
+  if (rig.shoulderL) rig.shoulderL.rotation.set(s.shLPitch, s.shLYaw, s.shLRoll);
+  if (rig.elbowL) rig.elbowL.rotation.set(s.elLPitch, 0, 0);
+  if (rig.shoulderR) rig.shoulderR.rotation.set(s.shRPitch, 0, s.shRRoll);
+  if (rig.elbowR) rig.elbowR.rotation.set(s.elRPitch, 0, 0);
+
+  if (rig.hipL) rig.hipL.rotation.set(s.hipLPitch, 0, s.hipLRoll);
+  if (rig.kneeL) rig.kneeL.rotation.set(s.kneeLPitch, 0, 0);
+  if (rig.ankleL) rig.ankleL.rotation.set(s.ankleLPitch, 0, 0);
+
+  if (rig.hipR) rig.hipR.rotation.set(s.hipRPitch, 0, s.hipRRoll);
+  if (rig.kneeR) rig.kneeR.rotation.set(s.kneeRPitch, 0, 0);
+  if (rig.ankleR) rig.ankleR.rotation.set(s.ankleRPitch, 0, 0);
+
+  // Real-time speaking HUD visor & ear comms beacon pulse (or flicker off during death)
+  if (rig.visorMat) {
+    if (dying) {
+      const flick = deathProgress < 0.45 ? (Math.sin(deathProgress * 65) > 0 ? 1.4 : 0.25) : 0.08;
+      rig.visorMat.emissiveIntensity = flick * (1 - deathProgress * 0.85);
+    } else {
+      rig.visorMat.emissiveIntensity = 2.2 + voicePulse * 2.4;
+    }
+  }
+  if (rig.commsMat) {
+    if (dying) {
+      rig.commsMat.emissiveIntensity = 0.05;
+    } else {
+      rig.commsMat.emissiveIntensity = 1.4 + voicePulse * 3.6;
+    }
+  }
+}

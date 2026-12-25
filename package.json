@@ -16,7 +16,9 @@
     "assets:trim": "/opt/homebrew/bin/blender --background --python scripts/build_trim_sheet.py",
     "assets:bake": "/opt/homebrew/bin/blender --background --python scripts/build_models.py",
     "assets:optimize": "node scripts/optimize_assets.mjs",
-    "assets:all": "npm run assets:fetch && npm run assets:terrain && npm run assets:trim && npm run assets:bake && npm run assets:optimize"
+    "assets:all": "npm run assets:fetch && npm run assets:terrain && npm run assets:trim && npm run assets:bake && npm run assets:optimize",
+    "assets:voices": "node scripts/build_voice_pack.mjs",
+    "assets:heroes": "/opt/homebrew/bin/blender --background --python scripts/process_hero_sculpts.py"
   },
   "dependencies": {
     "n8ao": "^2.1.2",

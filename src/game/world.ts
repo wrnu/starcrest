@@ -44,7 +44,17 @@ export { buildSeamlessAlpineVistaGeometry };
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import { VfxSystem, type VfxTelemetry } from './vfx';
-import { createJetpackFlameMaterial } from './vfxShaders';
+import { createJetpackFlameMaterial, createMuzzleStarMaterial } from './vfxShaders';
+import {
+  bindTrooperRig,
+  createTrooperAnimState,
+  triggerTrooperCelebrate,
+  triggerTrooperHitFlinch,
+  triggerTrooperRecoil,
+  updateTrooperAnimation,
+  type TrooperAnimState,
+  type TrooperRigNodes,
+} from './trooperAnim';
 import type {
   ActorState,
   FlagState,
@@ -69,7 +79,7 @@ export interface RenderStats {
   hdrLoaded: boolean;
 }
 
-export type TestFxKind = 'discus_blast' | 'grenade_blast' | 'skyshot' | 'damage_left';
+export type TestFxKind = 'discus_blast' | 'grenade_blast' | 'skyshot' | 'damage_left' | 'voice_comm' | 'chaingun_fire';
 
 export interface CameraFxOffsets {
   roll: number;
@@ -141,19 +151,16 @@ interface ActorVisual {
   group: THREE.Group;
   lod0Root: THREE.Group;
   lod1Root: THREE.Group;
-  torso: THREE.Object3D | null;
-  head: THREE.Object3D | null;
-  leftLeg: THREE.Object3D | null;
-  rightLeg: THREE.Object3D | null;
-  leftArm: THREE.Object3D | null;
-  rightArm: THREE.Object3D | null;
+  rig: TrooperRigNodes;
+  anim: TrooperAnimState;
   flameL: THREE.Mesh;
   flameR: THREE.Mesh;
   flameMat: THREE.ShaderMaterial;
   weaponMount: THREE.Group;
   weapons: Record<WeaponId, THREE.Group>;
-  stridePhase: number;
-  bankAngle: number;
+  muzzleFlash: THREE.Group;
+  muzzleMat: THREE.ShaderMaterial;
+  muzzleTimer: number;
   jetEmberAccum: number;
   skiSprayAccum: number;
 }
@@ -167,6 +174,13 @@ interface FlagVisual {
 
 
 
+interface ViewmodelMuzzleFx {
+  group: THREE.Group;
+  mat: THREE.ShaderMaterial;
+  timer: number;
+  duration: number;
+}
+
 interface ViewmodelRig {
   discus: THREE.Group;
   chaingun: THREE.Group;
@@ -174,9 +188,14 @@ interface ViewmodelRig {
   spinDisc: THREE.Object3D | null;
   barrelCluster: THREE.Object3D | null;
   ammoDrum: THREE.Object3D | null;
+  barrelHeatMat: THREE.MeshStandardMaterial | null;
+  ejectPort: THREE.Object3D | null;
+  muzzleFx: Record<WeaponId, ViewmodelMuzzleFx>;
+  discusArcs: THREE.Group | null;
+  discusArcMat: THREE.ShaderMaterial | null;
 }
 
-const TROOPER_LOD1_DIST_SQ = 55 * 55;
+const TROOPER_LOD1_DIST_SQ = 42 * 42;
 
 export class GameWorld {
   readonly scene: THREE.Scene;
@@ -241,6 +260,10 @@ export class GameWorld {
   private drumTargetAngle = 0;
   private drumCurrentAngle = 0;
   private discSpinBoost = 0;
+  private chaingunHeat = 0;
+  private barrelSmokeAccum = 0;
+  private readonly exhaustVents: THREE.Vector3[] = [];
+  private steamAccum = 0;
 
   // Actor, flag, base animated parts
   private readonly actorVisuals = new Map<string, ActorVisual>();
@@ -350,7 +373,8 @@ export class GameWorld {
     this.terrainMaterialBundle = createPhotorealisticTerrainMaterial(
       this.assets.terrainTextures,
       maxAniso,
-      this.atmoUniforms
+      this.atmoUniforms,
+      this.microDetailTex
     );
     this.terrainMaterialBundle.setSunDirection(this.sunDir);
     this.registerTerrainMaterialWithCsm(this.terrainMaterialBundle);
@@ -950,6 +974,15 @@ export class GameWorld {
       }
       this.setupCsmForObject(tower);
       this.scene.add(tower);
+      tower.updateMatrixWorld(true);
+      for (const vn of ['ExhaustVentL', 'ExhaustVentR']) {
+        const vent = tower.getObjectByName(vn);
+        if (vent) {
+          const wp = new THREE.Vector3();
+          vent.getWorldPosition(wp);
+          this.exhaustVents.push(wp);
+        }
+      }
     }
 
     // 4. Sculpted Hexagonal Nano-Repair Bay (with rotating emerald EmitterRing)
@@ -1017,46 +1050,80 @@ export class GameWorld {
     };
   }
 
+  private createMuzzleStarGroup(colorHex: number, size: number, length: number): { group: THREE.Group; mat: THREE.ShaderMaterial } {
+    const group = new THREE.Group();
+    const mat = createMuzzleStarMaterial(colorHex);
+    const frontGeo = new THREE.PlaneGeometry(size, size);
+    const finGeo = new THREE.PlaneGeometry(size * 0.72, length);
+    finGeo.rotateX(Math.PI / 2);
+    finGeo.translate(0, 0, -length * 0.42);
+
+    const frontMesh = new THREE.Mesh(frontGeo, mat);
+    frontMesh.position.z = -0.02;
+    const finA = new THREE.Mesh(finGeo, mat);
+    const finB = new THREE.Mesh(finGeo, mat);
+    finB.rotation.z = Math.PI / 3;
+    const finC = new THREE.Mesh(finGeo, mat);
+    finC.rotation.z = -Math.PI / 3;
+
+    group.add(frontMesh, finA, finB, finC);
+    group.visible = false;
+    return { group, mat };
+  }
+
   private createActorVisual(actor: ActorState): ActorVisual {
     const group = new THREE.Group();
     const lod0Root = cloneTeamModel(this.assets.models.trooper, actor.team, true, true);
     const lod1Root = cloneTeamModel(this.assets.models.trooper_lod1, actor.team, true, true);
     lod1Root.visible = false;
 
+    const rig = bindTrooperRig(lod0Root);
+    if (rig.visorMat) this.extraDisposables.push(rig.visorMat);
+    if (rig.commsMat) this.extraDisposables.push(rig.commsMat);
+
+    // Cast CSM shadows from primary trooper silhouette meshes (torso/head/legs) to keep draw calls <= 85 across 3 cascades
+    const shadowParts = new Set(['hipsarmor', 'chestarmor', 'headarmor', 'thigharmorl', 'thigharmorr', 'shinarmorl', 'shinarmorr']);
+    lod0Root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (!shadowParts.has((obj.name || '').toLowerCase())) {
+        obj.castShadow = false;
+      }
+    });
+
     this.setupCsmForObject(lod0Root);
     this.setupCsmForObject(lod1Root);
     group.add(lod0Root, lod1Root);
 
-    const torso = lod0Root.getObjectByName('Torso') ?? null;
-    const head = lod0Root.getObjectByName('Head') ?? null;
-    const leftLeg = lod0Root.getObjectByName('LeftLeg') ?? null;
-    const rightLeg = lod0Root.getObjectByName('RightLeg') ?? null;
-    const leftArm = lod0Root.getObjectByName('LeftArm') ?? null;
-    const rightArm = lod0Root.getObjectByName('RightArm') ?? null;
-    const nozzleL = lod0Root.getObjectByName('NozzleL') ?? lod0Root;
-    const nozzleR = lod0Root.getObjectByName('NozzleR') ?? lod0Root;
+    const nozzleL = rig.nozzleL ?? lod0Root;
+    const nozzleR = rig.nozzleR ?? lod0Root;
 
     // Dual animated HDR plasma thruster exhaust cones mounted to NozzleL & NozzleR
-    const flameGeo = new THREE.ConeGeometry(0.13, 1.12, 12, 1, true);
-    flameGeo.translate(0, -0.56, 0);
+    const flameGeo = new THREE.ConeGeometry(0.13, 1.18, 12, 1, true);
+    flameGeo.translate(0, -0.59, 0);
     const flameMat = createJetpackFlameMaterial();
 
     const flameL = new THREE.Mesh(flameGeo, flameMat);
-    flameL.position.set(0, -0.10, 0);
+    flameL.position.set(0, -0.08, 0);
     flameL.visible = false;
     nozzleL.add(flameL);
 
     const flameR = new THREE.Mesh(flameGeo, flameMat);
-    flameR.position.set(0, -0.10, 0);
+    flameR.position.set(0, -0.08, 0);
     flameR.visible = false;
     nozzleR.add(flameR);
 
-    // 3rd-person weapon silhouettes mounted to RightArm
+    // 3rd-person CNC weapon silhouettes mounted to WeaponMount on ElbowR
     const weaponMount = new THREE.Group();
-    weaponMount.position.set(0.04, -0.50, -0.10);
-    weaponMount.rotation.x = -0.85;
-    weaponMount.scale.setScalar(0.92);
-    (rightArm ?? lod0Root).add(weaponMount);
+    if (rig.weaponMount) {
+      weaponMount.rotation.x = -1.18;
+      weaponMount.scale.setScalar(0.95);
+      rig.weaponMount.add(weaponMount);
+    } else {
+      weaponMount.position.set(0.04, -0.50, -0.10);
+      weaponMount.rotation.x = -0.85;
+      weaponMount.scale.setScalar(0.92);
+      (rig.shoulderR ?? lod0Root).add(weaponMount);
+    }
 
     const wDiscus = cloneAssetScene(this.assets.models.weapon_discus, false, false);
     const wChaingun = cloneAssetScene(this.assets.models.weapon_chaingun, false, false);
@@ -1068,24 +1135,31 @@ export class GameWorld {
     wGrenade.visible = false;
     weaponMount.add(wDiscus, wChaingun, wGrenade);
 
+    // 3rd-person directional 3D multi-fin muzzle flash cone for cinematic alpine firefights
+    const { group: muzzleFlash, mat: muzzleMat } = this.createMuzzleStarGroup(0xffc048, 0.52, 0.78);
+    muzzleFlash.position.set(0, 0.04, -0.68);
+    weaponMount.add(muzzleFlash);
+    this.extraDisposables.push(muzzleMat);
+
+    let seed = 0;
+    for (let k = 0; k < actor.id.length; k++) seed += actor.id.charCodeAt(k);
+    const anim = createTrooperAnimState(seed, rig.hipsRestY);
+
     this.scene.add(group);
     return {
       group,
       lod0Root,
       lod1Root,
-      torso,
-      head,
-      leftLeg,
-      rightLeg,
-      leftArm,
-      rightArm,
+      rig,
+      anim,
       flameL,
       flameR,
       flameMat,
       weaponMount,
       weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade },
-      stridePhase: 0,
-      bankAngle: 0,
+      muzzleFlash,
+      muzzleMat,
+      muzzleTimer: 0,
       jetEmberAccum: 0,
       skiSprayAccum: 0,
     };
@@ -1103,7 +1177,7 @@ export class GameWorld {
         c.fog = false;
         c.envMapIntensity = Math.max(1.25, c.envMapIntensity || 1.25);
         const lower = (c.name || '').toLowerCase();
-        if (!lower.includes('plasma') && !lower.includes('amber') && !lower.includes('thermal')) {
+        if (!lower.includes('plasma') && !lower.includes('amber') && !lower.includes('thermal') && !lower.includes('optic') && !lower.includes('barreltipheat')) {
           enhanceMetalPbrMaterial(c, this.microDetailTex, {
             scale: 9.0,
             normalStrength: 0.36,
@@ -1131,14 +1205,61 @@ export class GameWorld {
     this.enhanceViewmodelMaterials(grenade);
 
     // Tuned proportions for dedicated 62-deg FOV viewmodel camera
-    discus.scale.setScalar(0.76);
-    chaingun.scale.setScalar(0.72);
+    discus.scale.setScalar(0.78);
+    chaingun.scale.setScalar(0.74);
     chaingun.position.set(0.02, -0.02, 0.04);
-    grenade.scale.setScalar(0.78);
+    grenade.scale.setScalar(0.80);
     grenade.position.set(0.0, -0.01, 0.02);
 
     chaingun.visible = false;
     grenade.visible = false;
+
+    // Locate BarrelTipHeat material on Chaingun for dynamic cherry-orange barrel overheating glow
+    let barrelHeatMat: THREE.MeshStandardMaterial | null = null;
+    chaingun.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('barreltipheat')) {
+          barrelHeatMat = m;
+        }
+      }
+    });
+
+    // Attach pixel-perfect viewmodel-space 3D multi-fin jagged star muzzle flashes to each weapon's MuzzlePoint!
+    const attachMuzzle = (root: THREE.Group, fallbackPos: [number, number, number], hex: number, size: number, len: number, dur: number): ViewmodelMuzzleFx => {
+      const mp = root.getObjectByName('MuzzlePoint');
+      const { group, mat } = this.createMuzzleStarGroup(hex, size, len);
+      this.extraDisposables.push(mat);
+      if (mp) {
+        mp.add(group);
+      } else {
+        group.position.set(fallbackPos[0], fallbackPos[1], fallbackPos[2]);
+        root.add(group);
+      }
+      return { group, mat, timer: 0, duration: dur };
+    };
+
+    const muzzleFx: Record<WeaponId, ViewmodelMuzzleFx> = {
+      discus: attachMuzzle(discus, [0, 0.04, -0.62], 0x3ef4ff, 0.46, 0.66, 0.095),
+      chaingun: attachMuzzle(chaingun, [0, 0.02, -0.84], 0xffb83d, 0.48, 0.74, 0.068),
+      grenade: attachMuzzle(grenade, [0, 0.04, -0.60], 0xff8224, 0.56, 0.72, 0.11),
+    };
+
+    // Twin crackling plasma-arc strips licking along the front Arc Discus emitter prongs on fire!
+    const discusArcMat = createMuzzleStarMaterial(0x4cf6ff);
+    this.extraDisposables.push(discusArcMat);
+    const discusArcs = new THREE.Group();
+    const arcGeo = new THREE.PlaneGeometry(0.06, 0.38);
+    arcGeo.rotateX(Math.PI / 2);
+    for (const sgn of [-1, 1]) {
+      const arc = new THREE.Mesh(arcGeo, discusArcMat);
+      arc.position.set(sgn * 0.056, 0.045, -0.44);
+      arc.rotation.z = sgn * 0.45;
+      discusArcs.add(arc);
+    }
+    discusArcs.visible = false;
+    discus.add(discusArcs);
 
     this.viewmodelRoot.add(discus, chaingun, grenade);
 
@@ -1148,7 +1269,12 @@ export class GameWorld {
       grenade,
       spinDisc: discus.getObjectByName('SpinDisc') ?? null,
       barrelCluster: chaingun.getObjectByName('BarrelCluster') ?? null,
-      ammoDrum: grenade.getObjectByName('AmmoDrum') ?? null,
+      ammoDrum: grenade.getObjectByName('AmmoDrum') ?? grenade.getObjectByName('GrenadeDrum') ?? null,
+      barrelHeatMat,
+      ejectPort: chaingun.getObjectByName('EjectPort') ?? null,
+      muzzleFx,
+      discusArcs,
+      discusArcMat,
     };
   }
 
@@ -1246,7 +1372,26 @@ export class GameWorld {
     this.csm.update();
   }
 
-  syncActors(actors: ActorState[], dt = 1 / 60): void {
+  triggerActorRecoil(actorId: string, strength = 0.85): void {
+    const vis = this.actorVisuals.get(actorId);
+    if (vis) triggerTrooperRecoil(vis.anim, strength);
+  }
+
+  triggerActorHitFlinch(actorId: string, dirX: number, dirZ: number, strength = 0.85): void {
+    const vis = this.actorVisuals.get(actorId);
+    if (vis) triggerTrooperHitFlinch(vis.anim, dirX, dirZ, strength);
+  }
+
+  triggerActorCelebrate(actorId: string): void {
+    const vis = this.actorVisuals.get(actorId);
+    if (vis) triggerTrooperCelebrate(vis.anim);
+  }
+
+  syncActors(
+    actors: ActorState[],
+    dt = 1 / 60,
+    voicePulseGetter?: (actorId: string) => number
+  ): void {
     const t = performance.now() * 0.02;
     const camPos = this.camera.position;
 
@@ -1260,78 +1405,76 @@ export class GameWorld {
         this.actorVisuals.set(actor.id, vis);
       }
 
-      vis.group.visible = actor.alive;
-      if (!actor.alive) continue;
+      const voicePulse = voicePulseGetter ? voicePulseGetter(actor.id) : 0;
+      const shouldShow = updateTrooperAnimation(
+        vis.rig,
+        vis.anim,
+        {
+          alive: actor.alive,
+          grounded: actor.grounded,
+          skiing: actor.skiing,
+          jetting: actor.jetting,
+          pos: actor.pos,
+          vel: actor.vel,
+          yaw: actor.yaw,
+          pitch: actor.pitch,
+          voicePulse,
+        },
+        dt
+      );
 
-      vis.group.position.set(actor.pos.x, actor.pos.y, actor.pos.z);
-      vis.group.rotation.y = actor.yaw;
+      vis.group.visible = shouldShow;
+      if (!shouldShow) {
+        vis.muzzleFlash.visible = false;
+        vis.flameL.visible = false;
+        vis.flameR.visible = false;
+        continue;
+      }
 
-      // Distance-based LOD0 / LOD1 swap at 55m
-      const dx = actor.pos.x - camPos.x;
-      const dy = actor.pos.y - camPos.y;
-      const dz = actor.pos.z - camPos.z;
-      const useLod1 = dx * dx + dy * dy + dz * dz >= TROOPER_LOD1_DIST_SQ;
+      if (actor.alive) {
+        vis.group.position.set(actor.pos.x, actor.pos.y, actor.pos.z);
+        vis.group.rotation.y = actor.yaw;
+      } else {
+        // Freeze position & yaw at death point during 1.35s collapse
+        vis.group.position.set(vis.anim.deathPos.x, vis.anim.deathPos.y, vis.anim.deathPos.z);
+        vis.group.rotation.y = vis.anim.deathDirYaw;
+      }
+
+      // Distance-based LOD0 / LOD1 swap at 55m (keep LOD0 during death collapse!)
+      const dx = vis.group.position.x - camPos.x;
+      const dy = vis.group.position.y - camPos.y;
+      const dz = vis.group.position.z - camPos.z;
+      const useLod1 = actor.alive && dx * dx + dy * dy + dz * dz >= TROOPER_LOD1_DIST_SQ;
 
       vis.lod0Root.visible = !useLod1;
       vis.lod1Root.visible = useLod1;
 
-      const horizSpeed = Math.hypot(actor.vel.x, actor.vel.z);
-      const rightX = Math.cos(actor.yaw);
-      const rightZ = -Math.sin(actor.yaw);
-      const lateralSpeed = actor.vel.x * rightX + actor.vel.z * rightZ;
-
-      const targetBank = actor.skiing
-        ? Math.max(-0.26, Math.min(0.26, -lateralSpeed * 0.012))
-        : 0;
-      vis.bankAngle += (targetBank - vis.bankAngle) * Math.min(1, dt * 10);
-
       if (useLod1) {
-        vis.lod1Root.rotation.z = vis.bankAngle;
+        vis.lod1Root.rotation.z = vis.anim.bankAngle;
+        vis.muzzleFlash.visible = false;
         continue;
       }
 
-      vis.lod0Root.rotation.z = vis.bankAngle;
-
-      if (actor.jetting) {
-        if (vis.torso) vis.torso.rotation.x = -0.20;
-        if (vis.leftLeg) vis.leftLeg.rotation.x = -0.32;
-        if (vis.rightLeg) vis.rightLeg.rotation.x = -0.16;
-        if (vis.leftArm) vis.leftArm.rotation.x = 0.28;
-        if (vis.rightArm) vis.rightArm.rotation.x = 0.85;
-      } else if (actor.skiing) {
-        if (vis.torso) vis.torso.rotation.x = -0.28;
-        if (vis.leftLeg) vis.leftLeg.rotation.x = 0.26;
-        if (vis.rightLeg) vis.rightLeg.rotation.x = -0.22;
-        if (vis.leftArm) vis.leftArm.rotation.x = -0.38;
-        if (vis.rightArm) vis.rightArm.rotation.x = 0.88;
-      } else if (actor.grounded && horizSpeed > 0.6) {
-        vis.stridePhase += dt * Math.min(14, horizSpeed * 0.85);
-        const swing = Math.sin(vis.stridePhase) * 0.58;
-        if (vis.torso) vis.torso.rotation.x = -0.08;
-        if (vis.leftLeg) vis.leftLeg.rotation.x = swing;
-        if (vis.rightLeg) vis.rightLeg.rotation.x = -swing;
-        if (vis.leftArm) vis.leftArm.rotation.x = -swing * 0.65;
-        if (vis.rightArm) vis.rightArm.rotation.x = 0.84 + swing * 0.12;
-      } else {
-        if (vis.torso) vis.torso.rotation.x = actor.grounded ? 0 : -0.12;
-        if (vis.leftLeg) vis.leftLeg.rotation.x = actor.grounded ? 0 : -0.20;
-        if (vis.rightLeg) vis.rightLeg.rotation.x = actor.grounded ? 0 : 0.16;
-        if (vis.leftArm) vis.leftArm.rotation.x = 0;
-        if (vis.rightArm) vis.rightArm.rotation.x = 0.85;
+      // 3rd-person muzzle flash decay
+      if (vis.muzzleTimer > 0) {
+        vis.muzzleTimer = Math.max(0, vis.muzzleTimer - dt);
+        const mFrac = vis.muzzleTimer / 0.065;
+        vis.muzzleFlash.visible = mFrac > 0.02;
+        vis.muzzleMat.uniforms.uIntensity.value = mFrac * 1.4;
+      } else if (vis.muzzleFlash.visible) {
+        vis.muzzleFlash.visible = false;
       }
 
-      if (vis.head) {
-        vis.head.rotation.x = Math.max(-0.45, Math.min(0.45, actor.pitch * 0.65));
-      }
-
-      vis.flameL.visible = actor.jetting;
-      vis.flameR.visible = actor.jetting;
-      if (actor.jetting) {
+      const horizSpeed = Math.hypot(actor.vel.x, actor.vel.z);
+      const showJet = actor.alive && actor.jetting;
+      vis.flameL.visible = showJet;
+      vis.flameR.visible = showJet;
+      if (showJet) {
         vis.flameMat.uniforms.uTime.value = t * 0.12 + i * 1.7;
-        vis.flameMat.uniforms.uIntensity.value = 1.05;
-        const flicker = 0.85 + Math.sin(t * 2.4 + i * 1.3) * 0.26;
+        vis.flameMat.uniforms.uIntensity.value = 1.15;
+        const flicker = 0.85 + Math.sin(t * 2.4 + i * 1.3) * 0.28;
         vis.flameL.scale.set(1, flicker, 1);
-        vis.flameR.scale.set(1, 0.85 + Math.cos(t * 2.7 + i) * 0.26, 1);
+        vis.flameR.scale.set(1, 0.85 + Math.cos(t * 2.7 + i) * 0.28, 1);
         vis.jetEmberAccum += dt;
         if (vis.jetEmberAccum >= 0.065) {
           vis.jetEmberAccum = 0;
@@ -1341,7 +1484,7 @@ export class GameWorld {
         vis.jetEmberAccum = 0;
       }
 
-      if (actor.skiing && actor.grounded && horizSpeed > 12) {
+      if (actor.alive && actor.skiing && actor.grounded && horizSpeed > 12) {
         vis.skiSprayAccum += dt;
         if (vis.skiSprayAccum >= 0.055) {
           vis.skiSprayAccum = 0;
@@ -1349,7 +1492,7 @@ export class GameWorld {
             actor.pos,
             actor.vel,
             getSurfaceType(actor.pos, this.colliders),
-            Math.abs(vis.bankAngle) * 3.5
+            Math.abs(vis.anim.bankAngle) * 3.5
           );
         }
       } else {
@@ -1489,6 +1632,43 @@ export class GameWorld {
     } else if (this.muzzleLight.intensity !== 0) {
       this.muzzleLight.intensity = 0;
     }
+
+    // Update 3D viewmodel-space multi-fin star muzzle flashes + Discus twin-rail plasma arcs
+    for (const wid of ['discus', 'chaingun', 'grenade'] as const) {
+      const fx = this.viewRig.muzzleFx[wid];
+      if (fx.timer > 0) {
+        fx.timer = Math.max(0, fx.timer - dt);
+        const f = fx.timer / fx.duration;
+        fx.group.visible = f > 0.02 && weapon === wid;
+        fx.mat.uniforms.uIntensity.value = f * 1.55;
+      } else if (fx.group.visible) {
+        fx.group.visible = false;
+      }
+    }
+    if (this.viewRig.discusArcs && this.viewRig.discusArcMat) {
+      const dfx = this.viewRig.muzzleFx.discus;
+      const arcGlow = dfx.timer > 0 ? dfx.timer / dfx.duration : 0;
+      this.viewRig.discusArcs.visible = weapon === 'discus' && arcGlow > 0.05;
+      this.viewRig.discusArcMat.uniforms.uIntensity.value = arcGlow * 1.65;
+    }
+
+    // Chaingun overheating barrel tip cherry-orange emissive glow + rising heat-smoke wisps
+    this.chaingunHeat = Math.max(0, this.chaingunHeat - dt * 0.34);
+    if (this.viewRig.barrelHeatMat) {
+      const h = this.chaingunHeat;
+      const glow = Math.max(0, (h - 0.12) / 0.88);
+      this.viewRig.barrelHeatMat.emissive.setRGB(1.0, 0.24 + glow * 0.28, 0.04);
+      this.viewRig.barrelHeatMat.emissiveIntensity = glow * glow * 3.8;
+    }
+    if (alive && weapon === 'chaingun' && this.chaingunHeat > 0.45 && !this.showcaseCameraActive) {
+      this.barrelSmokeAccum += dt;
+      if (this.barrelSmokeAccum >= 0.085) {
+        this.barrelSmokeAccum = 0;
+        this.camera.updateMatrixWorld();
+        this.tmpMuzzlePos.set(0.24, -0.18, -0.95).applyMatrix4(this.camera.matrixWorld);
+        this.vfx.spawnBarrelHeatWisp(this.tmpMuzzlePos);
+      }
+    }
   }
 
   triggerLandingDip(impactSpeed: number): void {
@@ -1597,19 +1777,31 @@ export class GameWorld {
   }
 
   spawnMuzzleFlashForPlayer(weapon: WeaponId): void {
-    // Dynamic muzzle light reflects off machined weapon receiver & spinning barrels
     const flashHex =
-      weapon === 'discus' ? 0x4eeeff : weapon === 'chaingun' ? 0xffb347 : 0xff7a22;
+      weapon === 'discus' ? 0x4eeeff : weapon === 'chaingun' ? 0xffb83d : 0xff7a22;
     this.muzzleLight.color.setHex(flashHex);
-    this.muzzleLightIntensity = weapon === 'chaingun' ? 6.5 : 9.0;
+    this.muzzleLightIntensity = weapon === 'chaingun' ? 8.0 : 11.0;
     this.muzzleLight.intensity = this.muzzleLightIntensity;
 
+    // Trigger pixel-perfect 3D multi-fin star flash inside 62-deg viewmodelScene
+    const vmFx = this.viewRig.muzzleFx[weapon];
+    vmFx.timer = vmFx.duration;
+    vmFx.group.visible = this.viewmodelRoot.visible;
+    vmFx.group.rotation.z = Math.random() * Math.PI * 2;
+    const sc = 0.82 + Math.random() * 0.52;
+    vmFx.group.scale.set(sc, sc, 0.85 + Math.random() * 0.45);
+    vmFx.mat.uniforms.uIntensity.value = 1.55;
+
+    if (weapon === 'chaingun') {
+      this.chaingunHeat = Math.min(1.0, this.chaingunHeat + 0.11);
+    }
+
     this.camera.updateMatrixWorld();
-    const zOff = weapon === 'chaingun' ? -1.02 : weapon === 'discus' ? -0.92 : -0.88;
+    const zOff = weapon === 'chaingun' ? -1.04 : weapon === 'discus' ? -0.92 : -0.88;
     const xOff = weapon === 'chaingun' ? 0.27 : 0.25;
     const yOff = weapon === 'chaingun' ? -0.22 : -0.20;
     this.tmpMuzzlePos.set(xOff, yOff, zOff).applyMatrix4(this.camera.matrixWorld);
-    this.tmpEjectPos.set(0.36, -0.26, -0.50).applyMatrix4(this.camera.matrixWorld);
+    this.tmpEjectPos.set(0.37, -0.23, -0.52).applyMatrix4(this.camera.matrixWorld);
     this.camera.getWorldDirection(this.tmpFwd);
     this.tmpRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
 
@@ -1631,10 +1823,18 @@ export class GameWorld {
   ): void {
     const vis = this.actorVisuals.get(actorId);
     if (vis && vis.group.visible) {
+      const hex = weapon === 'discus' ? 0x4eeeff : weapon === 'chaingun' ? 0xffb83d : 0xff7a22;
+      const c = new THREE.Color(hex);
+      vis.muzzleMat.uniforms.uColor.value.setRGB(c.r * 3.4, c.g * 3.4, c.b * 3.4);
+      vis.muzzleMat.uniforms.uIntensity.value = 1.4;
+      vis.muzzleTimer = 0.065;
+      vis.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+      vis.muzzleFlash.visible = !vis.lod1Root.visible;
+
       vis.weaponMount.getWorldPosition(this.tmpMuzzlePos);
-      this.tmpMuzzlePos.x += forwardDir.x * 0.55;
-      this.tmpMuzzlePos.y += forwardDir.y * 0.55;
-      this.tmpMuzzlePos.z += forwardDir.z * 0.55;
+      this.tmpMuzzlePos.x += forwardDir.x * 0.62;
+      this.tmpMuzzlePos.y += forwardDir.y * 0.62;
+      this.tmpMuzzlePos.z += forwardDir.z * 0.62;
       this.vfx.spawnMuzzleFlash(this.tmpMuzzlePos, forwardDir, weapon, false);
     } else {
       this.vfx.spawnMuzzleFlash(fallbackPos, forwardDir, weapon, false);
@@ -1648,6 +1848,14 @@ export class GameWorld {
 
   updateVfx(dt: number): void {
     this.vfx.update(dt);
+    if (this.exhaustVents.length > 0) {
+      this.steamAccum += dt;
+      if (this.steamAccum >= 0.32) {
+        this.steamAccum = 0;
+        const idx = Math.floor(Math.random() * this.exhaustVents.length);
+        this.vfx.spawnSteamWisp(this.exhaustVents[idx]);
+      }
+    }
   }
 
   resize(): void {

@@ -20,6 +20,7 @@ import functools
 import math
 import os
 import random
+import sys
 import time
 import bpy
 import bmesh
@@ -213,6 +214,10 @@ def get_base_palette():
         "RepairEmerald": make_solid_material(
             "RepairEmerald", (0.14, 0.94, 0.56, 1.0), metallic=0.15, roughness=0.14,
             emission_color=(0.18, 0.98, 0.62, 1.0), emission_strength=2.8
+        ),
+        "CommandGlow": make_solid_material(
+            "CommandGlow", (0.28, 0.88, 1.0, 1.0), metallic=0.10, roughness=0.12,
+            emission_color=(0.32, 0.95, 1.0, 1.0), emission_strength=2.4
         ),
     }
 
@@ -413,57 +418,15 @@ def export_glb(filename):
 # 1. base_platform.glb — Exact 12.00 x 4.40 x 12.00m Flag Bastion (BaseTrimSheet)
 # ---------------------------------------------------------------------------
 
-def build_base_platform():
-    reset_scene()
-    p = get_base_palette()
-    root = make_empty("BasePlatformRoot", (0, 0, 0))
-    W, H, D = 12.0, 4.4, 12.0
-
-    # Combine all BaseTrimSheet parts into 1 mesh with deliberate band UVs!
-    bm_trim = bmesh.new()
-
-    # Band 0: Reinforced concrete plinth walls
-    bm_conc = bmesh.new()
-    bm_taper_box(bm_conc, W - 0.12, D - 0.12, W - 0.36, D - 0.36, H - 0.30, center=(0, 0, (H - 0.30) * 0.5))
-    bmesh.ops.bevel(bm_conc, geom=list(bm_conc.edges), offset=0.08, segments=2, affect="EDGES", clamp_overlap=True)
-    bmesh.ops.recalc_face_normals(bm_conc, faces=bm_conc.faces)
-    apply_trim_band_uvs(bm_conc, BAND_CONCRETE, u_tile_m=4.0)
-
-    # Band 1: Walkable anti-slip top landing deck flush at z = 4.40
-    bm_deck = bmesh.new()
-    bm_box(bm_deck, W - 0.04, D - 0.04, 0.28, center=(0, 0, H - 0.14))
-    bm_box(bm_deck, 8.8, 8.8, 0.06, center=(0, 0, H - 0.03))
-    bmesh.ops.bevel(bm_deck, geom=list(bm_deck.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
-    bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
-    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=4.0)
-
-    # Band 2: Corner armored titanium buttresses + intake louver ribs (exact outer 12.0 x 12.0)
-    bm_arm = bmesh.new()
-    for sx in (-1.0, 1.0):
-        for sy in (-1.0, 1.0):
-            bm_taper_box(bm_arm, 1.80, 1.80, 1.38, 1.38, H - 0.14, center=(sx * 5.10, sy * 5.10, (H - 0.14) * 0.5))
-        for k in (-2.5, 0.0, 2.5):
-            bm_box(bm_arm, 0.44, 0.36, H - 0.36, center=(k, sx * 5.74, (H - 0.36) * 0.5))
-            bm_box(bm_arm, 0.36, 0.44, H - 0.36, center=(sx * 5.74, k, (H - 0.36) * 0.5))
-    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.05, segments=1, affect="EDGES", clamp_overlap=True)
-    bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
-    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=4.0)
-
-    # Band 3: Dark steel perimeter collar truss
-    bm_truss = bmesh.new()
-    bm_box(bm_truss, W - 0.02, D - 0.02, 0.32, center=(0, 0, 0.16))
-    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
-    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=4.0)
-
-    # Merge into single TrimSheet mesh object
+def _join_trim_parts(part_list, name, trim_mat, root):
     temp_objs = []
-    for sub_name, sub_bm in [("s0", bm_conc), ("s1", bm_deck), ("s2", bm_arm), ("s3", bm_truss)]:
+    for sub_name, sub_bm in part_list:
         m = bpy.data.meshes.new(sub_name)
         sub_bm.to_mesh(m)
         sub_bm.free()
         o = bpy.data.objects.new(sub_name, m)
         bpy.context.collection.objects.link(o)
-        o.data.materials.append(p["BaseTrimSheet"])
+        o.data.materials.append(trim_mat)
         temp_objs.append(o)
 
     bpy.ops.object.select_all(action="DESELECT")
@@ -471,28 +434,116 @@ def build_base_platform():
         o.select_set(True)
     bpy.context.view_layer.objects.active = temp_objs[0]
     bpy.ops.object.join()
-    trim_obj = bpy.context.view_layer.objects.active
-    trim_obj.name = "PlatformTrimArchitecture"
-    trim_obj.parent = root
-    for poly in trim_obj.data.polygons:
+    obj = bpy.context.view_layer.objects.active
+    obj.name = name
+    obj.parent = root
+    for poly in obj.data.polygons:
         poly.use_smooth = False
-    mod = trim_obj.modifiers.new("Tri", "TRIANGULATE")
+    mod = obj.modifiers.new("Tri", "TRIANGULATE")
     mod.quad_method = "FIXED"
     mod.keep_custom_normals = True
     bpy.ops.object.modifier_apply(modifier=mod.name)
+    return obj
 
-    # TeamArmor collar & central octagonal flag pedestal
+
+def build_base_platform():
+    """Fortified AAA sci-fi alpine flag bastion (exact 12.00 x 4.40 x 12.00m collider hull)."""
+    reset_scene()
+    p = get_base_palette()
+    root = make_empty("BasePlatformRoot", (0, 0, 0))
+    W, H, D = 12.0, 4.4, 12.0
+
+    # Band 0: Reinforced concrete lower bunker plinth + recessed blast-door alcoves
+    bm_conc = bmesh.new()
+    bm_taper_box(bm_conc, W - 0.30, D - 0.30, W - 0.52, D - 0.52, H - 0.32, center=(0, 0, (H - 0.32) * 0.5))
+    # Foundation anchor plinth skirt
+    bm_taper_box(bm_conc, W - 0.04, D - 0.04, W - 0.22, D - 0.22, 0.55, center=(0, 0, 0.275))
+    bmesh.ops.bevel(bm_conc, geom=list(bm_conc.edges), offset=0.06, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_conc, faces=bm_conc.faces)
+    apply_trim_band_uvs(bm_conc, BAND_CONCRETE, u_tile_m=3.6)
+
+    # Band 1: Walkable anti-slip aerospace landing deck flush at z = 4.40 + perimeter grate lip
+    bm_deck = bmesh.new()
+    bm_box(bm_deck, W - 0.06, D - 0.06, 0.26, center=(0, 0, H - 0.13))
+    bm_box(bm_deck, 9.2, 9.2, 0.05, center=(0, 0, H - 0.025))
+    for sgn in (-1.0, 1.0):
+        # Perimeter recessed deck drainage channels
+        bm_box(bm_deck, 9.4, 0.28, 0.06, center=(0, sgn * 4.95, H - 0.03))
+        bm_box(bm_deck, 0.28, 9.4, 0.06, center=(sgn * 4.95, 0, H - 0.03))
+    bmesh.ops.bevel(bm_deck, geom=list(bm_deck.edges), offset=0.035, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
+    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=3.2)
+
+    # Band 2: Corner armored titanium bastions, blast-door portals, overhang canopies, wall pilasters
+    bm_arm = bmesh.new()
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            # Heavy chamfered corner bastion towers (outer footprint exactly 12.0 x 12.0)
+            bm_taper_box(bm_arm, 2.10, 2.10, 1.56, 1.56, H - 0.12, center=(sx * 4.95, sy * 4.95, (H - 0.12) * 0.5))
+            # Diagonal armored corner rib flange
+            bm_box(bm_arm, 0.42, 1.65, H - 0.40, center=(sx * 5.05, sy * 5.05, (H - 0.40) * 0.5), rot=(0, 0, sx * sy * math.pi * 0.25))
+        # Blast-door portal frames & angled snow canopies on East/West facades (x = +/- 5.85)
+        bm_box(bm_arm, 0.44, 0.56, 3.10, center=(sx * 5.74, -1.65, 1.55))
+        bm_box(bm_arm, 0.44, 0.56, 3.10, center=(sx * 5.74,  1.65, 1.55))
+        bm_taper_box(bm_arm, 0.60, 4.10, 0.36, 3.70, 0.52, center=(sx * 5.68, 0.0, 3.28))
+        # Recessed armored blast-door leaf ribs
+        bm_box(bm_arm, 0.22, 2.65, 2.85, center=(sx * 5.56, 0.0, 1.44))
+        bm_box(bm_arm, 0.28, 2.40, 0.24, center=(sx * 5.62, 0.0, 1.45))
+        # North/South side generator louver pilasters & protective brow hoods
+        for k in (-2.4, 0.0, 2.4):
+            bm_box(bm_arm, 0.54, 0.44, H - 0.36, center=(k, sx * 5.74, (H - 0.36) * 0.5))
+        bm_box(bm_arm, 5.6, 0.42, 0.34, center=(0, sx * 5.72, 3.35))
+        # Deck perimeter armored bollards (8 total, flush at z <= 4.40)
+        for bx in (-3.6, 3.6):
+            bm_taper_box(bm_arm, 0.42, 0.42, 0.30, 0.30, 0.48, center=(bx, sx * 5.58, H - 0.24))
+            bm_taper_box(bm_arm, 0.42, 0.42, 0.30, 0.30, 0.48, center=(sx * 5.58, bx, H - 0.24))
+    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
+    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=3.4)
+
+    # Band 3: Dark steel perimeter truss collar, recessed blast-door mechanical tracks & exterior conduits
+    bm_truss = bmesh.new()
+    bm_box(bm_truss, W - 0.02, D - 0.02, 0.30, center=(0, 0, 0.15))
+    for sgn in (-1.0, 1.0):
+        # Armored exterior wall conduit pipes
+        for k in (-3.2, 3.2):
+            bm_cyl(bm_truss, 0.10, 0.10, H - 0.6, segs=8, center=(k, sgn * 5.84, (H - 0.6) * 0.5 + 0.2))
+            bm_cyl(bm_truss, 0.10, 0.10, H - 0.6, segs=8, center=(sgn * 5.84, k, (H - 0.6) * 0.5 + 0.2))
+        # Recessed intake louver slats on North/South bays
+        for iz in range(5):
+            bm_box(bm_truss, 4.6, 0.24, 0.14, center=(0, sgn * 5.66, 1.05 + iz * 0.42), rot=(sgn * 0.42, 0, 0))
+    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
+    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=3.2)
+
+    _join_trim_parts(
+        [("p0", bm_conc), ("p1", bm_deck), ("p2", bm_arm), ("p3", bm_truss)],
+        "PlatformTrimArchitecture",
+        p["BaseTrimSheet"],
+        root,
+    )
+
+    # TeamArmor faction collar bands + sculpted multi-ring holographic Flag Pedestal (flush at z = 4.40)
     bm = bmesh.new()
-    bm_box(bm, W - 0.06, D - 0.06, 0.38, center=(0, 0, H - 0.48))
-    bm_cyl(bm, 2.05, 1.75, 0.16, segs=8, center=(0, 0, H - 0.08))
-    finalize_mesh(bm, "PlatformTeamTrim", p["TeamArmor"], bevel_width=0.04, smooth=False, parent=root)
+    bm_box(bm, W - 0.06, D - 0.06, 0.34, center=(0, 0, H - 0.48))
+    bm_cyl(bm, 2.35, 2.05, 0.14, segs=8, center=(0, 0, H - 0.07))
+    bm_cyl(bm, 1.75, 1.55, 0.08, segs=12, center=(0, 0, H - 0.04))
+    for k in range(4):
+        ang = k * math.pi * 0.5 + math.pi * 0.25
+        bm_box(bm, 0.44, 0.72, 0.14, center=(math.cos(ang) * 2.15, math.sin(ang) * 2.15, H - 0.07), rot=(0, 0, ang))
+    finalize_mesh(bm, "PlatformTeamTrim", p["TeamArmor"], bevel_width=0.035, smooth=False, parent=root)
 
-    # TeamBeacon edge light bars & flag ring
+    # TeamBeacon edge light bars, bollard beacons, blast-door status bars & holographic flag emitter ring
     bm = bmesh.new()
     for sgn in (-1.0, 1.0):
         bm_box(bm, 7.2, 0.12, 0.14, center=(0, sgn * 5.94, H - 0.22))
         bm_box(bm, 0.12, 7.2, 0.14, center=(sgn * 5.94, 0, H - 0.22))
-    bm_cyl(bm, 1.65, 1.65, 0.04, segs=24, center=(0, 0, H - 0.02))
+        # Blast-door header status lights
+        bm_box(bm, 0.10, 2.4, 0.10, center=(sgn * 5.94, 0, 3.05))
+        for bx in (-3.6, 3.6):
+            bm_box(bm, 0.22, 0.22, 0.06, center=(bx, sgn * 5.58, H - 0.03))
+            bm_box(bm, 0.22, 0.22, 0.06, center=(sgn * 5.58, bx, H - 0.03))
+    bm_cyl(bm, 1.55, 1.55, 0.04, segs=24, center=(0, 0, H - 0.02))
+    bm_cyl(bm, 0.85, 0.85, 0.04, segs=16, center=(0, 0, H - 0.02))
     finalize_mesh(bm, "PlatformBeacons", p["TeamBeacon"], smooth=False, parent=root)
 
     min_v, max_v, _, _ = export_glb("base_platform.glb")
@@ -502,19 +553,21 @@ def build_base_platform():
 
 
 # ---------------------------------------------------------------------------
-# 2. base_ramp.glb — Exact 7.50 x 4.40 x 11.00m Ski Launch Ramp (BaseTrimSheet)
+# 2. base_ramp.glb — Exact 7.50 x 4.40 x 11.00m Truss-Braced Ski Launch Ramp
 # ---------------------------------------------------------------------------
 
 def build_base_ramp():
+    """Truss-braced aerospace ski launch ramp (exact 7.50 x 4.40 x 11.00m collider hull)."""
     reset_scene()
     p = get_base_palette()
     root = make_empty("BaseRampRoot", (0, 0, 0))
     W, L, H = 7.5, 11.0, 4.4
     hw, hl = W * 0.5, L * 0.5
+    slope_angle = math.atan2(H, L)
 
-    # Deck wedge (Band 1 anti-slip ski tread)
+    # Deck wedge (Band 1 ribbed anti-slip aerospace steel deck)
     bm_deck = bmesh.new()
-    dw = hw - 0.45
+    dw = hw - 0.52
     v = [
         bm_deck.verts.new((-dw, hl, 0.0)),
         bm_deck.verts.new(( dw, hl, 0.0)),
@@ -532,25 +585,24 @@ def build_base_ramp():
     bm_deck.faces.new([v[0], v[7], v[4], v[3]])
     bm_deck.faces.new([v[1], v[2], v[5], v[6]])
     bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
-    # Map top sloped face cleanly along Band 1 tread
     uv_layer = bm_deck.loops.layers.uv.verify()
     for f in bm_deck.faces:
         if f.normal.z > 0.5:
             for lp in f.loops:
-                u = (lp.vert.co.y + hl) / 3.5
+                u = (lp.vert.co.y + hl) / 3.0
                 t = (lp.vert.co.x + dw) / (2 * dw)
                 lp[uv_layer].uv = (u, BAND_TREAD[0] + t * (BAND_TREAD[1] - BAND_TREAD[0]))
         else:
             for lp in f.loops:
-                u = (lp.vert.co.y + hl) / 4.0
+                u = (lp.vert.co.y + hl) / 3.6
                 t = lp.vert.co.z / H
                 lp[uv_layer].uv = (u, BAND_CONCRETE[0] + t * (BAND_CONCRETE[1] - BAND_CONCRETE[0]))
 
-    # Side curb girders (Band 2 titanium armor)
+    # Side armored box-girder trusses + vertical structural cross-ribs + maintenance plates
     bm_curbs = bmesh.new()
     for sgn in (-1.0, 1.0):
-        x0 = sgn * (hw - 0.45)
-        x1 = sgn * hw
+        x0 = sgn * (hw - 0.52)
+        x1 = sgn * (hw - 0.06)
         if x0 > x1:
             x0, x1 = x1, x0
         cv = [
@@ -560,8 +612,8 @@ def build_base_ramp():
             bm_curbs.verts.new((x0, -hl, 0.0)),
             bm_curbs.verts.new((x0, -hl, H)),
             bm_curbs.verts.new((x1, -hl, H)),
-            bm_curbs.verts.new((x1, hl, 0.16)),
-            bm_curbs.verts.new((x0, hl, 0.16)),
+            bm_curbs.verts.new((x1, hl, 0.18)),
+            bm_curbs.verts.new((x0, hl, 0.18)),
         ]
         bm_curbs.faces.new([cv[0], cv[3], cv[2], cv[1]])
         bm_curbs.faces.new([cv[7], cv[6], cv[5], cv[4]])
@@ -569,47 +621,52 @@ def build_base_ramp():
         bm_curbs.faces.new([cv[0], cv[1], cv[6], cv[7]])
         bm_curbs.faces.new([cv[0], cv[7], cv[4], cv[3]])
         bm_curbs.faces.new([cv[1], cv[2], cv[5], cv[6]])
-    bmesh.ops.bevel(bm_curbs, geom=list(bm_curbs.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+        # Side outer structural buttress ribs & abutment piers (outer X exactly +/- hw = 3.75m)
+        for k in range(5):
+            frac = 0.12 + k * 0.20
+            y_pos = hl - frac * L
+            rib_h = max(0.32, frac * H - 0.12)
+            bm_box(bm_curbs, 0.24, 0.42, rib_h, center=(sgn * (hw - 0.12), y_pos, rib_h * 0.5))
+    bmesh.ops.bevel(bm_curbs, geom=list(bm_curbs.edges), offset=0.035, segments=1, affect="EDGES", clamp_overlap=True)
     bmesh.ops.recalc_face_normals(bm_curbs, faces=bm_curbs.faces)
-    apply_trim_band_uvs(bm_curbs, BAND_ARMOR, u_tile_m=4.0)
+    apply_trim_band_uvs(bm_curbs, BAND_ARMOR, u_tile_m=3.4)
 
-    temp = []
-    for nm, sub in [("r0", bm_deck), ("r1", bm_curbs)]:
-        m = bpy.data.meshes.new(nm)
-        sub.to_mesh(m)
-        sub.free()
-        o = bpy.data.objects.new(nm, m)
-        bpy.context.collection.objects.link(o)
-        o.data.materials.append(p["BaseTrimSheet"])
-        temp.append(o)
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in temp:
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = temp[0]
-    bpy.ops.object.join()
-    ramp_obj = bpy.context.view_layer.objects.active
-    ramp_obj.name = "RampTrimArchitecture"
-    ramp_obj.parent = root
-    for poly in ramp_obj.data.polygons:
-        poly.use_smooth = False
-    mod = ramp_obj.modifiers.new("Tri", "TRIANGULATE")
-    mod.quad_method = "FIXED"
-    mod.keep_custom_normals = True
-    bpy.ops.object.modifier_apply(modifier=mod.name)
+    # Dark steel diagonal truss struts & side safety stanchions along outer box-girders
+    bm_truss = bmesh.new()
+    for sgn in (-1.0, 1.0):
+        for k in range(4):
+            f0 = 0.12 + k * 0.20
+            f1 = f0 + 0.20
+            y_mid = hl - ((f0 + f1) * 0.5) * L
+            z_mid = ((f0 + f1) * 0.5) * H * 0.48
+            if z_mid > 0.72:
+                strut_len = min(2.05, (z_mid - 0.12) / math.sin(0.42))
+                bm_box(bm_truss, 0.12, strut_len, 0.14, center=(sgn * (hw - 0.07), y_mid, z_mid), rot=(0.42, 0, 0))
+                bm_box(bm_truss, 0.12, strut_len, 0.14, center=(sgn * (hw - 0.07), y_mid, z_mid), rot=(-0.42, 0, 0))
+    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
+    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=3.0)
 
-    # Illuminated chevron launch guide strips
+    _join_trim_parts(
+        [("r0", bm_deck), ("r1", bm_curbs), ("r2", bm_truss)],
+        "RampTrimArchitecture",
+        p["BaseTrimSheet"],
+        root,
+    )
+
+    # Illuminated runway launch guide chevrons & side runway lights
     bm = bmesh.new()
-    slope_angle = math.atan2(H, L)
     for k in range(5):
-        frac = 0.16 + k * 0.17
+        frac = 0.15 + k * 0.175
         y_pos = hl - frac * L
         z_pos = frac * H + 0.015
         for sgn in (-1.0, 1.0):
             bm_box(
-                bm, 1.25, 0.24, 0.025,
-                center=(sgn * 0.72, y_pos, z_pos),
-                rot=(-slope_angle, 0.0, sgn * 0.32),
+                bm, 1.30, 0.26, 0.025,
+                center=(sgn * 0.74, y_pos, z_pos),
+                rot=(-slope_angle, 0.0, sgn * 0.34),
             )
+            # Side runway edge marker LEDs
+            bm_box(bm, 0.14, 0.34, 0.06, center=(sgn * (hw - 0.26), y_pos, frac * H + 0.04), rot=(-slope_angle, 0, 0))
     for sgn in (-1.0, 1.0):
         bm_box(
             bm, 0.08, math.hypot(L, H) - 0.6, 0.08,
@@ -625,96 +682,144 @@ def build_base_ramp():
 
 
 # ---------------------------------------------------------------------------
-# 3. base_tower.glb — 5.5 x 5.5m shaft, 14.0m roof deck + Spire & RadarDish
+# 3. base_tower.glb — Multi-Story Armored Watchtower + Observation Deck + Spire
 # ---------------------------------------------------------------------------
 
 def build_base_tower():
+    """Detailed AAA sci-fi alpine watchtower (exact 5.5 x 5.5m shaft, 14.0m deck, spire to 19.4m)."""
     reset_scene()
     p = get_base_palette()
     root = make_empty("BaseTowerRoot", (0, 0, 0))
-    radar = make_empty("RadarDish", (0, 0, 14.6), parent=root)
+    radar = make_empty("RadarDish", (0, 0, 15.0), parent=root)
+    make_empty("ExhaustVentL", (-2.52, 0.0, 7.25), parent=root)
+    make_empty("ExhaustVentR", ( 2.52, 0.0, 7.25), parent=root)
     S, H = 5.5, 14.0
 
-    # Band 0: Tapered reinforced concrete lower shaft
-    bm_shaft = bmesh.new()
-    bm_taper_box(bm_shaft, S - 0.12, S - 0.12, 4.45, 4.45, 11.4, center=(0, 0, 5.7))
-    bmesh.ops.bevel(bm_shaft, geom=list(bm_shaft.edges), offset=0.08, segments=2, affect="EDGES", clamp_overlap=True)
-    bmesh.ops.recalc_face_normals(bm_shaft, faces=bm_shaft.faces)
-    apply_trim_band_uvs(bm_shaft, BAND_CONCRETE, u_tile_m=4.0)
+    # Band 0: Flared reinforced concrete plinth footing + foundation buttresses (z = 0..2.6m)
+    bm_conc = bmesh.new()
+    bm_taper_box(bm_conc, S - 0.06, S - 0.06, 4.90, 4.90, 2.50, center=(0, 0, 1.25))
+    # Angled snow-deflector foundation collar
+    bm_taper_box(bm_conc, S, S, 4.80, 4.80, 0.45, center=(0, 0, 2.55))
+    bmesh.ops.bevel(bm_conc, geom=list(bm_conc.edges), offset=0.06, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_conc, faces=bm_conc.faces)
+    apply_trim_band_uvs(bm_conc, BAND_CONCRETE, u_tile_m=3.4)
 
-    # Band 2: Upper armored observation deck + corner buttresses
+    # Band 2: 3 stacked multi-bay armored titanium wall stories + corner pilasters + observation deck cornice
     bm_arm = bmesh.new()
-    bm_taper_box(bm_arm, 4.6, 4.6, S - 0.06, S - 0.06, 2.6, center=(0, 0, 12.7))
+    # 3 distinct architectural stories (z = 2.6..5.6, 5.6..8.6, 8.6..11.4 -> crisp non-stretched 2K trim UVs!)
+    stories = [(2.6, 5.6, 4.72, 4.56), (5.6, 8.6, 4.56, 4.44), (8.6, 11.4, 4.44, 4.38)]
+    for z0, z1, w0, w1 in stories:
+        bm_taper_box(bm_arm, w0, w0, w1, w1, z1 - z0, center=(0, 0, (z0 + z1) * 0.5))
+        # Story floor separator cornice band
+        bm_box(bm_arm, w1 + 0.36, w1 + 0.36, 0.24, center=(0, 0, z1 - 0.12))
+
+    # Heavy chamfered corner structural pilasters (z = 0..13.8)
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            bm_taper_box(bm_arm, 0.85, 0.85, 0.58, 0.58, 12.6, center=(sx * 2.32, sy * 2.32, 6.3))
-    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.05, segments=1, affect="EDGES", clamp_overlap=True)
+            bm_taper_box(bm_arm, 0.96, 0.96, 0.64, 0.64, 13.6, center=(sx * 2.26, sy * 2.26, 6.8))
+    # Mid-tower armored equipment balcony & twin cooling louver housings (z = 6.6..7.4)
+    bm_box(bm_arm, 5.25, 5.25, 0.44, center=(0, 0, 6.85))
+    for sx in (-1.0, 1.0):
+        bm_taper_box(bm_arm, 0.68, 1.75, 0.52, 1.55, 1.15, center=(sx * 2.40, 0.0, 7.45))
+
+    # Armored Observation Command Deck (z = 11.4..14.0): angled upper/lower bulkheads + vertical window mullions
+    bm_taper_box(bm_arm, 4.70, 4.70, 5.36, 5.36, 0.72, center=(0, 0, 11.78))
+    bm_taper_box(bm_arm, 5.36, 5.36, 5.10, 5.10, 0.58, center=(0, 0, 13.45))
+    # Recessed angled window mullions around all 4 sides
+    for sgn in (-1.0, 1.0):
+        for k in (-1.35, 0.0, 1.35):
+            bm_box(bm_arm, 0.24, 0.28, 1.24, center=(k, sgn * 2.50, 12.66))
+            bm_box(bm_arm, 0.28, 0.24, 1.24, center=(sgn * 2.50, k, 12.66))
+    # Armored rooftop radome housing
+    bm_cyl(bm_arm, 1.15, 0.85, 0.85, segs=12, center=(0, 0, 14.42))
+
+    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
     bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
-    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=4.0)
+    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=3.4)
 
-    # Band 1: Roof deck slab flush at z = 14.0
+    # Band 1: Roof deck slab flush at z = 14.0 + cantilevered perimeter catwalk lip
     bm_deck = bmesh.new()
-    bm_box(bm_deck, S, S, 0.34, center=(0, 0, 13.83))
-    bm_box(bm_deck, S, S, 0.42, center=(0, 0, 11.4))
-    bmesh.ops.bevel(bm_deck, geom=list(bm_deck.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bm_box(bm_deck, S, S, 0.32, center=(0, 0, 13.84))
+    bm_box(bm_deck, S - 0.04, S - 0.04, 0.36, center=(0, 0, 11.38))
+    bmesh.ops.bevel(bm_deck, geom=list(bm_deck.edges), offset=0.035, segments=1, affect="EDGES", clamp_overlap=True)
     bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
-    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=4.0)
+    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=3.2)
 
-    # Band 3: Spire structural truss mast above roof deck
-    bm_spire = bmesh.new()
-    bm_cyl(bm_spire, 0.52, 0.18, 4.8, segs=12, center=(0, 0, 16.4))
-    bmesh.ops.recalc_face_normals(bm_spire, faces=bm_spire.faces)
-    apply_trim_band_uvs(bm_spire, BAND_TRUSS, u_tile_m=3.0)
+    # Band 3: Exterior diagonal steel X-bracing trusses, vertical conduits & 4-leg rooftop lattice spire mast
+    bm_truss = bmesh.new()
+    for story_z in (4.1, 7.1, 10.0):
+        for sgn in (-1.0, 1.0):
+            # Diagonal X-bracing across facade bays
+            bm_box(bm_truss, 3.3, 0.14, 0.16, center=(0, sgn * 2.34, story_z), rot=(0, 0.62, 0))
+            bm_box(bm_truss, 3.3, 0.14, 0.16, center=(0, sgn * 2.34, story_z), rot=(0, -0.62, 0))
+            bm_box(bm_truss, 0.14, 3.3, 0.16, center=(sgn * 2.34, 0, story_z), rot=(0.62, 0, 0))
+            bm_box(bm_truss, 0.14, 3.3, 0.16, center=(sgn * 2.34, 0, story_z), rot=(-0.62, 0, 0))
+    # Vertical armored exterior conduit stacks
+    for sgn in (-1.0, 1.0):
+        bm_cyl(bm_truss, 0.11, 0.11, 11.0, segs=8, center=(sgn * 1.35, 2.36, 5.8))
+        bm_cyl(bm_truss, 0.11, 0.11, 11.0, segs=8, center=(sgn * 1.35, -2.36, 5.8))
+    # Rooftop 4-leg lattice steel truss mast (z = 14.4..19.2)
+    bm_cyl(bm_truss, 0.34, 0.12, 4.6, segs=10, center=(0, 0, 16.9))
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            bm_cyl(bm_truss, 0.07, 0.04, 4.4, segs=6, center=(sx * 0.42, sy * 0.42, 16.6), rot=(-sy * 0.09, sx * 0.09, 0))
+    for rz in (15.4, 16.6, 17.8):
+        rad = 0.85 - (rz - 15.4) * 0.15
+        bm_box(bm_truss, rad, rad, 0.09, center=(0, 0, rz))
+    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
+    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=3.0)
 
-    temp = []
-    for nm, sub in [("t0", bm_shaft), ("t1", bm_arm), ("t2", bm_deck), ("t3", bm_spire)]:
-        m = bpy.data.meshes.new(nm)
-        sub.to_mesh(m)
-        sub.free()
-        o = bpy.data.objects.new(nm, m)
-        bpy.context.collection.objects.link(o)
-        o.data.materials.append(p["BaseTrimSheet"])
-        temp.append(o)
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in temp:
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = temp[0]
-    bpy.ops.object.join()
-    t_obj = bpy.context.view_layer.objects.active
-    t_obj.name = "TowerTrimArchitecture"
-    t_obj.parent = root
-    for poly in t_obj.data.polygons:
-        poly.use_smooth = False
-    mod = t_obj.modifiers.new("Tri", "TRIANGULATE")
-    mod.quad_method = "FIXED"
-    mod.keep_custom_normals = True
-    bpy.ops.object.modifier_apply(modifier=mod.name)
+    _join_trim_parts(
+        [("t0", bm_conc), ("t1", bm_arm), ("t2", bm_deck), ("t3", bm_truss)],
+        "TowerTrimArchitecture",
+        p["BaseTrimSheet"],
+        root,
+    )
 
+    # Recessed dark reflective observation WindowGlass
     bm = bmesh.new()
-    bm_box(bm, 4.85, 4.85, 1.05, center=(0, 0, 12.65))
+    bm_box(bm, 4.78, 4.78, 1.12, center=(0, 0, 12.66))
     finalize_mesh(bm, "TowerWindows", p["WindowGlass"], bevel_width=0.02, smooth=False, parent=root)
 
+    # Interior glowing holographic tactical monitor strips visible through recessed observation windows!
     bm = bmesh.new()
-    bm_box(bm, 5.2, 5.2, 0.55, center=(0, 0, 13.45))
-    bm_box(bm, 4.95, 4.95, 0.45, center=(0, 0, 6.8))
-    finalize_mesh(bm, "TowerTeamArmor", p["TeamArmor"], bevel_width=0.04, smooth=False, parent=root)
+    for sgn in (-1.0, 1.0):
+        bm_box(bm, 3.6, 0.06, 0.26, center=(0, sgn * 2.41, 12.56))
+        bm_box(bm, 0.06, 3.6, 0.26, center=(sgn * 2.41, 0, 12.56))
+    finalize_mesh(bm, "TowerCommandMonitors", p["CommandGlow"], smooth=False, parent=root)
 
+    # Faction TeamArmor collars
+    bm = bmesh.new()
+    bm_box(bm, 5.26, 5.26, 0.46, center=(0, 0, 13.48))
+    bm_box(bm, 5.02, 5.02, 0.40, center=(0, 0, 6.85))
+    bm_box(bm, 5.18, 5.18, 0.36, center=(0, 0, 2.55))
+    finalize_mesh(bm, "TowerTeamArmor", p["TeamArmor"], bevel_width=0.035, smooth=False, parent=root)
+
+    # Vertical corner aviation & faction beacons + rooftop spire warning beacon
     bm = bmesh.new()
     for sx in (-1.0, 1.0):
-        bm_box(bm, 0.16, 0.16, 9.5, center=(sx * 2.55, sx * 2.55, 5.4))
-        bm_box(bm, 0.16, 0.16, 9.5, center=(sx * 2.55, -sx * 2.55, 5.4))
-    bm_sphere(bm, 0.38, segs=14, rings=10, center=(0, 0, 18.95))
+        bm_box(bm, 0.14, 0.14, 10.6, center=(sx * 2.58, sx * 2.58, 5.8))
+        bm_box(bm, 0.14, 0.14, 10.6, center=(sx * 2.58, -sx * 2.58, 5.8))
+    bm_sphere(bm, 0.34, segs=14, rings=10, center=(0, 0, 19.25))
+    for sx in (-1.0, 1.0):
+        bm_sphere(bm, 0.15, segs=10, rings=8, center=(sx * 2.55, sx * 2.55, 14.08))
     finalize_mesh(bm, "TowerBeacons", p["TeamBeacon"], smooth=True, parent=root)
 
-    # Rotating RadarDish node
+    # Rotating sculpted ribbed parabolic RadarDish with feedhorn tripod struts
     bm = bmesh.new()
-    bm_box(bm, 0.35, 1.4, 0.22, center=(0, 0.85, 0.65))
-    bm_taper_box(bm, 2.3, 0.16, 1.9, 0.48, 1.25, center=(0, 1.55, 0.85), rot=(-0.22, 0, 0))
-    bm_cyl(bm, 0.08, 0.05, 0.85, segs=10, center=(0, 1.95, 0.92), rot=(math.pi / 2 - 0.22, 0, 0))
-    finalize_mesh(bm, "RadarDishMesh", p["BaseTrimSheet"], bevel_width=0.03, trim_band=BAND_ARMOR, smooth=False, parent=radar)
+    bm_cyl(bm, 0.38, 0.30, 0.72, segs=12, center=(0, 0, 0.36))
+    bm_box(bm, 0.36, 1.35, 0.24, center=(0, 0.78, 0.65))
+    # Dish reflector back-plate & angled parabolic segments
+    bm_taper_box(bm, 2.65, 0.18, 2.15, 0.56, 1.42, center=(0, 1.50, 0.92), rot=(-0.22, 0, 0))
+    for rx in (-0.95, -0.32, 0.32, 0.95):
+        bm_box(bm, 0.08, 0.24, 1.35, center=(rx, 1.38, 0.90), rot=(-0.22, 0, 0))
+    # Feedhorn tripod struts converging on tip emitter
+    for fx, fz in ((-0.75, 0.42), (0.75, 0.42), (0.0, 1.42)):
+        bm_cyl(bm, 0.038, 0.025, 1.10, segs=6, center=(fx * 0.5, 1.98, 0.95 + (fz - 0.92) * 0.5), rot=(math.pi * 0.42, 0, -fx * 0.55))
+    finalize_mesh(bm, "RadarDishMesh", p["BaseTrimSheet"], bevel_width=0.025, trim_band=BAND_ARMOR, smooth=False, parent=radar)
 
     bm = bmesh.new()
-    bm_sphere(bm, 0.14, segs=10, rings=8, center=(0, 2.35, 1.02))
+    bm_sphere(bm, 0.16, segs=12, rings=8, center=(0, 2.48, 1.08))
     finalize_mesh(bm, "RadarTip", p["TeamBeacon"], smooth=True, parent=radar)
 
     min_v, max_v, _, _ = export_glb("base_tower.glb")
@@ -723,46 +828,50 @@ def build_base_tower():
 
 
 # ---------------------------------------------------------------------------
-# 4. repair_pad.glb — Hexagonal Nano-Repair Bay (BaseTrimSheet + EmitterRing)
+# 4. repair_pad.glb — Multi-Tiered Hexagonal Nano-Repair Bay
 # ---------------------------------------------------------------------------
 
 def build_repair_pad():
     reset_scene()
     p = get_base_palette()
     root = make_empty("RepairPadRoot", (0, 0, 0))
-    emitter_ring = make_empty("EmitterRing", (0, 0, 0.42), parent=root)
+    emitter_ring = make_empty("EmitterRing", (0, 0, 0.44), parent=root)
 
     bm_pad = bmesh.new()
-    bm_cyl(bm_pad, 4.2, 3.85, 0.35, segs=6, center=(0, 0, 0.175))
-    bm_cyl(bm_pad, 3.35, 3.25, 0.08, segs=18, center=(0, 0, 0.35))
+    bm_cyl(bm_pad, 4.35, 3.95, 0.34, segs=6, center=(0, 0, 0.17))
+    bm_cyl(bm_pad, 3.55, 3.40, 0.10, segs=18, center=(0, 0, 0.36))
     for k in range(3):
         ang = k * (math.pi * 2.0 / 3.0)
         ca, sa = math.cos(ang), math.sin(ang)
-        bm_taper_box(bm_pad, 0.85, 1.10, 0.65, 0.85, 1.4, center=(ca * 3.55, sa * 3.55, 0.72), rot=(0, 0, ang + math.pi / 2))
-        bm_taper_box(bm_pad, 0.62, 0.72, 0.48, 0.56, 1.45, center=(ca * 3.25, sa * 3.25, 1.95), rot=(0.30, 0, ang + math.pi / 2))
-        bm_taper_box(bm_pad, 0.46, 0.52, 0.32, 0.38, 1.25, center=(ca * 2.65, sa * 2.65, 2.95), rot=(0.78, 0, ang + math.pi / 2))
-        bm_box(bm_pad, 0.56, 0.30, 0.28, center=(ca * 2.25, sa * 2.25, 3.32), rot=(0, 0, ang + math.pi / 2))
+        # Articulated curved nano-emitter arm with hydraulic housing & armored conduits
+        bm_taper_box(bm_pad, 0.92, 1.18, 0.70, 0.90, 1.45, center=(ca * 3.60, sa * 3.60, 0.74), rot=(0, 0, ang + math.pi / 2))
+        bm_taper_box(bm_pad, 0.66, 0.78, 0.50, 0.58, 1.50, center=(ca * 3.28, sa * 3.28, 2.00), rot=(0.30, 0, ang + math.pi / 2))
+        bm_taper_box(bm_pad, 0.48, 0.56, 0.34, 0.40, 1.32, center=(ca * 2.66, sa * 2.66, 3.00), rot=(0.78, 0, ang + math.pi / 2))
+        bm_box(bm_pad, 0.62, 0.34, 0.32, center=(ca * 2.22, sa * 2.22, 3.38), rot=(0, 0, ang + math.pi / 2))
+        # Side hydraulic strut
+        bm_cyl(bm_pad, 0.08, 0.08, 1.45, segs=8, center=(ca * 3.85, sa * 3.85, 1.45), rot=(0.24, 0, ang + math.pi / 2))
     finalize_mesh(bm_pad, "RepairPadArchitecture", p["BaseTrimSheet"], bevel_width=0.04, trim_band=BAND_ARMOR, smooth=False, parent=root)
 
     bm = bmesh.new()
-    bm_cyl(bm, 2.65, 2.65, 0.04, segs=24, center=(0, 0, 0.37))
+    bm_cyl(bm, 2.75, 2.75, 0.045, segs=24, center=(0, 0, 0.40))
+    bm_cyl(bm, 1.45, 1.45, 0.045, segs=18, center=(0, 0, 0.40))
     for k in range(3):
         ang = k * (math.pi * 2.0 / 3.0)
         ca, sa = math.cos(ang), math.sin(ang)
-        bm_sphere(bm, 0.22, segs=12, rings=8, center=(ca * 2.10, sa * 2.10, 3.32))
+        bm_sphere(bm, 0.24, segs=12, rings=8, center=(ca * 2.05, sa * 2.05, 3.36))
     finalize_mesh(bm, "RepairPadGlow", p["RepairEmerald"], smooth=True, parent=root)
 
     bm = bmesh.new()
     for k in range(6):
         ang = k * (math.pi * 2.0 / 6.0)
-        bm_box(bm, 0.20, 1.25, 0.06, center=(math.cos(ang) * 2.85, math.sin(ang) * 2.85, 0), rot=(0, 0, ang))
+        bm_box(bm, 0.22, 1.32, 0.065, center=(math.cos(ang) * 2.90, math.sin(ang) * 2.90, 0), rot=(0, 0, ang))
     finalize_mesh(bm, "RepairEmitterRing", p["RepairEmerald"], smooth=False, parent=emitter_ring)
 
     export_glb("repair_pad.glb")
 
 
 # ---------------------------------------------------------------------------
-# 5. flag_pole.glb — Machined Titanium Flag Lance (y=0..4.4m, BaseTrimSheet)
+# 5. flag_pole.glb — Precision-Machined Tapered Titanium Flag Lance
 # ---------------------------------------------------------------------------
 
 def build_flag_pole():
@@ -771,13 +880,14 @@ def build_flag_pole():
     root = make_empty("FlagPoleRoot", (0, 0, 0))
 
     bm = bmesh.new()
-    bm_cyl(bm, 0.22, 0.14, 0.28, segs=12, center=(0, 0, 0.14))
-    bm_cyl(bm, 0.055, 0.036, 4.15, segs=12, center=(0, 0, 2.22))
-    bm_cyl(bm, 0.08, 0.08, 0.16, segs=12, center=(0, 0, 4.12))
+    bm_cyl(bm, 0.26, 0.16, 0.30, segs=8, center=(0, 0, 0.15))
+    bm_cyl(bm, 0.060, 0.036, 4.15, segs=12, center=(0, 0, 2.22))
+    for rz in (1.4, 2.8, 4.12):
+        bm_cyl(bm, 0.088, 0.088, 0.14, segs=12, center=(0, 0, rz))
     finalize_mesh(bm, "FlagPoleMast", p["BaseTrimSheet"], trim_band=BAND_TRUSS, smooth=True, parent=root)
 
     bm = bmesh.new()
-    bm_cyl(bm, 0.09, 0.01, 0.34, segs=8, center=(0, 0, 4.35))
+    bm_cyl(bm, 0.10, 0.01, 0.38, segs=8, center=(0, 0, 4.38))
     finalize_mesh(bm, "FlagPoleFinial", p["TeamAccent"], smooth=False, parent=root)
 
     export_glb("flag_pole.glb")
@@ -1319,14 +1429,22 @@ def main():
     print("=" * 96)
     print("Starcrest v3 (STARCREST-011) — Environment & Base PBR Asset Pipeline | Blender", bpy.app.version_string)
     print("=" * 96)
-    build_base_platform()
-    build_base_ramp()
-    build_base_tower()
-    build_repair_pad()
-    build_flag_pole()
-    build_alpine_pine_variant("alpine_pine.glb", is_lod1=False)
-    build_alpine_pine_variant("alpine_pine_lod1.glb", is_lod1=True)
-    build_alpine_rocks()
+    only = None
+    if "--only" in sys.argv:
+        idx = sys.argv.index("--only")
+        if idx + 1 < len(sys.argv):
+            only = sys.argv[idx + 1].lower()
+    if only in (None, "bases"):
+        build_base_platform()
+        build_base_ramp()
+        build_base_tower()
+        build_repair_pad()
+        build_flag_pole()
+    if only in (None, "scenery", "pines"):
+        build_alpine_pine_variant("alpine_pine.glb", is_lod1=False)
+        build_alpine_pine_variant("alpine_pine_lod1.glb", is_lod1=True)
+    if only in (None, "scenery", "rocks"):
+        build_alpine_rocks()
     print("=== STARCREST-011 Blender exports complete! ===")
 
 

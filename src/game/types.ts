@@ -147,6 +147,16 @@ export interface ScoreRow {
   isPlayer: boolean;
 }
 
+export interface ActiveCommState {
+  speakerId: string;
+  speakerName: string;
+  team: Team;
+  role: BotRole | 'player';
+  text: string;
+  envelope: number; // 0..1 live speech waveform amplitude
+  timeLeft: number;
+}
+
 export interface HudSnapshot {
   speedMs: number;
   speedKmh: number;
@@ -181,6 +191,7 @@ export interface HudSnapshot {
   commsOpen: boolean;
   muted: boolean;
   carryingEnemyFlag: boolean;
+  activeComm: ActiveCommState | null;
 }
 
 export type GraphicsQuality = 'high' | 'balanced';

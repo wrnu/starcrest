@@ -1,38 +1,44 @@
 import * as THREE from 'three';
+import { getHeight } from './terrain';
+import type { GraphicsQuality, ProjectileState, SurfaceType, Team, Vec3, WeaponId } from './types';
 import {
-  createExplosionDomeMaterial,
   createGpuParticleMaterial,
+  createPyroFireballMaterial,
   createRibbonMaterial,
+  createScorchDecalMaterial,
   createScorchDecalTexture,
   createShockwaveRingMaterial,
   createSnowfallMaterial,
   createVfxAtlasTexture,
 } from './vfxShaders';
-import type {
-  GraphicsQuality,
-  ProjectileState,
-  SurfaceType,
-  Team,
-  Vec3,
-  WeaponId,
-} from './types';
+
+const MAX_ADDITIVE_PARTICLES = 900;
+const MAX_ALPHA_PARTICLES = 760;
+const MAX_EXPLOSION_SLOTS = 8;
+const LOBES_PER_EXPLOSION = 3;
+const MAX_EXPLOSION_LIGHTS = 4;
+const MAX_SCORCH_DECALS = 32;
+const MAX_SHELL_CASINGS = 24;
+const SNOW_COUNT_HIGH = 900;
+const SNOW_COUNT_BALANCED = 450;
 
 export interface VfxTelemetry {
-  additiveParticles: number;
-  alphaParticles: number;
-  activeRibbons: number;
-  activeDecals: number;
+  activeParticles: number;
+  activeAdditiveParticles: number;
+  activeAlphaParticles: number;
   activeExplosions: number;
-  vfxDrawCalls: number;
+  activeDecals: number;
+  activeRibbonTrails: number;
+  snowFlakeCount: number;
   trauma: number;
 }
 
 /**
- * Pure ring-buffer allocator & lifetime tracker (unit-tested in vfx.test.ts).
+ * Pure, unit-testable fixed-capacity ring allocator for GPU-instanced particles.
  */
 export class ParticleRingAllocator {
   readonly capacity: number;
-  readonly active: Uint8Array;
+  readonly alive: Uint8Array;
   readonly age: Float32Array;
   readonly maxAge: Float32Array;
   private cursor = 0;
@@ -40,7 +46,7 @@ export class ParticleRingAllocator {
 
   constructor(capacity: number) {
     this.capacity = capacity;
-    this.active = new Uint8Array(capacity);
+    this.alive = new Uint8Array(capacity);
     this.age = new Float32Array(capacity);
     this.maxAge = new Float32Array(capacity);
   }
@@ -48,8 +54,8 @@ export class ParticleRingAllocator {
   allocate(lifetime: number): number {
     const idx = this.cursor;
     this.cursor = (this.cursor + 1) % this.capacity;
-    if (!this.active[idx]) {
-      this.active[idx] = 1;
+    if (this.alive[idx] === 0) {
+      this.alive[idx] = 1;
       this.activeCount++;
     }
     this.age[idx] = 0;
@@ -59,31 +65,31 @@ export class ParticleRingAllocator {
 
   step(dt: number, onExpire?: (idx: number) => void): void {
     for (let i = 0; i < this.capacity; i++) {
-      if (!this.active[i]) continue;
-      this.age[i] += dt;
-      if (this.age[i] >= this.maxAge[i]) {
-        this.active[i] = 0;
+      if (this.alive[i] === 0) continue;
+      const nextAge = this.age[i] + dt;
+      if (nextAge >= this.maxAge[i]) {
+        this.alive[i] = 0;
+        this.age[i] = 0;
         this.activeCount = Math.max(0, this.activeCount - 1);
         onExpire?.(i);
+      } else {
+        this.age[i] = nextAge;
       }
     }
+  }
+
+  clear(): void {
+    this.alive.fill(0);
+    this.age.fill(0);
+    this.activeCount = 0;
+    this.cursor = 0;
   }
 
   get count(): number {
     return this.activeCount;
   }
-
-  clear(): void {
-    this.active.fill(0);
-    this.age.fill(0);
-    this.activeCount = 0;
-    this.cursor = 0;
-  }
 }
 
-/**
- * Pure fixed-length 3D point ring history for projectile ribbons (unit-tested in vfx.test.ts).
- */
 export class RibbonRingHistory {
   readonly maxPoints: number;
   private readonly xs: Float32Array;
@@ -111,7 +117,6 @@ export class RibbonRingHistory {
     return this.size;
   }
 
-  /** Gets point from oldest (0) to newest (length - 1). */
   getPoint(index: number, out: Vec3): Vec3 {
     const start = (this.head - this.size + this.maxPoints) % this.maxPoints;
     const slot = (start + index) % this.maxPoints;
@@ -127,50 +132,41 @@ export class RibbonRingHistory {
   }
 }
 
-/**
- * Aligns a decal quad's local +Y normal to an arbitrary surface normal safely (including antiparallel -Y).
- */
-/**
- * Safely normalizes an impact surface normal without corrupting horizontal wall normals
- * (where y === 0). Falls back to +Y only for zero/non-finite vectors.
- */
+const UP_VEC = new THREE.Vector3(0, 1, 0);
+const TMP_NORMAL = new THREE.Vector3();
+const TMP_TWIST_Q = new THREE.Quaternion();
+const TMP_AXIS_X = new THREE.Vector3(1, 0, 0);
+
 export function normalizeImpactNormal(normal: Vec3): Vec3 {
   const len = Math.hypot(normal.x, normal.y, normal.z);
-  if (!Number.isFinite(len) || len < 1e-5) {
+  if (!Number.isFinite(len) || len < 1e-4) {
     return { x: 0, y: 1, z: 0 };
   }
   return { x: normal.x / len, y: normal.y / len, z: normal.z / len };
 }
 
 export function computeDecalQuaternion(normal: Vec3, twistRad = 0, out = new THREE.Quaternion()): THREE.Quaternion {
-  const len = Math.hypot(normal.x, normal.y, normal.z);
-  const nx = len > 1e-5 ? normal.x / len : 0;
-  const ny = len > 1e-5 ? normal.y / len : 1;
-  const nz = len > 1e-5 ? normal.z / len : 0;
-
-  const up = new THREE.Vector3(0, 1, 0);
-  const n = new THREE.Vector3(nx, ny, nz);
-  if (ny < -0.999) {
-    out.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+  const n = normalizeImpactNormal(normal);
+  TMP_NORMAL.set(n.x, n.y, n.z);
+  const dot = UP_VEC.dot(TMP_NORMAL);
+  if (dot < -0.9995) {
+    out.setFromAxisAngle(TMP_AXIS_X, Math.PI);
   } else {
-    out.setFromUnitVectors(up, n);
+    out.setFromUnitVectors(UP_VEC, TMP_NORMAL);
   }
   if (twistRad !== 0) {
-    const twist = new THREE.Quaternion().setFromAxisAngle(n, twistRad);
-    out.premultiply(twist);
+    TMP_TWIST_Q.setFromAxisAngle(TMP_NORMAL, twistRad);
+    out.premultiply(TMP_TWIST_Q);
   }
   return out;
 }
 
-/**
- * Linear trauma decay with quadratic camera shake curve (unit-tested in vfx.test.ts).
- */
 export function stepTraumaDecay(
-  trauma: number,
+  currentTrauma: number,
   dt: number,
-  decayRate = 1.85
+  decayPerSec = 1.85
 ): { trauma: number; shake: number } {
-  const next = Math.max(0, Math.min(1, trauma - Math.max(0, dt) * decayRate));
+  const next = Math.max(0, Math.min(1, currentTrauma - Math.max(0, dt) * decayPerSec));
   return { trauma: next, shake: next * next };
 }
 
@@ -182,32 +178,49 @@ interface ParticleBatch {
   centers: Float32Array;
   vels: Float32Array;
   colors: Float32Array;
-  params: Float32Array; // size, rot, cell, stretch
-  baseR: Float32Array;
-  baseG: Float32Array;
-  baseB: Float32Array;
-  baseA: Float32Array;
+  params: Float32Array;
   startSize: Float32Array;
   endSize: Float32Array;
   gravity: Float32Array;
   drag: Float32Array;
   rotSpeed: Float32Array;
+  baseAlpha: Float32Array;
+  startR: Float32Array;
+  startG: Float32Array;
+  startB: Float32Array;
+  endR: Float32Array;
+  endG: Float32Array;
+  endB: Float32Array;
+  bounce: Uint8Array;
   centerAttr: THREE.InstancedBufferAttribute;
   velAttr: THREE.InstancedBufferAttribute;
   colorAttr: THREE.InstancedBufferAttribute;
   paramAttr: THREE.InstancedBufferAttribute;
-  dirty: boolean;
+}
+
+interface FireballLobe {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+  riseSpeed: number;
+  delay: number;
+  scaleMul: number;
 }
 
 interface ExplosionSlot {
-  domeMesh: THREE.Mesh;
-  domeMat: THREE.ShaderMaterial;
+  lobes: FireballLobe[];
   ringMesh: THREE.Mesh;
   ringMat: THREE.ShaderMaterial;
+  originX: number;
+  originY: number;
+  originZ: number;
   active: boolean;
   age: number;
   maxAge: number;
   maxRadius: number;
+  isGrenade: boolean;
 }
 
 interface ExplosionLightSlot {
@@ -216,6 +229,7 @@ interface ExplosionLightSlot {
   age: number;
   maxAge: number;
   peakIntensity: number;
+  seed: number;
 }
 
 interface ScorchDecalSlot {
@@ -225,17 +239,17 @@ interface ScorchDecalSlot {
   pos: THREE.Vector3;
   quat: THREE.Quaternion;
   scale: number;
+  mode: number; // 0 = fire/orange embers, 1 = plasma/cyan embers
 }
 
-interface RibbonBatch {
-  mesh: THREE.Mesh;
-  geo: THREE.BufferGeometry;
-  mat: THREE.ShaderMaterial;
-  positions: Float32Array;
-  colors: Float32Array;
-  uvs: Float32Array;
-  maxQuads: number;
-  activeQuads: number;
+interface ShellCasingSlot {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  rotVel: THREE.Vector3;
 }
 
 interface PillarPulseSlot {
@@ -246,13 +260,17 @@ interface PillarPulseSlot {
   maxAge: number;
 }
 
-const MAX_ADDITIVE_PARTICLES = 700;
-const MAX_ALPHA_PARTICLES = 500;
-const MAX_EXPLOSION_SLOTS = 8;
-const MAX_EXPLOSION_LIGHTS = 4;
-const MAX_SCORCH_DECALS = 32;
-const SNOW_COUNT_HIGH = 450;
-const SNOW_COUNT_BALANCED = 200;
+interface RibbonBatch {
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+  mat: THREE.ShaderMaterial;
+  positions: Float32Array;
+  colors: Float32Array;
+  posAttr: THREE.BufferAttribute;
+  colAttr: THREE.BufferAttribute;
+  maxQuads: number;
+  quadCursor: number;
+}
 
 export class VfxSystem {
   private readonly scene: THREE.Scene;
@@ -263,15 +281,25 @@ export class VfxSystem {
   private readonly additiveBatch: ParticleBatch;
   private readonly alphaBatch: ParticleBatch;
 
-  private readonly domeGeo: THREE.SphereGeometry;
+  private readonly fireballGeo: THREE.IcosahedronGeometry;
   private readonly ringGeo: THREE.PlaneGeometry;
   private readonly pillarGeo: THREE.CylinderGeometry;
   private readonly explosions: ExplosionSlot[] = [];
   private readonly explosionLights: ExplosionLightSlot[] = [];
 
   private readonly decalMesh: THREE.InstancedMesh;
+  private readonly decalMat: THREE.ShaderMaterial;
+  private readonly decalMetaAttr: THREE.InstancedBufferAttribute;
+  private readonly decalMetaArr: Float32Array;
   private readonly decals: ScorchDecalSlot[] = [];
   private decalCursor = 0;
+
+  // Pooled 3D spinning brass shell casings for Chaingun
+  private readonly shellMesh: THREE.InstancedMesh;
+  private readonly shellGeo: THREE.CylinderGeometry;
+  private readonly shellMat: THREE.MeshStandardMaterial;
+  private readonly shells: ShellCasingSlot[] = [];
+  private shellCursor = 0;
 
   private readonly discusRibbon: RibbonBatch;
   private readonly grenadeRibbon: RibbonBatch;
@@ -282,10 +310,8 @@ export class VfxSystem {
   private readonly snowGeo: THREE.InstancedBufferGeometry;
   private readonly snowMat: THREE.ShaderMaterial;
 
-  // Objective flag energy pillar pulses (2 pooled)
   private readonly pillarPulses: PillarPulseSlot[] = [];
 
-  // Shared decaying local player muzzle PointLight
   private readonly muzzleLight: THREE.PointLight;
   private muzzleLightAge = 0;
   private muzzleLightDur = 0.065;
@@ -296,10 +322,9 @@ export class VfxSystem {
   private trauma = 0;
   private activeRibbonTrails = 0;
 
-  // Scratch vectors/matrices (zero hot-loop heap allocations)
   private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
-  private readonly tmpColor = new THREE.Color();
   private readonly tmpP0: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly tmpP1: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly tmpDir = new THREE.Vector3();
@@ -313,20 +338,42 @@ export class VfxSystem {
     this.atlas = createVfxAtlasTexture();
     this.scorchTex = createScorchDecalTexture();
 
-    // 1 & 2. GPU-Instanced Particle Batches (2 draw calls total: additive HDR + alpha smoke/snow)
+    // 1 & 2. GPU-Instanced Particle Batches (2 draw calls total)
     this.additiveBatch = this.createParticleBatch(MAX_ADDITIVE_PARTICLES, true, 'VfxAdditiveParticles');
     this.alphaBatch = this.createParticleBatch(MAX_ALPHA_PARTICLES, false, 'VfxAlphaParticles');
 
-    // 3. 8 Pooled Fresnel Explosion Domes + Ground Shockwave Rings
-    this.domeGeo = new THREE.SphereGeometry(1, 20, 14);
+    // 3. 8 Pooled Multi-Lobe 3D Simplex-FBM Blackbody Fireballs + Supersonic Mach Shockwave Rings
+    this.fireballGeo = new THREE.IcosahedronGeometry(1, 4);
     this.ringGeo = new THREE.PlaneGeometry(2, 2);
     this.ringGeo.rotateX(-Math.PI / 2);
+
+    const lobeConfigs = [
+      { ox: 0.0, oy: 0.25, oz: 0.0, rise: 1.65, delay: 0.0, scaleMul: 1.0 },
+      { ox: 0.42, oy: 0.85, oz: -0.28, rise: 3.10, delay: 0.04, scaleMul: 0.84 },
+      { ox: -0.44, oy: 0.45, oz: 0.34, rise: 2.25, delay: 0.07, scaleMul: 0.78 },
+    ];
+
     for (let i = 0; i < MAX_EXPLOSION_SLOTS; i++) {
-      const domeMat = createExplosionDomeMaterial();
-      const domeMesh = new THREE.Mesh(this.domeGeo, domeMat);
-      domeMesh.visible = false;
-      domeMesh.frustumCulled = false;
-      this.scene.add(domeMesh);
+      const lobes: FireballLobe[] = [];
+      for (let l = 0; l < LOBES_PER_EXPLOSION; l++) {
+        const cfg = lobeConfigs[l];
+        const mat = createPyroFireballMaterial();
+        mat.uniforms.uSeed.value = i * 5.7 + l * 2.3;
+        const mesh = new THREE.Mesh(this.fireballGeo, mat);
+        mesh.visible = false;
+        mesh.frustumCulled = false;
+        this.scene.add(mesh);
+        lobes.push({
+          mesh,
+          mat,
+          offsetX: cfg.ox,
+          offsetY: cfg.oy,
+          offsetZ: cfg.oz,
+          riseSpeed: cfg.rise,
+          delay: cfg.delay,
+          scaleMul: cfg.scaleMul,
+        });
+      }
 
       const ringMat = createShockwaveRingMaterial();
       const ringMesh = new THREE.Mesh(this.ringGeo, ringMat);
@@ -335,50 +382,49 @@ export class VfxSystem {
       this.scene.add(ringMesh);
 
       this.explosions.push({
-        domeMesh,
-        domeMat,
+        lobes,
         ringMesh,
         ringMat,
+        originX: 0,
+        originY: 0,
+        originZ: 0,
         active: false,
         age: 0,
-        maxAge: 0.4,
+        maxAge: 0.85,
         maxRadius: 6,
+        isGrenade: true,
       });
     }
 
-    // 4 Pooled dynamic explosion PointLights
+    // 4 Pooled high-intensity dynamic explosion PointLights (up to 115 intensity, 44m range!)
     for (let i = 0; i < MAX_EXPLOSION_LIGHTS; i++) {
-      const light = new THREE.PointLight(0x52f2ff, 0, 38, 1.55);
+      const light = new THREE.PointLight(0xff8c2a, 0, 44, 1.5);
       light.visible = false;
       this.scene.add(light);
       this.explosionLights.push({
         light,
         active: false,
         age: 0,
-        maxAge: 0.35,
-        peakIntensity: 42,
+        maxAge: 0.55,
+        peakIntensity: 115,
+        seed: i * 3.1,
       });
     }
 
-    // Local muzzle flash light
-    this.muzzleLight = new THREE.PointLight(0x7beeff, 0, 14, 1.7);
+    this.muzzleLight = new THREE.PointLight(0x7beeff, 0, 16, 1.6);
     this.muzzleLight.visible = false;
     this.scene.add(this.muzzleLight);
 
-    // 4. 32-Slot Instanced Surface Scorch Decals (1 draw call)
+    // 4. 32-Slot Instanced Cooling-Ember Surface Scorch Decals (1 draw call)
     const decalGeo = new THREE.PlaneGeometry(1, 1);
     decalGeo.rotateX(-Math.PI / 2);
-    const decalMat = new THREE.MeshBasicMaterial({
-      map: this.scorchTex,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-      toneMapped: true,
-    });
-    this.decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_SCORCH_DECALS);
+    this.decalMetaArr = new Float32Array(MAX_SCORCH_DECALS * 3);
+    this.decalMetaAttr = new THREE.InstancedBufferAttribute(this.decalMetaArr, 3);
+    this.decalMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    decalGeo.setAttribute('aDecalMeta', this.decalMetaAttr);
+
+    this.decalMat = createScorchDecalMaterial(this.scorchTex);
+    this.decalMesh = new THREE.InstancedMesh(decalGeo, this.decalMat, MAX_SCORCH_DECALS);
     this.decalMesh.frustumCulled = false;
     this.decalMesh.name = 'VfxScorchDecals';
     this.decalMesh.count = 0;
@@ -386,24 +432,54 @@ export class VfxSystem {
       this.decals.push({
         active: false,
         age: 0,
-        maxAge: 14,
+        maxAge: 16,
         pos: new THREE.Vector3(),
         quat: new THREE.Quaternion(),
         scale: 0,
+        mode: 0,
       });
       this.tmpMat4.makeScale(0, 0, 0);
       this.decalMesh.setMatrixAt(i, this.tmpMat4);
-      this.decalMesh.setColorAt(i, this.tmpColor.setRGB(1, 1, 1));
     }
     this.decalMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.decalMesh);
 
-    // 5. Dynamic Camera-Facing Projectile Ribbons (<= 3 draw calls, hidden when empty)
-    this.discusRibbon = this.createRibbonBatch(360, true, 'VfxDiscusRibbons');
-    this.grenadeRibbon = this.createRibbonBatch(240, false, 'VfxGrenadeRibbons');
-    this.chaingunRibbon = this.createRibbonBatch(180, true, 'VfxChaingunRibbons');
+    // 5. Pooled 3D Spinning Metallic Brass Shell Casings (1 draw call, 24 casings)
+    this.shellGeo = new THREE.CylinderGeometry(0.011, 0.012, 0.058, 8);
+    this.shellMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b94c,
+      emissive: new THREE.Color(0.45, 0.28, 0.06),
+      emissiveIntensity: 0.45,
+      metalness: 0.92,
+      roughness: 0.22,
+    });
+    this.shellMesh = new THREE.InstancedMesh(this.shellGeo, this.shellMat, MAX_SHELL_CASINGS);
+    this.shellMesh.frustumCulled = false;
+    this.shellMesh.name = 'VfxBrassShells';
+    this.shellMesh.count = 0;
+    this.shellMesh.visible = false;
+    for (let i = 0; i < MAX_SHELL_CASINGS; i++) {
+      this.shells.push({
+        active: false,
+        age: 0,
+        maxAge: 1.15,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        rotVel: new THREE.Vector3(),
+      });
+      this.tmpMat4.makeScale(0, 0, 0);
+      this.shellMesh.setMatrixAt(i, this.tmpMat4);
+    }
+    this.shellMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.shellMesh);
 
-    // 6. World-Wrapping GPU Alpine Snowfall (1 draw call, zero CPU per-flake loop)
+    // 6. Dynamic Camera-Facing Projectile Ribbons (<= 3 draw calls)
+    this.discusRibbon = this.createRibbonBatch(420, true, 'VfxDiscusRibbons');
+    this.grenadeRibbon = this.createRibbonBatch(280, false, 'VfxGrenadeRibbons');
+    this.chaingunRibbon = this.createRibbonBatch(220, true, 'VfxChaingunRibbons');
+
+    // 7. World-Wrapping GPU Alpine Snowfall (1 draw call)
     this.snowGeo = new THREE.InstancedBufferGeometry();
     const baseQuad = new THREE.PlaneGeometry(1, 1);
     this.snowGeo.index = baseQuad.index;
@@ -435,7 +511,7 @@ export class VfxSystem {
     this.snowMesh.name = 'VfxAlpineSnowfall';
     this.scene.add(this.snowMesh);
 
-    // Objective vertical flag pillar pulse slots
+    // Objective vertical flag pillar pulses
     this.pillarGeo = new THREE.CylinderGeometry(1.1, 2.2, 75, 16, 1, true);
     this.pillarGeo.translate(0, 37.5, 0);
     for (let i = 0; i < 2; i++) {
@@ -471,6 +547,7 @@ export class VfxSystem {
     const velAttr = new THREE.InstancedBufferAttribute(vels, 3);
     const colorAttr = new THREE.InstancedBufferAttribute(colors, 4);
     const paramAttr = new THREE.InstancedBufferAttribute(params, 4);
+
     centerAttr.setUsage(THREE.DynamicDrawUsage);
     velAttr.setUsage(THREE.DynamicDrawUsage);
     colorAttr.setUsage(THREE.DynamicDrawUsage);
@@ -486,6 +563,7 @@ export class VfxSystem {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
     mesh.name = name;
+    mesh.renderOrder = additive ? 12 : 10;
     this.scene.add(mesh);
 
     return {
@@ -497,40 +575,58 @@ export class VfxSystem {
       vels,
       colors,
       params,
-      baseR: new Float32Array(capacity),
-      baseG: new Float32Array(capacity),
-      baseB: new Float32Array(capacity),
-      baseA: new Float32Array(capacity),
       startSize: new Float32Array(capacity),
       endSize: new Float32Array(capacity),
       gravity: new Float32Array(capacity),
       drag: new Float32Array(capacity),
       rotSpeed: new Float32Array(capacity),
+      baseAlpha: new Float32Array(capacity),
+      startR: new Float32Array(capacity),
+      startG: new Float32Array(capacity),
+      startB: new Float32Array(capacity),
+      endR: new Float32Array(capacity),
+      endG: new Float32Array(capacity),
+      endB: new Float32Array(capacity),
+      bounce: new Uint8Array(capacity),
       centerAttr,
       velAttr,
       colorAttr,
       paramAttr,
-      dirty: true,
     };
   }
 
   private createRibbonBatch(maxQuads: number, additive: boolean, name: string): RibbonBatch {
-    const vertsPerQuad = 6;
-    const totalVerts = maxQuads * vertsPerQuad;
-    const positions = new Float32Array(totalVerts * 3);
-    const colors = new Float32Array(totalVerts * 4);
-    const uvs = new Float32Array(totalVerts * 2);
+    const verts = maxQuads * 4;
+    const positions = new Float32Array(verts * 3);
+    const colors = new Float32Array(verts * 4);
+    const uvs = new Float32Array(verts * 2);
+    const indices = new Uint16Array(maxQuads * 6);
+
+    for (let q = 0; q < maxQuads; q++) {
+      const v0 = q * 4;
+      uvs[(v0 + 0) * 2] = 0; uvs[(v0 + 0) * 2 + 1] = 0;
+      uvs[(v0 + 1) * 2] = 0; uvs[(v0 + 1) * 2 + 1] = 1;
+      uvs[(v0 + 2) * 2] = 1; uvs[(v0 + 2) * 2 + 1] = 0;
+      uvs[(v0 + 3) * 2] = 1; uvs[(v0 + 3) * 2 + 1] = 1;
+
+      const idx = q * 6;
+      indices[idx + 0] = v0 + 0;
+      indices[idx + 1] = v0 + 1;
+      indices[idx + 2] = v0 + 2;
+      indices[idx + 3] = v0 + 2;
+      indices[idx + 4] = v0 + 1;
+      indices[idx + 5] = v0 + 3;
+    }
 
     const geo = new THREE.BufferGeometry();
     const posAttr = new THREE.BufferAttribute(positions, 3);
     const colAttr = new THREE.BufferAttribute(colors, 4);
-    const uvAttr = new THREE.BufferAttribute(uvs, 2);
     posAttr.setUsage(THREE.DynamicDrawUsage);
     colAttr.setUsage(THREE.DynamicDrawUsage);
-    uvAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', posAttr);
     geo.setAttribute('aColor', colAttr);
-    geo.setAttribute('uv', uvAttr);
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
     geo.setDrawRange(0, 0);
 
     const mat = createRibbonMaterial(additive);
@@ -538,9 +634,10 @@ export class VfxSystem {
     mesh.frustumCulled = false;
     mesh.visible = false;
     mesh.name = name;
+    mesh.renderOrder = additive ? 11 : 9;
     this.scene.add(mesh);
 
-    return { mesh, geo, mat, positions, colors, uvs, maxQuads, activeQuads: 0 };
+    return { mesh, geo, mat, positions, colors, posAttr, colAttr, maxQuads, quadCursor: 0 };
   }
 
   setQuality(quality: GraphicsQuality): void {
@@ -558,30 +655,25 @@ export class VfxSystem {
   }
 
   private burstScale(): number {
-    return this.quality === 'high' ? 1.0 : 0.6;
+    return this.quality === 'high' ? 1.0 : 0.68;
   }
 
   private emitParticle(
     batch: ParticleBatch,
     opts: {
-      x: number;
-      y: number;
-      z: number;
-      vx: number;
-      vy: number;
-      vz: number;
-      r: number;
-      g: number;
-      b: number;
-      a: number;
-      startSize: number;
-      endSize: number;
+      x: number; y: number; z: number;
+      vx: number; vy: number; vz: number;
+      r: number; g: number; b: number; a: number;
+      endR?: number; endG?: number; endB?: number;
+      startSize: number; endSize: number;
       lifetime: number;
-      cell: 0 | 1 | 2 | 3;
+      cell: number;
       gravity?: number;
       drag?: number;
-      stretch?: number;
+      rot?: number;
       rotSpeed?: number;
+      stretch?: number;
+      bounce?: boolean;
     }
   ): void {
     const idx = batch.allocator.allocate(opts.lifetime);
@@ -593,34 +685,38 @@ export class VfxSystem {
     batch.vels[i3] = opts.vx;
     batch.vels[i3 + 1] = opts.vy;
     batch.vels[i3 + 2] = opts.vz;
-
-    batch.baseR[idx] = opts.r;
-    batch.baseG[idx] = opts.g;
-    batch.baseB[idx] = opts.b;
-    batch.baseA[idx] = opts.a;
     batch.colors[i4] = opts.r;
     batch.colors[i4 + 1] = opts.g;
     batch.colors[i4 + 2] = opts.b;
     batch.colors[i4 + 3] = opts.a;
+    batch.params[i4] = opts.startSize;
+    batch.params[i4 + 1] = opts.rot ?? Math.random() * Math.PI * 2;
+    batch.params[i4 + 2] = opts.cell;
+    batch.params[i4 + 3] = opts.stretch ?? 0;
 
     batch.startSize[idx] = opts.startSize;
     batch.endSize[idx] = opts.endSize;
-    batch.gravity[idx] = opts.gravity ?? -14;
-    batch.drag[idx] = opts.drag ?? 1.2;
+    batch.gravity[idx] = opts.gravity ?? 0;
+    batch.drag[idx] = opts.drag ?? 0;
     batch.rotSpeed[idx] = opts.rotSpeed ?? 0;
-
-    batch.params[i4] = opts.startSize;
-    batch.params[i4 + 1] = Math.random() * Math.PI * 2;
-    batch.params[i4 + 2] = opts.cell;
-    batch.params[i4 + 3] = opts.stretch ?? 0;
-    batch.dirty = true;
+    batch.baseAlpha[idx] = opts.a;
+    batch.startR[idx] = opts.r;
+    batch.startG[idx] = opts.g;
+    batch.startB[idx] = opts.b;
+    batch.endR[idx] = opts.endR ?? opts.r;
+    batch.endG[idx] = opts.endG ?? opts.g;
+    batch.endB[idx] = opts.endB ?? opts.b;
+    batch.bounce[idx] = opts.bounce ? 1 : 0;
   }
 
   /**
-   * Multi-stage weapon explosion & bullet impact VFX:
-   *  - Arc Discus: cyan-white Fresnel plasma dome, shockwave ring, 28 stretched HDR sparks, 8 dark wisps, scorch decal, PointLight
-   *  - Grenade: orange-amber turbulent fireball, shockwave ring, 36 fiery shrapnel, 12 rising smoke puffs, 10 surface chunks, scorch decal, PointLight
-   *  - Chaingun: tight surface-aware spark/ricochet or snow powder burst
+   * 7-Stage Hollywood Cinema Detonation & Bullet Impact System (STARCREST-028):
+   *   - Stage 1: Blinding HDR core flash + horizontal anamorphic lens streak + flickering 115-intensity PointLight
+   *   - Stage 2: 3 staggered overlapping 3D Simplex-FBM blackbody pyroclastic fireball lobes (zero soap bubbles!)
+   *   - Stage 3: Supersonic double-edge Mach shockwave ring + radial ground snow/dust blast skirt
+   *   - Stage 4: Internally fire-lit rising billowing smoke column (cooling to opaque dark soot)
+   *   - Stage 5: 55-75 terrain-bouncing molten sparks + tumbling dark shrapnel debris chunks
+   *   - Stage 6: Glowing cooling-ember scorch crater decal cooling over 5.5s
    */
   spawnExplosion(
     pos: Vec3,
@@ -636,54 +732,51 @@ export class VfxSystem {
     const nz = n.z;
 
     if (weapon === 'chaingun' || radius <= 0.1) {
-      const count = Math.max(3, Math.round(7 * scale));
+      const count = Math.max(4, Math.round(9 * scale));
       if (surface === 'metal' || surface === 'rock') {
+        // Blazing metallic ricochet spark shower + tiny impact flash
+        this.emitParticle(this.additiveBatch, {
+          x: pos.x + nx * 0.06,
+          y: pos.y + ny * 0.06,
+          z: pos.z + nz * 0.06,
+          vx: 0, vy: 0, vz: 0,
+          r: 3.4, g: 2.4, b: 1.0, a: 0.95,
+          startSize: 0.42, endSize: 0.05,
+          lifetime: 0.075, cell: 12,
+        });
         for (let i = 0; i < count; i++) {
-          const spd = 7 + Math.random() * 14;
+          const spd = 8 + Math.random() * 16;
           const th = Math.random() * Math.PI * 2;
           this.emitParticle(this.additiveBatch, {
             x: pos.x + nx * 0.08,
             y: pos.y + ny * 0.08,
             z: pos.z + nz * 0.08,
-            vx: nx * spd * 0.5 + Math.cos(th) * spd * 0.7,
-            vy: ny * spd * 0.6 + Math.random() * 6,
-            vz: nz * spd * 0.5 + Math.sin(th) * spd * 0.7,
-            r: 2.6,
-            g: 1.85,
-            b: 0.55,
-            a: 0.95,
-            startSize: 0.28,
-            endSize: 0.06,
-            lifetime: 0.18 + Math.random() * 0.18,
-            cell: 3,
-            gravity: -18,
-            drag: 2.0,
-            stretch: 1.5,
+            vx: nx * spd * 0.55 + Math.cos(th) * spd * 0.72,
+            vy: ny * spd * 0.65 + Math.random() * 6.5,
+            vz: nz * spd * 0.55 + Math.sin(th) * spd * 0.72,
+            r: 3.2, g: 2.0, b: 0.55, a: 0.96,
+            startSize: 0.30, endSize: 0.06,
+            lifetime: 0.22 + Math.random() * 0.24,
+            cell: 10, gravity: -20, drag: 1.6, stretch: 1.65, bounce: true,
           });
         }
       } else {
-        // Snow/grass powder puff (strictly <= 0.88 luminance so it never blooms)
+        // Crisp snow/meadow impact geyser
         for (let i = 0; i < count; i++) {
-          const spd = 2.5 + Math.random() * 5.5;
+          const spd = 2.8 + Math.random() * 6.5;
           const th = Math.random() * Math.PI * 2;
           this.emitParticle(this.alphaBatch, {
             x: pos.x + nx * 0.08,
             y: pos.y + ny * 0.08,
             z: pos.z + nz * 0.08,
             vx: nx * spd * 0.4 + Math.cos(th) * spd * 0.5,
-            vy: ny * spd * 0.7 + 2.0 + Math.random() * 3,
+            vy: ny * spd * 0.8 + 2.8 + Math.random() * 4.0,
             vz: nz * spd * 0.4 + Math.sin(th) * spd * 0.5,
-            r: 0.84,
-            g: 0.87,
-            b: 0.90,
-            a: 0.62,
-            startSize: 0.45,
-            endSize: 1.15,
-            lifetime: 0.35 + Math.random() * 0.25,
-            cell: 1,
-            gravity: -6.5,
-            drag: 2.8,
-            rotSpeed: (Math.random() - 0.5) * 3,
+            r: 0.84, g: 0.87, b: 0.91, a: 0.68,
+            startSize: 0.48, endSize: 1.35,
+            lifetime: 0.38 + Math.random() * 0.28,
+            cell: 2 + (i % 4), gravity: -7.5, drag: 2.5,
+            rotSpeed: (Math.random() - 0.5) * 3.5,
           });
         }
       }
@@ -692,168 +785,246 @@ export class VfxSystem {
 
     const isGrenade = weapon === 'grenade';
 
-    // 1. Fresnel explosion dome + expanding ground shockwave ring
-    for (let i = 0; i < this.explosions.length; i++) {
-      const slot = this.explosions[i];
-      if (slot.active) continue;
-      slot.active = true;
-      slot.age = 0;
-      slot.maxAge = isGrenade ? 0.48 : 0.36;
-      slot.maxRadius = Math.max(3.2, radius * 0.72);
-      slot.domeMesh.position.set(pos.x, pos.y + 0.15, pos.z);
-      slot.domeMesh.scale.setScalar(0.5);
-      slot.domeMesh.visible = true;
+    // Stage 1a: Blinding HDR core flash + horizontal cinema anamorphic lens flare streak
+    this.emitParticle(this.additiveBatch, {
+      x: pos.x + nx * 0.35,
+      y: pos.y + ny * 0.35 + 0.5,
+      z: pos.z + nz * 0.35,
+      vx: 0, vy: 0.5, vz: 0,
+      r: isGrenade ? 4.4 : 2.2,
+      g: isGrenade ? 3.5 : 3.9,
+      b: isGrenade ? 1.8 : 4.6,
+      a: 1.0,
+      startSize: isGrenade ? 5.6 : 4.4,
+      endSize: isGrenade ? 9.5 : 7.2,
+      lifetime: 0.095,
+      cell: 0,
+    });
+    this.emitParticle(this.additiveBatch, {
+      x: pos.x + nx * 0.35,
+      y: pos.y + ny * 0.35 + 0.6,
+      z: pos.z + nz * 0.35,
+      vx: 0, vy: 0, vz: 0,
+      r: isGrenade ? 3.8 : 1.5,
+      g: isGrenade ? 2.4 : 3.6,
+      b: isGrenade ? 0.9 : 4.4,
+      a: 0.92,
+      startSize: isGrenade ? 11.5 : 9.5,
+      endSize: isGrenade ? 16.0 : 13.0,
+      lifetime: 0.11,
+      cell: 1,
+      rot: 0,
+    });
 
-      if (isGrenade) {
-        slot.domeMat.uniforms.uColorCore.value.setRGB(3.1, 2.2, 0.95);
-        slot.domeMat.uniforms.uColorEdge.value.setRGB(2.6, 0.72, 0.14);
-        slot.ringMat.uniforms.uColor.value.setRGB(2.5, 1.15, 0.28);
-      } else {
-        slot.domeMat.uniforms.uColorCore.value.setRGB(1.7, 2.8, 3.2);
-        slot.domeMat.uniforms.uColorEdge.value.setRGB(0.32, 1.95, 2.7);
-        slot.ringMat.uniforms.uColor.value.setRGB(0.65, 2.4, 3.0);
-      }
-
-      slot.ringMesh.position.set(pos.x + nx * 0.12, pos.y + ny * 0.12, pos.z + nz * 0.12);
-      computeDecalQuaternion(n, 0, slot.ringMesh.quaternion);
-      slot.ringMesh.scale.setScalar(0.8);
-      slot.ringMesh.visible = true;
-      break;
-    }
-
-    // 2. Pooled dynamic PointLight flash
+    // Stage 1b: Pooled high-intensity flickering dynamic PointLight
     for (let i = 0; i < this.explosionLights.length; i++) {
       const l = this.explosionLights[i];
       if (l.active) continue;
       l.active = true;
       l.age = 0;
-      l.maxAge = isGrenade ? 0.44 : 0.32;
-      l.peakIntensity = isGrenade ? 55 : 44;
-      l.light.color.setHex(isGrenade ? 0xff8a2b : 0x52f2ff);
+      l.maxAge = isGrenade ? 0.62 : 0.44;
+      l.peakIntensity = isGrenade ? 115 : 92;
+      l.light.color.setHex(isGrenade ? 0xff8c2a : 0x4ef4ff);
       l.light.intensity = l.peakIntensity;
-      l.light.position.set(pos.x + nx * 0.9, pos.y + ny * 0.9 + 0.4, pos.z + nz * 0.9);
+      l.light.position.set(pos.x + nx * 1.1, pos.y + ny * 1.1 + 0.8, pos.z + nz * 1.1);
       l.light.visible = true;
       break;
     }
 
-    // 3. Surface Scorch Decal aligned to impact normal
-    this.spawnScorchDecal(pos, n, isGrenade ? 4.4 : 3.4);
+    // Stage 2: 3 Staggered Overlapping 3D Simplex-FBM Blackbody Fireball Lobes + Mach Shockwave Ring
+    for (let i = 0; i < this.explosions.length; i++) {
+      const slot = this.explosions[i];
+      if (slot.active) continue;
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = isGrenade ? 0.88 : 0.62;
+      slot.maxRadius = Math.max(3.4, radius * (isGrenade ? 0.56 : 0.46));
+      slot.originX = pos.x;
+      slot.originY = pos.y + 0.35;
+      slot.originZ = pos.z;
+      slot.isGrenade = isGrenade;
 
-    // 4. Velocity-stretched HDR sparks / shrapnel
-    const sparkCount = Math.round((isGrenade ? 36 : 28) * scale);
-    for (let i = 0; i < sparkCount; i++) {
-      const th = Math.random() * Math.PI * 2;
-      const elev = Math.random() * 1.15 - 0.05;
-      const spd = (isGrenade ? 12 : 10) + Math.random() * (isGrenade ? 24 : 20);
-      this.emitParticle(this.additiveBatch, {
-        x: pos.x + nx * 0.15,
-        y: pos.y + ny * 0.15,
-        z: pos.z + nz * 0.15,
-        vx: Math.cos(th) * Math.cos(elev) * spd + nx * 3,
-        vy: Math.sin(elev) * spd + ny * 4 + 3.5,
-        vz: Math.sin(th) * Math.cos(elev) * spd + nz * 3,
-        r: isGrenade ? 3.0 : 0.65,
-        g: isGrenade ? 1.45 : 2.45,
-        b: isGrenade ? 0.32 : 3.0,
-        a: 0.96,
-        startSize: isGrenade ? 0.48 : 0.42,
-        endSize: 0.1,
-        lifetime: 0.28 + Math.random() * 0.34,
-        cell: 3,
-        gravity: -22,
-        drag: 1.4,
-        stretch: 1.75,
+      for (let l = 0; l < slot.lobes.length; l++) {
+        const lobe = slot.lobes[l];
+        lobe.mat.uniforms.uMode.value = isGrenade ? 0.0 : 1.0;
+        lobe.mat.uniforms.uProgress.value = 0.0;
+        lobe.mat.uniforms.uDispScale.value = isGrenade ? 0.52 : 0.38;
+        lobe.mesh.position.set(
+          slot.originX + lobe.offsetX * slot.maxRadius * 0.45,
+          slot.originY + lobe.offsetY,
+          slot.originZ + lobe.offsetZ * slot.maxRadius * 0.45
+        );
+        lobe.mesh.scale.setScalar(0.35);
+        lobe.mesh.rotation.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+        lobe.mesh.visible = true;
+      }
+
+      if (isGrenade) {
+        slot.ringMat.uniforms.uColor.value.setRGB(3.2, 1.45, 0.32);
+      } else {
+        slot.ringMat.uniforms.uColor.value.setRGB(0.75, 2.8, 3.6);
+      }
+      slot.ringMesh.position.set(pos.x + nx * 0.14, pos.y + ny * 0.14, pos.z + nz * 0.14);
+      computeDecalQuaternion(n, 0, slot.ringMesh.quaternion);
+      slot.ringMesh.scale.setScalar(0.9);
+      slot.ringMesh.visible = true;
+      break;
+    }
+
+    // Stage 3: Radial ground-hugging snow / alpine dust blast skirt (14-18 clouds whipping outward!)
+    const skirtCount = Math.round((isGrenade ? 18 : 14) * scale);
+    for (let i = 0; i < skirtCount; i++) {
+      const th = (i / skirtCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const spd = (isGrenade ? 11 : 9) + Math.random() * 9;
+      this.emitParticle(this.alphaBatch, {
+        x: pos.x + Math.cos(th) * 0.8,
+        y: pos.y + 0.35,
+        z: pos.z + Math.sin(th) * 0.8,
+        vx: Math.cos(th) * spd,
+        vy: 1.2 + Math.random() * 2.2,
+        vz: Math.sin(th) * spd,
+        r: surface === 'snow' ? 0.84 : 0.46,
+        g: surface === 'snow' ? 0.88 : 0.45,
+        b: surface === 'snow' ? 0.92 : 0.44,
+        a: 0.68,
+        startSize: isGrenade ? 1.8 : 1.35,
+        endSize: isGrenade ? 4.8 : 3.6,
+        lifetime: 0.65 + Math.random() * 0.45,
+        cell: 2 + (i % 4),
+        gravity: -1.2,
+        drag: 3.1,
+        rotSpeed: (Math.random() - 0.5) * 2.6,
       });
     }
 
-    // 5. Inner turbulent fireball / plasma core puffs
-    const firePuffs = Math.round((isGrenade ? 10 : 8) * scale);
+    // Stage 4a: Roaring inner flame-tongue / plasma-arc bursts (cells 6..9 / 15)
+    const firePuffs = Math.round((isGrenade ? 16 : 14) * scale);
     for (let i = 0; i < firePuffs; i++) {
       const th = Math.random() * Math.PI * 2;
-      const spd = 2.5 + Math.random() * 6.5;
+      const spd = 2.8 + Math.random() * 7.5;
       this.emitParticle(this.additiveBatch, {
-        x: pos.x + (Math.random() - 0.5) * 0.9,
-        y: pos.y + 0.3 + Math.random() * 0.7,
-        z: pos.z + (Math.random() - 0.5) * 0.9,
+        x: pos.x + (Math.random() - 0.5) * 1.4,
+        y: pos.y + 0.4 + Math.random() * 1.1,
+        z: pos.z + (Math.random() - 0.5) * 1.4,
         vx: Math.cos(th) * spd,
-        vy: 2.5 + Math.random() * 6.0,
+        vy: 3.2 + Math.random() * 7.5,
         vz: Math.sin(th) * spd,
-        r: isGrenade ? 2.8 : 0.6,
-        g: isGrenade ? 1.25 : 2.1,
-        b: isGrenade ? 0.24 : 2.8,
-        a: 0.85,
-        startSize: isGrenade ? 1.5 : 1.2,
-        endSize: isGrenade ? 3.6 : 2.8,
-        lifetime: 0.24 + Math.random() * 0.2,
-        cell: 2,
-        gravity: 2.5,
-        drag: 2.6,
-        rotSpeed: (Math.random() - 0.5) * 4,
+        r: isGrenade ? 3.4 : 0.75,
+        g: isGrenade ? 1.55 : 2.7,
+        b: isGrenade ? 0.25 : 3.6,
+        endR: isGrenade ? 1.1 : 0.35,
+        endG: isGrenade ? 0.22 : 1.1,
+        endB: isGrenade ? 0.05 : 2.4,
+        a: 0.88,
+        startSize: isGrenade ? 1.8 : 1.5,
+        endSize: isGrenade ? 4.6 : 3.6,
+        lifetime: 0.26 + Math.random() * 0.26,
+        cell: isGrenade ? 6 + (i % 4) : (i % 2 === 0 ? 15 : 6 + (i % 4)),
+        gravity: 2.8,
+        drag: 2.4,
+        rotSpeed: (Math.random() - 0.5) * 4.5,
       });
     }
 
-    // 6. Rising billowing smoke / ionized wisps (luminance <= 0.65 so they never bloom)
-    const smokeCount = Math.round((isGrenade ? 12 : 8) * scale);
+    // Stage 4b: Internally Fire-Lit Billowing Smoke Column (24-32 clouds transitioning to dark rolling soot!)
+    const smokeCount = Math.round((isGrenade ? 30 : 22) * scale);
     for (let i = 0; i < smokeCount; i++) {
       const th = Math.random() * Math.PI * 2;
-      const spd = 2.2 + Math.random() * 5.2;
+      const spd = 1.6 + Math.random() * 5.8;
       this.emitParticle(this.alphaBatch, {
-        x: pos.x + (Math.random() - 0.5) * 1.1,
-        y: pos.y + 0.4 + Math.random() * 0.8,
-        z: pos.z + (Math.random() - 0.5) * 1.1,
+        x: pos.x + (Math.random() - 0.5) * 1.6,
+        y: pos.y + 0.5 + Math.random() * 1.4,
+        z: pos.z + (Math.random() - 0.5) * 1.6,
         vx: Math.cos(th) * spd,
-        vy: (isGrenade ? 4.5 : 2.8) + Math.random() * 4.5,
+        vy: (isGrenade ? 5.2 : 3.4) + Math.random() * 5.5,
         vz: Math.sin(th) * spd,
-        r: isGrenade ? 0.26 : 0.32,
-        g: isGrenade ? 0.25 : 0.42,
-        b: isGrenade ? 0.25 : 0.50,
-        a: isGrenade ? 0.64 : 0.42,
-        startSize: isGrenade ? 1.6 : 1.1,
-        endSize: isGrenade ? 5.2 : 3.2,
-        lifetime: (isGrenade ? 0.85 : 0.55) + Math.random() * 0.45,
-        cell: 1,
-        gravity: 1.6,
-        drag: 2.2,
-        rotSpeed: (Math.random() - 0.5) * 2.2,
+        // Warm fiery/cyan internal underglow early -> cools into dense dark smoke (<= 0.35 lum, never blooms!)
+        r: isGrenade ? 0.62 : 0.20,
+        g: isGrenade ? 0.26 : 0.48,
+        b: isGrenade ? 0.09 : 0.66,
+        endR: isGrenade ? 0.14 : 0.18,
+        endG: isGrenade ? 0.14 : 0.24,
+        endB: isGrenade ? 0.15 : 0.30,
+        a: isGrenade ? 0.84 : 0.64,
+        startSize: isGrenade ? 1.9 : 1.35,
+        endSize: isGrenade ? 6.8 : 4.4,
+        lifetime: (isGrenade ? 1.55 : 0.95) + Math.random() * 0.95,
+        cell: 2 + (i % 4),
+        gravity: 1.4,
+        drag: 1.95,
+        rotSpeed: (Math.random() - 0.5) * 2.0,
       });
     }
 
-    // 7. Surface debris / snow chunks on grenade blast
-    if (isGrenade) {
-      const debrisCount = Math.round(10 * scale);
-      const isSnow = surface === 'snow';
-      for (let i = 0; i < debrisCount; i++) {
-        const th = Math.random() * Math.PI * 2;
-        const spd = 6 + Math.random() * 11;
-        this.emitParticle(this.alphaBatch, {
-          x: pos.x,
-          y: pos.y + 0.3,
-          z: pos.z,
-          vx: Math.cos(th) * spd,
-          vy: 7 + Math.random() * 10,
-          vz: Math.sin(th) * spd,
-          r: isSnow ? 0.84 : 0.35,
-          g: isSnow ? 0.87 : 0.34,
-          b: isSnow ? 0.90 : 0.33,
-          a: isSnow ? 0.72 : 0.78,
-          startSize: isSnow ? 0.65 : 0.35,
-          endSize: isSnow ? 1.35 : 0.28,
-          lifetime: 0.6 + Math.random() * 0.35,
-          cell: 1,
-          gravity: -18,
-          drag: 0.9,
-          rotSpeed: (Math.random() - 0.5) * 5,
-        });
-      }
+    // Stage 5a: 55-75 Terrain-Bouncing Molten Shrapnel & Sparks (physically bounce off getHeight!)
+    const sparkCount = Math.round((isGrenade ? 72 : 56) * scale);
+    for (let i = 0; i < sparkCount; i++) {
+      const th = Math.random() * Math.PI * 2;
+      const elev = Math.random() * 1.25 - 0.05;
+      const spd = (isGrenade ? 14 : 12) + Math.random() * (isGrenade ? 28 : 24);
+      this.emitParticle(this.additiveBatch, {
+        x: pos.x + nx * 0.2,
+        y: pos.y + ny * 0.2 + 0.2,
+        z: pos.z + nz * 0.2,
+        vx: Math.cos(th) * Math.cos(elev) * spd + nx * 3.5,
+        vy: Math.sin(elev) * spd + ny * 5 + 4.5,
+        vz: Math.sin(th) * Math.cos(elev) * spd + nz * 3.5,
+        r: isGrenade ? 3.5 : 0.75,
+        g: isGrenade ? 1.75 : 2.85,
+        b: isGrenade ? 0.35 : 3.6,
+        endR: isGrenade ? 1.8 : 0.35,
+        endG: isGrenade ? 0.45 : 1.4,
+        endB: isGrenade ? 0.08 : 2.6,
+        a: 0.98,
+        startSize: isGrenade ? 0.54 : 0.46,
+        endSize: 0.10,
+        lifetime: 0.48 + Math.random() * 0.62,
+        cell: 10,
+        gravity: -24,
+        drag: 0.95,
+        stretch: 1.9,
+        bounce: true,
+      });
     }
+
+    // Stage 5b: Tumbling Jagged Shrapnel / Rock Debris Chunks (cell 14, bounce off terrain!)
+    const debrisCount = Math.round((isGrenade ? 18 : 10) * scale);
+    for (let i = 0; i < debrisCount; i++) {
+      const th = Math.random() * Math.PI * 2;
+      const spd = 7 + Math.random() * 14;
+      this.emitParticle(this.alphaBatch, {
+        x: pos.x,
+        y: pos.y + 0.35,
+        z: pos.z,
+        vx: Math.cos(th) * spd,
+        vy: 8 + Math.random() * 12,
+        vz: Math.sin(th) * spd,
+        r: 0.16,
+        g: 0.16,
+        b: 0.18,
+        a: 0.92,
+        startSize: 0.34 + Math.random() * 0.28,
+        endSize: 0.24,
+        lifetime: 0.85 + Math.random() * 0.55,
+        cell: 14,
+        gravity: -22,
+        drag: 0.5,
+        rotSpeed: (Math.random() - 0.5) * 9.0,
+        bounce: true,
+      });
+    }
+
+    // Stage 6: Glowing Cooling-Ember Scorch Crater Decal
+    this.spawnScorchDecal(pos, n, isGrenade ? 5.2 : 3.9, isGrenade ? 0 : 1);
   }
 
-  spawnScorchDecal(pos: Vec3, normal: Vec3, scale = 3.6): void {
+  spawnScorchDecal(pos: Vec3, normal: Vec3, scale = 3.8, mode = 0): void {
     const slot = this.decals[this.decalCursor];
     this.decalCursor = (this.decalCursor + 1) % MAX_SCORCH_DECALS;
     slot.active = true;
     slot.age = 0;
-    slot.maxAge = 14.0;
+    slot.maxAge = 16.0;
+    slot.mode = mode;
     const len = Math.hypot(normal.x, normal.y, normal.z) || 1;
     slot.pos.set(
       pos.x + (normal.x / len) * 0.06,
@@ -864,8 +1035,68 @@ export class VfxSystem {
     slot.scale = scale;
   }
 
+  /** Spawns a spinning physical 3D metallic brass shell casing from Chaingun breech. */
+  spawnShellCasing(ejectPos: Vec3, rightDir: Vec3, forwardDir: Vec3): void {
+    const slot = this.shells[this.shellCursor];
+    this.shellCursor = (this.shellCursor + 1) % MAX_SHELL_CASINGS;
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 1.15;
+    slot.pos.set(ejectPos.x, ejectPos.y, ejectPos.z);
+    const rSpd = 2.6 + Math.random() * 1.6;
+    const fSpd = 0.4 + (Math.random() - 0.5) * 1.1;
+    slot.vel.set(
+      rightDir.x * rSpd + forwardDir.x * fSpd,
+      1.6 + Math.random() * 1.2,
+      rightDir.z * rSpd + forwardDir.z * fSpd
+    );
+    slot.rot.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+    slot.rotVel.set(
+      (Math.random() - 0.5) * 24,
+      (Math.random() - 0.5) * 24,
+      (Math.random() - 0.5) * 24
+    );
+  }
+
+  /** Thin rising heat-smoke wisp from overheating Chaingun barrels or muzzle. */
+  spawnBarrelHeatWisp(pos: Vec3): void {
+    this.emitParticle(this.alphaBatch, {
+      x: pos.x + (Math.random() - 0.5) * 0.06,
+      y: pos.y + 0.02,
+      z: pos.z + (Math.random() - 0.5) * 0.06,
+      vx: (Math.random() - 0.5) * 0.35,
+      vy: 0.7 + Math.random() * 0.45,
+      vz: (Math.random() - 0.5) * 0.35,
+      r: 0.72, g: 0.76, b: 0.80, a: 0.24,
+      startSize: 0.14, endSize: 0.52,
+      lifetime: 0.55 + Math.random() * 0.25,
+      cell: 2 + Math.floor(Math.random() * 4),
+      gravity: 0.35, drag: 1.4,
+      rotSpeed: (Math.random() - 0.5) * 1.8,
+    });
+  }
+
+  /** Ambient watchtower cryo-steam exhaust wisp (STARCREST-029). */
+  spawnSteamWisp(pos: Vec3): void {
+    this.emitParticle(this.alphaBatch, {
+      x: pos.x + (Math.random() - 0.5) * 0.25,
+      y: pos.y,
+      z: pos.z + (Math.random() - 0.5) * 0.25,
+      vx: 0.8 + (Math.random() - 0.5) * 0.4,
+      vy: 1.6 + Math.random() * 1.1,
+      vz: 0.5 + (Math.random() - 0.5) * 0.4,
+      r: 0.82, g: 0.87, b: 0.92, a: 0.30,
+      startSize: 0.65, endSize: 2.35,
+      lifetime: 1.7 + Math.random() * 0.7,
+      cell: 2 + Math.floor(Math.random() * 4),
+      gravity: 0.35, drag: 0.9,
+      rotSpeed: (Math.random() - 0.5) * 1.1,
+    });
+  }
+
   /**
-   * Muzzle flash star particles + local decaying muzzle PointLight + Chaingun brass shell ejection.
+   * World-space muzzle light, muzzle smoke wisp, sparks, and 3rd-person muzzle star flash.
+   * (1st-person viewmodel 3D star muzzle flash is rendered in viewmodelScene for 100% barrel alignment!)
    */
   spawnMuzzleFlash(
     muzzleWorldPos: Vec3,
@@ -877,83 +1108,79 @@ export class VfxSystem {
   ): void {
     const isDiscus = weapon === 'discus';
     const isGrenade = weapon === 'grenade';
-    const r = isDiscus ? 0.75 : isGrenade ? 2.7 : 2.9;
-    const g = isDiscus ? 2.55 : isGrenade ? 1.55 : 2.1;
-    const b = isDiscus ? 3.1 : isGrenade ? 0.45 : 0.65;
+    const r = isDiscus ? 0.75 : isGrenade ? 3.0 : 3.2;
+    const g = isDiscus ? 2.85 : isGrenade ? 1.65 : 2.25;
+    const b = isDiscus ? 3.6 : isGrenade ? 0.42 : 0.62;
 
-    // Core glow flash
-    this.emitParticle(this.additiveBatch, {
-      x: muzzleWorldPos.x,
-      y: muzzleWorldPos.y,
-      z: muzzleWorldPos.z,
-      vx: forwardDir.x * 2,
-      vy: forwardDir.y * 2,
-      vz: forwardDir.z * 2,
-      r,
-      g,
-      b,
-      a: 0.95,
-      startSize: isLocal ? (isDiscus ? 0.42 : 0.34) : 0.58,
-      endSize: 0.06,
-      lifetime: 0.065,
-      cell: 0,
-      gravity: 0,
-      drag: 4,
-    });
-
-    // Crisp crossed flash streaks
-    for (let i = 0; i < 3; i++) {
+    if (!isLocal) {
+      // Crisp jagged star flash on 3rd-person firing bots
       this.emitParticle(this.additiveBatch, {
-        x: muzzleWorldPos.x + forwardDir.x * 0.08,
-        y: muzzleWorldPos.y + forwardDir.y * 0.08,
-        z: muzzleWorldPos.z + forwardDir.z * 0.08,
-        vx: forwardDir.x * (6 + Math.random() * 8) + (Math.random() - 0.5) * 4,
-        vy: forwardDir.y * (6 + Math.random() * 8) + (Math.random() - 0.5) * 4,
-        vz: forwardDir.z * (6 + Math.random() * 8) + (Math.random() - 0.5) * 4,
-        r,
-        g,
-        b,
-        a: 0.9,
-        startSize: isLocal ? 0.22 : 0.32,
+        x: muzzleWorldPos.x,
+        y: muzzleWorldPos.y,
+        z: muzzleWorldPos.z,
+        vx: forwardDir.x * 2,
+        vy: forwardDir.y * 2,
+        vz: forwardDir.z * 2,
+        r, g, b, a: 0.96,
+        startSize: isDiscus ? 0.85 : isGrenade ? 0.95 : 0.72,
+        endSize: 0.12,
+        lifetime: 0.068,
+        cell: 12,
+        drag: 4,
+      });
+    }
+
+    // Crisp velocity-stretched muzzle sparks / plasma rail wisps
+    const sparkN = isLocal ? 4 : 3;
+    for (let i = 0; i < sparkN; i++) {
+      this.emitParticle(this.additiveBatch, {
+        x: muzzleWorldPos.x + forwardDir.x * 0.10,
+        y: muzzleWorldPos.y + forwardDir.y * 0.10,
+        z: muzzleWorldPos.z + forwardDir.z * 0.10,
+        vx: forwardDir.x * (9 + Math.random() * 12) + (Math.random() - 0.5) * 4.5,
+        vy: forwardDir.y * (9 + Math.random() * 12) + (Math.random() - 0.5) * 4.5,
+        vz: forwardDir.z * (9 + Math.random() * 12) + (Math.random() - 0.5) * 4.5,
+        r, g, b, a: 0.92,
+        startSize: isLocal ? 0.18 : 0.28,
         endSize: 0.04,
-        lifetime: 0.07,
-        cell: 3,
-        gravity: 0,
+        lifetime: 0.085,
+        cell: isDiscus ? 13 : 10,
         drag: 3,
-        stretch: 1.4,
+        stretch: 1.5,
+      });
+    }
+
+    // Subtle curling propellant smoke puff for Grenade & Chaingun
+    if (isGrenade || (!isDiscus && Math.random() < 0.45)) {
+      this.emitParticle(this.alphaBatch, {
+        x: muzzleWorldPos.x + forwardDir.x * 0.14,
+        y: muzzleWorldPos.y + forwardDir.y * 0.14,
+        z: muzzleWorldPos.z + forwardDir.z * 0.14,
+        vx: forwardDir.x * (isGrenade ? 3.2 : 1.8) + (Math.random() - 0.5) * 0.8,
+        vy: forwardDir.y * 2.0 + 0.65,
+        vz: forwardDir.z * (isGrenade ? 3.2 : 1.8) + (Math.random() - 0.5) * 0.8,
+        r: 0.68, g: 0.70, b: 0.74, a: isGrenade ? 0.42 : 0.22,
+        startSize: isGrenade ? 0.34 : 0.18,
+        endSize: isGrenade ? 1.25 : 0.58,
+        lifetime: isGrenade ? 0.65 : 0.38,
+        cell: 2 + Math.floor(Math.random() * 4),
+        gravity: 0.5, drag: 2.8,
+        rotSpeed: (Math.random() - 0.5) * 2.5,
       });
     }
 
     if (isLocal) {
       this.muzzleLight.color.setHex(isDiscus ? 0x52f2ff : isGrenade ? 0xff9a38 : 0xffcf60);
       this.muzzleLight.position.set(muzzleWorldPos.x, muzzleWorldPos.y, muzzleWorldPos.z);
-      this.muzzleLightPeak = isDiscus ? 14 : isGrenade ? 15 : 10;
+      this.muzzleLightPeak = isDiscus ? 18 : isGrenade ? 22 : 14;
       this.muzzleLight.intensity = this.muzzleLightPeak;
       this.muzzleLight.visible = true;
       this.muzzleLightAge = 0;
-      this.muzzleLightDur = 0.065;
+      this.muzzleLightDur = 0.068;
 
-      // Eject spinning golden brass shell casing from Chaingun breech
+      // Eject physical 3D spinning metallic brass shell casing from Chaingun breech!
       if (weapon === 'chaingun' && ejectPos && rightDir) {
-        this.emitParticle(this.additiveBatch, {
-          x: ejectPos.x,
-          y: ejectPos.y,
-          z: ejectPos.z,
-          vx: rightDir.x * (2.6 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.6,
-          vy: 1.4 + Math.random() * 1.1,
-          vz: rightDir.z * (2.6 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.6,
-          r: 1.35,
-          g: 1.05,
-          b: 0.35,
-          a: 0.95,
-          startSize: 0.065,
-          endSize: 0.05,
-          lifetime: 0.42,
-          cell: 3,
-          gravity: -14,
-          drag: 0.4,
-          stretch: 0.5,
-        });
+        this.spawnShellCasing(ejectPos, rightDir, forwardDir);
       }
     }
   }
@@ -963,215 +1190,169 @@ export class VfxSystem {
     const speed = Math.hypot(vel.x, vel.z);
     if (speed < 12) return;
     const inv = 1 / speed;
-    const bx = -vel.x * inv;
-    const bz = -vel.z * inv;
-    const boost = 1 + Math.min(1.5, Math.abs(carveIntensity) * 1.2);
+    const backX = -vel.x * inv;
+    const backZ = -vel.z * inv;
+    const rightX = -backZ;
+    const rightZ = backX;
+    const count = Math.max(1, Math.round((2 + Math.min(2, carveIntensity * 2)) * this.burstScale()));
 
-    if (surface === 'metal') {
-      // Bright orange-white steel friction sparks on base ramps!
-      const count = Math.max(1, Math.round(2 * boost * this.burstScale()));
-      for (let i = 0; i < count; i++) {
+    for (let i = 0; i < count; i++) {
+      const side = (Math.random() - 0.5) * 1.4;
+      if (surface === 'metal' || surface === 'rock') {
         this.emitParticle(this.additiveBatch, {
-          x: pos.x + (Math.random() - 0.5) * 0.45,
+          x: pos.x + rightX * side * 0.45,
           y: pos.y + 0.12,
-          z: pos.z + (Math.random() - 0.5) * 0.45,
-          vx: bx * (4 + Math.random() * 7) + (Math.random() - 0.5) * 3,
-          vy: 1.8 + Math.random() * 3.8,
-          vz: bz * (4 + Math.random() * 7) + (Math.random() - 0.5) * 3,
-          r: 2.8,
-          g: 1.75,
-          b: 0.55,
-          a: 0.92,
-          startSize: 0.18,
-          endSize: 0.04,
-          lifetime: 0.22 + Math.random() * 0.16,
-          cell: 3,
-          gravity: -16,
-          drag: 1.5,
-          stretch: 1.4,
+          z: pos.z + rightZ * side * 0.45,
+          vx: backX * (5 + Math.random() * 5) + rightX * side * 3,
+          vy: 1.5 + Math.random() * 2.5,
+          vz: backZ * (5 + Math.random() * 5) + rightZ * side * 3,
+          r: 2.6, g: 1.7, b: 0.45, a: 0.9,
+          startSize: 0.24, endSize: 0.05,
+          lifetime: 0.22 + Math.random() * 0.14,
+          cell: 10, gravity: -16, drag: 1.5, stretch: 1.4,
+        });
+      } else {
+        const isGrass = surface === 'grass';
+        this.emitParticle(this.alphaBatch, {
+          x: pos.x + rightX * side * 0.5,
+          y: pos.y + 0.22,
+          z: pos.z + rightZ * side * 0.5,
+          vx: backX * (3.5 + Math.random() * 4) + rightX * side * 2.5,
+          vy: 1.2 + Math.random() * 2.2,
+          vz: backZ * (3.5 + Math.random() * 4) + rightZ * side * 2.5,
+          r: isGrass ? 0.55 : 0.85,
+          g: isGrass ? 0.62 : 0.88,
+          b: isGrass ? 0.52 : 0.92,
+          a: 0.56,
+          startSize: 0.42,
+          endSize: 1.35 + carveIntensity * 0.45,
+          lifetime: 0.42 + Math.random() * 0.25,
+          cell: 2 + (i % 4),
+          gravity: -2.2, drag: 2.4,
+          rotSpeed: (Math.random() - 0.5) * 3,
         });
       }
-      return;
-    }
-
-    const isSnow = surface === 'snow';
-    const puffs = Math.max(1, Math.round((isSnow ? 2 : 1) * boost * this.burstScale()));
-    for (let i = 0; i < puffs; i++) {
-      this.emitParticle(this.alphaBatch, {
-        x: pos.x + (Math.random() - 0.5) * 0.55,
-        y: pos.y + 0.14,
-        z: pos.z + (Math.random() - 0.5) * 0.55,
-        vx: vel.x * 0.22 + bx * (2 + Math.random() * 3.5) + (Math.random() - 0.5) * 2.4,
-        vy: 1.2 + Math.random() * 2.4 * boost,
-        vz: vel.z * 0.22 + bz * (2 + Math.random() * 3.5) + (Math.random() - 0.5) * 2.4,
-        r: isSnow ? 0.86 : 0.58,
-        g: isSnow ? 0.89 : 0.60,
-        b: isSnow ? 0.92 : 0.56,
-        a: isSnow ? 0.56 : 0.42,
-        startSize: 0.36,
-        endSize: 1.25 + boost * 0.3,
-        lifetime: 0.34 + Math.random() * 0.24,
-        cell: 1,
-        gravity: -4.5,
-        drag: 2.4,
-        rotSpeed: (Math.random() - 0.5) * 2.6,
-      });
     }
   }
 
-  /** Periodic glowing cyan plasma embers dropped behind jetting troopers. */
   spawnJetEmber(pos: Vec3, vel: Vec3): void {
     this.emitParticle(this.additiveBatch, {
-      x: pos.x + (Math.random() - 0.5) * 0.3,
+      x: pos.x + (Math.random() - 0.5) * 0.35,
       y: pos.y + 0.95,
-      z: pos.z + (Math.random() - 0.5) * 0.3,
-      vx: vel.x * 0.15 + (Math.random() - 0.5) * 1.8,
-      vy: -3.5 - Math.random() * 2.5,
-      vz: vel.z * 0.15 + (Math.random() - 0.5) * 1.8,
-      r: 0.55,
-      g: 2.25,
-      b: 2.95,
-      a: 0.88,
-      startSize: 0.24,
-      endSize: 0.05,
+      z: pos.z + (Math.random() - 0.5) * 0.35,
+      vx: vel.x * 0.18 + (Math.random() - 0.5) * 2.2,
+      vy: -5.5 - Math.random() * 3.5,
+      vz: vel.z * 0.18 + (Math.random() - 0.5) * 2.2,
+      r: 0.65, g: 2.35, b: 3.1, a: 0.9,
+      startSize: 0.30, endSize: 0.06,
       lifetime: 0.24 + Math.random() * 0.16,
-      cell: 0,
-      gravity: -2,
-      drag: 2.0,
+      cell: 10, gravity: -4, drag: 2.0, stretch: 1.3,
     });
   }
 
-  /** Rising emerald-cyan healing motes on active Repair Pads. */
   spawnRepairMote(pos: Vec3): void {
     const th = Math.random() * Math.PI * 2;
-    const rad = Math.random() * 2.1;
+    const rad = 0.6 + Math.random() * 2.4;
     this.emitParticle(this.additiveBatch, {
       x: pos.x + Math.cos(th) * rad,
-      y: pos.y + 0.25,
+      y: pos.y + 0.35,
       z: pos.z + Math.sin(th) * rad,
-      vx: (Math.random() - 0.5) * 0.6,
-      vy: 2.2 + Math.random() * 1.8,
-      vz: (Math.random() - 0.5) * 0.6,
-      r: 0.45,
-      g: 2.35,
-      b: 1.35,
-      a: 0.9,
-      startSize: 0.24,
-      endSize: 0.06,
-      lifetime: 0.75 + Math.random() * 0.35,
-      cell: 0,
-      gravity: 0.6,
-      drag: 0.8,
+      vx: -Math.sin(th) * 1.1,
+      vy: 2.2 + Math.random() * 1.6,
+      vz: Math.cos(th) * 1.1,
+      r: 0.32, g: 2.45, b: 1.25, a: 0.88,
+      startSize: 0.26, endSize: 0.08,
+      lifetime: 0.85 + Math.random() * 0.4,
+      cell: 0, gravity: 0.4, drag: 0.6,
     });
   }
 
-  /** Vertical team-colored HDR energy pillar pulse + expanding ring on Flag Grab / Capture / Return. */
   spawnFlagBurst(pos: Vec3, team: Team): void {
     const isCrimson = team === 'crimson_talon';
-    const r = isCrimson ? 2.8 : 0.45;
-    const g = isCrimson ? 0.55 : 1.75;
-    const b = isCrimson ? 0.65 : 3.0;
+    const r = isCrimson ? 2.7 : 0.45;
+    const g = isCrimson ? 0.65 : 2.15;
+    const b = isCrimson ? 0.42 : 2.9;
 
     for (let i = 0; i < this.pillarPulses.length; i++) {
       const slot = this.pillarPulses[i];
       if (!slot.active || i === this.pillarPulses.length - 1) {
         slot.active = true;
         slot.age = 0;
-        slot.maxAge = 1.05;
-        slot.mat.color.setRGB(r, g, b);
-        slot.mat.opacity = 0.72;
+        slot.maxAge = 1.15;
         slot.mesh.position.set(pos.x, pos.y, pos.z);
         slot.mesh.scale.set(1, 1, 1);
+        slot.mat.color.setRGB(r, g, b);
+        slot.mat.opacity = 0.72;
         slot.mesh.visible = true;
         break;
       }
     }
 
-    const sparks = Math.round(18 * this.burstScale());
-    for (let i = 0; i < sparks; i++) {
-      const th = (i / sparks) * Math.PI * 2;
-      const spd = 6 + Math.random() * 8;
+    const count = Math.round(34 * this.burstScale());
+    for (let i = 0; i < count; i++) {
+      const th = (i / count) * Math.PI * 2;
+      const spd = 4 + Math.random() * 11;
       this.emitParticle(this.additiveBatch, {
-        x: pos.x,
-        y: pos.y + 1.4,
-        z: pos.z,
+        x: pos.x, y: pos.y + 1.5, z: pos.z,
         vx: Math.cos(th) * spd,
-        vy: 5 + Math.random() * 9,
+        vy: 5 + Math.random() * 12,
         vz: Math.sin(th) * spd,
-        r,
-        g,
-        b,
-        a: 0.95,
-        startSize: 0.42,
-        endSize: 0.08,
-        lifetime: 0.6 + Math.random() * 0.35,
-        cell: 0,
-        gravity: -4,
-        drag: 1.5,
+        r, g, b, a: 0.95,
+        startSize: 0.46, endSize: 0.08,
+        lifetime: 0.55 + Math.random() * 0.4,
+        cell: 10, gravity: -8, drag: 1.1, stretch: 1.35,
       });
     }
   }
 
-  /** Syncs dynamic camera-facing projectile ribbon trails (discus cyan, grenade smoke, chaingun amber). */
   syncProjectileRibbons(projectiles: readonly ProjectileState[]): void {
-    const activeIds = this.activeProjIds;
-    activeIds.clear();
+    this.activeProjIds.clear();
+    this.discusRibbon.quadCursor = 0;
+    this.grenadeRibbon.quadCursor = 0;
+    this.chaingunRibbon.quadCursor = 0;
+
+    const camPos = this.camera.position;
+
     for (let i = 0; i < projectiles.length; i++) {
       const p = projectiles[i];
       if (!p.active) continue;
-      activeIds.add(p.id);
+      this.activeProjIds.add(p.id);
+
       let entry = this.projTrails.get(p.id);
       if (!entry) {
-        const maxPts = p.weapon === 'discus' ? 14 : p.weapon === 'grenade' ? 12 : 4;
-        entry = { weapon: p.weapon, history: new RibbonRingHistory(maxPts), lastPush: -1 };
+        const cap = p.weapon === 'discus' ? 16 : p.weapon === 'grenade' ? 14 : 5;
+        entry = { weapon: p.weapon, history: new RibbonRingHistory(cap), lastPush: -1 };
         entry.history.push(p.prevPos.x, p.prevPos.y, p.prevPos.z);
+        entry.history.push(p.pos.x, p.pos.y, p.pos.z);
         this.projTrails.set(p.id, entry);
+      } else {
+        const interval = p.weapon === 'chaingun' ? 0.008 : 0.015;
+        if (this.elapsed - entry.lastPush >= interval) {
+          entry.history.push(p.pos.x, p.pos.y, p.pos.z);
+          entry.lastPush = this.elapsed;
+        }
       }
-      entry.history.push(p.pos.x, p.pos.y, p.pos.z);
-    }
 
-    for (const id of this.projTrails.keys()) {
-      if (!activeIds.has(id)) {
-        this.projTrails.delete(id);
-      }
-    }
-
-    this.discusRibbon.activeQuads = 0;
-    this.grenadeRibbon.activeQuads = 0;
-    this.chaingunRibbon.activeQuads = 0;
-    this.activeRibbonTrails = 0;
-
-    this.tmpCam.copy(this.camera.position);
-
-    for (const entry of this.projTrails.values()) {
       const len = entry.history.length;
       if (len < 2) continue;
-      this.activeRibbonTrails++;
 
       const batch =
-        entry.weapon === 'discus'
+        p.weapon === 'discus'
           ? this.discusRibbon
-          : entry.weapon === 'grenade'
+          : p.weapon === 'grenade'
             ? this.grenadeRibbon
             : this.chaingunRibbon;
 
-      const baseWidth = entry.weapon === 'discus' ? 0.36 : entry.weapon === 'grenade' ? 0.24 : 0.085;
-      const cr = entry.weapon === 'discus' ? 0.45 : entry.weapon === 'grenade' ? 0.72 : 2.8;
-      const cg = entry.weapon === 'discus' ? 2.25 : entry.weapon === 'grenade' ? 0.74 : 1.95;
-      const cb = entry.weapon === 'discus' ? 2.95 : entry.weapon === 'grenade' ? 0.78 : 0.55;
-      const baseA = entry.weapon === 'grenade' ? 0.38 : 0.88;
+      const halfWidthBase = p.weapon === 'discus' ? 0.40 : p.weapon === 'grenade' ? 0.34 : 0.095;
+      const rCol = p.weapon === 'discus' ? 0.62 : p.weapon === 'grenade' ? 0.72 : 3.2;
+      const gCol = p.weapon === 'discus' ? 2.85 : p.weapon === 'grenade' ? 0.74 : 2.25;
+      const bCol = p.weapon === 'discus' ? 3.55 : p.weapon === 'grenade' ? 0.78 : 0.75;
+      const aMax = p.weapon === 'discus' ? 0.94 : p.weapon === 'grenade' ? 0.44 : 0.88;
 
       for (let s = 0; s < len - 1; s++) {
-        if (batch.activeQuads >= batch.maxQuads) break;
+        if (batch.quadCursor >= batch.maxQuads) break;
         entry.history.getPoint(s, this.tmpP0);
         entry.history.getPoint(s + 1, this.tmpP1);
-
-        const t0 = s / (len - 1);
-        const t1 = (s + 1) / (len - 1);
-        const w0 = baseWidth * t0;
-        const w1 = baseWidth * t1;
-        const a0 = baseA * t0 * t0;
-        const a1 = baseA * t1 * t1;
 
         this.tmpDir.set(
           this.tmpP1.x - this.tmpP0.x,
@@ -1179,54 +1360,61 @@ export class VfxSystem {
           this.tmpP1.z - this.tmpP0.z
         );
         if (this.tmpDir.lengthSq() < 1e-6) continue;
+        this.tmpDir.normalize();
 
-        this.tmpSide
-          .set(
-            this.tmpCam.x - this.tmpP1.x,
-            this.tmpCam.y - this.tmpP1.y,
-            this.tmpCam.z - this.tmpP1.z
-          )
-          .cross(this.tmpDir);
-        if (this.tmpSide.lengthSq() < 1e-6) {
-          this.tmpSide.set(0, 1, 0);
-        } else {
-          this.tmpSide.normalize();
+        this.tmpCam.set(
+          camPos.x - this.tmpP1.x,
+          camPos.y - this.tmpP1.y,
+          camPos.z - this.tmpP1.z
+        );
+        this.tmpSide.crossVectors(this.tmpDir, this.tmpCam);
+        if (this.tmpSide.lengthSq() < 1e-6) continue;
+        this.tmpSide.normalize();
+
+        const f0 = s / (len - 1);
+        const f1 = (s + 1) / (len - 1);
+        const w0 = halfWidthBase * (0.14 + 0.86 * f0);
+        const w1 = halfWidthBase * (0.14 + 0.86 * f1);
+        const a0 = aMax * f0 * f0;
+        const a1 = aMax * f1 * f1;
+
+        const q = batch.quadCursor++;
+        const vBase = q * 4;
+        const pArr = batch.positions;
+        const cArr = batch.colors;
+
+        pArr[(vBase + 0) * 3]     = this.tmpP0.x - this.tmpSide.x * w0;
+        pArr[(vBase + 0) * 3 + 1] = this.tmpP0.y - this.tmpSide.y * w0;
+        pArr[(vBase + 0) * 3 + 2] = this.tmpP0.z - this.tmpSide.z * w0;
+
+        pArr[(vBase + 1) * 3]     = this.tmpP0.x + this.tmpSide.x * w0;
+        pArr[(vBase + 1) * 3 + 1] = this.tmpP0.y + this.tmpSide.y * w0;
+        pArr[(vBase + 1) * 3 + 2] = this.tmpP0.z + this.tmpSide.z * w0;
+
+        pArr[(vBase + 2) * 3]     = this.tmpP1.x - this.tmpSide.x * w1;
+        pArr[(vBase + 2) * 3 + 1] = this.tmpP1.y - this.tmpSide.y * w1;
+        pArr[(vBase + 2) * 3 + 2] = this.tmpP1.z - this.tmpSide.z * w1;
+
+        pArr[(vBase + 3) * 3]     = this.tmpP1.x + this.tmpSide.x * w1;
+        pArr[(vBase + 3) * 3 + 1] = this.tmpP1.y + this.tmpSide.y * w1;
+        pArr[(vBase + 3) * 3 + 2] = this.tmpP1.z + this.tmpSide.z * w1;
+
+        for (let k = 0; k < 4; k++) {
+          const a = k < 2 ? a0 : a1;
+          cArr[(vBase + k) * 4]     = rCol;
+          cArr[(vBase + k) * 4 + 1] = gCol;
+          cArr[(vBase + k) * 4 + 2] = bCol;
+          cArr[(vBase + k) * 4 + 3] = a;
         }
-
-        const q = batch.activeQuads++;
-        const vOff = q * 6;
-        const sx = this.tmpSide.x;
-        const sy = this.tmpSide.y;
-        const sz = this.tmpSide.z;
-
-        const ax = this.tmpP0.x - sx * w0, ay = this.tmpP0.y - sy * w0, az = this.tmpP0.z - sz * w0;
-        const bx = this.tmpP0.x + sx * w0, by = this.tmpP0.y + sy * w0, bz = this.tmpP0.z + sz * w0;
-        const cx = this.tmpP1.x - sx * w1, cy = this.tmpP1.y - sy * w1, cz = this.tmpP1.z - sz * w1;
-        const dx = this.tmpP1.x + sx * w1, dy = this.tmpP1.y + sy * w1, dz = this.tmpP1.z + sz * w1;
-
-        const writeV = (vi: number, x: number, y: number, z: number, u: number, v: number, a: number) => {
-          const p3 = vi * 3;
-          const c4 = vi * 4;
-          const u2 = vi * 2;
-          batch.positions[p3] = x;
-          batch.positions[p3 + 1] = y;
-          batch.positions[p3 + 2] = z;
-          batch.colors[c4] = cr;
-          batch.colors[c4 + 1] = cg;
-          batch.colors[c4 + 2] = cb;
-          batch.colors[c4 + 3] = a;
-          batch.uvs[u2] = u;
-          batch.uvs[u2 + 1] = v;
-        };
-
-        writeV(vOff + 0, ax, ay, az, t0, 0, a0);
-        writeV(vOff + 1, bx, by, bz, t0, 1, a0);
-        writeV(vOff + 2, cx, cy, cz, t1, 0, a1);
-        writeV(vOff + 3, bx, by, bz, t0, 1, a0);
-        writeV(vOff + 4, dx, dy, dz, t1, 1, a1);
-        writeV(vOff + 5, cx, cy, cz, t1, 0, a1);
       }
     }
+
+    for (const id of this.projTrails.keys()) {
+      if (!this.activeProjIds.has(id)) {
+        this.projTrails.delete(id);
+      }
+    }
+    this.activeRibbonTrails = this.projTrails.size;
 
     this.commitRibbonBatch(this.discusRibbon);
     this.commitRibbonBatch(this.grenadeRibbon);
@@ -1234,72 +1422,87 @@ export class VfxSystem {
   }
 
   private commitRibbonBatch(batch: RibbonBatch): void {
-    const vertCount = batch.activeQuads * 6;
-    batch.mesh.visible = vertCount > 0;
-    batch.geo.setDrawRange(0, vertCount);
-    if (vertCount > 0) {
-      (batch.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      (batch.geo.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
-      (batch.geo.attributes.uv as THREE.BufferAttribute).needsUpdate = true;
+    const hasQuads = batch.quadCursor > 0;
+    batch.mesh.visible = hasQuads;
+    batch.geo.setDrawRange(0, batch.quadCursor * 6);
+    if (hasQuads) {
+      batch.posAttr.needsUpdate = true;
+      batch.colAttr.needsUpdate = true;
     }
   }
 
   private updateParticleBatch(batch: ParticleBatch, dt: number): void {
-    const cap = batch.allocator.capacity;
-    let hadActive = false;
-
-    batch.allocator.step(dt, (idx) => {
-      batch.params[idx * 4] = 0;
-      batch.colors[idx * 4 + 3] = 0;
-      batch.dirty = true;
+    const alloc = batch.allocator;
+    alloc.step(dt, (expiredIdx) => {
+      batch.params[expiredIdx * 4] = 0;
+      batch.colors[expiredIdx * 4 + 3] = 0;
     });
 
+    const cap = alloc.capacity;
+    let dirty = false;
     for (let i = 0; i < cap; i++) {
-      if (!batch.allocator.active[i]) continue;
-      hadActive = true;
+      if (alloc.alive[i] === 0) continue;
+      dirty = true;
       const i3 = i * 3;
       const i4 = i * 4;
-      const t = Math.min(1, batch.allocator.age[i] / batch.allocator.maxAge[i]);
-      const damp = Math.max(0, 1 - batch.drag[i] * dt);
+      const t = alloc.age[i] / alloc.maxAge[i];
 
-      batch.vels[i3] *= damp;
-      batch.vels[i3 + 1] = batch.vels[i3 + 1] * damp + batch.gravity[i] * dt;
-      batch.vels[i3 + 2] *= damp;
+      const dragFactor = Math.max(0, 1 - batch.drag[i] * dt);
+      batch.vels[i3] *= dragFactor;
+      batch.vels[i3 + 1] = batch.vels[i3 + 1] * dragFactor + batch.gravity[i] * dt;
+      batch.vels[i3 + 2] *= dragFactor;
 
-      batch.centers[i3] += batch.vels[i3] * dt;
-      batch.centers[i3 + 1] += batch.vels[i3 + 1] * dt;
-      batch.centers[i3 + 2] += batch.vels[i3 + 2] * dt;
+      let nx = batch.centers[i3] + batch.vels[i3] * dt;
+      let ny = batch.centers[i3 + 1] + batch.vels[i3 + 1] * dt;
+      let nz = batch.centers[i3 + 2] + batch.vels[i3 + 2] * dt;
 
-      const sz = batch.startSize[i] + (batch.endSize[i] - batch.startSize[i]) * t;
-      batch.params[i4] = sz;
+      // Physical terrain bounce for molten sparks & shrapnel debris!
+      if (batch.bounce[i] === 1 && batch.vels[i3 + 1] < 0) {
+        const groundY = getHeight(nx, nz) + 0.08;
+        if (ny < groundY) {
+          ny = groundY;
+          batch.vels[i3 + 1] = -batch.vels[i3 + 1] * 0.42;
+          batch.vels[i3] *= 0.68;
+          batch.vels[i3 + 2] *= 0.68;
+        }
+      }
+
+      batch.centers[i3] = nx;
+      batch.centers[i3 + 1] = ny;
+      batch.centers[i3 + 2] = nz;
+
+      batch.params[i4] = batch.startSize[i] + (batch.endSize[i] - batch.startSize[i]) * t;
       batch.params[i4 + 1] += batch.rotSpeed[i] * dt;
 
-      const fade = t < 0.12 ? t / 0.12 : 1 - (t - 0.12) / 0.88;
-      batch.colors[i4 + 3] = batch.baseA[i] * Math.max(0, fade * fade);
+      // Smooth color cooling (e.g. fire-lit orange smoke cooling into dark soot!)
+      const cT = Math.min(1, t * 2.1);
+      batch.colors[i4] = batch.startR[i] + (batch.endR[i] - batch.startR[i]) * cT;
+      batch.colors[i4 + 1] = batch.startG[i] + (batch.endG[i] - batch.startG[i]) * cT;
+      batch.colors[i4 + 2] = batch.startB[i] + (batch.endB[i] - batch.startB[i]) * cT;
+
+      const fade = t < 0.14 ? t / 0.14 : Math.max(0, 1 - (t - 0.14) / 0.86);
+      batch.colors[i4 + 3] = batch.baseAlpha[i] * fade;
     }
 
-    batch.mesh.visible = hadActive || batch.allocator.count > 0;
-    if (hadActive || batch.dirty) {
+    batch.mesh.visible = alloc.count > 0;
+    if (dirty || alloc.count === 0) {
       batch.centerAttr.needsUpdate = true;
       batch.velAttr.needsUpdate = true;
       batch.colorAttr.needsUpdate = true;
       batch.paramAttr.needsUpdate = true;
-      batch.dirty = false;
     }
   }
 
   update(dt: number): void {
     this.elapsed += dt;
 
-    // Trauma decay
     const tRes = stepTraumaDecay(this.trauma, dt, 1.85);
     this.trauma = tRes.trauma;
 
-    // GPU Particle batches
     this.updateParticleBatch(this.additiveBatch, dt);
     this.updateParticleBatch(this.alphaBatch, dt);
 
-    // Fresnel explosion domes & shockwave rings
+    // Multi-lobe pyroclastic fireballs & Mach shockwave rings
     for (let i = 0; i < this.explosions.length; i++) {
       const slot = this.explosions[i];
       if (!slot.active) continue;
@@ -1307,21 +1510,38 @@ export class VfxSystem {
       const t = slot.age / slot.maxAge;
       if (t >= 1) {
         slot.active = false;
-        slot.domeMesh.visible = false;
+        for (let l = 0; l < slot.lobes.length; l++) {
+          slot.lobes[l].mesh.visible = false;
+        }
         slot.ringMesh.visible = false;
         continue;
       }
-      const easeOut = 1 - Math.pow(1 - t, 3);
-      slot.domeMesh.scale.setScalar(0.5 + easeOut * slot.maxRadius);
-      slot.domeMat.uniforms.uProgress.value = t;
-      slot.domeMat.uniforms.uOpacity.value = 1 - t;
 
-      slot.ringMesh.scale.setScalar(0.8 + easeOut * slot.maxRadius * 2.15);
-      slot.ringMat.uniforms.uProgress.value = t;
-      slot.ringMat.uniforms.uOpacity.value = 1 - t * 0.85;
+      for (let l = 0; l < slot.lobes.length; l++) {
+        const lobe = slot.lobes[l];
+        const lt = Math.max(0, Math.min(1, (slot.age - lobe.delay) / Math.max(0.15, slot.maxAge - lobe.delay)));
+        const lEase = 1 - Math.pow(1 - lt, 3);
+        const rad = (0.45 + lEase * slot.maxRadius) * lobe.scaleMul;
+        lobe.mesh.scale.setScalar(rad);
+        lobe.mesh.position.set(
+          slot.originX + lobe.offsetX * slot.maxRadius * (0.28 + lEase * 0.42),
+          slot.originY + lobe.offsetY + lEase * lobe.riseSpeed * (slot.isGrenade ? 1.15 : 0.65),
+          slot.originZ + lobe.offsetZ * slot.maxRadius * (0.28 + lEase * 0.42)
+        );
+        lobe.mat.uniforms.uProgress.value = lt;
+      }
+
+      const ringT = Math.min(1, t * 1.65);
+      slot.ringMesh.visible = ringT < 1;
+      if (ringT < 1) {
+        const ringEase = 1 - Math.pow(1 - ringT, 2.6);
+        slot.ringMesh.scale.setScalar(0.9 + ringEase * slot.maxRadius * 3.1);
+        slot.ringMat.uniforms.uProgress.value = ringT;
+        slot.ringMat.uniforms.uOpacity.value = 1 - ringT * 0.85;
+      }
     }
 
-    // Dynamic explosion PointLights
+    // Flickering organic explosion PointLights
     for (let i = 0; i < this.explosionLights.length; i++) {
       const l = this.explosionLights[i];
       if (!l.active) continue;
@@ -1333,7 +1553,8 @@ export class VfxSystem {
         l.light.visible = false;
         continue;
       }
-      l.light.intensity = l.peakIntensity * (1 - t) * (1 - t);
+      const flicker = 0.84 + 0.16 * Math.sin(this.elapsed * 48.0 + l.seed);
+      l.light.intensity = l.peakIntensity * (1 - t) * (1 - t) * flicker;
     }
 
     // Local muzzle light decay
@@ -1348,7 +1569,7 @@ export class VfxSystem {
       }
     }
 
-    // Surface Scorch Decals (fade out cleanly over final 3 seconds of 14s lifetime)
+    // Cooling-Ember Surface Scorch Decals (embers cool 1.0 -> 0.0 over 5.5s, soot fades over final 3s)
     let activeDecals = 0;
     for (let i = 0; i < MAX_SCORCH_DECALS; i++) {
       const d = this.decals[i];
@@ -1358,21 +1579,58 @@ export class VfxSystem {
         d.active = false;
         continue;
       }
-      const fade = d.age > d.maxAge - 3.0 ? Math.max(0, (d.maxAge - d.age) / 3.0) : 1.0;
-      const sc = d.scale * fade;
-      this.tmpScale.set(sc, sc, sc);
+      const opacity = d.age > d.maxAge - 3.0 ? Math.max(0, (d.maxAge - d.age) / 3.0) : 0.92;
+      const emberHeat = Math.max(0, 1.0 - d.age / 5.5);
+      this.tmpScale.set(d.scale, d.scale, d.scale);
       this.tmpMat4.compose(d.pos, d.quat, this.tmpScale);
       this.decalMesh.setMatrixAt(activeDecals, this.tmpMat4);
-      this.decalMesh.setColorAt(activeDecals, this.tmpColor.setRGB(1, 1, 1));
+      this.decalMetaArr[activeDecals * 3] = emberHeat * emberHeat;
+      this.decalMetaArr[activeDecals * 3 + 1] = d.mode;
+      this.decalMetaArr[activeDecals * 3 + 2] = opacity;
       activeDecals++;
     }
     this.decalMesh.count = activeDecals;
     this.decalMesh.visible = activeDecals > 0;
     if (activeDecals > 0) {
       this.decalMesh.instanceMatrix.needsUpdate = true;
-      if (this.decalMesh.instanceColor) {
-        this.decalMesh.instanceColor.needsUpdate = true;
+      this.decalMetaAttr.needsUpdate = true;
+    }
+
+    // 3D Spinning Metallic Brass Shell Casings
+    let activeShells = 0;
+    for (let i = 0; i < MAX_SHELL_CASINGS; i++) {
+      const sh = this.shells[i];
+      if (!sh.active) continue;
+      sh.age += dt;
+      if (sh.age >= sh.maxAge) {
+        sh.active = false;
+        continue;
       }
+      sh.vel.y -= 16.5 * dt;
+      sh.pos.x += sh.vel.x * dt;
+      sh.pos.y += sh.vel.y * dt;
+      sh.pos.z += sh.vel.z * dt;
+      const gy = getHeight(sh.pos.x, sh.pos.z) + 0.03;
+      if (sh.pos.y < gy && sh.vel.y < 0) {
+        sh.pos.y = gy;
+        sh.vel.y = -sh.vel.y * 0.35;
+        sh.vel.x *= 0.6;
+        sh.vel.z *= 0.6;
+        sh.rotVel.multiplyScalar(0.5);
+      }
+      sh.rot.x += sh.rotVel.x * dt;
+      sh.rot.y += sh.rotVel.y * dt;
+      sh.rot.z += sh.rotVel.z * dt;
+      this.tmpQuat.setFromEuler(sh.rot);
+      this.tmpScale.setScalar(1.0);
+      this.tmpMat4.compose(sh.pos, this.tmpQuat, this.tmpScale);
+      this.shellMesh.setMatrixAt(activeShells, this.tmpMat4);
+      activeShells++;
+    }
+    this.shellMesh.count = activeShells;
+    this.shellMesh.visible = activeShells > 0;
+    if (activeShells > 0) {
+      this.shellMesh.instanceMatrix.needsUpdate = true;
     }
 
     // Objective vertical flag pillar pulses
@@ -1388,10 +1646,9 @@ export class VfxSystem {
       }
       const s = 1 + t * 2.2;
       p.mesh.scale.set(s, 1, s);
-      p.mat.opacity = 0.72 * (1 - t) * (1 - t);
+      p.mat.opacity = (1 - t) * 0.72;
     }
 
-    // World-wrapping GPU snowfall uniform update (zero CPU loop!)
     this.snowMat.uniforms.uCameraPos.value.copy(this.camera.position);
     this.snowMat.uniforms.uTime.value = this.elapsed;
   }
@@ -1401,63 +1658,54 @@ export class VfxSystem {
     for (let i = 0; i < this.explosions.length; i++) {
       if (this.explosions[i].active) activeExplosions++;
     }
-    let activePillars = 0;
-    for (let i = 0; i < this.pillarPulses.length; i++) {
-      if (this.pillarPulses[i].active) activePillars++;
+    let activeDecals = 0;
+    for (let i = 0; i < this.decals.length; i++) {
+      if (this.decals[i].active) activeDecals++;
     }
-    let vfxDrawCalls = 0;
-    if (this.additiveBatch.mesh.visible) vfxDrawCalls++;
-    if (this.alphaBatch.mesh.visible) vfxDrawCalls++;
-    if (this.decalMesh.visible) vfxDrawCalls++;
-    if (this.discusRibbon.mesh.visible) vfxDrawCalls++;
-    if (this.grenadeRibbon.mesh.visible) vfxDrawCalls++;
-    if (this.chaingunRibbon.mesh.visible) vfxDrawCalls++;
-    if (this.snowMesh.visible) vfxDrawCalls++;
-    vfxDrawCalls += activeExplosions * 2 + activePillars;
-
+    const addCount = this.additiveBatch.allocator.count;
+    const alphaCount = this.alphaBatch.allocator.count;
     return {
-      additiveParticles: this.additiveBatch.allocator.count,
-      alphaParticles: this.alphaBatch.allocator.count,
-      activeRibbons: this.activeRibbonTrails,
-      activeDecals: this.decalMesh.count,
+      activeParticles: addCount + alphaCount,
+      activeAdditiveParticles: addCount,
+      activeAlphaParticles: alphaCount,
       activeExplosions,
-      vfxDrawCalls,
+      activeDecals,
+      activeRibbonTrails: this.activeRibbonTrails,
+      snowFlakeCount: this.snowGeo.instanceCount,
       trauma: Math.round(this.trauma * 1000) / 1000,
     };
   }
 
   clearAll(): void {
     this.additiveBatch.allocator.clear();
-    this.additiveBatch.params.fill(0);
-    this.additiveBatch.dirty = true;
     this.alphaBatch.allocator.clear();
-    this.alphaBatch.params.fill(0);
-    this.alphaBatch.dirty = true;
+    this.additiveBatch.mesh.visible = false;
+    this.alphaBatch.mesh.visible = false;
     for (const s of this.explosions) {
       s.active = false;
-      s.domeMesh.visible = false;
+      for (const l of s.lobes) l.mesh.visible = false;
       s.ringMesh.visible = false;
     }
     for (const l of this.explosionLights) {
       l.active = false;
+      l.light.intensity = 0;
       l.light.visible = false;
-    }
-    this.muzzleLight.visible = false;
-    this.muzzleLight.intensity = 0;
-    for (const p of this.pillarPulses) {
-      p.active = false;
-      p.mesh.visible = false;
     }
     for (const d of this.decals) d.active = false;
     this.decalMesh.count = 0;
     this.decalMesh.visible = false;
+    for (const sh of this.shells) sh.active = false;
+    this.shellMesh.count = 0;
+    this.shellMesh.visible = false;
+    for (const p of this.pillarPulses) {
+      p.active = false;
+      p.mesh.visible = false;
+    }
     this.projTrails.clear();
-    this.discusRibbon.activeQuads = 0;
-    this.grenadeRibbon.activeQuads = 0;
-    this.chaingunRibbon.activeQuads = 0;
-    this.commitRibbonBatch(this.discusRibbon);
-    this.commitRibbonBatch(this.grenadeRibbon);
-    this.commitRibbonBatch(this.chaingunRibbon);
+    this.activeRibbonTrails = 0;
+    this.discusRibbon.mesh.visible = false;
+    this.grenadeRibbon.mesh.visible = false;
+    this.chaingunRibbon.mesh.visible = false;
     this.trauma = 0;
   }
 
@@ -1468,15 +1716,18 @@ export class VfxSystem {
     this.additiveBatch.mat.dispose();
     this.alphaBatch.geo.dispose();
     this.alphaBatch.mat.dispose();
-    this.domeGeo.dispose();
+    this.fireballGeo.dispose();
     this.ringGeo.dispose();
     this.pillarGeo.dispose();
     for (const s of this.explosions) {
-      s.domeMat.dispose();
+      for (const l of s.lobes) l.mat.dispose();
       s.ringMat.dispose();
     }
+    for (const p of this.pillarPulses) p.mat.dispose();
     this.decalMesh.geometry.dispose();
-    (this.decalMesh.material as THREE.Material).dispose();
+    this.decalMat.dispose();
+    this.shellGeo.dispose();
+    this.shellMat.dispose();
     this.discusRibbon.geo.dispose();
     this.discusRibbon.mat.dispose();
     this.grenadeRibbon.geo.dispose();
@@ -1485,6 +1736,5 @@ export class VfxSystem {
     this.chaingunRibbon.mat.dispose();
     this.snowGeo.dispose();
     this.snowMat.dispose();
-    for (const p of this.pillarPulses) p.mat.dispose();
   }
 }

@@ -25,7 +25,7 @@ const OUT_DIR = path.join(PROJECT_ROOT, 'public', 'textures');
 const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
 
-const ALBEDO_SIZE = 1024;
+const ALBEDO_SIZE = 2048;
 const DATA_SIZE = 1024;
 const BIOMES = [
   'snow_02',
@@ -182,7 +182,7 @@ async function prepareBiomeLayers() {
     albedoFiles.push(albedoOut);
     normalFiles.push(normalOut);
     orhFiles.push(orhOut);
-    console.log(`  [STAGE] Layer ${i} (${id}): 1024x1024 albedo, nor_gl, ORH packed`);
+    console.log(`  [STAGE] Layer ${i} (${id}): ${ALBEDO_SIZE}x${ALBEDO_SIZE} albedo, ${DATA_SIZE}x${DATA_SIZE} nor_gl/ORH packed`);
   }
 
   return { albedoFiles, normalFiles, orhFiles };
@@ -214,7 +214,7 @@ async function main() {
   console.log('Encoding terrain_albedo.ktx2 (ETC1S, sRGB, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '210',
+    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '245',
     '--assign_oetf', 'srgb',
     albedoKtx,
     ...albedoFiles,
@@ -223,7 +223,7 @@ async function main() {
   console.log('Encoding terrain_normal.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '3.0', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.8', '--zcmp', '19',
     '--assign_oetf', 'linear',
     normalKtx,
     ...normalFiles,
@@ -232,7 +232,7 @@ async function main() {
   console.log('Encoding terrain_orh.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '4.8', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '2.6', '--zcmp', '19',
     '--assign_oetf', 'linear',
     orhKtx,
     ...orhFiles,

@@ -10,9 +10,14 @@ import {
   stepTraumaDecay,
 } from '../vfx';
 import {
-  createExplosionDomeMaterial,
   createJetpackFlameMaterial,
+  createMuzzleStarMaterial,
+  createPyroFireballMaterial,
   createRibbonMaterial,
+  createScorchDecalMaterial,
+  createShockwaveRingMaterial,
+  VFX_ATLAS_CELLS,
+  VFX_ATLAS_GRID,
 } from '../vfxShaders';
 
 describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST-017/018)', () => {
@@ -108,9 +113,13 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
   });
 
   it('guards every custom GLSL pow() base against negative/zero inputs to prevent HalfFloat Bloom NaN blackouts (STARCREST-020)', () => {
+    const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     const materials = [
       { name: 'createJetpackFlameMaterial', mat: createJetpackFlameMaterial() },
-      { name: 'createExplosionDomeMaterial', mat: createExplosionDomeMaterial() },
+      { name: 'createPyroFireballMaterial', mat: createPyroFireballMaterial() },
+      { name: 'createScorchDecalMaterial', mat: createScorchDecalMaterial(dummyTex) },
+      { name: 'createShockwaveRingMaterial', mat: createShockwaveRingMaterial() },
+      { name: 'createMuzzleStarMaterial', mat: createMuzzleStarMaterial(0xffb83d) },
       { name: 'createRibbonMaterial(true)', mat: createRibbonMaterial(true) },
       { name: 'createRibbonMaterial(false)', mat: createRibbonMaterial(false) },
     ];
@@ -139,11 +148,15 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
     expect(flame.fragmentShader).toContain('clamp(vUv.y, 0.0, 1.0)');
     flame.dispose();
 
-    // Verify explosion dome clamps ndv and guards normalize(toCam)
-    const dome = createExplosionDomeMaterial();
-    expect(dome.vertexShader).not.toContain('normalize(cameraPosition - worldPos.xyz)');
-    expect(dome.fragmentShader).toContain('clamp(abs(dot(');
-    dome.dispose();
+    // Verify v6 4x4 VFX atlas bounds & pyroclastic fireball replaces soap-bubble dome cleanly
+    expect(VFX_ATLAS_GRID).toBe(4);
+    expect(VFX_ATLAS_CELLS).toBe(16);
+    const pyro = createPyroFireballMaterial();
+    expect(pyro.blending).toBe(THREE.NormalBlending);
+    expect(pyro.vertexShader).not.toContain('normalize(cameraPosition - worldPos.xyz)');
+    expect(pyro.fragmentShader).toContain('clamp(abs(dot(');
+    pyro.dispose();
+    dummyTex.dispose();
 
     // Verify terrain shader in materials.ts has no unguarded GLSL pow() or anti-solar normalize()
     const materialsSrc = readFileSync(resolve(__dirname, '../materials.ts'), 'utf8');

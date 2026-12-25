@@ -332,7 +332,13 @@ def build_trim_sheet():
     for i in range(16):
         cx = -1.875 + i * 0.25
         if i % 2 == 0:
-            bm_box(bm_b2_caut, 0.13, 0.055, 0.082, cx, 0.235, 0.041, bevel_w=0.008)
+            ret = bmesh.ops.create_cube(bm_b2_caut, size=1.0)
+            mat_c = (
+                Matrix.Translation((cx, 0.238, 0.044))
+                @ Euler((0.0, 0.0, math.radians(28))).to_matrix().to_4x4()
+                @ Matrix.Diagonal((0.145, 0.058, 0.086, 1.0))
+            )
+            bmesh.ops.transform(bm_b2_caut, matrix=mat_c, verts=ret["verts"])
     high_objs.append(create_obj_from_bm("HP_Band2_Caution", bm_b2_caut, mat_caution))
 
     # BAND 3 (V: 0.80..1.00 -> Y: +1.20..+2.00): Dark-Steel Structural Trusses & Conduits
@@ -440,7 +446,7 @@ def build_trim_sheet():
         nt.links.new(bsdf_n.outputs["BSDF"], out_n.inputs["Surface"])
         nt.nodes.remove(emit_bc)
     run_bake("NORMAL", "trim_normal", "Non-Color", pass_samples=1, out_path=os.path.join(TRIM_DIR, "trim_normal.png"))
-    img_ao = run_bake("AO", "trim_ao", "Non-Color", pass_samples=4)
+    img_ao = run_bake("AO", "trim_ao", "Non-Color", pass_samples=8)
     img_rough = run_bake("ROUGHNESS", "trim_rough", "Non-Color", pass_samples=1)
 
     saved_links = []

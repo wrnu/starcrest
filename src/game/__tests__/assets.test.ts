@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { MeshoptDecoder } from 'meshoptimizer';
+import { read as readKtx } from 'ktx-parse';
 import { applySharedPbrMaps, isDecorativeNoShadow } from '../assets';
 
 const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
@@ -90,6 +91,9 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       'mech_rubber_albedo.ktx2',
       'mech_rubber_normal.ktx2',
       'mech_rubber_orm.ktx2',
+      'mech_carbon_albedo.ktx2',
+      'mech_carbon_normal.ktx2',
+      'mech_carbon_orm.ktx2',
     ]) {
       expect(fs.existsSync(path.join(texDir, ktx)), `missing ${ktx}`).toBe(true);
     }
@@ -161,5 +165,75 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(blendMat.transparent).toBe(false);
     expect(blendMat.depthWrite).toBe(true);
     expect(blendMat.side).toBe(THREE.DoubleSide);
+  });
+
+  it('ships 2K base_trim/terrain_albedo KTX2, 19-node trooper rig, weapon/tower anchors, and stays <= 44 MiB', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    const texDir = path.resolve(process.cwd(), 'public', 'textures');
+    const trimKtx = readKtx(new Uint8Array(fs.readFileSync(path.join(texDir, 'base_trim_albedo.ktx2'))));
+    expect(trimKtx.pixelWidth).toBe(2048);
+    expect(trimKtx.pixelHeight).toBe(2048);
+
+    const terrainKtx = readKtx(new Uint8Array(fs.readFileSync(path.join(texDir, 'terrain_albedo.ktx2'))));
+    expect(terrainKtx.pixelWidth).toBe(2048);
+    expect(terrainKtx.pixelHeight).toBe(2048);
+    expect(terrainKtx.layerCount).toBe(4);
+
+    // Verify all 19+ articulated trooper rig nodes exist in trooper.glb
+    const trooperDoc = await io.read(path.join(MODELS_DIR, 'trooper.glb'));
+    const trooperNodes = new Set(trooperDoc.getRoot().listNodes().map((n) => n.getName()));
+    for (const req of [
+      'Hips', 'Spine', 'Chest', 'Neck', 'Head', 'HelmetVisor', 'CommsBeacon',
+      'Jetpack', 'WingL', 'WingR', 'NozzleL', 'NozzleR',
+      'ShoulderL', 'ElbowL', 'ShoulderR', 'ElbowR', 'WeaponMount',
+      'HipL', 'KneeL', 'AnkleL', 'HipR', 'KneeR', 'AnkleR',
+    ]) {
+      expect(trooperNodes.has(req), `trooper.glb missing rig node ${req}`).toBe(true);
+    }
+
+    // Verify weapon & tower anchor empties survived optimization
+    const discusDoc = await io.read(path.join(MODELS_DIR, 'weapon_discus.glb'));
+    const discusNodes = new Set(discusDoc.getRoot().listNodes().map((n) => n.getName()));
+    expect(discusNodes.has('SpinDisc')).toBe(true);
+    expect(discusNodes.has('MuzzlePoint')).toBe(true);
+
+    const cgDoc = await io.read(path.join(MODELS_DIR, 'weapon_chaingun.glb'));
+    const cgNodes = new Set(cgDoc.getRoot().listNodes().map((n) => n.getName()));
+    expect(cgNodes.has('BarrelCluster')).toBe(true);
+    expect(cgNodes.has('MuzzlePoint')).toBe(true);
+    expect(cgNodes.has('EjectPort')).toBe(true);
+
+    const glDoc = await io.read(path.join(MODELS_DIR, 'weapon_grenade.glb'));
+    const glNodes = new Set(glDoc.getRoot().listNodes().map((n) => n.getName()));
+    expect(glNodes.has('AmmoDrum')).toBe(true);
+    expect(glNodes.has('MuzzlePoint')).toBe(true);
+
+    const towerDoc = await io.read(path.join(MODELS_DIR, 'base_tower.glb'));
+    const towerNodes = new Set(towerDoc.getRoot().listNodes().map((n) => n.getName()));
+    expect(towerNodes.has('RadarDish')).toBe(true);
+    expect(towerNodes.has('ExhaustVentL')).toBe(true);
+    expect(towerNodes.has('ExhaustVentR')).toBe(true);
+
+    // Enforce total tracked runtime payload <= 44.0 MiB
+    const sumDir = (dir: string): number => {
+      if (!fs.existsSync(dir)) return 0;
+      let total = 0;
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        total += e.isDirectory() ? sumDir(full) : fs.statSync(full).size;
+      }
+      return total;
+    };
+    const pub = path.resolve(process.cwd(), 'public');
+    const grandTotal =
+      sumDir(path.join(pub, 'models')) +
+      sumDir(path.join(pub, 'textures')) +
+      sumDir(path.join(pub, 'env')) +
+      sumDir(path.join(pub, 'audio'));
+    expect(grandTotal).toBeLessThanOrEqual(44 * 1024 * 1024);
   });
 });
