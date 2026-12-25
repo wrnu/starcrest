@@ -255,6 +255,7 @@ export class VoiceCommsEngine {
   private readonly sound: SoundEngine;
   private readonly baseUrl: string;
   private readonly buffers = new Map<string, AudioBuffer>();
+  private readonly rawBuffers = new Map<string, ArrayBuffer>();
   private readonly pendingLoads = new Set<string>();
   private manifestLoaded = false;
   private manifestLoading = false;
@@ -266,9 +267,9 @@ export class VoiceCommsEngine {
     this.director = new VoiceDirector();
   }
 
-  /** Lazily loads manifest.json and pre-warms high-frequency voice clips after audio unlock. */
-  ensureLoaded(): void {
-    if (this.manifestLoaded || this.manifestLoading) return;
+  /** Pre-fetches manifest.json & deploy clip bytes on boot (before AudioContext unlock) so opening deploy plays real speech. */
+  prefetch(): void {
+    if (this.manifestLoaded || this.manifestLoading || typeof fetch !== 'function') return;
     this.manifestLoading = true;
     fetch(`${this.baseUrl}audio/voices/manifest.json`)
       .then((res) => (res.ok ? res.json() : null))
@@ -276,9 +277,10 @@ export class VoiceCommsEngine {
         if (data && Array.isArray(data.lines) && data.lines.length > 0) {
           this.director.setLines(data.lines);
           this.manifestLoaded = true;
-          // Pre-warm first 12 core clips in background without blocking gameplay
-          for (let i = 0; i < Math.min(12, data.lines.length); i++) {
-            this.preloadEntry(data.lines[i]);
+          for (const line of data.lines) {
+            if (line.category === 'deploy' || line.category === 'flag_grab') {
+              this.fetchRawEntry(line);
+            }
           }
         }
       })
@@ -290,14 +292,64 @@ export class VoiceCommsEngine {
       });
   }
 
-  private preloadEntry(entry: VoiceManifestEntry): void {
-    if (this.buffers.has(entry.id) || this.pendingLoads.has(entry.id)) return;
+  private fetchRawEntry(entry: VoiceManifestEntry): void {
+    if (this.buffers.has(entry.id) || this.rawBuffers.has(entry.id) || this.pendingLoads.has(entry.id)) return;
     this.pendingLoads.add(entry.id);
     fetch(`${this.baseUrl}${entry.file}`)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((arr) => {
+        if (arr) this.rawBuffers.set(entry.id, arr);
+      })
+      .catch(() => {
+        // Ignore network errors gracefully
+      })
+      .finally(() => {
+        this.pendingLoads.delete(entry.id);
+      });
+  }
+
+  /** Ensures manifest is loaded and decodes pre-fetched + core voice clips after AudioContext unlock. */
+  ensureLoaded(): void {
+    if (!this.manifestLoaded) {
+      this.prefetch();
+    }
+    const lines = this.director.getLines();
+    for (let i = 0; i < Math.min(12, lines.length); i++) {
+      this.preloadEntry(lines[i]);
+    }
+    for (const [id, raw] of this.rawBuffers) {
+      if (!this.buffers.has(id) && !this.pendingLoads.has(id)) {
+        this.pendingLoads.add(id);
+        this.sound
+          .decodeVoiceArrayBuffer(raw.slice(0))
+          .then((buf) => {
+            if (buf) {
+              this.buffers.set(id, buf);
+              this.rawBuffers.delete(id);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            this.pendingLoads.delete(id);
+          });
+      }
+    }
+  }
+
+  private preloadEntry(entry: VoiceManifestEntry): void {
+    if (this.buffers.has(entry.id) || this.pendingLoads.has(entry.id)) return;
+    this.pendingLoads.add(entry.id);
+    const raw = this.rawBuffers.get(entry.id);
+    const arrPromise = raw
+      ? Promise.resolve(raw.slice(0))
+      : fetch(`${this.baseUrl}${entry.file}`).then((res) => (res.ok ? res.arrayBuffer() : null));
+    arrPromise
       .then((arr) => (arr ? this.sound.decodeVoiceArrayBuffer(arr) : null))
       .then((buf) => {
-        if (buf) this.buffers.set(entry.id, buf);
+        if (buf) {
+          this.buffers.set(entry.id, buf);
+          this.rawBuffers.delete(entry.id);
+        }
       })
       .catch(() => {
         // Ignore decode errors gracefully
@@ -319,18 +371,38 @@ export class VoiceCommsEngine {
       req.pos.z - listenerPos.z
     );
     const isSpatial = !req.isPlayer && dist < SPATIAL_VOICE_RANGE_M;
+    const playOpts = {
+      pos: req.pos,
+      spatial: isSpatial,
+      radioMix: req.isPlayer || playback.priority <= 1 || dist >= SPATIAL_VOICE_RANGE_M ? 1.0 : 0.45,
+      durationSec: playback.duration,
+    };
 
     if (buf) {
-      this.sound.playVoiceBuffer(buf, {
-        pos: req.pos,
-        spatial: isSpatial,
-        radioMix: req.isPlayer || playback.priority <= 1 || dist >= SPATIAL_VOICE_RANGE_M ? 1.0 : 0.45,
-        durationSec: playback.duration,
-      });
+      this.sound.playVoiceBuffer(buf, playOpts);
     } else {
-      // Lazy-load for next playback + emit crisp radio squelch fallback right now
-      this.preloadEntry(playback.entry);
-      this.sound.playFlagCue('comms');
+      const raw = this.rawBuffers.get(playback.entry.id);
+      if (raw) {
+        // Decode pre-fetched bytes right away (~5-15ms) and play actual voice speech!
+        const entryId = playback.entry.id;
+        this.sound
+          .decodeVoiceArrayBuffer(raw.slice(0))
+          .then((decoded) => {
+            if (!decoded) return;
+            this.buffers.set(entryId, decoded);
+            this.rawBuffers.delete(entryId);
+            if (this.director.getActivePlayback() === playback) {
+              this.sound.playVoiceBuffer(decoded, playOpts);
+            }
+          })
+          .catch(() => {
+            this.sound.playFlagCue('comms');
+          });
+      } else {
+        // Lazy-load for next playback + emit crisp radio squelch fallback right now
+        this.preloadEntry(playback.entry);
+        this.sound.playFlagCue('comms');
+      }
     }
 
     return playback;
@@ -356,6 +428,7 @@ export class VoiceCommsEngine {
   dispose(): void {
     this.sound.stopActiveVoice();
     this.buffers.clear();
+    this.rawBuffers.clear();
     this.pendingLoads.clear();
   }
 }

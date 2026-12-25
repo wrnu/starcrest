@@ -163,9 +163,26 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
     expect(materialsSrc).not.toContain('pow(abs(wn)');
     expect(materialsSrc).not.toContain('normalize(uSunDir + viewDirW)');
     expect(materialsSrc).not.toContain('pow(max(dot(microN, halfVec), 0.0)');
+    // Verify every GLSL atan(y, x) call in vfxShaders.ts & materials.ts is guarded against (0, 0) NaN UB
+    const vfxShadersSrc = readFileSync(resolve(__dirname, '../vfxShaders.ts'), 'utf8');
+    expect(vfxShadersSrc).toContain('r > 1e-4 ? atan(p.y, p.x) : 0.0');
+    expect(vfxShadersSrc).not.toContain('float ang = atan(p.y, p.x)');
+    expect(materialsSrc).toContain('dBase > 1e-4 ? atan(relBase.y, relBase.x) : 0.0');
+    expect(materialsSrc).not.toContain('fract((atan(relBase.y, relBase.x)');
+    // Verify triplanar stochastic plane helper uses hoisted uniform-control-flow derivatives (no dFdx inside branches)
+    expect(materialsSrc).not.toContain('vec2 dx = dFdx(planeUv)');
+    expect(materialsSrc).toContain('vec3 dWPdx = dFdx(vWorldPos)');
+
     // Verify v5 atmosphere & postfx shaders also guard every GLSL pow() base strictly above zero
     const atmoSrc = readFileSync(resolve(__dirname, '../atmosphere.ts'), 'utf8');
     expect(atmoSrc).toContain('pow(max(0.0001, sunDot), 6.0)');
     expect(atmoSrc).not.toContain('pow(clamp(dot(');
+  });
+
+  it('zeros GPU particle buffers and turns off muzzleLight in VfxSystem.clearAll()', () => {
+    const vfxSrc = readFileSync(resolve(__dirname, '../vfx.ts'), 'utf8');
+    expect(vfxSrc).toContain('this.additiveBatch.params.fill(0)');
+    expect(vfxSrc).toContain('this.alphaBatch.params.fill(0)');
+    expect(vfxSrc).toContain('this.muzzleLight.visible = false');
   });
 });

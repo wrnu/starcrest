@@ -14,9 +14,9 @@ import {
 
 const MAX_ADDITIVE_PARTICLES = 900;
 const MAX_ALPHA_PARTICLES = 760;
-const MAX_EXPLOSION_SLOTS = 8;
+const MAX_EXPLOSION_SLOTS = 6;
 const LOBES_PER_EXPLOSION = 3;
-const MAX_EXPLOSION_LIGHTS = 4;
+const MAX_EXPLOSION_LIGHTS = 2;
 const MAX_SCORCH_DECALS = 32;
 const MAX_SHELL_CASINGS = 24;
 const SNOW_COUNT_HIGH = 900;
@@ -343,7 +343,7 @@ export class VfxSystem {
     this.alphaBatch = this.createParticleBatch(MAX_ALPHA_PARTICLES, false, 'VfxAlphaParticles');
 
     // 3. 8 Pooled Multi-Lobe 3D Simplex-FBM Blackbody Fireballs + Supersonic Mach Shockwave Rings
-    this.fireballGeo = new THREE.IcosahedronGeometry(1, 4);
+    this.fireballGeo = new THREE.IcosahedronGeometry(1, 3);
     this.ringGeo = new THREE.PlaneGeometry(2, 2);
     this.ringGeo.rotateX(-Math.PI / 2);
 
@@ -927,7 +927,7 @@ export class VfxSystem {
     }
 
     // Stage 4b: Internally Fire-Lit Billowing Smoke Column (24-32 clouds transitioning to dark rolling soot!)
-    const smokeCount = Math.round((isGrenade ? 30 : 22) * scale);
+    const smokeCount = Math.round((isGrenade ? 22 : 16) * scale);
     for (let i = 0; i < smokeCount; i++) {
       const th = Math.random() * Math.PI * 2;
       const spd = 1.6 + Math.random() * 5.8;
@@ -947,8 +947,8 @@ export class VfxSystem {
         endB: isGrenade ? 0.15 : 0.30,
         a: isGrenade ? 0.84 : 0.64,
         startSize: isGrenade ? 1.9 : 1.35,
-        endSize: isGrenade ? 6.8 : 4.4,
-        lifetime: (isGrenade ? 1.55 : 0.95) + Math.random() * 0.95,
+        endSize: isGrenade ? 5.6 : 3.9,
+        lifetime: (isGrenade ? 1.35 : 0.85) + Math.random() * 0.65,
         cell: 2 + (i % 4),
         gravity: 1.4,
         drag: 1.95,
@@ -1679,8 +1679,19 @@ export class VfxSystem {
   clearAll(): void {
     this.additiveBatch.allocator.clear();
     this.alphaBatch.allocator.clear();
+    this.additiveBatch.params.fill(0);
+    this.additiveBatch.colors.fill(0);
+    this.additiveBatch.paramAttr.needsUpdate = true;
+    this.additiveBatch.colorAttr.needsUpdate = true;
+    this.alphaBatch.params.fill(0);
+    this.alphaBatch.colors.fill(0);
+    this.alphaBatch.paramAttr.needsUpdate = true;
+    this.alphaBatch.colorAttr.needsUpdate = true;
     this.additiveBatch.mesh.visible = false;
     this.alphaBatch.mesh.visible = false;
+    this.muzzleLight.visible = false;
+    this.muzzleLight.intensity = 0;
+    this.muzzleLightAge = 0;
     for (const s of this.explosions) {
       s.active = false;
       for (const l of s.lobes) l.mesh.visible = false;

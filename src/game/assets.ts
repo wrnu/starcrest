@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
@@ -535,7 +536,7 @@ export async function loadGameAssets(
               for (const m of mats) {
                 if (m instanceof THREE.MeshStandardMaterial) {
                   m.envMapIntensity = Math.max(1.0, m.envMapIntensity || 1.15);
-                  const texAniso = Math.min(16, Math.max(1, maxAniso));
+                  const texAniso = Math.min(8, Math.max(1, maxAniso));
                   if (m.map) m.map.anisotropy = texAniso;
                   if (m.normalMap) m.normalMap.anisotropy = texAniso;
                   if (m.roughnessMap) m.roughnessMap.anisotropy = texAniso;
@@ -628,7 +629,7 @@ export function cloneTeamModel(
   castShadow = true,
   receiveShadow = true
 ): THREE.Group {
-  const clone = source.clone(true);
+  const clone = SkeletonUtils.clone(source) as THREE.Group;
   clone.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     obj.castShadow = castShadow && !isDecorativeNoShadow(obj.material);

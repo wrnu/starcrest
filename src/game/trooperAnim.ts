@@ -126,19 +126,25 @@ export function bindTrooperRig(root: THREE.Object3D): TrooperRigNodes {
   let commsMat: THREE.MeshStandardMaterial | null = null;
 
   // Clone per-actor emissive visor & comms materials so speaking pulses affect ONLY this trooper
-  root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    const mat = obj.material;
-    if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+  const cloneSpecialMat = (mat: THREE.Material): THREE.Material => {
+    if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
     const lower = (mat.name || '').toLowerCase();
     if (lower.includes('visorglow')) {
-      const cloned = mat.clone();
-      obj.material = cloned;
-      visorMat = cloned;
-    } else if (lower.includes('commsglow')) {
-      const cloned = mat.clone();
-      obj.material = cloned;
-      commsMat = cloned;
+      if (!visorMat) visorMat = mat.clone();
+      return visorMat;
+    }
+    if (lower.includes('commsglow')) {
+      if (!commsMat) commsMat = mat.clone();
+      return commsMat;
+    }
+    return mat;
+  };
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map(cloneSpecialMat);
+    } else if (obj.material) {
+      obj.material = cloneSpecialMat(obj.material);
     }
   });
 

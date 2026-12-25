@@ -22,7 +22,6 @@ export interface AlpineSurfaceOptions {
   snowMax?: number;
   snowStrength?: number;
   snowRoughness?: number;
-  detailTex?: THREE.DataTexture;
   weatheringStrength?: number;
   frostHeight?: number;
 }
@@ -61,7 +60,7 @@ function createFallbackArrayTexture(
  *   R, G = tangent-space brushed/micro-grain normal X/Y (centered at 128)
  *   B    = signed micro-roughness variation (centered at 128)
  */
-export function createMicroDetailTexture(maxAnisotropy = 16): THREE.DataTexture {
+export function createMicroDetailTexture(maxAnisotropy = 8): THREE.DataTexture {
   const size = 256;
   const height = new Float32Array(size * size);
 
@@ -376,7 +375,7 @@ export function createPhotorealisticTerrainMaterial(
   atmoUniforms?: AtmosphereUniforms,
   microDetailTex?: THREE.DataTexture
 ): PhotorealisticTerrainMaterial {
-  const fallbacks: THREE.DataArrayTexture[] = [];
+  const fallbacks: THREE.Texture[] = [];
 
   const albedoTex =
     terrainTextures.albedo ??
@@ -426,10 +425,24 @@ export function createPhotorealisticTerrainMaterial(
       return t;
     })();
 
-  const aniso = Math.min(16, Math.max(1, maxAnisotropy));
+  const aniso = Math.min(8, Math.max(1, maxAnisotropy));
   albedoTex.anisotropy = aniso;
   normalTex.anisotropy = aniso;
   orhTex.anisotropy = aniso;
+
+  const detailFallbackTex =
+    microDetailTex ??
+    (() => {
+      const t = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1, THREE.RGBAFormat);
+      t.colorSpace = THREE.NoColorSpace;
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.minFilter = THREE.LinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      fallbacks.push(t);
+      return t;
+    })();
 
   const sunDirUniform = { value: new THREE.Vector3(0.56, 0.37, 0.74).normalize() };
 
@@ -449,7 +462,7 @@ export function createPhotorealisticTerrainMaterial(
     shader.uniforms.uBaseZ = { value: MAP.BASE_Z };
     shader.uniforms.uBaseFlatRadius = { value: MAP.BASE_FLAT_RADIUS };
     shader.uniforms.uSunDir = sunDirUniform;
-    shader.uniforms.uTerrainDetailTex = { value: microDetailTex ?? null };
+    shader.uniforms.uTerrainDetailTex = { value: detailFallbackTex };
     shader.uniforms.uHasDetailTex = { value: microDetailTex ? 1.0 : 0.0 };
 
     shader.vertexShader = shader.vertexShader
@@ -508,7 +521,7 @@ export function createPhotorealisticTerrainMaterial(
           return mix(sA, sB, blend);
         }
 
-        // Dual-frequency distance-blended sampling (crisp pebbles/snow close up, zero macro tiling far away)
+        // Dual-frequency distance-blended sampling (crisp close up, zero macro tiling far away, max 2 taps!)
         vec4 sampleDualFreqArray(highp sampler2DArray arr, vec2 xz, vec2 dXZdx, vec2 dXZdy, float nearS, float farS, float distBlend, float layer) {
           if (distBlend <= 0.02) {
             return sampleStochasticArray(arr, xz * nearS, dXZdx * nearS, dXZdy * nearS, layer);
@@ -516,13 +529,19 @@ export function createPhotorealisticTerrainMaterial(
           if (distBlend >= 0.98) {
             return sampleStochasticArray(arr, xz * farS, dXZdx * farS, dXZdy * farS, layer);
           }
-          vec4 sNear = sampleStochasticArray(arr, xz * nearS, dXZdx * nearS, dXZdy * nearS, layer);
-          vec4 sFar = sampleStochasticArray(arr, xz * farS, dXZdx * farS, dXZdy * farS, layer);
+          vec4 sNear = textureGrad(arr, vec3(xz * nearS, layer), dXZdx * nearS, dXZdy * nearS);
+          vec4 sFar = textureGrad(arr, vec3(xz * farS, layer), dXZdx * farS, dXZdy * farS);
           return mix(sNear, sFar, distBlend);
         }
 
-        // 2-tap stochastic anti-tiled triplanar projection for steep granite cliffs (zero repeating tile grid!)
-        vec4 sampleTriplanarStochPlane(highp sampler2DArray arr, vec2 planeUv, float layer) {
+        // Fast 1-tap dual-scale sample for ORH/normal maps where tile-breakup isn't needed
+        vec4 sampleSingleScaledArray(highp sampler2DArray arr, vec2 xz, vec2 dXZdx, vec2 dXZdy, float nearS, float farS, float distBlend, float layer) {
+          float s = mix(nearS, farS, distBlend);
+          return textureGrad(arr, vec3(xz * s, layer), dXZdx * s, dXZdy * s);
+        }
+
+        // Branch-safe 2-tap stochastic plane sample (derivatives hoisted outside all branches!)
+        vec4 sampleTriplanarStochPlane(highp sampler2DArray arr, vec2 planeUv, vec2 dx, vec2 dy, float layer) {
           vec2 iuv = floor(planeUv);
           vec2 fuv = fract(planeUv);
           vec2 offA = scHash22(iuv);
@@ -530,8 +549,6 @@ export function createPhotorealisticTerrainMaterial(
           vec2 offB = scHash22(cellB);
           vec2 ed = abs(fuv - 0.5) * 2.0;
           float bl = smoothstep(0.38, 0.96, max(ed.x, ed.y)) * 0.48;
-          vec2 dx = dFdx(planeUv);
-          vec2 dy = dFdy(planeUv);
           return mix(
             textureGrad(arr, vec3(planeUv + offA, layer), dx, dy),
             textureGrad(arr, vec3(planeUv + offB, layer), dx, dy),
@@ -539,29 +556,81 @@ export function createPhotorealisticTerrainMaterial(
           );
         }
 
-        vec4 sampleTriplanarArray(highp sampler2DArray arr, vec3 wp, vec3 wn, float nearScale, float farScale, float distBlend, float layer) {
+        vec3 computeTriplanarWeights(vec3 wn) {
           vec3 a = abs(wn);
           vec3 a2 = a * a;
           vec3 bw = a2 * a2;
           bw /= max(0.0001, bw.x + bw.y + bw.z);
+          // Prune weak < 0.12 planes and renormalize to cut 3-plane rock fetches dramatically
+          bw *= step(vec3(0.12), bw);
+          bw /= max(0.0001, bw.x + bw.y + bw.z);
+          return bw;
+        }
+
+        // Fast 1-tap triplanar for rock ORH (no stochastic tile breakup needed for roughness/AO/height)
+        vec4 sampleTriplanarFastArray(highp sampler2DArray arr, vec3 wp, vec3 dWPdx, vec3 dWPdy, vec3 wn, float nearScale, float farScale, float distBlend, float layer) {
+          vec3 bw = computeTriplanarWeights(wn);
           float s = mix(nearScale, farScale, distBlend);
           vec4 res = vec4(0.0);
-          if (bw.x > 0.02) res += sampleTriplanarStochPlane(arr, wp.zy * s, layer) * bw.x;
-          if (bw.y > 0.02) res += sampleTriplanarStochPlane(arr, wp.xz * s, layer) * bw.y;
-          if (bw.z > 0.02) res += sampleTriplanarStochPlane(arr, wp.xy * s, layer) * bw.z;
+          if (bw.x > 0.01) res += textureGrad(arr, vec3(wp.zy * s, layer), dWPdx.zy * s, dWPdy.zy * s) * bw.x;
+          if (bw.y > 0.01) res += textureGrad(arr, vec3(wp.xz * s, layer), dWPdx.xz * s, dWPdy.xz * s) * bw.y;
+          if (bw.z > 0.01) res += textureGrad(arr, vec3(wp.xy * s, layer), dWPdx.xy * s, dWPdy.xy * s) * bw.z;
           return res;
         }
 
-        vec3 sampleTriplanarRockNormalWorld(highp sampler2DArray arr, vec3 wp, vec3 wn, float nearScale, float farScale, float distBlend) {
-          vec3 a = abs(wn);
-          vec3 a2 = a * a;
-          vec3 bw = a2 * a2;
-          bw /= max(0.0001, bw.x + bw.y + bw.z);
+        // Anti-tiled rock albedo: 2-tap stochastic breakup on dominant plane (< 240m), 1-tap elsewhere
+        vec4 sampleTriplanarArray(highp sampler2DArray arr, vec3 wp, vec3 dWPdx, vec3 dWPdy, vec3 wn, float nearScale, float farScale, float distBlend, float camDist, float layer) {
+          vec3 bw = computeTriplanarWeights(wn);
           float s = mix(nearScale, farScale, distBlend);
+          bool useStoch = camDist < 240.0;
+          bool domX = bw.x >= bw.y && bw.x >= bw.z;
+          bool domY = !domX && bw.y >= bw.z;
+          bool domZ = !domX && !domY;
+          vec4 res = vec4(0.0);
+          if (bw.x > 0.01) {
+            res += (useStoch && domX
+              ? sampleTriplanarStochPlane(arr, wp.zy * s, dWPdx.zy * s, dWPdy.zy * s, layer)
+              : textureGrad(arr, vec3(wp.zy * s, layer), dWPdx.zy * s, dWPdy.zy * s)) * bw.x;
+          }
+          if (bw.y > 0.01) {
+            res += (useStoch && domY
+              ? sampleTriplanarStochPlane(arr, wp.xz * s, dWPdx.xz * s, dWPdy.xz * s, layer)
+              : textureGrad(arr, vec3(wp.xz * s, layer), dWPdx.xz * s, dWPdy.xz * s)) * bw.y;
+          }
+          if (bw.z > 0.01) {
+            res += (useStoch && domZ
+              ? sampleTriplanarStochPlane(arr, wp.xy * s, dWPdx.xy * s, dWPdy.xy * s, layer)
+              : textureGrad(arr, vec3(wp.xy * s, layer), dWPdx.xy * s, dWPdy.xy * s)) * bw.z;
+          }
+          return res;
+        }
 
-          vec3 nx = bw.x > 0.02 ? sampleTriplanarStochPlane(arr, wp.zy * s, 1.0).xyz * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
-          vec3 ny = bw.y > 0.02 ? sampleTriplanarStochPlane(arr, wp.xz * s, 1.0).xyz * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
-          vec3 nz = bw.z > 0.02 ? sampleTriplanarStochPlane(arr, wp.xy * s, 1.0).xyz * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
+        vec3 sampleTriplanarRockNormalWorld(highp sampler2DArray arr, vec3 wp, vec3 dWPdx, vec3 dWPdy, vec3 wn, float nearScale, float farScale, float distBlend, float camDist) {
+          vec3 bw = computeTriplanarWeights(wn);
+          float s = mix(nearScale, farScale, distBlend);
+          bool useStoch = camDist < 160.0;
+          bool domX = bw.x >= bw.y && bw.x >= bw.z;
+          bool domY = !domX && bw.y >= bw.z;
+          bool domZ = !domX && !domY;
+
+          vec3 nx = vec3(0.0, 0.0, 1.0);
+          vec3 ny = vec3(0.0, 0.0, 1.0);
+          vec3 nz = vec3(0.0, 0.0, 1.0);
+          if (bw.x > 0.01) {
+            nx = (useStoch && domX
+              ? sampleTriplanarStochPlane(arr, wp.zy * s, dWPdx.zy * s, dWPdy.zy * s, 1.0)
+              : textureGrad(arr, vec3(wp.zy * s, 1.0), dWPdx.zy * s, dWPdy.zy * s)).xyz * 2.0 - 1.0;
+          }
+          if (bw.y > 0.01) {
+            ny = (useStoch && domY
+              ? sampleTriplanarStochPlane(arr, wp.xz * s, dWPdx.xz * s, dWPdy.xz * s, 1.0)
+              : textureGrad(arr, vec3(wp.xz * s, 1.0), dWPdx.xz * s, dWPdy.xz * s)).xyz * 2.0 - 1.0;
+          }
+          if (bw.z > 0.01) {
+            nz = (useStoch && domZ
+              ? sampleTriplanarStochPlane(arr, wp.xy * s, dWPdx.xy * s, dWPdy.xy * s, 1.0)
+              : textureGrad(arr, vec3(wp.xy * s, 1.0), dWPdx.xy * s, dWPdy.xy * s)).xyz * 2.0 - 1.0;
+          }
 
           vec3 wx = vec3(wn.x, nx.y + wn.y, nx.x + wn.z);
           vec3 wy = vec3(ny.x + wn.x, wn.y, ny.y + wn.z);
@@ -579,8 +648,10 @@ export function createPhotorealisticTerrainMaterial(
         float tSlope = 1.0 - clamp(tWorldN.y, 0.0, 1.0);
         float tY = vWorldPos.y;
         vec2 tXZ = vWorldPos.xz;
-        vec2 dXZdx = dFdx(tXZ);
-        vec2 dXZdy = dFdy(tXZ);
+        vec3 dWPdx = dFdx(vWorldPos);
+        vec3 dWPdy = dFdy(vWorldPos);
+        vec2 dXZdx = dWPdx.xz;
+        vec2 dXZdy = dWPdy.xz;
         float tCamDist = length(cameraPosition - vWorldPos);
         float tDistBlend = smoothstep(18.0, 95.0, tCamDist);
 
@@ -618,16 +689,16 @@ export function createPhotorealisticTerrainMaterial(
         vec3 orhConc = vec3(0.90, 0.72, 0.50);
         
         if (baseSnow > 0.005) {
-          orhSnow = sampleDualFreqArray(uORHArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).rgb;
+          orhSnow = sampleSingleScaledArray(uORHArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).rgb;
         }
         if (baseRock > 0.005) {
-          orhRock = sampleTriplanarArray(uORHArray, vWorldPos, tWorldN, 0.115, 0.028, tDistBlend, 1.0).rgb;
+          orhRock = sampleTriplanarFastArray(uORHArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, 1.0).rgb;
         }
         if (baseMeadow > 0.005) {
-          orhMeadow = sampleDualFreqArray(uORHArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb;
+          orhMeadow = sampleSingleScaledArray(uORHArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb;
         }
         if (baseConc > 0.005) {
-          orhConc = texture(uORHArray, vec3(tXZ * 0.15, 3.0)).rgb;
+          orhConc = textureGrad(uORHArray, vec3(tXZ * 0.15, 3.0), dXZdx * 0.15, dXZdy * 0.15).rgb;
         }
 
         // Height-based crevice splatting (snow settles cleanly into granite fractures & meadow dips)
@@ -660,13 +731,13 @@ export function createPhotorealisticTerrainMaterial(
           colSnow = mix(colSnow, colSnow * vec3(0.76, 0.88, 1.06), shadowFacing * 0.65);
         }
         if (wRock > 0.005) {
-          colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, tWorldN, 0.115, 0.028, tDistBlend, 1.0).rgb;
+          colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, tCamDist, 1.0).rgb;
         }
         if (wMeadow > 0.005) {
           colMeadow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb;
         }
         if (wConcrete > 0.005) {
-          colConcrete = texture(uAlbedoArray, vec3(tXZ * 0.16, 3.0)).rgb;
+          colConcrete = textureGrad(uAlbedoArray, vec3(tXZ * 0.16, 3.0), dXZdx * 0.16, dXZdy * 0.16).rgb;
           vec2 baseCenter = dSouth < dNorth ? vec2(0.0, uBaseZ) : vec2(0.0, -uBaseZ);
           vec2 relBase = tXZ - baseCenter;
           // 4m architectural expansion slab seams with darkened joint filler
@@ -676,7 +747,8 @@ export function createPhotorealisticTerrainMaterial(
           // Multi-ring tactical landing-pad markings (outer amber hazard band + inner ring)
           float outerRing = smoothstep(uBaseFlatRadius - 2.9, uBaseFlatRadius - 2.4, dBase)
                           * (1.0 - smoothstep(uBaseFlatRadius - 1.1, uBaseFlatRadius - 0.6, dBase));
-          float hazDash = step(0.35, fract((atan(relBase.y, relBase.x) * 18.0) / 6.2831853));
+          float baseAng = dBase > 1e-4 ? atan(relBase.y, relBase.x) : 0.0;
+          float hazDash = step(0.35, fract((baseAng * 18.0) / 6.2831853));
           colConcrete = mix(colConcrete, mix(vec3(0.14, 0.15, 0.17), vec3(0.82, 0.62, 0.16), hazDash), outerRing * 0.62);
           float innerRing = smoothstep(14.6, 15.0, dBase) * (1.0 - smoothstep(15.6, 16.0, dBase));
           vec3 teamPadCol = dSouth < dNorth ? vec3(0.76, 0.20, 0.16) : vec3(0.16, 0.54, 0.88);
@@ -718,15 +790,15 @@ export function createPhotorealisticTerrainMaterial(
         `#include <normal_fragment_maps>
         vec2 nHoriz = vec2(0.0);
         if (wSnow > 0.005) {
-          vec2 ns = (sampleDualFreqArray(uNormalArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).xy * 2.0 - 1.0) * 0.78;
+          vec2 ns = (sampleSingleScaledArray(uNormalArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).xy * 2.0 - 1.0) * 0.78;
           nHoriz += ns * wSnow;
         }
         if (wMeadow > 0.005) {
-          vec2 nm = (sampleDualFreqArray(uNormalArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).xy * 2.0 - 1.0) * 0.88;
+          vec2 nm = (sampleSingleScaledArray(uNormalArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).xy * 2.0 - 1.0) * 0.88;
           nHoriz += nm * wMeadow;
         }
         if (wConcrete > 0.005) {
-          vec2 nc = (texture(uNormalArray, vec3(tXZ * 0.15, 3.0)).xy * 2.0 - 1.0) * 0.92;
+          vec2 nc = (textureGrad(uNormalArray, vec3(tXZ * 0.15, 3.0), dXZdx * 0.15, dXZdy * 0.15).xy * 2.0 - 1.0) * 0.92;
           nHoriz += nc * wConcrete;
         }
 
@@ -742,7 +814,7 @@ export function createPhotorealisticTerrainMaterial(
 
         vec3 finalWorldN = perturbedHorizN;
         if (wRock > 0.005) {
-          vec3 rockWorldN = sampleTriplanarRockNormalWorld(uNormalArray, vWorldPos, tWorldN, 0.115, 0.028, tDistBlend);
+          vec3 rockWorldN = sampleTriplanarRockNormalWorld(uNormalArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, tCamDist);
           vec3 mixedN = mix(perturbedHorizN, rockWorldN, wRock);
           float mixedLen = length(mixedN);
           finalWorldN = mixedLen > 1e-4 ? mixedN / mixedLen : tWorldN;
@@ -752,8 +824,9 @@ export function createPhotorealisticTerrainMaterial(
         if (uHasDetailTex > 0.5) {
           float microFade = 1.0 - smoothstep(10.0, 45.0, tCamDist);
           if (microFade > 0.01) {
-            vec2 detUv = tXZ * (wSnow > 0.4 ? 1.45 : 2.15);
-            vec2 detN = (texture2D(uTerrainDetailTex, detUv).xy * 2.0 - 1.0) * (0.28 * microFade);
+            float detScale = wSnow > 0.4 ? 1.45 : 2.15;
+            vec2 detUv = tXZ * detScale;
+            vec2 detN = (textureGrad(uTerrainDetailTex, detUv, dXZdx * detScale, dXZdy * detScale).xy * 2.0 - 1.0) * (0.28 * microFade);
             vec3 microPert = finalWorldN + tTan * detN.x + tBitan * detN.y;
             float mpLen = length(microPert);
             finalWorldN = mpLen > 1e-4 ? microPert / mpLen : finalWorldN;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   BloomEffect,
   Effect,
@@ -271,7 +272,8 @@ export class GameWorld {
   private readonly radarDishes: THREE.Object3D[] = [];
   private readonly repairEmitters: THREE.Object3D[] = [];
   private readonly beaconBeams: THREE.Mesh[] = [];
-  private readonly extraDisposables: THREE.Material[] = [];
+  private readonly extraDisposables: Array<{ dispose(): void }> = [];
+  private thirdPersonWeaponTemplates: Record<WeaponId, THREE.Group> | null = null;
 
   // Pooled projectiles (zero allocations in hot loop)
   private readonly discusPool: THREE.Group[] = [];
@@ -347,7 +349,7 @@ export class GameWorld {
       cascades: 3,
       mode: 'practical',
       parent: this.scene,
-      shadowMapSize: 2048,
+      shadowMapSize: 1536,
       lightDirection: this.sunDir.clone().negate(),
       lightIntensity: 3.05,
       lightNear: 1,
@@ -423,9 +425,11 @@ export class GameWorld {
     this.initPools();
 
     // Post-Processing: HalfFloat MSAA4 -> N8AOPostPass -> Viewmodel Pass (depth-clear only) -> HdrSanitize + Bloom + AgX + FilmicGrade
+    // Retina DPR 2 already supersamples 4x pixels; 2x MSAA HalfFloat halves resolve bandwidth with identical crispness
+    const initialMsaa = (window.devicePixelRatio || 1) > 1.5 ? 0 : 2;
     this.composer = new EffectComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
-      multisampling: 4,
+      multisampling: initialMsaa,
     });
 
     this.renderPass = new RenderPass(this.scene, this.camera);
@@ -442,14 +446,17 @@ export class GameWorld {
     this.n8aoPass.configuration.aoRadius = 1.4;
     this.n8aoPass.configuration.intensity = 1.55;
     this.n8aoPass.configuration.distanceFalloff = 0.85;
-    this.n8aoPass.configuration.aoSamples = 12;
+    this.n8aoPass.configuration.aoSamples = 8;
     this.n8aoPass.configuration.denoiseSamples = 4;
     this.n8aoPass.configuration.denoiseRadius = 8;
+    this.n8aoPass.configuration.denoiseIterations = 1;
     this.n8aoPass.configuration.gammaCorrection = false;
-    // Prevent 2x redundant full-scene re-renders per frame from autoDetectTransparency
+    // Prevent 2x redundant full-scene re-renders per frame from autoDetectTransparency & duplicate RenderPass
     this.n8aoPass.configuration.transparencyAware = false;
     (this.n8aoPass as unknown as { autoDetectTransparency?: boolean }).autoDetectTransparency = false;
     patchN8AOPass(this.n8aoPass);
+
+
 
     this.viewmodelRenderPass = new RenderPass(this.viewmodelScene, this.viewmodelCamera);
     this.viewmodelRenderPass.clearPass.setClearFlags(false, true, false);
@@ -1054,21 +1061,101 @@ export class GameWorld {
     const group = new THREE.Group();
     const mat = createMuzzleStarMaterial(colorHex);
     const frontGeo = new THREE.PlaneGeometry(size, size);
-    const finGeo = new THREE.PlaneGeometry(size * 0.72, length);
-    finGeo.rotateX(Math.PI / 2);
-    finGeo.translate(0, 0, -length * 0.42);
+    frontGeo.translate(0, 0, -0.02);
 
-    const frontMesh = new THREE.Mesh(frontGeo, mat);
-    frontMesh.position.z = -0.02;
-    const finA = new THREE.Mesh(finGeo, mat);
-    const finB = new THREE.Mesh(finGeo, mat);
-    finB.rotation.z = Math.PI / 3;
-    const finC = new THREE.Mesh(finGeo, mat);
-    finC.rotation.z = -Math.PI / 3;
+    const mkFin = (rotZ: number): THREE.BufferGeometry => {
+      const g = new THREE.PlaneGeometry(size * 0.72, length);
+      g.rotateX(Math.PI / 2);
+      g.translate(0, 0, -length * 0.42);
+      if (rotZ !== 0) g.rotateZ(rotZ);
+      return g;
+    };
+    const parts = [frontGeo, mkFin(0), mkFin(Math.PI / 3), mkFin(-Math.PI / 3)];
+    const mergedGeo = mergeGeometries(parts, false);
+    for (const g of parts) g.dispose();
 
-    group.add(frontMesh, finA, finB, finC);
+    const mesh = new THREE.Mesh(mergedGeo ?? new THREE.PlaneGeometry(size, size), mat);
+    group.add(mesh);
     group.visible = false;
     return { group, mat };
+  }
+
+  private buildThirdPersonWeaponTemplate(source: THREE.Group): THREE.Group {
+    const out = new THREE.Group();
+    source.updateMatrixWorld(true);
+    const invRoot = source.matrixWorld.clone().invert();
+    const relMat = new THREE.Matrix4();
+    const metalGeos: THREE.BufferGeometry[] = [];
+    let metalMat: THREE.Material | null = null;
+    let fallbackMat: THREE.Material | null = null;
+
+    source.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!mat) return;
+      const lower = (mat.name || '').toLowerCase();
+      if (lower.includes('opticglass')) return;
+
+      relMat.multiplyMatrices(invRoot, obj.matrixWorld);
+      if (lower.includes('chassis')) {
+        const chassisMesh = new THREE.Mesh(obj.geometry, mat);
+        chassisMesh.applyMatrix4(relMat);
+        chassisMesh.castShadow = false;
+        chassisMesh.receiveShadow = true;
+        out.add(chassisMesh);
+        return;
+      }
+
+      if (!metalMat && (lower.includes('titanium') || lower.includes('gunmetal') || lower.includes('steel'))) {
+        metalMat = mat;
+      }
+      if (!fallbackMat) fallbackMat = mat;
+
+      const raw = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+      raw.applyMatrix4(relMat);
+      const posAttr = raw.getAttribute('position');
+      if (!posAttr) {
+        raw.dispose();
+        return;
+      }
+      if (!raw.getAttribute('normal')) raw.computeVertexNormals();
+      if (!raw.getAttribute('uv')) {
+        raw.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+      }
+      const clean = new THREE.BufferGeometry();
+      clean.setAttribute('position', raw.getAttribute('position').clone());
+      clean.setAttribute('normal', raw.getAttribute('normal').clone());
+      clean.setAttribute('uv', raw.getAttribute('uv').clone());
+      raw.dispose();
+      metalGeos.push(clean);
+    });
+
+    if (metalGeos.length > 0 && (metalMat ?? fallbackMat)) {
+      const merged = mergeGeometries(metalGeos, false);
+      for (const g of metalGeos) g.dispose();
+      if (merged) {
+        this.extraDisposables.push(merged);
+        const metalMesh = new THREE.Mesh(merged, (metalMat ?? fallbackMat)!);
+        metalMesh.castShadow = false;
+        metalMesh.receiveShadow = true;
+        out.add(metalMesh);
+      }
+    } else {
+      for (const g of metalGeos) g.dispose();
+    }
+
+    return out;
+  }
+
+  private getThirdPersonWeaponTemplates(): Record<WeaponId, THREE.Group> {
+    if (!this.thirdPersonWeaponTemplates) {
+      this.thirdPersonWeaponTemplates = {
+        discus: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_discus),
+        chaingun: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_chaingun),
+        grenade: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_grenade),
+      };
+    }
+    return this.thirdPersonWeaponTemplates;
   }
 
   private createActorVisual(actor: ActorState): ActorVisual {
@@ -1081,11 +1168,15 @@ export class GameWorld {
     if (rig.visorMat) this.extraDisposables.push(rig.visorMat);
     if (rig.commsMat) this.extraDisposables.push(rig.commsMat);
 
-    // Cast CSM shadows from primary trooper silhouette meshes (torso/head/legs) to keep draw calls <= 85 across 3 cascades
-    const shadowParts = new Set(['hipsarmor', 'chestarmor', 'headarmor', 'thigharmorl', 'thigharmorr', 'shinarmorl', 'shinarmorr']);
+    // Cast CSM shadows ONLY from the primary TeamArmor SkinnedMesh primitive (1 shadow draw call per cascade!)
+    const legacyShadowParts = new Set(['hipsarmor', 'chestarmor', 'headarmor', 'thigharmorl', 'thigharmorr', 'shinarmorl', 'shinarmorr']);
     lod0Root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
-      if (!shadowParts.has((obj.name || '').toLowerCase())) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const isTeamArmor = mats.some((m) => (m?.name || '').toLowerCase().includes('teamarmor'));
+      if (obj instanceof THREE.SkinnedMesh) {
+        obj.castShadow = isTeamArmor;
+      } else if (!isTeamArmor && !legacyShadowParts.has((obj.name || '').toLowerCase())) {
         obj.castShadow = false;
       }
     });
@@ -1125,9 +1216,10 @@ export class GameWorld {
       (rig.shoulderR ?? lod0Root).add(weaponMount);
     }
 
-    const wDiscus = cloneAssetScene(this.assets.models.weapon_discus, false, false);
-    const wChaingun = cloneAssetScene(this.assets.models.weapon_chaingun, false, false);
-    const wGrenade = cloneAssetScene(this.assets.models.weapon_grenade, false, false);
+    const tpTemplates = this.getThirdPersonWeaponTemplates();
+    const wDiscus = cloneAssetScene(tpTemplates.discus, false, true);
+    const wChaingun = cloneAssetScene(tpTemplates.chaingun, false, true);
+    const wGrenade = cloneAssetScene(tpTemplates.grenade, false, true);
     this.setupCsmForObject(wDiscus);
     this.setupCsmForObject(wChaingun);
     this.setupCsmForObject(wGrenade);
@@ -1246,17 +1338,22 @@ export class GameWorld {
       grenade: attachMuzzle(grenade, [0, 0.04, -0.60], 0xff8224, 0.56, 0.72, 0.11),
     };
 
-    // Twin crackling plasma-arc strips licking along the front Arc Discus emitter prongs on fire!
+    // Twin crackling plasma-arc strips merged into 1 draw call along the front Arc Discus emitter prongs!
     const discusArcMat = createMuzzleStarMaterial(0x4cf6ff);
     this.extraDisposables.push(discusArcMat);
     const discusArcs = new THREE.Group();
-    const arcGeo = new THREE.PlaneGeometry(0.06, 0.38);
-    arcGeo.rotateX(Math.PI / 2);
+    const arcParts: THREE.BufferGeometry[] = [];
     for (const sgn of [-1, 1]) {
-      const arc = new THREE.Mesh(arcGeo, discusArcMat);
-      arc.position.set(sgn * 0.056, 0.045, -0.44);
-      arc.rotation.z = sgn * 0.45;
-      discusArcs.add(arc);
+      const g = new THREE.PlaneGeometry(0.06, 0.38);
+      g.rotateX(Math.PI / 2);
+      g.rotateZ(sgn * 0.45);
+      g.translate(sgn * 0.056, 0.045, -0.44);
+      arcParts.push(g);
+    }
+    const mergedArcGeo = mergeGeometries(arcParts, false);
+    for (const g of arcParts) g.dispose();
+    if (mergedArcGeo) {
+      discusArcs.add(new THREE.Mesh(mergedArcGeo, discusArcMat));
     }
     discusArcs.visible = false;
     discus.add(discusArcs);
@@ -1344,7 +1441,7 @@ export class GameWorld {
     this.n8aoPass.enabled = quality === 'high';
     this.vfx.setQuality(quality);
 
-    const shadowRes = quality === 'high' ? 2048 : 1024;
+    const shadowRes = quality === 'high' ? 1536 : 1024;
     if (this.csm.shadowMapSize !== shadowRes) {
       this.csm.shadowMapSize = shadowRes;
       for (let i = 0; i < this.csm.lights.length; i++) {
@@ -1824,8 +1921,7 @@ export class GameWorld {
     const vis = this.actorVisuals.get(actorId);
     if (vis && vis.group.visible) {
       const hex = weapon === 'discus' ? 0x4eeeff : weapon === 'chaingun' ? 0xffb83d : 0xff7a22;
-      const c = new THREE.Color(hex);
-      vis.muzzleMat.uniforms.uColor.value.setRGB(c.r * 3.4, c.g * 3.4, c.b * 3.4);
+      vis.muzzleMat.uniforms.uColor.value.setHex(hex).multiplyScalar(3.4);
       vis.muzzleMat.uniforms.uIntensity.value = 1.4;
       vis.muzzleTimer = 0.065;
       vis.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
@@ -1917,21 +2013,25 @@ export class GameWorld {
 
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
-    this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
-        if ('geometry' in obj && obj.geometry && !disposedGeos.has(obj.geometry)) {
-          disposedGeos.add(obj.geometry);
-          obj.geometry.dispose();
-        }
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m && !disposedMats.has(m)) {
-            disposedMats.add(m);
-            m.dispose();
+    const disposeObjectTree = (root: THREE.Object3D): void => {
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
+          if ('geometry' in obj && obj.geometry && !disposedGeos.has(obj.geometry)) {
+            disposedGeos.add(obj.geometry);
+            obj.geometry.dispose();
+          }
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m && !disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
           }
         }
-      }
-    });
+      });
+    };
+    disposeObjectTree(this.scene);
+    disposeObjectTree(this.viewmodelScene);
 
     disposeGameAssets(this.assets);
     this.renderer.dispose();

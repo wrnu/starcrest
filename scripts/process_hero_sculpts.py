@@ -729,7 +729,7 @@ def unwrap_and_bake_objects_2k(objs, prefix, style):
     return alb_path, nrm_path, orm_path
 
 
-def export_glb(filename, required_nodes=None, max_tris=None, expected_y_range=None):
+def export_glb(filename, required_nodes=None, max_tris=None, expected_y_range=None, export_skins=False):
     out_path = os.path.join(OUT_DIR, filename)
     bpy.context.view_layer.update()
 
@@ -741,6 +741,9 @@ def export_glb(filename, required_nodes=None, max_tris=None, expected_y_range=No
 
     for obj in bpy.context.scene.objects:
         nodes.add(obj.name)
+        if obj.type == "ARMATURE":
+            for b in obj.data.bones:
+                nodes.add(b.name)
         if obj.type != "MESH":
             continue
         mw = obj.matrix_world
@@ -774,7 +777,9 @@ def export_glb(filename, required_nodes=None, max_tris=None, expected_y_range=No
         filepath=out_path,
         export_format="GLB",
         export_yup=True,
-        export_apply=True,
+        export_apply=not export_skins,
+        export_skins=export_skins,
+        export_all_influences=False,
         export_texcoords=True,
         export_normals=True,
         export_tangents=True,
@@ -1092,21 +1097,103 @@ def process_trooper():
         o.data.materials.clear()
         o.data.materials.append(team_armor_mat)
 
+    # Snapshot armor meshes for UV-preserving LOD1 BEFORE collapsing LOD0 into a single SkinnedMesh
+    bpy.context.view_layer.update()
+    lod1_snapshots = [(o.name, o.data.copy(), o.matrix_world.copy()) for o in armor_objs]
+
+    # Convert all 38 rig-parented meshes into ONE single multi-primitive SkinnedMesh (6 draw calls total!)
+    # rigidly weighted (1.0) to an identical 24-bone Armature with exact identity glTF bone rest rotations.
+    rig_empties = [
+        root, hips, spine, chest, neck, head, comms_beacon,
+        jetpack, wing_l, wing_r, nozzle_l, nozzle_r,
+        shoulder_l, elbow_l, shoulder_r, elbow_r, weapon_mount,
+        hip_l, knee_l, ankle_l, hip_r, knee_r, ankle_r,
+    ]
+    visor_obj = bpy.data.objects.get("HelmetVisor")
+    bone_specs = []
+    for emp in rig_empties:
+        bone_specs.append((emp.name, emp.parent.name if emp.parent else None, emp.matrix_world.translation.copy()))
+        if emp is head and visor_obj is not None:
+            bone_specs.append(("HelmetVisor", "Head", visor_obj.matrix_world.translation.copy()))
+
+    # Create Armature with vertical +Z bones (roll=0) -> exact identity [0,0,0,1] rest rotation in glTF (+Y up)!
+    arm_data = bpy.data.armatures.new("TrooperArmatureData")
+    arm_obj = bpy.data.objects.new("TrooperArmature", arm_data)
+    bpy.context.collection.objects.link(arm_obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    arm_obj.select_set(True)
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    created_bones = {}
+    for b_name, b_parent, b_pos in bone_specs:
+        eb = arm_data.edit_bones.new(b_name)
+        eb.head = b_pos
+        eb.tail = Vector((b_pos.x, b_pos.y, b_pos.z + 0.08))
+        eb.roll = 0.0
+        if b_parent and b_parent in created_bones:
+            eb.parent = created_bones[b_parent]
+            eb.use_connect = False
+        created_bones[b_name] = eb
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Apply world transforms to every mesh and assign rigid 1.0 weight to its corresponding bone
+    mesh_objs = [o for o in list(bpy.context.scene.objects) if o.type == "MESH"]
+    for obj in mesh_objs:
+        bone_name = "HelmetVisor" if obj.name == "HelmetVisor" else (obj.parent.name if obj.parent else "TrooperRoot")
+        if bone_name not in created_bones:
+            bone_name = "TrooperRoot"
+        mw = obj.matrix_world.copy()
+        obj.parent = None
+        obj.matrix_world = mw
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        vg = obj.vertex_groups.new(name=bone_name)
+        v_indices = list(range(len(obj.data.vertices)))
+        if v_indices:
+            vg.add(v_indices, 1.0, "REPLACE")
+
+    # Join all 38 meshes into ONE multi-material SkinnedMesh (6 primitives = 6 draw calls total!)
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in mesh_objs:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = mesh_objs[0]
+    bpy.ops.object.join()
+    skinned_mesh = bpy.context.view_layer.objects.active
+    skinned_mesh.name = "TrooperSkinnedMesh"
+    skinned_mesh.parent = arm_obj
+    arm_mod = skinned_mesh.modifiers.new("TrooperSkin", "ARMATURE")
+    arm_mod.object = arm_obj
+    arm_mod.use_vertex_groups = True
+
+    # Triangulate cleanly before exporting skinned mesh (since export_apply=False preserves Armature modifier)
+    tri_lod0 = skinned_mesh.modifiers.new("TriangulateLOD0", "TRIANGULATE")
+    tri_lod0.quad_method = "FIXED"
+    tri_lod0.keep_custom_normals = True
+    bpy.ops.object.select_all(action="DESELECT")
+    skinned_mesh.select_set(True)
+    bpy.context.view_layer.objects.active = skinned_mesh
+    bpy.ops.object.modifier_apply(modifier=tri_lod0.name)
+
+    # Remove original rig Empties so bone nodes own the exact canonical rig names
+    for emp in rig_empties:
+        if emp.name in bpy.data.objects:
+            bpy.data.objects.remove(emp, do_unlink=True)
+
     required_19 = [
         "TrooperRoot", "Hips", "Spine", "Chest", "Neck", "Head", "HelmetVisor", "CommsBeacon",
         "Jetpack", "WingL", "WingR", "NozzleL", "NozzleR",
         "ShoulderL", "ElbowL", "ShoulderR", "ElbowR", "WeaponMount",
         "HipL", "KneeL", "AnkleL", "HipR", "KneeR", "AnkleR",
     ]
-    export_glb("trooper.glb", required_nodes=required_19, max_tris=12500, expected_y_range=(0.0, 2.04))
+    export_glb("trooper.glb", required_nodes=required_19, max_tris=12500, expected_y_range=(0.0, 2.04), export_skins=True)
 
-    # Build clean UV-preserving LOD1 (<= 2,800 tris) by duplicating & joining armor + torso into one mesh
+    # Build clean UV-preserving LOD1 (<= 2,800 tris) from the snapshotted armor meshes
     lod1_clones = []
-    bpy.context.view_layer.update()
-    for o in armor_objs:
-        dup_mesh = o.data.copy()
-        dup = bpy.data.objects.new(f"LOD1_{o.name}", dup_mesh)
-        dup.matrix_world = o.matrix_world.copy()
+    for name, dup_mesh, mw in lod1_snapshots:
+        dup = bpy.data.objects.new(f"LOD1_{name}", dup_mesh)
+        dup.matrix_world = mw
         bpy.context.collection.objects.link(dup)
         lod1_clones.append(dup)
 

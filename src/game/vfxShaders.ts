@@ -456,13 +456,8 @@ export function createPyroFireballMaterial(): THREE.ShaderMaterial {
       }
 
       float fbm3(vec3 p) {
-        float v = 0.0;
-        float a = 0.5;
-        for (int i = 0; i < 4; i++) {
-          v += a * noise3(p);
-          p = p * 2.12 + vec3(3.1, 7.4, 2.9);
-          a *= 0.5;
-        }
+        float v = 0.62 * noise3(p);
+        v += 0.38 * noise3(p * 2.12 + vec3(3.1, 7.4, 2.9));
         return v;
       }
 
@@ -475,7 +470,7 @@ export function createPyroFireballMaterial(): THREE.ShaderMaterial {
         float ndv = clamp(abs(dot(nW, vW)), 0.0, 1.0);
 
         float turb = fbm3(vNoisePos * 1.45 + vec3(0.0, -t * 1.8, uSeed));
-        float fine = fbm3(vNoisePos * 3.4 - vec3(t * 2.2, 0.0, uSeed * 1.3));
+        float fine = noise3(vNoisePos * 3.6 - vec3(t * 2.2, 0.0, uSeed * 1.3));
 
         // Animated FBM erosion dissolve at end of life
         float erodeThresh = smoothstep(0.42, 0.98, t) * 0.88;
@@ -673,7 +668,7 @@ export function createMuzzleStarMaterial(colorHex: number): THREE.ShaderMaterial
         if (uIntensity <= 0.01) discard;
         vec2 p = vUv * 2.0 - 1.0;
         float r = length(p);
-        float ang = atan(p.y, p.x);
+        float ang = r > 1e-4 ? atan(p.y, p.x) : 0.0;
         float spikes = pow(max(0.0001, abs(cos(ang * 4.0))), 3.0) * 0.55
                      + pow(max(0.0001, abs(sin(ang * 2.0))), 2.2) * 0.35;
         float starR = 0.24 + spikes * 0.72;

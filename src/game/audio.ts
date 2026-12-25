@@ -168,6 +168,7 @@ export class SoundEngine {
   private uiBus: GainNode | null = null;
   private radioBus: GainNode | null = null;
   private activeVoiceSource: AudioBufferSourceNode | null = null;
+  private activeVoiceNodes: AudioNode[] = [];
   private reverbSend: GainNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturn: GainNode | null = null;
@@ -456,10 +457,16 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     const silenced = this.muted || this.paused || this.hidden;
     const masterTarget = silenced ? 0 : clamp(this.settings.masterVolume, 0, 1) * 0.85;
+    const sfxVol = clamp(this.settings.sfxVolume, 0, 1);
+    const ambientVol = clamp(this.settings.ambientVolume, 0, 1) * (this.activeVoiceSource ? 0.75 : 1.0);
     this.masterBus.gain.setTargetAtTime(masterTarget, now, silenced ? 0.04 : 0.02);
-    this.sfxBus.gain.setTargetAtTime(clamp(this.settings.sfxVolume, 0, 1), now, 0.02);
-    this.ambientBus.gain.setTargetAtTime(clamp(this.settings.ambientVolume, 0, 1), now, 0.02);
-    this.uiBus.gain.setTargetAtTime(clamp(this.settings.sfxVolume, 0, 1) * 0.92, now, 0.02);
+    this.sfxBus.gain.setTargetAtTime(sfxVol, now, 0.02);
+    if (this.radioBus) {
+      this.radioBus.gain.setTargetAtTime(sfxVol, now, 0.02);
+    }
+    this.ambientBus.gain.cancelScheduledValues?.(now);
+    this.ambientBus.gain.setTargetAtTime(ambientVol, now, 0.02);
+    this.uiBus.gain.setTargetAtTime(sfxVol * 0.92, now, 0.02);
   }
 
   setSettings(partial: Partial<AudioSettings>): void {
@@ -1249,9 +1256,20 @@ export class SoundEngine {
     }
   }
 
+  private disconnectVoiceNodes(nodes: AudioNode[]): void {
+    for (let i = 0; i < nodes.length; i++) {
+      try {
+        nodes[i].disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   stopActiveVoice(): void {
     if (this.activeVoiceSource) {
       try {
+        this.activeVoiceSource.onended = null;
         this.activeVoiceSource.stop();
         this.activeVoiceSource.disconnect();
       } catch {
@@ -1259,8 +1277,14 @@ export class SoundEngine {
       }
       this.activeVoiceSource = null;
     }
+    if (this.activeVoiceNodes.length > 0) {
+      this.disconnectVoiceNodes(this.activeVoiceNodes);
+      this.activeVoiceNodes = [];
+    }
     if (this.ctx && this.ambientBus) {
-      setAudioParamSmooth(this.ambientBus.gain, this.settings.ambientVolume, this.ctx.currentTime, 0.08);
+      const now = this.ctx.currentTime;
+      this.ambientBus.gain.cancelScheduledValues?.(now);
+      setAudioParamSmooth(this.ambientBus.gain, clamp(this.settings.ambientVolume, 0, 1), now, 0.08);
     }
   }
 
@@ -1276,6 +1300,7 @@ export class SoundEngine {
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
+    const transientNodes: AudioNode[] = [];
 
     // Radio bus feed (clear helmet comms)
     if (opts.radioMix > 0.02) {
@@ -1283,6 +1308,7 @@ export class SoundEngine {
       rGain.gain.value = clamp(opts.radioMix, 0, 1.2) * 0.85;
       src.connect(rGain);
       rGain.connect(this.radioBus);
+      transientNodes.push(rGain);
     }
 
     // 3D HRTF spatial trooper helmet projection when nearby (< 75m)
@@ -1294,28 +1320,36 @@ export class SoundEngine {
       src.connect(panner);
       panner.connect(sGain);
       sGain.connect(this.sfxBus);
+      transientNodes.push(panner, sGain);
     }
 
-    // Duck ambient wind subtly by -2.5dB (~0.75x) while trooper speaks
+    // Duck ambient wind subtly by -2.5dB (~0.75x) while trooper speaks; restore dynamically in onended
     if (this.ambientBus) {
-      const ducked = this.settings.ambientVolume * 0.75;
+      const ducked = clamp(this.settings.ambientVolume, 0, 1) * 0.75;
+      this.ambientBus.gain.cancelScheduledValues?.(now);
       setAudioParamSmooth(this.ambientBus.gain, ducked, now, 0.04);
-      const dur = Math.max(0.5, buffer.duration || opts.durationSec);
-      this.ambientBus.gain.setTargetAtTime(this.settings.ambientVolume, now + dur, 0.12);
     }
 
     src.onended = () => {
-      if (this.activeVoiceSource === src) {
-        this.activeVoiceSource = null;
-      }
       try {
         src.disconnect();
       } catch {
         // ignore
       }
+      this.disconnectVoiceNodes(transientNodes);
+      if (this.activeVoiceSource === src) {
+        this.activeVoiceSource = null;
+        this.activeVoiceNodes = [];
+        if (this.ctx && this.ambientBus) {
+          const t = this.ctx.currentTime;
+          this.ambientBus.gain.cancelScheduledValues?.(t);
+          setAudioParamSmooth(this.ambientBus.gain, clamp(this.settings.ambientVolume, 0, 1), t, 0.12);
+        }
+      }
     };
 
     this.activeVoiceSource = src;
+    this.activeVoiceNodes = transientNodes;
     src.start(now);
   }
 

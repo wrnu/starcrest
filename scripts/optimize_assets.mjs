@@ -23,7 +23,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { NodeIO } from '@gltf-transform/core';
+import { NodeIO, PropertyType } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import {
   prune,
@@ -322,7 +322,11 @@ async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexS
     stripSharedMaterialTextures(document);
   }
 
-  const transforms = [prune({ keepAttributes: true, keepLeaves: true }), dedup(), weld()];
+  const transforms = [
+    prune({ keepAttributes: true, keepLeaves: true }),
+    dedup({ propertyTypes: [PropertyType.ACCESSOR, PropertyType.MESH, PropertyType.TEXTURE] }),
+    weld(),
+  ];
   if (simplifyRatio !== null) {
     transforms.push(
       simplify({ simplifier: MeshoptSimplifier, ratio: simplifyRatio, error: 0.015 })

@@ -149,6 +149,9 @@ describe('SoundEngine routing, dead-player loop handling & local weapon fire reg
       setTargetAtTime(v: number) {
         this.value = v;
       },
+      cancelScheduledValues() {
+        return this;
+      },
     });
     let nodeId = 0;
     const makeNode = (kind: string) => {
@@ -343,6 +346,32 @@ describe('SoundEngine routing, dead-player loop handling & local weapon fire reg
       engine.setPaused(false);
       engine.playWeaponFire('discus', { x: 0, y: 20, z: 0 }, { x: 0, y: 20, z: 0 }, true);
       expect(engine.getTelemetry().activeOneShotVoices).toBe(0);
+
+      // radioBus must follow sfxVolume (setting sfxVolume=0 silences radio comms)
+      const voiceIntern = engine as unknown as {
+        radioBus: { gain: { value: number } };
+        ambientBus: { gain: { value: number } };
+        activeVoiceSource: { onended: (() => void) | null } | null;
+        activeVoiceNodes: Array<{ disconnect: () => void }>;
+      };
+      engine.setSettings({ sfxVolume: 0 });
+      expect(voiceIntern.radioBus.gain.value).toBe(0);
+      engine.setSettings({ sfxVolume: 0.75, ambientVolume: 0.8 });
+      expect(voiceIntern.radioBus.gain.value).toBeCloseTo(0.75, 4);
+
+      // Playing a voice ducks ambient wind; lowering ambientVolume mid-speech must NOT snap back to stale 0.8 on end
+      const dummyBuf = { duration: 1.5 } as unknown as AudioBuffer;
+      engine.playVoiceBuffer(dummyBuf, { pos: { x: 2, y: 20, z: 2 }, spatial: true, radioMix: 1.0, durationSec: 1.5 });
+      expect(voiceIntern.ambientBus.gain.value).toBeCloseTo(0.6, 4);
+      expect(voiceIntern.activeVoiceNodes.length).toBeGreaterThan(0);
+
+      engine.setSettings({ ambientVolume: 0.2 });
+      expect(voiceIntern.ambientBus.gain.value).toBeCloseTo(0.15, 4);
+
+      // Simulate voice clip finishing -> restores current 0.2 (not stale 0.8) and clears transient nodes
+      voiceIntern.activeVoiceSource?.onended?.();
+      expect(voiceIntern.ambientBus.gain.value).toBeCloseTo(0.2, 4);
+      expect(voiceIntern.activeVoiceNodes.length).toBe(0);
 
       engine.dispose();
     } finally {

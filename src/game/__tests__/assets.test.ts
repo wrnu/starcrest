@@ -194,6 +194,13 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     ]) {
       expect(trooperNodes.has(req), `trooper.glb missing rig node ${req}`).toBe(true);
     }
+    // Enforce single SkinnedMesh draw-call discipline (<= 8 primitives total, never 38 separate mesh nodes!)
+    expect(trooperDoc.getRoot().listSkins().length).toBe(1);
+    const trooperPrims = trooperDoc
+      .getRoot()
+      .listMeshes()
+      .reduce((acc, m) => acc + m.listPrimitives().length, 0);
+    expect(trooperPrims).toBeLessThanOrEqual(8);
 
     // Verify weapon & tower anchor empties survived optimization
     const discusDoc = await io.read(path.join(MODELS_DIR, 'weapon_discus.glb'));
@@ -206,11 +213,13 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(cgNodes.has('BarrelCluster')).toBe(true);
     expect(cgNodes.has('MuzzlePoint')).toBe(true);
     expect(cgNodes.has('EjectPort')).toBe(true);
+    expect(cgDoc.getRoot().listMaterials().some((m) => m.getName() === 'CarbonUndersuit')).toBe(true);
 
     const glDoc = await io.read(path.join(MODELS_DIR, 'weapon_grenade.glb'));
     const glNodes = new Set(glDoc.getRoot().listNodes().map((n) => n.getName()));
     expect(glNodes.has('AmmoDrum')).toBe(true);
     expect(glNodes.has('MuzzlePoint')).toBe(true);
+    expect(glDoc.getRoot().listMaterials().some((m) => m.getName() === 'CarbonUndersuit')).toBe(true);
 
     const towerDoc = await io.read(path.join(MODELS_DIR, 'base_tower.glb'));
     const towerNodes = new Set(towerDoc.getRoot().listNodes().map((n) => n.getName()));

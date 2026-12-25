@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
-import { VoiceCommsEngine } from './voice';
+import { resolveVoicePersona, VoiceCommsEngine } from './voice';
 import { computeBotInput, createTeamBots } from './bots';
 import { BASES, CTF, PHYSICS, WEAPON_ORDER, WEAPONS } from './config';
 import {
@@ -128,6 +128,7 @@ export class GameEngine {
     this.hud = new HudRenderer(hudRoot);
     this.sound = new SoundEngine();
     this.voice = new VoiceCommsEngine(this.sound);
+    this.voice.prefetch();
     this.callbacks = callbacks;
 
     this.world.registerDebugHooks({
@@ -756,7 +757,29 @@ export class GameEngine {
         this.sound.playFlagCue(ev.team === this.player.team ? 'grab_enemy' : 'grab_ally');
         this.world.vfx.spawnFlagBurst(this.ctf.flags[ev.team].pos, ev.team);
         const grabber = this.findActorById(ev.actorId);
-        if (grabber) {
+        if (ev.team === this.player.team) {
+          // Enemy stole OUR flag: an allied squadmate calls the defensive alert ("Enemy took our flag!")
+          const ally =
+            this.actors.find((a) => !a.isPlayer && a.team === this.player.team && a.alive) ??
+            this.actors.find((a) => !a.isPlayer && a.team === this.player.team);
+          if (ally) {
+            const persona = resolveVoicePersona(ally.name);
+            this.voice.trigger(
+              {
+                actorId: ally.id,
+                actorName: ally.name,
+                team: ally.team,
+                role: ally.role,
+                category: 'flag_grab',
+                preferredLineId: persona === 'heavy_m' ? 'flag_grab_04' : 'flag_grab_03',
+                pos: ally.pos,
+              },
+              this.player.pos
+            );
+          }
+        } else if (grabber) {
+          // Player or ally stole the ENEMY flag: carrier calls the offensive grab ("I've got their flag!")
+          const persona = resolveVoicePersona(grabber.isPlayer ? 'You' : grabber.name);
           this.voice.trigger(
             {
               actorId: grabber.id,
@@ -764,6 +787,7 @@ export class GameEngine {
               team: grabber.team,
               role: grabber.isPlayer ? 'player' : grabber.role,
               category: 'flag_grab',
+              preferredLineId: persona === 'recon_f' ? 'flag_grab_02' : 'flag_grab_01',
               pos: grabber.pos,
               isPlayer: grabber.isPlayer,
             },
