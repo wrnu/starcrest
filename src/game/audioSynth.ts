@@ -160,8 +160,9 @@ function createMono(ctx: BaseAudioContext, durSec: number, fill: (out: Float32Ar
 }
 
 /**
- * Stereo 2.0s Mistfall Valley Alpine Canyon Impulse Response:
- * 4 discrete mountain-ridge early reflections + stereo-decorrelated cold-air tail (4.8kHz -> 700Hz).
+ * Stereo 2.0s Mistfall Valley Alpine Canyon Impulse Response (v8):
+ * Asymmetric left/right mountain-ridge early reflections (28ms, 59ms, 104ms, 178ms + diffuse
+ * secondary canyon walls) and a smoothly damped cold-air stereo-decorrelated tail (5.2kHz -> 550Hz).
  */
 function buildAlpineImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
   const sr = ctx.sampleRate;
@@ -178,51 +179,61 @@ function buildAlpineImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
   left[0] = 0.0;
   right[0] = 0.0;
 
-  // 4 discrete early mountain-ridge reflections (38ms L, 74ms R, 118ms L/R, 175ms R/L)
-  const taps: Array<{ ms: number; gL: number; gR: number; width: number }> = [
-    { ms: 38, gL: 0.44, gR: 0.14, width: 12 },
-    { ms: 74, gL: 0.16, gR: 0.38, width: 18 },
-    { ms: 118, gL: 0.28, gR: 0.26, width: 24 },
-    { ms: 175, gL: 0.20, gR: 0.24, width: 32 },
+  // Asymmetric Mistfall Valley ridge early reflections (28ms, 59ms, 104ms, 178ms + diffuse far walls)
+  const taps: Array<{ msL: number; msR: number; gL: number; gR: number; width: number }> = [
+    { msL: 28, msR: 34, gL: 0.44, gR: 0.15, width: 14 },
+    { msL: 64, msR: 59, gL: 0.16, gR: 0.40, width: 20 },
+    { msL: 104, msR: 112, gL: 0.30, gR: 0.24, width: 28 },
+    { msL: 185, msR: 178, gL: 0.20, gR: 0.27, width: 38 },
+    { msL: 248, msR: 262, gL: 0.14, gR: 0.13, width: 48 },
   ];
   for (const tap of taps) {
-    const start = Math.floor((tap.ms / 1000) * sr);
-    for (let k = 0; k < tap.width && start + k < len; k++) {
-      const env = Math.sin((k / tap.width) * Math.PI);
-      left[start + k] += (rngL() * 2 - 1) * tap.gL * env;
-      right[start + k] += (rngR() * 2 - 1) * tap.gR * env;
+    const startL = Math.floor((tap.msL / 1000) * sr);
+    const startR = Math.floor((tap.msR / 1000) * sr);
+    let smoothL = 0;
+    let smoothR = 0;
+    for (let k = 0; k < tap.width; k++) {
+      const env = Math.sin(((k + 0.5) / tap.width) * Math.PI);
+      smoothL = smoothL * 0.45 + (rngL() * 2 - 1) * 0.55;
+      smoothR = smoothR * 0.45 + (rngR() * 2 - 1) * 0.55;
+      if (startL + k < len) left[startL + k] += smoothL * tap.gL * env;
+      if (startR + k < len) right[startR + k] += smoothR * tap.gR * env;
     }
   }
 
-  // Exponentially decaying stereo-decorrelated cold-air pink tail
+  // Exponentially decaying stereo-decorrelated cold-air tail with smooth 2-pole HF damping
   let pinkL0 = 0, pinkL1 = 0, pinkL2 = 0;
   let pinkR0 = 0, pinkR1 = 0, pinkR2 = 0;
-  let lpL = 0;
-  let lpR = 0;
-  const preDelay = Math.floor(0.028 * sr);
+  let lpL1 = 0, lpL2 = 0;
+  let lpR1 = 0, lpR2 = 0;
+  const preDelay = Math.floor(0.024 * sr);
+  const fadeOutSamples = Math.floor(0.18 * sr);
 
   for (let i = preDelay; i < len; i++) {
     const t = (i - preDelay) / sr;
-    const decay = Math.exp(-t / 0.56) * (1 - Math.exp(-t / 0.035));
-    const cutoff = 4800 * Math.pow(700 / 4800, Math.min(1, t / 1.85));
+    const tailFade = i > len - fadeOutSamples ? Math.cos(((i - (len - fadeOutSamples)) / fadeOutSamples) * Math.PI * 0.5) : 1.0;
+    const decay = Math.exp(-t / 0.54) * (1 - Math.exp(-t / 0.032)) * tailFade;
+    const cutoff = 5200 * Math.pow(550 / 5200, Math.min(1, t / 1.8));
     const alpha = 1 - Math.exp((-2 * Math.PI * cutoff) / sr);
 
     const wL = rngL() * 2 - 1;
     pinkL0 = 0.997 * pinkL0 + wL * 0.029;
     pinkL1 = 0.985 * pinkL1 + wL * 0.032;
     pinkL2 = 0.950 * pinkL2 + wL * 0.048;
-    const pL = (pinkL0 + pinkL1 + pinkL2 + wL * 0.14) * 0.55;
-    lpL += alpha * (pL - lpL);
+    const pL = (pinkL0 + pinkL1 + pinkL2 + wL * 0.11) * 0.56;
+    lpL1 += alpha * (pL - lpL1);
+    lpL2 += alpha * (lpL1 - lpL2);
 
     const wR = rngR() * 2 - 1;
     pinkR0 = 0.997 * pinkR0 + wR * 0.029;
     pinkR1 = 0.985 * pinkR1 + wR * 0.032;
     pinkR2 = 0.950 * pinkR2 + wR * 0.048;
-    const pR = (pinkR0 + pinkR1 + pinkR2 + wR * 0.14) * 0.55;
-    lpR += alpha * (pR - lpR);
+    const pR = (pinkR0 + pinkR1 + pinkR2 + wR * 0.11) * 0.56;
+    lpR1 += alpha * (pR - lpR1);
+    lpR2 += alpha * (lpR1 - lpR2);
 
-    left[i] += lpL * decay * 0.52;
-    right[i] += lpR * decay * 0.52;
+    left[i] += lpL2 * decay * 0.54;
+    right[i] += lpR2 * decay * 0.54;
   }
 
   normalizePeak(left, 0.72);
@@ -727,82 +738,131 @@ export function buildSoundBank(ctx: BaseAudioContext): SoundBank {
     })
   );
 
-  // 6. Combat & CTF UI cues
+  // 6. Combat & CTF UI cues (v8 polished harmonics & crisp attack envelopes)
   buffers.set(
     'hitmarker',
     makeVariants(ctx, 2, 0.07, 4101, (out, sr, rng, v) => {
-      const f = 1750 + v * 140;
+      const f = 1820 + v * 150;
+      const bp = makeBP(3900 + v * 260, 2.6, sr);
       for (let i = 0; i < out.length; i++) {
         const t = i / sr;
-        const tick = (Math.sin(2 * Math.PI * f * t) * 0.65 + (rng() * 2 - 1) * 0.35) * Math.exp(-t * 78);
-        out[i] = softClip(tick, 1.4);
+        const atk = Math.sin(Math.min(1, t / 0.0018) * Math.PI * 0.5);
+        const body =
+          (Math.sin(2 * Math.PI * f * t) * 0.62 +
+            Math.sin(2 * Math.PI * (f * 2.02) * t) * 0.24) *
+          Math.exp(-t * 76);
+        const snap = bp(rng() * 2 - 1) * Math.exp(-t * 115) * 0.72;
+        out[i] = softClip((body + snap) * atk, 1.35);
       }
-      normalizePeak(out, 0.85);
+      normalizePeak(out, 0.86);
     })
   );
 
   buffers.set(
     'kill_confirm',
-    makeVariants(ctx, 1, 0.22, 4120, (out, sr) => {
+    makeVariants(ctx, 1, 0.24, 4120, (out, sr) => {
       for (let i = 0; i < out.length; i++) {
         const t = i / sr;
-        const s1 = Math.sin(2 * Math.PI * 1320 * t) * Math.exp(-t * 42) * 0.7;
-        const s2 = t > 0.055 ? (Math.sin(2 * Math.PI * 1980 * (t - 0.055)) * 0.75 + Math.sin(2 * Math.PI * 2640 * (t - 0.055)) * 0.35) * Math.exp(-(t - 0.055) * 18) : 0;
-        out[i] = s1 + s2;
+        const atk1 = Math.sin(Math.min(1, t / 0.003) * Math.PI * 0.5);
+        const s1 =
+          (Math.sin(2 * Math.PI * 1318.51 * t) * 0.68 +
+            Math.sin(2 * Math.PI * 2637.02 * t) * 0.24) *
+          atk1 *
+          Math.exp(-t * 38);
+        let s2 = 0;
+        if (t > 0.052) {
+          const dt = t - 0.052;
+          const atk2 = Math.sin(Math.min(1, dt / 0.004) * Math.PI * 0.5);
+          s2 =
+            (Math.sin(2 * Math.PI * 1975.53 * dt) * 0.70 +
+              Math.sin(2 * Math.PI * 2637.02 * dt) * 0.34 +
+              Math.sin(2 * Math.PI * 3951.07 * dt) * 0.16) *
+            atk2 *
+            Math.exp(-dt * 16.5);
+        }
+        out[i] = softClip(s1 + s2, 1.25);
       }
       normalizePeak(out, 0.90);
     })
   );
 
-  // Skyshot: shimmering 4-note A5-C#6-E6-A6 chord + warm sub-boom
+  // Skyshot: shimmering 4-note A5-C#6-E6-A6 chord + detuned crystalline overtone + warm sub-boom
   buffers.set(
     'skyshot_chime',
-    makeVariants(ctx, 1, 0.85, 4130, (out, sr) => {
+    makeVariants(ctx, 1, 0.88, 4130, (out, sr) => {
       const notes = [880, 1108.73, 1318.51, 1760];
       for (let i = 0; i < out.length; i++) {
         const t = i / sr;
-        let sample = Math.sin(2 * Math.PI * (110 * Math.pow(0.5, t / 0.28)) * t) * Math.exp(-t * 9) * 0.45;
+        const subAtk = Math.sin(Math.min(1, t / 0.004) * Math.PI * 0.5);
+        let sample =
+          Math.sin(2 * Math.PI * (112 * Math.pow(0.48, t / 0.28)) * t) *
+          subAtk *
+          Math.exp(-t * 8.5) *
+          0.44;
         for (let n = 0; n < notes.length; n++) {
-          const dt = t - n * 0.048;
+          const dt = t - n * 0.044;
           if (dt >= 0) {
-            const env = Math.sin(Math.min(1, dt / 0.008) * Math.PI * 0.5) * Math.exp(-dt * 4.2);
-            sample += (Math.sin(2 * Math.PI * notes[n] * dt) * 0.6 + Math.sin(2 * Math.PI * notes[n] * 2 * dt) * 0.2) * env * 0.36;
+            const env = Math.sin(Math.min(1, dt / 0.006) * Math.PI * 0.5) * Math.exp(-dt * 3.9);
+            const shimmer = 0.92 + 0.08 * Math.sin(2 * Math.PI * (6.2 + n * 1.1) * dt);
+            sample +=
+              (Math.sin(2 * Math.PI * notes[n] * dt) * 0.56 +
+                Math.sin(2 * Math.PI * notes[n] * 2.0 * dt) * 0.22 +
+                Math.sin(2 * Math.PI * notes[n] * 3.004 * dt) * 0.10) *
+              shimmer *
+              env *
+              0.36;
           }
         }
-        out[i] = softClip(sample, 1.25);
+        out[i] = softClip(sample, 1.22);
       }
       normalizePeak(out, 0.92);
     })
   );
 
-  // Brass/chime CTF cues
-  const makeChordCue = (freqs: number[], step: number, dur: number, seed: number, urgent = false): AudioBuffer[] =>
+  // Brass/chime CTF cues with warm sub-anchor, fifth/octave shimmer & crisp attack envelopes
+  const makeChordCue = (
+    freqs: number[],
+    step: number,
+    dur: number,
+    seed: number,
+    urgent = false,
+    radiant = false
+  ): AudioBuffer[] =>
     makeVariants(ctx, 1, dur, seed, (out, sr) => {
+      const root = freqs[0] * 0.5;
       for (let i = 0; i < out.length; i++) {
         const t = i / sr;
-        let s = 0;
+        let s =
+          Math.sin(2 * Math.PI * root * t) *
+          Math.sin(Math.min(1, t / 0.008) * Math.PI * 0.5) *
+          Math.exp(-t * (urgent ? 5.2 : 3.6)) *
+          (radiant ? 0.26 : 0.18);
         for (let n = 0; n < freqs.length; n++) {
           const dt = t - n * step;
           if (dt >= 0) {
             const f = freqs[n];
-            const env = Math.sin(Math.min(1, dt / 0.01) * Math.PI * 0.5) * Math.exp(-dt * (urgent ? 6.5 : 4.8));
+            const decayRate = urgent ? 6.2 : radiant ? 3.8 : 4.6;
+            const env = Math.sin(Math.min(1, dt / 0.007) * Math.PI * 0.5) * Math.exp(-dt * decayRate);
+            const detune = urgent ? 1.006 : 1.0025;
             const brass =
-              Math.sin(2 * Math.PI * f * dt) * 0.65 +
-              Math.sin(2 * Math.PI * f * 2 * dt) * (urgent ? 0.35 : 0.22) +
-              Math.sin(2 * Math.PI * f * 3 * dt) * (urgent ? 0.18 : 0.08);
-            s += brass * env * 0.42;
+              Math.sin(2 * Math.PI * f * dt) * 0.56 +
+              Math.sin(2 * Math.PI * (f * detune) * dt) * 0.18 +
+              Math.sin(2 * Math.PI * f * 2 * dt) * (urgent ? 0.34 : 0.24) +
+              Math.sin(2 * Math.PI * f * 3 * dt) * (urgent ? 0.18 : 0.10);
+            const bell = radiant ? Math.sin(2 * Math.PI * f * 4 * dt) * Math.exp(-dt * 12) * 0.12 : 0;
+            s += (brass + bell) * env * 0.40;
           }
         }
-        out[i] = softClip(s, 1.3);
+        out[i] = softClip(s, 1.28);
       }
-      normalizePeak(out, 0.88);
+      normalizePeak(out, 0.89);
     });
 
-  buffers.set('flag_grab_ally', makeChordCue([523.25, 659.25, 783.99], 0.065, 0.52, 4201));
-  buffers.set('flag_grab_enemy', makeChordCue([440, 415.3, 311.13], 0.08, 0.56, 4211, true));
-  buffers.set('flag_return', makeChordCue([659.25, 523.25], 0.075, 0.42, 4221));
-  buffers.set('flag_capture', makeChordCue([523.25, 659.25, 783.99, 1046.5], 0.075, 0.82, 4231));
-  buffers.set('flag_drop', makeChordCue([493.88, 392.0], 0.07, 0.36, 4241));
+  buffers.set('flag_grab_ally', makeChordCue([523.25, 659.25, 783.99], 0.06, 0.54, 4201, false, true));
+  buffers.set('flag_grab_enemy', makeChordCue([440, 415.3, 311.13], 0.075, 0.58, 4211, true, false));
+  buffers.set('flag_return', makeChordCue([659.25, 783.99, 523.25], 0.06, 0.44, 4221, false, true));
+  buffers.set('flag_capture', makeChordCue([523.25, 659.25, 783.99, 1046.5, 1174.66], 0.068, 0.90, 4231, false, true));
+  buffers.set('flag_drop', makeChordCue([493.88, 392.0], 0.068, 0.38, 4241, false, false));
 
   buffers.set(
     'comms_squelch',

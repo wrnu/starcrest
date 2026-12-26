@@ -19,6 +19,8 @@ describe('Sci-Fi Trooper Voice Pack, Personas & Tactical VoiceDirector (STARCRES
     expect(fs.existsSync(manifestPath), 'missing public/audio/voices/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as VoiceManifest;
+    expect(manifest.version).toBeGreaterThanOrEqual(2);
+    expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-voicedesign');
     expect(manifest.count).toBeGreaterThanOrEqual(40);
     expect(manifest.lines.length).toBe(manifest.count);
 

@@ -25,6 +25,7 @@ export interface VoiceManifestEntry {
 
 export interface VoiceManifest {
   version: number;
+  engine?: string;
   count: number;
   lines: VoiceManifestEntry[];
 }

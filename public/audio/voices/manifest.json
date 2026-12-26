@@ -1,5 +1,6 @@
 {
-  "version": 1,
+  "version": 2,
+  "engine": "qwen3-tts-12hz-1.7b-voicedesign",
   "count": 40,
   "lines": [
     {
@@ -8,15 +9,15 @@
       "category": "deploy",
       "text": "Drop-jets hot! Mistfall Valley is ours.",
       "file": "audio/voices/deploy_01.mp3",
-      "durationSec": 2.458
+      "durationSec": 2.796
     },
     {
       "id": "deploy_02",
       "persona": "command_m",
       "category": "deploy",
-      "text": "Systems green—hit the ridge!",
+      "text": "Systems green\u2014hit the ridge!",
       "file": "audio/voices/deploy_02.mp3",
-      "durationSec": 1.981
+      "durationSec": 1.911
     },
     {
       "id": "deploy_03",
@@ -24,7 +25,7 @@
       "category": "deploy",
       "text": "Ski-rails locked. Moving out!",
       "file": "audio/voices/deploy_03.mp3",
-      "durationSec": 1.954
+      "durationSec": 1.875
     },
     {
       "id": "deploy_04",
@@ -32,15 +33,15 @@
       "category": "deploy",
       "text": "All units, push the valley floor!",
       "file": "audio/voices/deploy_04.mp3",
-      "durationSec": 2.213
+      "durationSec": 2.006
     },
     {
       "id": "engage_01",
       "persona": "vanguard_f",
       "category": "engage",
-      "text": "Contact on the ridge—engaging!",
+      "text": "Contact on the ridge\u2014engaging!",
       "file": "audio/voices/engage_01.mp3",
-      "durationSec": 1.925
+      "durationSec": 1.761
     },
     {
       "id": "engage_02",
@@ -48,15 +49,15 @@
       "category": "engage",
       "text": "Hostile trooper sighted, opening fire!",
       "file": "audio/voices/engage_02.mp3",
-      "durationSec": 2.416
+      "durationSec": 2.436
     },
     {
       "id": "engage_03",
       "persona": "recon_f",
       "category": "engage",
-      "text": "Locking target—taking the shot!",
+      "text": "Locking target\u2014taking the shot!",
       "file": "audio/voices/engage_03.mp3",
-      "durationSec": 1.906
+      "durationSec": 2.275
     },
     {
       "id": "engage_04",
@@ -64,7 +65,7 @@
       "category": "engage",
       "text": "Moving to intercept!",
       "file": "audio/voices/engage_04.mp3",
-      "durationSec": 1.53
+      "durationSec": 1.538
     },
     {
       "id": "engage_05",
@@ -72,7 +73,7 @@
       "category": "engage",
       "text": "Watch your six, incoming!",
       "file": "audio/voices/engage_05.mp3",
-      "durationSec": 1.657
+      "durationSec": 1.684
     },
     {
       "id": "engage_06",
@@ -80,15 +81,15 @@
       "category": "engage",
       "text": "Suppressing fire on their flank!",
       "file": "audio/voices/engage_06.mp3",
-      "durationSec": 2.041
+      "durationSec": 2.298
     },
     {
       "id": "ski_boost_01",
       "persona": "recon_f",
       "category": "ski_boost",
-      "text": "Carving down the slope—hitting Mach!",
+      "text": "Carving down the slope\u2014hitting Mach!",
       "file": "audio/voices/ski_boost_01.mp3",
-      "durationSec": 1.841
+      "durationSec": 1.916
     },
     {
       "id": "ski_boost_02",
@@ -96,7 +97,7 @@
       "category": "ski_boost",
       "text": "Full burn on the jets!",
       "file": "audio/voices/ski_boost_02.mp3",
-      "durationSec": 1.284
+      "durationSec": 1.208
     },
     {
       "id": "ski_boost_03",
@@ -104,15 +105,15 @@
       "category": "ski_boost",
       "text": "Inbound hot on their ramp!",
       "file": "audio/voices/ski_boost_03.mp3",
-      "durationSec": 1.453
+      "durationSec": 1.345
     },
     {
       "id": "ski_boost_04",
       "persona": "heavy_m",
       "category": "ski_boost",
-      "text": "Airborne—clearing the crest!",
+      "text": "Airborne\u2014clearing the crest!",
       "file": "audio/voices/ski_boost_04.mp3",
-      "durationSec": 1.99
+      "durationSec": 2.052
     },
     {
       "id": "kill_01",
@@ -120,7 +121,7 @@
       "category": "kill",
       "text": "Target neutralized!",
       "file": "audio/voices/kill_01.mp3",
-      "durationSec": 1.383
+      "durationSec": 1.58
     },
     {
       "id": "kill_02",
@@ -128,7 +129,7 @@
       "category": "kill",
       "text": "Hostile down, clear the lane!",
       "file": "audio/voices/kill_02.mp3",
-      "durationSec": 1.697
+      "durationSec": 1.744
     },
     {
       "id": "kill_03",
@@ -136,7 +137,7 @@
       "category": "kill",
       "text": "Scrap confirmed!",
       "file": "audio/voices/kill_03.mp3",
-      "durationSec": 1.164
+      "durationSec": 1.314
     },
     {
       "id": "kill_04",
@@ -144,7 +145,7 @@
       "category": "kill",
       "text": "One less problem on the ice!",
       "file": "audio/voices/kill_04.mp3",
-      "durationSec": 1.959
+      "durationSec": 2.076
     },
     {
       "id": "skyshot_01",
@@ -152,15 +153,15 @@
       "category": "skyshot",
       "text": "Mid-air direct! Skyshot confirmed!",
       "file": "audio/voices/skyshot_01.mp3",
-      "durationSec": 2.033
+      "durationSec": 2.67
     },
     {
       "id": "skyshot_02",
       "persona": "recon_f",
       "category": "skyshot",
-      "text": "Bullseye in flight—incredible shot!",
+      "text": "Bullseye in flight\u2014incredible shot!",
       "file": "audio/voices/skyshot_02.mp3",
-      "durationSec": 2.175
+      "durationSec": 2.758
     },
     {
       "id": "skyshot_03",
@@ -168,7 +169,7 @@
       "category": "skyshot",
       "text": "Pulled him right out of the sky!",
       "file": "audio/voices/skyshot_03.mp3",
-      "durationSec": 1.731
+      "durationSec": 2.725
     },
     {
       "id": "skyshot_04",
@@ -176,15 +177,15 @@
       "category": "skyshot",
       "text": "Clean airshot! That's going on the reel!",
       "file": "audio/voices/skyshot_04.mp3",
-      "durationSec": 2.621
+      "durationSec": 2.628
     },
     {
       "id": "under_fire_01",
       "persona": "vanguard_f",
       "category": "under_fire",
-      "text": "Taking heavy fire—shields dropping!",
+      "text": "Taking heavy fire\u2014shields dropping!",
       "file": "audio/voices/under_fire_01.mp3",
-      "durationSec": 2.277
+      "durationSec": 2.295
     },
     {
       "id": "under_fire_02",
@@ -192,7 +193,7 @@
       "category": "under_fire",
       "text": "Armor critical, falling back to repair!",
       "file": "audio/voices/under_fire_02.mp3",
-      "durationSec": 2.576
+      "durationSec": 2.339
     },
     {
       "id": "under_fire_03",
@@ -200,7 +201,7 @@
       "category": "under_fire",
       "text": "Pinned down by plasma fire!",
       "file": "audio/voices/under_fire_03.mp3",
-      "durationSec": 1.555
+      "durationSec": 2.356
     },
     {
       "id": "under_fire_04",
@@ -208,7 +209,7 @@
       "category": "under_fire",
       "text": "Need backup at the bastion!",
       "file": "audio/voices/under_fire_04.mp3",
-      "durationSec": 1.702
+      "durationSec": 1.923
     },
     {
       "id": "flag_grab_01",
@@ -216,23 +217,23 @@
       "category": "flag_grab",
       "text": "I've got their flag! Escort me home!",
       "file": "audio/voices/flag_grab_01.mp3",
-      "durationSec": 2.15
+      "durationSec": 2.081
     },
     {
       "id": "flag_grab_02",
       "persona": "recon_f",
       "category": "flag_grab",
-      "text": "Flag secured—burning back to base!",
+      "text": "Flag secured\u2014burning back to base!",
       "file": "audio/voices/flag_grab_02.mp3",
-      "durationSec": 2.17
+      "durationSec": 2.206
     },
     {
       "id": "flag_grab_03",
       "persona": "command_m",
       "category": "flag_grab",
-      "text": "Alert! Enemy took our flag—intercept!",
+      "text": "Alert! Enemy took our flag\u2014intercept!",
       "file": "audio/voices/flag_grab_03.mp3",
-      "durationSec": 2.769
+      "durationSec": 3.083
     },
     {
       "id": "flag_grab_04",
@@ -240,7 +241,7 @@
       "category": "flag_grab",
       "text": "Our flag is loose, cut them off!",
       "file": "audio/voices/flag_grab_04.mp3",
-      "durationSec": 2.075
+      "durationSec": 2.822
     },
     {
       "id": "flag_capture_01",
@@ -248,15 +249,15 @@
       "category": "flag_capture",
       "text": "Touchdown! Point on the board!",
       "file": "audio/voices/flag_capture_01.mp3",
-      "durationSec": 1.744
+      "durationSec": 1.549
     },
     {
       "id": "flag_capture_02",
       "persona": "command_m",
       "category": "flag_capture",
-      "text": "Flag captured—keep the pressure on!",
+      "text": "Flag captured\u2014keep the pressure on!",
       "file": "audio/voices/flag_capture_02.mp3",
-      "durationSec": 2.358
+      "durationSec": 2.243
     },
     {
       "id": "flag_capture_03",
@@ -264,15 +265,15 @@
       "category": "flag_capture",
       "text": "Objective complete! Outstanding run!",
       "file": "audio/voices/flag_capture_03.mp3",
-      "durationSec": 2.329
+      "durationSec": 2.433
     },
     {
       "id": "flag_capture_04",
       "persona": "heavy_m",
       "category": "flag_capture",
-      "text": "Score confirmed—re-arm and push!",
+      "text": "Score confirmed\u2014re-arm and push!",
       "file": "audio/voices/flag_capture_04.mp3",
-      "durationSec": 2.487
+      "durationSec": 2.536
     },
     {
       "id": "quick_comms_01",
@@ -280,15 +281,15 @@
       "category": "quick_comms",
       "text": "Scrap!",
       "file": "audio/voices/quick_comms_01.mp3",
-      "durationSec": 0.632
+      "durationSec": 0.596
     },
     {
       "id": "quick_comms_02",
       "persona": "vanguard_f",
       "category": "quick_comms",
-      "text": "I have the flag—cover me!",
+      "text": "I have the flag\u2014cover me!",
       "file": "audio/voices/quick_comms_02.mp3",
-      "durationSec": 1.612
+      "durationSec": 1.63
     },
     {
       "id": "quick_comms_03",
@@ -296,15 +297,15 @@
       "category": "quick_comms",
       "text": "Defend our flag!",
       "file": "audio/voices/quick_comms_03.mp3",
-      "durationSec": 1.031
+      "durationSec": 1.136
     },
     {
       "id": "quick_comms_04",
       "persona": "vanguard_f",
       "category": "quick_comms",
-      "text": "Thanks—owe you one!",
+      "text": "Thanks\u2014owe you one!",
       "file": "audio/voices/quick_comms_04.mp3",
-      "durationSec": 1.486
+      "durationSec": 1.268
     },
     {
       "id": "quick_comms_05",
@@ -312,7 +313,7 @@
       "category": "quick_comms",
       "text": "Attack their base!",
       "file": "audio/voices/quick_comms_05.mp3",
-      "durationSec": 1.119
+      "durationSec": 1.094
     },
     {
       "id": "quick_comms_06",
@@ -320,7 +321,7 @@
       "category": "quick_comms",
       "text": "Need cover, coming in hot!",
       "file": "audio/voices/quick_comms_06.mp3",
-      "durationSec": 1.551
+      "durationSec": 1.765
     }
   ]
 }

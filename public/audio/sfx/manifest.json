@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "engine": "stable-audio-3-small-sfx",
+  "keyCount": 32,
+  "fileCount": 67,
+  "entries": {
+    "fire_discus": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/fire_discus_01.mp3",
+        "audio/sfx/fire_discus_02.mp3",
+        "audio/sfx/fire_discus_03.mp3"
+      ]
+    },
+    "fire_chaingun": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/fire_chaingun_01.mp3",
+        "audio/sfx/fire_chaingun_02.mp3",
+        "audio/sfx/fire_chaingun_03.mp3"
+      ]
+    },
+    "fire_grenade": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/fire_grenade_01.mp3",
+        "audio/sfx/fire_grenade_02.mp3",
+        "audio/sfx/fire_grenade_03.mp3"
+      ]
+    },
+    "weapon_switch_discus": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/weapon_switch_discus.mp3"
+      ]
+    },
+    "weapon_switch_chaingun": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/weapon_switch_chaingun.mp3"
+      ]
+    },
+    "weapon_switch_grenade": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/weapon_switch_grenade.mp3"
+      ]
+    },
+    "dry_fire": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/dry_fire_01.mp3",
+        "audio/sfx/dry_fire_02.mp3"
+      ]
+    },
+    "explode_discus": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/explode_discus_01.mp3",
+        "audio/sfx/explode_discus_02.mp3",
+        "audio/sfx/explode_discus_03.mp3"
+      ]
+    },
+    "explode_grenade": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/explode_grenade_01.mp3",
+        "audio/sfx/explode_grenade_02.mp3",
+        "audio/sfx/explode_grenade_03.mp3"
+      ]
+    },
+    "impact_bullet_snow": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/impact_bullet_snow_01.mp3",
+        "audio/sfx/impact_bullet_snow_02.mp3",
+        "audio/sfx/impact_bullet_snow_03.mp3"
+      ]
+    },
+    "impact_bullet_rock": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/impact_bullet_rock_01.mp3",
+        "audio/sfx/impact_bullet_rock_02.mp3",
+        "audio/sfx/impact_bullet_rock_03.mp3"
+      ]
+    },
+    "impact_bullet_metal": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/impact_bullet_metal_01.mp3",
+        "audio/sfx/impact_bullet_metal_02.mp3",
+        "audio/sfx/impact_bullet_metal_03.mp3"
+      ]
+    },
+    "bounce_snow": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/bounce_snow_01.mp3",
+        "audio/sfx/bounce_snow_02.mp3"
+      ]
+    },
+    "bounce_rock": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/bounce_rock_01.mp3",
+        "audio/sfx/bounce_rock_02.mp3"
+      ]
+    },
+    "bounce_metal": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/bounce_metal_01.mp3",
+        "audio/sfx/bounce_metal_02.mp3"
+      ]
+    },
+    "whiz_by": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/whiz_by_01.mp3",
+        "audio/sfx/whiz_by_02.mp3",
+        "audio/sfx/whiz_by_03.mp3"
+      ]
+    },
+    "footstep_snow": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/footstep_snow_01.mp3",
+        "audio/sfx/footstep_snow_02.mp3",
+        "audio/sfx/footstep_snow_03.mp3"
+      ]
+    },
+    "footstep_rock": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/footstep_rock_01.mp3",
+        "audio/sfx/footstep_rock_02.mp3",
+        "audio/sfx/footstep_rock_03.mp3"
+      ]
+    },
+    "footstep_metal": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/footstep_metal_01.mp3",
+        "audio/sfx/footstep_metal_02.mp3",
+        "audio/sfx/footstep_metal_03.mp3"
+      ]
+    },
+    "land_snow": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/land_snow_01.mp3",
+        "audio/sfx/land_snow_02.mp3"
+      ]
+    },
+    "land_rock": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/land_rock_01.mp3",
+        "audio/sfx/land_rock_02.mp3"
+      ]
+    },
+    "land_metal": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/land_metal_01.mp3",
+        "audio/sfx/land_metal_02.mp3"
+      ]
+    },
+    "jump_push": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/jump_push_01.mp3",
+        "audio/sfx/jump_push_02.mp3"
+      ]
+    },
+    "ski_catch_bite": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/ski_catch_bite_01.mp3",
+        "audio/sfx/ski_catch_bite_02.mp3"
+      ]
+    },
+    "jet_ignite": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/jet_ignite_01.mp3",
+        "audio/sfx/jet_ignite_02.mp3"
+      ]
+    },
+    "jet_stop": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/jet_stop_01.mp3",
+        "audio/sfx/jet_stop_02.mp3"
+      ]
+    },
+    "ski_snow_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/ski_snow_loop.mp3"
+      ]
+    },
+    "ski_rock_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/ski_rock_loop.mp3"
+      ]
+    },
+    "ski_metal_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/ski_metal_loop.mp3"
+      ]
+    },
+    "jet_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/jet_loop.mp3"
+      ]
+    },
+    "chaingun_spin_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/chaingun_spin_loop.mp3"
+      ]
+    },
+    "wind_alpine_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/wind_alpine_loop.mp3"
+      ]
+    }
+  }
+}

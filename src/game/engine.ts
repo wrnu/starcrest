@@ -156,6 +156,7 @@ export class GameEngine {
     this.world = new GameWorld(renderer, assets);
     this.hud = new HudRenderer(hudRoot);
     this.sound = new SoundEngine();
+    this.sound.prefetchSfx();
     this.voice = new VoiceCommsEngine(this.sound);
     this.voice.prefetch();
     this.callbacks = callbacks;

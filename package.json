@@ -18,6 +18,8 @@
     "assets:optimize": "node scripts/optimize_assets.mjs",
     "assets:all": "npm run assets:fetch && npm run assets:terrain && npm run assets:trim && npm run assets:bake && npm run assets:optimize",
     "assets:voices": "node scripts/build_voice_pack.mjs",
+    "assets:sfx": "node scripts/build_sfx_pack.mjs",
+    "assets:audio": "npm run assets:voices && npm run assets:sfx",
     "assets:heroes": "/opt/homebrew/bin/blender --background --python scripts/process_hero_sculpts.py",
     "server:dev": "tsx watch server/src/index.ts",
     "server:build": "tsc -p server/tsconfig.json && printf '{\"type\":\"commonjs\"}\\n' > server/dist/package.json",

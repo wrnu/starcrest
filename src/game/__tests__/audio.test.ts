@@ -1,12 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SoundEngine,
   computeAirAbsorptionHz,
   computeDopplerRate,
   computeReverbSend,
   computeSpeedOfSoundDelay,
+  sanitizeDecodedLoopBuffer,
   selectVoiceSlot,
   SPEED_OF_SOUND,
+  type SfxManifest,
   type VoiceSlotMeta,
 } from '../audio';
 import { BASES, createBaseColliders } from '../config';
@@ -376,6 +380,382 @@ describe('SoundEngine routing, dead-player loop handling & local weapon fire reg
       engine.dispose();
     } finally {
       g.window = prevWindow;
+    }
+  });
+});
+
+describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARCREST-039..041)', () => {
+  const SFX_DIR = path.resolve(process.cwd(), 'public', 'audio', 'sfx');
+
+  function createMockDecodeAudioContext(
+    decodeImpl?: (buf: ArrayBuffer) => Promise<AudioBuffer>
+  ) {
+    const makeParam = (init = 0) => ({
+      value: init,
+      setValueAtTime(v: number) {
+        this.value = v;
+      },
+      setTargetAtTime(v: number) {
+        this.value = v;
+      },
+      cancelScheduledValues() {
+        return this;
+      },
+    });
+    const createdSources: Array<{
+      buffer: AudioBuffer | null;
+      loop: boolean;
+      stopped: boolean;
+      disconnected: boolean;
+      started: boolean;
+    }> = [];
+    const makeNode = () => ({
+      connect(dest: unknown) {
+        return dest;
+      },
+      disconnect() {},
+    });
+
+    const createBuffer = (ch: number, len: number, sr: number) => {
+      const channels = Array.from({ length: ch }, () => new Float32Array(len));
+      return {
+        numberOfChannels: ch,
+        length: len,
+        sampleRate: sr,
+        duration: len / sr,
+        getChannelData: (i: number) => channels[i],
+      };
+    };
+
+    const ctx = {
+      sampleRate: 44100,
+      currentTime: 1.0,
+      state: 'running',
+      destination: makeNode(),
+      listener: {
+        positionX: makeParam(),
+        positionY: makeParam(),
+        positionZ: makeParam(),
+        forwardX: makeParam(),
+        forwardY: makeParam(),
+        forwardZ: makeParam(-1),
+        upX: makeParam(),
+        upY: makeParam(1),
+        upZ: makeParam(),
+      },
+      resume: async () => {},
+      close: async () => {},
+      decodeAudioData:
+        decodeImpl ??
+        (async (arr: ArrayBuffer) => {
+          const view = new Uint8Array(arr);
+          const tag = view[0] ?? 1;
+          const b = createBuffer(1, 2048, 44100);
+          const ch = b.getChannelData(0);
+          for (let i = 0; i < ch.length; i++) {
+            ch[i] = Math.sin((i / ch.length) * Math.PI * 2 * tag) * 0.5;
+          }
+          return b as unknown as AudioBuffer;
+        }),
+      createBuffer,
+      createGain() {
+        return { ...makeNode(), gain: makeParam(1) };
+      },
+      createBiquadFilter() {
+        return { ...makeNode(), type: 'lowpass', frequency: makeParam(1000), Q: makeParam(1) };
+      },
+      createConvolver() {
+        return { ...makeNode(), buffer: null, normalize: true };
+      },
+      createDynamicsCompressor() {
+        return {
+          ...makeNode(),
+          threshold: makeParam(-12),
+          knee: makeParam(12),
+          ratio: makeParam(4),
+          attack: makeParam(0.01),
+          release: makeParam(0.1),
+        };
+      },
+      createPanner() {
+        return {
+          ...makeNode(),
+          panningModel: 'HRTF',
+          distanceModel: 'inverse',
+          refDistance: 8,
+          maxDistance: 220,
+          rolloffFactor: 1,
+          positionX: makeParam(),
+          positionY: makeParam(),
+          positionZ: makeParam(),
+        };
+      },
+      createBufferSource() {
+        const rec = {
+          buffer: null as AudioBuffer | null,
+          loop: false,
+          stopped: false,
+          disconnected: false,
+          started: false,
+          playbackRate: makeParam(1),
+          onended: null as (() => void) | null,
+          connect(dest: unknown) {
+            return dest;
+          },
+          disconnect() {
+            rec.disconnected = true;
+          },
+          start() {
+            rec.started = true;
+          },
+          stop() {
+            rec.stopped = true;
+          },
+        };
+        createdSources.push(rec);
+        return rec;
+      },
+    };
+    return { ctx, createdSources };
+  }
+
+  it('ships a valid 32-key neural SFX manifest with all MP3 clips present and <= 2.20 MiB', () => {
+    const manifestPath = path.join(SFX_DIR, 'manifest.json');
+    expect(fs.existsSync(manifestPath), 'missing public/audio/sfx/manifest.json').toBe(true);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as SfxManifest;
+    expect(manifest.version).toBeGreaterThanOrEqual(1);
+    expect(manifest.engine).toBe('stable-audio-3-small-sfx');
+    expect(manifest.keyCount).toBe(32);
+
+    const entries = Object.entries(manifest.entries);
+    expect(entries.length).toBe(32);
+
+    let fileCount = 0;
+    let totalBytes = fs.statSync(manifestPath).size;
+    for (const [key, entry] of entries) {
+      expect(entry, `missing entry for ${key}`).toBeDefined();
+      expect(Array.isArray(entry!.files) && entry!.files.length > 0, `empty files for ${key}`).toBe(true);
+      for (const rel of entry!.files) {
+        const full = path.resolve(process.cwd(), 'public', rel);
+        expect(fs.existsSync(full), `missing SFX clip ${rel}`).toBe(true);
+        const sz = fs.statSync(full).size;
+        expect(sz, `tiny/empty SFX clip ${rel}`).toBeGreaterThan(1000);
+        totalBytes += sz;
+        fileCount++;
+      }
+    }
+
+    expect(manifest.fileCount).toBe(fileCount);
+    expect(totalBytes).toBeLessThanOrEqual(2.2 * 1024 * 1024);
+
+    for (const loopKey of [
+      'ski_snow_loop',
+      'ski_rock_loop',
+      'ski_metal_loop',
+      'jet_loop',
+      'chaingun_spin_loop',
+      'wind_alpine_loop',
+    ] as const) {
+      expect(manifest.entries[loopKey]?.loop, `${loopKey} must be flagged loop=true`).toBe(true);
+    }
+  });
+
+  it('sanitizeDecodedLoopBuffer trims MP3 padding, smooths wrap seam, preserves >=60%, and clamps non-finite PCM', () => {
+    const { ctx } = createMockDecodeAudioContext();
+    const sr = 44100;
+    const padLead = 600;
+    const padTrail = 700;
+    const activeLen = 8000;
+    const totalLen = padLead + activeLen + padTrail;
+
+    // Build a stereo buffer with leading/trailing near-silence + continuous wave + NaN/clipping spikes
+    const raw = ctx.createBuffer(2, totalLen, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = raw.getChannelData(ch);
+      for (let i = 0; i < activeLen; i++) {
+        data[padLead + i] = 0.5 * Math.sin((2 * Math.PI * 10 * i) / activeLen);
+      }
+      data[padLead + 100] = Number.NaN;
+      data[padLead + 101] = 4.5;
+      data[padLead + 102] = -3.2;
+    }
+
+    const sanitized = sanitizeDecodedLoopBuffer(
+      ctx as unknown as BaseAudioContext,
+      raw as unknown as AudioBuffer,
+      0.014
+    );
+
+    expect(sanitized.numberOfChannels).toBe(2);
+    expect(sanitized.length).toBeLessThan(totalLen);
+    expect(sanitized.length).toBeGreaterThan(Math.floor(activeLen * 0.8));
+
+    for (let ch = 0; ch < 2; ch++) {
+      const out = sanitized.getChannelData(ch);
+      for (let i = 0; i < out.length; i++) {
+        expect(Number.isFinite(out[i])).toBe(true);
+        expect(out[i]).toBeGreaterThanOrEqual(-1);
+        expect(out[i]).toBeLessThanOrEqual(1);
+      }
+      // Boundary continuity across wrap (out[end-1] -> out[0]) must have zero sudden step
+      expect(Math.abs(out[0] - out[out.length - 1])).toBeLessThan(0.05);
+    }
+
+    // Mostly silent buffer still preserves at least 60% of original length before crossfade fold
+    const mostlySilent = ctx.createBuffer(1, 2000, sr);
+    mostlySilent.getChannelData(0)[1000] = 0.4;
+    const kept = sanitizeDecodedLoopBuffer(
+      ctx as unknown as BaseAudioContext,
+      mostlySilent as unknown as AudioBuffer,
+      0.01
+    );
+    expect(kept.length).toBeGreaterThanOrEqual(Math.floor(2000 * 0.6) - Math.floor(0.01 * sr));
+  });
+
+  it('hot-swaps neural SFX buffers, replaces live local loops & spinSource, marks spatial loops for rebind, and releases raw bytes', async () => {
+    const { ctx } = createMockDecodeAudioContext();
+    const g = globalThis as unknown as {
+      window?: { AudioContext?: unknown };
+      fetch?: typeof fetch;
+    };
+    const prevWindow = g.window;
+    const prevFetch = g.fetch;
+
+    const mockManifest: SfxManifest = {
+      version: 1,
+      engine: 'stable-audio-3-small-sfx',
+      keyCount: 3,
+      fileCount: 3,
+      entries: {
+        fire_discus: { loop: false, gainScale: 1.15, files: ['audio/sfx/fire_discus_01.mp3'] },
+        chaingun_spin_loop: { loop: true, gainScale: 0.9, files: ['audio/sfx/chaingun_spin_loop.mp3'] },
+        jet_loop: { loop: true, gainScale: 1.0, files: ['audio/sfx/jet_loop.mp3'] },
+      },
+    };
+
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const s = String(url);
+      if (s.endsWith('audio/sfx/manifest.json')) {
+        return { ok: true, json: async () => mockManifest } as unknown as Response;
+      }
+      const bytes = new Uint8Array([s.includes('fire_discus') ? 3 : 5, 1, 2, 3]);
+      return { ok: true, arrayBuffer: async () => bytes.buffer } as unknown as Response;
+    });
+
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+    g.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const engine = new SoundEngine();
+      engine.prefetchSfx();
+      await vi.waitFor(() => {
+        expect(engine.getTelemetry().sfxSamplesTotal).toBe(3);
+      });
+
+      engine.unlock();
+      const intern = engine as unknown as {
+        spinSource: { buffer: AudioBuffer | null; stopped: boolean } | null;
+        localLoopEntries: Map<string, { source: { buffer: AudioBuffer | null; stopped: boolean } | null }>;
+        botLoops: Array<{ currentKey: string | null }>;
+        rawSfxBuffers: Map<string, ArrayBuffer>;
+        sfxGainScales: Map<string, number>;
+      };
+
+      const oldSpinSource = intern.spinSource;
+      const oldJetSource = intern.localLoopEntries.get('jet_loop')?.source ?? null;
+      intern.botLoops[0].currentKey = 'jet_loop';
+
+      await vi.waitFor(() => {
+        const tel = engine.getTelemetry();
+        expect(tel.sfxPackReady).toBe(true);
+        expect(tel.sfxSamplesLoaded).toBe(3);
+      });
+
+      // Old procedural loop sources stopped & replaced; spinSource updated to the new neural source
+      expect(oldSpinSource?.stopped).toBe(true);
+      expect(oldJetSource?.stopped).toBe(true);
+      expect(intern.spinSource).not.toBe(oldSpinSource);
+      expect(intern.spinSource).toBe(intern.localLoopEntries.get('chaingun_spin_loop')?.source);
+      // Matching spatial loop slot reset to null so next updateWorldEmitters() rebinds neural buffer
+      expect(intern.botLoops[0].currentKey).toBeNull();
+      // Gain scales applied & raw MP3 ArrayBuffers freed immediately after decode
+      expect(intern.sfxGainScales.get('fire_discus')).toBeCloseTo(1.15, 4);
+      expect(intern.rawSfxBuffers.size).toBe(0);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+      g.fetch = prevFetch;
+    }
+  });
+
+  it('gracefully keeps procedural fallback on 404/network/decode errors and ignores stale results after dispose()', async () => {
+    const g = globalThis as unknown as {
+      window?: { AudioContext?: unknown };
+      fetch?: typeof fetch;
+    };
+    const prevWindow = g.window;
+    const prevFetch = g.fetch;
+
+    try {
+      // 1. Offline / 404 manifest -> zero errors, procedural bank remains fully playable
+      const { ctx: ctxOffline } = createMockDecodeAudioContext();
+      g.window = { AudioContext: function MockAudioContext() { return ctxOffline; } };
+      g.fetch = vi.fn(async () => ({ ok: false, status: 404 } as unknown as Response)) as unknown as typeof fetch;
+
+      const offlineEngine = new SoundEngine();
+      offlineEngine.prefetchSfx();
+      offlineEngine.unlock();
+      await new Promise((r) => setTimeout(r, 15));
+
+      const telOffline = offlineEngine.getTelemetry();
+      expect(telOffline.bankCount).toBe(52);
+      expect(telOffline.sfxPackReady).toBe(false);
+      expect(telOffline.sfxSamplesLoaded).toBe(0);
+      offlineEngine.setPaused(false);
+      expect(() =>
+        offlineEngine.playWeaponFire('discus', { x: 0, y: 10, z: 0 }, { x: 0, y: 10, z: 0 }, true)
+      ).not.toThrow();
+      offlineEngine.dispose();
+
+      // 2. dispose() called mid-decode -> loadGen guard discards stale decoded buffer cleanly
+      let resolveDecode!: (buf: AudioBuffer) => void;
+      const pendingDecode = new Promise<AudioBuffer>((res) => {
+        resolveDecode = res;
+      });
+      const { ctx: ctxMid } = createMockDecodeAudioContext(() => pendingDecode);
+      g.window = { AudioContext: function MockAudioContext() { return ctxMid; } };
+      g.fetch = vi.fn(async (url: string | URL) => {
+        if (String(url).endsWith('manifest.json')) {
+          return {
+            ok: true,
+            json: async () => ({
+              version: 1,
+              keyCount: 1,
+              fileCount: 1,
+              entries: { fire_discus: { loop: false, files: ['audio/sfx/fire_discus_01.mp3'] } },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer } as unknown as Response;
+      }) as unknown as typeof fetch;
+
+      const midEngine = new SoundEngine();
+      midEngine.prefetchSfx();
+      midEngine.unlock();
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Dispose while decodeAudioData is still in flight
+      midEngine.dispose();
+      resolveDecode(ctxMid.createBuffer(1, 512, 44100) as unknown as AudioBuffer);
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(midEngine.getTelemetry().sfxSamplesLoaded).toBe(0);
+      expect(midEngine.getTelemetry().sfxPackReady).toBe(false);
+    } finally {
+      g.window = prevWindow;
+      g.fetch = prevFetch;
     }
   });
 });

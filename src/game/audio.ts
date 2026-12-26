@@ -42,7 +42,38 @@ export interface AudioTelemetry {
   bankCount: number;
   buildTimeMs: number;
   listenerPos: [number, number, number];
+  sfxSamplesLoaded: number;
+  sfxSamplesTotal: number;
+  sfxPackReady: boolean;
 }
+
+export interface SfxManifestEntry {
+  loop: boolean;
+  gainScale?: number;
+  files: string[];
+}
+
+export interface SfxManifest {
+  version: number;
+  engine?: string;
+  keyCount: number;
+  fileCount: number;
+  entries: Partial<Record<SoundKey, SfxManifestEntry>>;
+}
+
+const MAX_CONCURRENT_SFX = 4;
+const LOOP_TRIM_THRESHOLD = 0.0018; // ~ -55 dB
+const SFX_TIER1_KEYS: readonly SoundKey[] = [
+  'fire_discus',
+  'fire_chaingun',
+  'fire_grenade',
+  'explode_discus',
+  'explode_grenade',
+  'ski_snow_loop',
+  'jet_loop',
+  'wind_alpine_loop',
+  'chaingun_spin_loop',
+];
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -134,6 +165,109 @@ export function selectVoiceSlot(
   return victimIdx;
 }
 
+/**
+ * Removes MP3 encoder boundary padding (< -55 dB, preserving >= 60% of the buffer) and folds
+ * the trailing crossfadeSec onto the start with equal-power sin/cos overlap-add so looping
+ * AudioBufferSourceNodes wrap cleanly with zero boundary clicks and strictly finite [-1, 1] PCM.
+ */
+export function sanitizeDecodedLoopBuffer(
+  ctx: BaseAudioContext,
+  buf: AudioBuffer,
+  crossfadeSec = 0.014
+): AudioBuffer {
+  const numCh = Math.max(1, buf.numberOfChannels);
+  const sr = buf.sampleRate;
+  const len = buf.length;
+  if (len <= 0) {
+    return ctx.createBuffer(numCh, 1, sr);
+  }
+
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < numCh; ch++) {
+    channels.push(buf.getChannelData(ch));
+  }
+
+  // 1. Scan across all channels for leading/trailing near-silent MP3 padding (< -55 dB)
+  let start = 0;
+  while (start < len) {
+    let active = false;
+    for (let ch = 0; ch < numCh; ch++) {
+      const s = channels[ch][start];
+      if (Number.isFinite(s) && Math.abs(s) >= LOOP_TRIM_THRESHOLD) {
+        active = true;
+        break;
+      }
+    }
+    if (active) break;
+    start++;
+  }
+
+  let end = len;
+  while (end > start) {
+    let active = false;
+    for (let ch = 0; ch < numCh; ch++) {
+      const s = channels[ch][end - 1];
+      if (Number.isFinite(s) && Math.abs(s) >= LOOP_TRIM_THRESHOLD) {
+        active = true;
+        break;
+      }
+    }
+    if (active) break;
+    end--;
+  }
+
+  // Preserve at least 60% of the original buffer (and handle all-silent buffers safely)
+  const minKeep = Math.max(1, Math.ceil(len * 0.6));
+  if (start >= end) {
+    start = 0;
+    end = len;
+  } else if (end - start < minKeep) {
+    const deficit = minKeep - (end - start);
+    const padLeft = Math.floor(deficit / 2);
+    const padRight = deficit - padLeft;
+    start = Math.max(0, start - padLeft);
+    end = Math.min(len, end + padRight);
+    if (end - start < minKeep) {
+      if (start === 0) {
+        end = Math.min(len, minKeep);
+      } else {
+        start = Math.max(0, end - minKeep);
+      }
+    }
+  }
+
+  const trimmedLen = Math.max(1, end - start);
+  const requestedFade = Math.max(0, Math.floor(crossfadeSec * sr));
+  const fadeSamples = Math.min(requestedFade, Math.floor(trimmedLen / 6));
+  const outLen = Math.max(1, trimmedLen - fadeSamples);
+
+  const out = ctx.createBuffer(numCh, outLen, sr);
+  const halfPi = Math.PI * 0.5;
+
+  for (let ch = 0; ch < numCh; ch++) {
+    const src = channels[ch];
+    const dst = out.getChannelData(ch);
+
+    for (let i = 0; i < fadeSamples; i++) {
+      const t = i / fadeSamples;
+      const wIn = Math.sin(t * halfPi);
+      const wOut = Math.cos(t * halfPi);
+      const headRaw = src[start + i];
+      const tailRaw = src[start + outLen + i];
+      const head = Number.isFinite(headRaw) ? headRaw : 0;
+      const tail = Number.isFinite(tailRaw) ? tailRaw : 0;
+      dst[i] = clamp(head * wIn + tail * wOut, -1, 1);
+    }
+
+    for (let i = fadeSamples; i < outLen; i++) {
+      const raw = src[start + i];
+      dst[i] = Number.isFinite(raw) ? clamp(raw, -1, 1) : 0;
+    }
+  }
+
+  return out;
+}
+
 interface OneShotVoice extends VoiceSlotMeta {
   lpf: BiquadFilterNode;
   panner: PannerNode;
@@ -206,10 +340,290 @@ export class SoundEngine {
   private hidden = false;
   private lowEnergyTimer = 0;
 
+  // Tracked local loops + neural SFX hot-swap state (STARCREST-040)
+  private readonly baseUrl: string;
+  private readonly localLoopEntries = new Map<
+    SoundKey,
+    { dest: AudioNode; source: AudioBufferSourceNode | null }
+  >();
+  private readonly sfxGainScales = new Map<SoundKey, number>();
+  private readonly rawSfxBuffers = new Map<string, ArrayBuffer>();
+  private readonly inflightRawFetches = new Map<string, Promise<ArrayBuffer | null>>();
+  private readonly loadedSfxKeys = new Set<SoundKey>();
+  private readonly sfxManifestEntries = new Map<SoundKey, SfxManifestEntry>();
+  private sfxOrderedKeys: SoundKey[] = [];
+  private sfxSamplesTotal = 0;
+  private sfxManifestLoaded = false;
+  private sfxManifestLoading = false;
+  private sfxDecodeStarted = false;
+  private loadGen = 0;
+
   // Scratch candidate arrays (zero hot-loop allocations)
   private readonly projCandidates: Array<{ proj: ProjectileState; distSq: number }> = [];
   private readonly botCandidates: Array<{ actor: ActorState; distSq: number }> = [];
   private readonly activeProjIds = new Set<number>();
+
+  constructor() {
+    const rawBase = import.meta.env?.BASE_URL ?? '/';
+    this.baseUrl = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  }
+
+  private getSfxGainScale(key: SoundKey): number {
+    return this.sfxGainScales.get(key) ?? 1.0;
+  }
+
+  /**
+   * Non-blocking boot prefetch for neural SFX manifest + raw MP3 bytes (Tier 1 combat/loops first,
+   * max concurrency 4). Safe in headless/Node/offline environments (silently keeps procedural fallback).
+   */
+  prefetchSfx(): void {
+    if (this.sfxManifestLoaded || this.sfxManifestLoading || typeof fetch !== 'function') return;
+    this.sfxManifestLoading = true;
+    const gen = this.loadGen;
+    const url = `${this.baseUrl}audio/sfx/manifest.json`;
+
+    let req: Promise<Response>;
+    try {
+      req = fetch(url);
+    } catch {
+      this.sfxManifestLoading = false;
+      return;
+    }
+
+    req
+      .then((res) => (res.ok ? (res.json() as Promise<SfxManifest>) : null))
+      .then((data) => {
+        if (gen !== this.loadGen) return;
+        if (!data || !data.entries || typeof data.entries !== 'object') return;
+
+        const validEntries = new Map<SoundKey, SfxManifestEntry>();
+        for (const [rawKey, entry] of Object.entries(data.entries)) {
+          if (
+            entry &&
+            Array.isArray(entry.files) &&
+            entry.files.length > 0 &&
+            entry.files.every((f) => typeof f === 'string' && f.length > 0)
+          ) {
+            validEntries.set(rawKey as SoundKey, {
+              loop: Boolean(entry.loop),
+              gainScale: typeof entry.gainScale === 'number' ? entry.gainScale : 1.0,
+              files: entry.files,
+            });
+          }
+        }
+        if (validEntries.size === 0) return;
+
+        const tier1Set = new Set<SoundKey>(SFX_TIER1_KEYS);
+        const ordered: SoundKey[] = [];
+        for (const k of SFX_TIER1_KEYS) {
+          if (validEntries.has(k)) ordered.push(k);
+        }
+        for (const k of validEntries.keys()) {
+          if (!tier1Set.has(k)) ordered.push(k);
+        }
+
+        this.sfxManifestEntries.clear();
+        for (const [k, v] of validEntries) {
+          this.sfxManifestEntries.set(k, v);
+        }
+        this.sfxOrderedKeys = ordered;
+        this.sfxSamplesTotal = ordered.length;
+        this.sfxManifestLoaded = true;
+
+        if (this.ctx && this.bank) {
+          this.startSfxSampleDecode(gen);
+        } else {
+          this.prefetchRawSfxBytes(gen);
+        }
+      })
+      .catch(() => {
+        // Offline / 404 / headless fallback: keep synchronous procedural audioSynth buffers
+      })
+      .finally(() => {
+        if (gen === this.loadGen) {
+          this.sfxManifestLoading = false;
+        }
+      });
+  }
+
+  private fetchRawSfxFile(file: string, gen: number): Promise<ArrayBuffer | null> {
+    if (gen !== this.loadGen) return Promise.resolve(null);
+    const cached = this.rawSfxBuffers.get(file);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    const existing = this.inflightRawFetches.get(file);
+    if (existing) {
+      return existing;
+    }
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+
+    let req: Promise<Response>;
+    try {
+      req = fetch(`${this.baseUrl}${file}`);
+    } catch {
+      return Promise.resolve(null);
+    }
+
+    const p = req
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((buf) => {
+        if (gen !== this.loadGen || !buf) return null;
+        if (!this.sfxDecodeStarted) {
+          this.rawSfxBuffers.set(file, buf);
+        }
+        return buf;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (this.inflightRawFetches.get(file) === p) {
+          this.inflightRawFetches.delete(file);
+        }
+      });
+
+    this.inflightRawFetches.set(file, p);
+    return p;
+  }
+
+  private prefetchRawSfxBytes(gen: number): void {
+    const files: string[] = [];
+    for (const key of this.sfxOrderedKeys) {
+      const entry = this.sfxManifestEntries.get(key);
+      if (!entry) continue;
+      for (const f of entry.files) {
+        files.push(f);
+      }
+    }
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < files.length) {
+        if (gen !== this.loadGen || this.sfxDecodeStarted) return;
+        const file = files[cursor++];
+        await this.fetchRawSfxFile(file, gen);
+      }
+    };
+    const count = Math.min(MAX_CONCURRENT_SFX, files.length);
+    for (let i = 0; i < count; i++) {
+      void worker();
+    }
+  }
+
+  private startSfxSampleDecode(gen = this.loadGen): void {
+    if (gen !== this.loadGen || !this.ctx || !this.bank) return;
+    if (!this.sfxManifestLoaded) {
+      if (!this.sfxManifestLoading) {
+        this.prefetchSfx();
+      }
+      return;
+    }
+    if (this.sfxDecodeStarted) return;
+    this.sfxDecodeStarted = true;
+
+    const keys = this.sfxOrderedKeys.slice();
+    let cursor = 0;
+
+    const decodeKey = async (key: SoundKey): Promise<void> => {
+      if (gen !== this.loadGen || !this.ctx || !this.bank) return;
+      if (this.loadedSfxKeys.has(key)) return;
+      const entry = this.sfxManifestEntries.get(key);
+      if (!entry || entry.files.length === 0) return;
+
+      const decodedList: AudioBuffer[] = [];
+      for (const file of entry.files) {
+        if (gen !== this.loadGen || !this.ctx || !this.bank) return;
+        let raw = this.rawSfxBuffers.get(file) ?? null;
+        if (raw) {
+          this.rawSfxBuffers.delete(file);
+        } else {
+          raw = await this.fetchRawSfxFile(file, gen);
+          this.rawSfxBuffers.delete(file);
+        }
+        if (gen !== this.loadGen || !this.ctx || !this.bank || !raw) continue;
+        if (typeof this.ctx.decodeAudioData !== 'function') return;
+
+        try {
+          const decoded = await this.ctx.decodeAudioData(raw.slice(0));
+          if (gen !== this.loadGen || !this.ctx || !this.bank || !decoded) return;
+          const finalBuf = entry.loop ? sanitizeDecodedLoopBuffer(this.ctx, decoded) : decoded;
+          decodedList.push(finalBuf);
+        } catch {
+          // Corrupt/unsupported clip: ignore and keep procedural fallback if none succeed
+        }
+      }
+
+      if (gen !== this.loadGen || !this.ctx || !this.bank) return;
+      if (decodedList.length > 0) {
+        this.swapKeyBuffers(key, decodedList, entry.loop, entry.gainScale ?? 1.0);
+      }
+    };
+
+    const worker = async (): Promise<void> => {
+      while (cursor < keys.length) {
+        if (gen !== this.loadGen || !this.ctx || !this.bank) return;
+        const key = keys[cursor++];
+        await decodeKey(key);
+      }
+    };
+
+    const count = Math.min(MAX_CONCURRENT_SFX, keys.length);
+    for (let i = 0; i < count; i++) {
+      void worker();
+    }
+  }
+
+  /**
+   * Atomically hot-swaps decoded neural AudioBuffers into the live SoundBank and cleanly rebinds
+   * any active local or 3D spatial loops without clicks or stale spinSource references.
+   */
+  private swapKeyBuffers(
+    key: SoundKey,
+    buffers: AudioBuffer[],
+    _isLoop: boolean,
+    gainScale: number
+  ): void {
+    if (!this.ctx || !this.bank || buffers.length === 0) return;
+    this.bank.buffers.set(key, buffers);
+    this.sfxGainScales.set(
+      key,
+      clamp(Number.isFinite(gainScale) ? gainScale : 1.0, 0.25, 2.0)
+    );
+    this.loadedSfxKeys.add(key);
+
+    // Hot-swap tracked local continuous loops
+    const localEntry = this.localLoopEntries.get(key);
+    if (localEntry) {
+      if (localEntry.source) {
+        try {
+          localEntry.source.stop();
+          localEntry.source.disconnect();
+        } catch {
+          // ignore already-stopped source
+        }
+        localEntry.source = null;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buffers[0];
+      src.loop = true;
+      src.connect(localEntry.dest);
+      src.start(this.ctx.currentTime);
+      localEntry.source = src;
+      if (key === 'chaingun_spin_loop') {
+        this.spinSource = src;
+      }
+    }
+
+    // Mark any matching active spatial loop slots for clean rebind on next updateWorldEmitters()
+    const markSlotsForRebind = (slots: SpatialLoopSlot[]): void => {
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i].currentKey === key) {
+          slots[i].currentKey = null;
+        }
+      }
+    };
+    markSlotsForRebind(this.projLoops);
+    markSlotsForRebind(this.botLoops);
+    markSlotsForRebind(this.beaconLoops);
+  }
 
   /**
    * Must be called inside a user gesture (Deploy/Resume/click) to satisfy autoplay rules.
@@ -234,6 +648,9 @@ export class SoundEngine {
       this.ctx.resume().catch(() => {});
     }
     this.applyBusVolumes();
+    if (this.ctx && this.bank) {
+      this.startSfxSampleDecode(this.loadGen);
+    }
   }
 
   private initGraph(ctx: AudioContext): void {
@@ -386,17 +803,20 @@ export class SoundEngine {
     dest: AudioNode
   ): AudioBufferSourceNode | null {
     const buf = this.bank?.buffers.get(key)?.[0];
-    if (!buf) return null;
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    src.connect(dest);
-    src.start();
+    const src = buf ? ctx.createBufferSource() : null;
+    if (src && buf) {
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(dest);
+      src.start();
+    }
+    this.localLoopEntries.set(key, { dest, source: src });
     return src;
   }
 
   private setupLocalLoops(ctx: AudioContext): void {
     if (!this.sfxBus || !this.ambientBus || !this.bank) return;
+    this.localLoopEntries.clear();
 
     // Surface-crossfaded ski loops
     this.skiFilter = ctx.createBiquadFilter();
@@ -634,7 +1054,7 @@ export class SoundEngine {
     src.playbackRate.setValueAtTime(clamp(rate, 0.5, 2.0), now);
 
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(clamp(gainLevel, 0, 1.6), now);
+    g.gain.setValueAtTime(clamp(gainLevel * this.getSfxGainScale(key), 0, 1.6), now);
     src.connect(g);
     g.connect(targetBus);
 
@@ -716,7 +1136,8 @@ export class SoundEngine {
     const cutoff = computeAirAbsorptionHz(dist);
     voice.lpf.frequency.setValueAtTime(cutoff, now);
 
-    const distGain = clamp(1 - (dist / opts.maxDist) * 0.72, 0.12, 1.0) * opts.gain;
+    const distGain =
+      clamp(1 - (dist / opts.maxDist) * 0.72, 0.12, 1.0) * opts.gain * this.getSfxGainScale(opts.key);
     const wet = computeReverbSend(dist, Boolean(opts.isExplosion));
     voice.dryGain.gain.setValueAtTime(distGain, now);
     voice.wetGain.gain.setValueAtTime(distGain * wet, now);
@@ -783,9 +1204,24 @@ export class SoundEngine {
     const isRock = params.surface === 'rock';
     const isSnowOrGrass = !isMetal && !isRock;
 
-    setAudioParamSmooth(this.skiSnowGain?.gain, isSnowOrGrass ? skiBase : 0, now, 0.05);
-    setAudioParamSmooth(this.skiRockGain?.gain, isRock ? skiBase * 0.92 : 0, now, 0.05);
-    setAudioParamSmooth(this.skiMetalGain?.gain, isMetal ? skiBase * 0.85 : 0, now, 0.05);
+    setAudioParamSmooth(
+      this.skiSnowGain?.gain,
+      isSnowOrGrass ? skiBase * this.getSfxGainScale('ski_snow_loop') : 0,
+      now,
+      0.05
+    );
+    setAudioParamSmooth(
+      this.skiRockGain?.gain,
+      isRock ? skiBase * 0.92 * this.getSfxGainScale('ski_rock_loop') : 0,
+      now,
+      0.05
+    );
+    setAudioParamSmooth(
+      this.skiMetalGain?.gain,
+      isMetal ? skiBase * 0.85 * this.getSfxGainScale('ski_metal_loop') : 0,
+      now,
+      0.05
+    );
     setAudioParamSmooth(
       this.skiFilter.frequency,
       900 + speedNorm * 3400 + carveBoost * 1800,
@@ -796,7 +1232,7 @@ export class SoundEngine {
     // 2. Stereo alpine altitude & airspeed wind bed
     const altNorm = clamp((params.altitudeY - 6) / 55, 0, 1);
     const airSpeedBoost = clamp((params.speedMs - 16) / 48, 0, 1);
-    const windLevel = 0.055 + altNorm * 0.09 + airSpeedBoost * 0.24;
+    const windLevel = (0.055 + altNorm * 0.09 + airSpeedBoost * 0.24) * this.getSfxGainScale('wind_alpine_loop');
     setAudioParamSmooth(this.windGain?.gain, windLevel, now, 0.08);
     setAudioParamSmooth(
       this.windFilter?.frequency,
@@ -806,7 +1242,7 @@ export class SoundEngine {
     );
 
     // 3. Jetpack turbine roar + low-energy cockpit warning pulse (< 18%)
-    const jetLevel = params.jetting ? 0.32 : 0;
+    const jetLevel = params.jetting ? 0.32 * this.getSfxGainScale('jet_loop') : 0;
     setAudioParamSmooth(this.jetGain?.gain, jetLevel, now, 0.04);
     setAudioParamSmooth(this.jetFilter?.frequency, params.jetting ? 1350 + speedNorm * 750 : 600, now, 0.05);
 
@@ -822,13 +1258,23 @@ export class SoundEngine {
 
     // 4. Chaingun rotary barrel spin-up whine
     const spinNorm = clamp(params.chaingunSpinNorm, 0, 1);
-    setAudioParamSmooth(this.spinGain?.gain, spinNorm > 0.04 ? spinNorm * 0.16 : 0, now, 0.03);
+    setAudioParamSmooth(
+      this.spinGain?.gain,
+      spinNorm > 0.04 ? spinNorm * 0.16 * this.getSfxGainScale('chaingun_spin_loop') : 0,
+      now,
+      0.03
+    );
     if (this.spinSource) {
       setAudioParamSmooth(this.spinSource.playbackRate, 0.55 + spinNorm * 1.15, now, 0.03);
     }
 
     // 5. Repair pad healing shimmer
-    setAudioParamSmooth(this.healGain?.gain, params.healing ? 0.18 : 0, now, 0.06);
+    setAudioParamSmooth(
+      this.healGain?.gain,
+      params.healing ? 0.18 * this.getSfxGainScale('repair_heal_loop') : 0,
+      now,
+      0.06
+    );
   }
 
   /** Backward-compatible helper retained for any callers not yet passing full surface params. */
@@ -898,7 +1344,7 @@ export class SoundEngine {
     setAudioParamSmooth(slot.source.playbackRate, doppler, now, 0.025);
 
     const atten = clamp(1 - dist / maxDist, 0, 1);
-    const level = gain * atten;
+    const level = gain * atten * this.getSfxGainScale(key);
     const wet = computeReverbSend(dist, false);
     setAudioParamSmooth(slot.dryGain.gain, level, now, 0.03);
     setAudioParamSmooth(slot.wetGain.gain, level * wet, now, 0.03);
@@ -1243,6 +1689,9 @@ export class SoundEngine {
         Math.round(this.listenerPos.y * 10) / 10,
         Math.round(this.listenerPos.z * 10) / 10,
       ],
+      sfxSamplesLoaded: this.loadedSfxKeys.size,
+      sfxSamplesTotal: this.sfxSamplesTotal,
+      sfxPackReady: this.sfxSamplesTotal > 0 && this.loadedSfxKeys.size === this.sfxSamplesTotal,
     };
   }
 
@@ -1354,8 +1803,70 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    this.loadGen++;
     this.stopActiveVoice();
     this.silenceAllContinuousLoops();
+
+    for (const entry of this.localLoopEntries.values()) {
+      if (entry.source) {
+        try {
+          entry.source.stop();
+          entry.source.disconnect();
+        } catch {
+          // ignore already-stopped source
+        }
+        entry.source = null;
+      }
+    }
+    this.localLoopEntries.clear();
+    this.spinSource = null;
+
+    const stopSpatialSlots = (slots: SpatialLoopSlot[]): void => {
+      for (let i = 0; i < slots.length; i++) {
+        const src = slots[i].source;
+        if (src) {
+          try {
+            src.stop();
+            src.disconnect();
+          } catch {
+            // ignore
+          }
+          slots[i].source = null;
+        }
+        slots[i].currentKey = null;
+        slots[i].active = false;
+      }
+    };
+    stopSpatialSlots(this.projLoops);
+    stopSpatialSlots(this.botLoops);
+    stopSpatialSlots(this.beaconLoops);
+
+    for (let i = 0; i < this.oneShotPool.length; i++) {
+      const src = this.oneShotPool[i].source;
+      if (src) {
+        try {
+          src.onended = null;
+          src.stop();
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+        this.oneShotPool[i].source = null;
+      }
+      this.oneShotPool[i].active = false;
+    }
+
+    this.rawSfxBuffers.clear();
+    this.inflightRawFetches.clear();
+    this.sfxGainScales.clear();
+    this.loadedSfxKeys.clear();
+    this.sfxManifestEntries.clear();
+    this.sfxOrderedKeys = [];
+    this.sfxSamplesTotal = 0;
+    this.sfxManifestLoaded = false;
+    this.sfxManifestLoading = false;
+    this.sfxDecodeStarted = false;
+
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

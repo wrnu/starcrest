@@ -110,6 +110,7 @@ export interface StarcrestDebugApi {
   ) => void;
   clearShowcaseCamera: () => void;
   readonly audio: AudioTelemetry | null;
+  getAudioTelemetry: () => AudioTelemetry | null;
   readonly vfx: VfxTelemetry;
   readonly netMode: 'offline' | 'multiplayer';
   readonly netState: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
@@ -704,6 +705,8 @@ export class GameWorld {
       get audio(): AudioTelemetry | null {
         return self.debugAudioGetter ? self.debugAudioGetter() : null;
       },
+      getAudioTelemetry: (): AudioTelemetry | null =>
+        self.debugAudioGetter ? self.debugAudioGetter() : null,
       get vfx(): VfxTelemetry {
         return self.vfx.getTelemetry();
       },
