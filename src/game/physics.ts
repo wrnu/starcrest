@@ -1,4 +1,4 @@
-import { MAP, PHYSICS } from './config';
+import { ARMOR_CLASSES, getActorMaxEnergy, MAP, PACKS, PHYSICS } from './config';
 import { getHeight, getNormal } from './terrain';
 import type { ActorState, MoveInput, Vec3, WorldColliders } from './types';
 
@@ -37,7 +37,8 @@ export function applyRadialImpulse(
   actorVel: Vec3,
   origin: Vec3,
   radius: number,
-  maxKnockback: number
+  maxKnockback: number,
+  impulseScale = 1.0
 ): number {
   const dx = actorPos.x - origin.x;
   const dy = actorPos.y + PHYSICS.PLAYER_HEIGHT * 0.5 - origin.y;
@@ -46,7 +47,7 @@ export function applyRadialImpulse(
   if (dist >= radius) return 0;
 
   const falloff = 1 - dist / radius;
-  const mag = maxKnockback * (0.35 + 0.65 * falloff);
+  const mag = maxKnockback * impulseScale * (0.35 + 0.65 * falloff);
   let nx: number;
   let ny: number;
   let nz: number;
@@ -160,7 +161,7 @@ function resolveBoxSideCollisions(actor: ActorState, colliders: WorldColliders):
   }
 }
 
-function redirectVelocityAlongSlope(vel: Vec3, normal: Vec3, retainFactor: number): void {
+function redirectVelocityAlongSlope(vel: Vec3, normal: Vec3, retainFactor: number, maxSpeed: number = PHYSICS.MAX_HORIZ_SPEED): void {
   const vn = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
   if (vn >= 0) return;
 
@@ -172,7 +173,7 @@ function redirectVelocityAlongSlope(vel: Vec3, normal: Vec3, retainFactor: numbe
   if (retainFactor > 0) {
     const speedAfter = Math.hypot(vel.x, vel.y, vel.z);
     if (speedAfter > 0.25 && speedBefore > speedAfter) {
-      const target = Math.min(speedBefore * retainFactor, PHYSICS.MAX_HORIZ_SPEED);
+      const target = Math.min(speedBefore * retainFactor, maxSpeed);
       if (target > speedAfter) {
         const scale = target / speedAfter;
         vel.x *= scale;
@@ -217,6 +218,14 @@ export function stepActorPhysics(
   actor.yaw = input.yaw;
   actor.pitch = input.pitch;
 
+  const cls = ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
+  const maxEnergy = actor.maxEnergy > 0 ? actor.maxEnergy : getActorMaxEnergy(cls.id, actor.pack ?? cls.defaultPack);
+  const jetRegen = cls.jetRegen * (actor.pack === 'energy' ? PACKS.energy.passiveRegenMult : 1.0);
+  const jetDrain = cls.jetDrain;
+  const jetUpThrust = cls.jetThrust;
+  const maxWalkSpeed = cls.maxWalkSpeed;
+  const maxSkiSpeed = cls.maxSkiSpeed;
+
   // Build horizontal wish direction from yaw + WASD
   const fwd = getForwardHorizontal(input.yaw);
   const right = getRightHorizontal(input.yaw);
@@ -248,13 +257,13 @@ export function stepActorPhysics(
   const wantsJet = input.jet && actor.energy > 0.01;
   actor.jetting = wantsJet;
   if (wantsJet) {
-    actor.energy = Math.max(0, actor.energy - PHYSICS.JET_DRAIN * dt);
+    actor.energy = Math.max(0, actor.energy - jetDrain * dt);
     actor.jetRechargeTimer = PHYSICS.JET_RECHARGE_DELAY;
   } else {
     if (actor.jetRechargeTimer > 0) {
       actor.jetRechargeTimer = Math.max(0, actor.jetRechargeTimer - dt);
     } else {
-      actor.energy = Math.min(PHYSICS.MAX_ENERGY, actor.energy + PHYSICS.JET_RECHARGE * dt);
+      actor.energy = Math.min(maxEnergy, actor.energy + jetRegen * dt);
     }
   }
 
@@ -274,7 +283,7 @@ export function stepActorPhysics(
     actor.grounded = false;
     actor.skiing = false;
     actor.skiPulseTimer = 0;
-    actor.vel.y += (PHYSICS.JET_UP_THRUST - PHYSICS.GRAVITY) * dt;
+    actor.vel.y += (jetUpThrust - PHYSICS.GRAVITY) * dt;
     actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * dt;
     actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * dt;
     const drag = Math.max(0, 1 - PHYSICS.AIR_DRAG * dt);
@@ -292,11 +301,11 @@ export function stepActorPhysics(
     const triggerSki =
       actor.skiPulseTimer > 0 ||
       actor.skiChain >= 1 ||
-      horizSpeed > PHYSICS.MAX_WALK_SPEED + 0.5 ||
+      horizSpeed > maxWalkSpeed + 0.5 ||
       (!wasGrounded && (horizSpeed >= PHYSICS.SKI_CATCH_MIN_SPEED || actor.vel.y < -3.5));
 
     if (triggerSki) {
-      redirectVelocityAlongSlope(actor.vel, n, 0.99);
+      redirectVelocityAlongSlope(actor.vel, n, 0.99, maxSkiSpeed);
       actor.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
       actor.skiChain += 1;
       actor.skiChainTimer = PHYSICS.SKI_CHAIN_WINDOW_SEC;
@@ -330,7 +339,7 @@ export function stepActorPhysics(
     actor.skiing = true;
     const n = preSurface.normal;
 
-    redirectVelocityAlongSlope(actor.vel, n, 1.0);
+    redirectVelocityAlongSlope(actor.vel, n, 1.0, maxSkiSpeed);
 
     // Gravity projected onto slope tangent: g_tan = g - (g . n) n
     const gDotN = -PHYSICS.GRAVITY * n.y;
@@ -370,7 +379,7 @@ export function stepActorPhysics(
 
     if (wishLen > 1e-4) {
       const currentAlongWish = actor.vel.x * wishX + actor.vel.z * wishZ;
-      const addSpeed = PHYSICS.MAX_WALK_SPEED - currentAlongWish;
+      const addSpeed = maxWalkSpeed - currentAlongWish;
       if (addSpeed > 0) {
         const accelSpeed = Math.min(addSpeed, PHYSICS.WALK_ACCEL * dt);
         actor.vel.x += wishX * accelSpeed;
@@ -412,7 +421,7 @@ export function stepActorPhysics(
   }
   actor.outOfBounds = oob;
 
-  clampHorizontalSpeed(actor.vel, PHYSICS.MAX_HORIZ_SPEED);
+  clampHorizontalSpeed(actor.vel, maxSkiSpeed);
 
   // Integrate position
   actor.pos.x += actor.vel.x * dt;
@@ -456,7 +465,7 @@ export function stepActorPhysics(
 
     if (canCatchSki) {
       // Catch slope cleanly — convert vertical drop into downhill ski momentum
-      redirectVelocityAlongSlope(actor.vel, n, wasGrounded ? 1.0 : 0.985);
+      redirectVelocityAlongSlope(actor.vel, n, wasGrounded ? 1.0 : 0.985, maxSkiSpeed);
       if (actor.jumpBufferTimer > 0) {
         actor.jumpBufferTimer = 0;
         actor.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
@@ -484,7 +493,7 @@ export function stepActorPhysics(
     if (vn <= PHYSICS.CREST_LAUNCH_NORMAL_VEL) {
       actor.pos.y = postSurface.y;
       const activeSki = actor.skiPulseTimer > 0;
-      redirectVelocityAlongSlope(actor.vel, n, activeSki ? 1.0 : 0);
+      redirectVelocityAlongSlope(actor.vel, n, activeSki ? 1.0 : 0, maxSkiSpeed);
       actor.grounded = true;
       actor.skiing = activeSki;
     } else {

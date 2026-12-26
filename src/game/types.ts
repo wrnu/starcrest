@@ -6,9 +6,15 @@ export interface Vec3 {
 
 export type Team = 'crimson_talon' | 'azure_spire';
 
-export type WeaponId = 'discus' | 'chaingun' | 'grenade';
+export type WeaponId = 'discus' | 'chaingun' | 'grenade' | 'laser' | 'mortar' | 'plasma';
 
-export type BotRole = 'capper' | 'chaser' | 'defender';
+export type ArmorClassId = 'light' | 'medium' | 'heavy';
+
+export type PackId = 'energy' | 'shield' | 'repair';
+
+export type BeltGrenadeKind = 'impulse' | 'frag';
+
+export type BotRole = 'capper' | 'chaser' | 'defender' | 'raider';
 
 export type ActorController = 'human' | 'bot';
 
@@ -18,7 +24,7 @@ export type SurfaceType = 'snow' | 'rock' | 'grass' | 'metal';
 
 export type SpatialAudioMode = 'hrtf' | 'stereo';
 
-export type QuickCommKey = 'S' | 'C' | 'D' | 'T' | 'A' | 'H';
+export type QuickCommKey = 'S' | 'C' | 'D' | 'G' | 'A' | 'F' | 'T' | 'H';
 
 export type RoomPrivacy = 'public' | 'private';
 
@@ -71,6 +77,9 @@ export interface MoveInput {
   yaw: number; // radians
   pitch: number; // radians
   fire: boolean;
+  packToggle?: boolean;
+  throwGrenade?: boolean;
+  passFlag?: boolean;
 }
 
 export interface PlayerCommand extends MoveInput {
@@ -87,6 +96,16 @@ export interface ActorState {
   controller: ActorController;
   isPlayer: boolean;
   role: BotRole;
+  armorClass: ArmorClassId;
+  pack: PackId;
+  packActive: boolean;
+  packCooldown: number;
+  maxEnergy: number;
+  beltGrenades: number;
+  beltGrenadeCooldown: number;
+  loadoutSlots: [WeaponId, WeaponId, WeaponId];
+  atTerminal?: boolean;
+  atTerminalPowered?: boolean;
   pos: Vec3;
   vel: Vec3;
   yaw: number;
@@ -129,6 +148,8 @@ export interface ProjectileState {
   maxAge: number;
   bouncesLeft: number;
   active: boolean;
+  beltKind?: BeltGrenadeKind;
+  fromTurret?: boolean;
 }
 
 export interface FlagState {
@@ -139,6 +160,8 @@ export interface FlagState {
   basePos: Vec3;
   carrierId: string | null;
   dropTimer: number;
+  pickupLockoutId?: string | null;
+  pickupLockoutTimer?: number;
 }
 
 export interface FeedEvent {
@@ -167,6 +190,7 @@ export interface ScoreRow {
   isPlayer: boolean;
   controller?: ActorController;
   pingMs?: number;
+  armorClass?: ArmorClassId;
 }
 
 export interface RoomSummary {
@@ -187,6 +211,8 @@ export interface RosterEntry {
   team: Team;
   controller: ActorController;
   role: BotRole;
+  armorClass?: ArmorClassId;
+  pack?: PackId;
 }
 
 export interface NetHudStatus {
@@ -211,6 +237,29 @@ export interface ActiveCommState {
   timeLeft: number;
 }
 
+export interface MinimapBlip {
+  x: number;
+  z: number;
+  kind: 'ally' | 'enemy' | 'flag_crimson' | 'flag_azure' | 'gen_crimson' | 'gen_azure' | 'terminal';
+  online?: boolean;
+}
+
+export interface MinimapSnapshot {
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  radarRange: number;
+  radarOnline: boolean;
+  blips: MinimapBlip[];
+}
+
+export interface BasePowerHudState {
+  crimsonGeneratorOnline: boolean;
+  crimsonGeneratorHpPct: number;
+  azureGeneratorOnline: boolean;
+  azureGeneratorHpPct: number;
+}
+
 export interface HudSnapshot {
   speedMs: number;
   speedKmh: number;
@@ -221,8 +270,22 @@ export interface HudSnapshot {
   maxHealth: number;
   energy: number;
   maxEnergy: number;
+  armorClass: ArmorClassId;
+  pack: PackId;
+  packActive: boolean;
+  packCooldown: number;
+  beltGrenades: number;
+  beltGrenadeKind: BeltGrenadeKind;
+  loadoutSlots: [WeaponId, WeaponId, WeaponId];
   weapon: WeaponId;
   ammo: Record<WeaponId, number>;
+  zoomLevel: 1 | 2.5 | 5;
+  zoomTargetDist?: number | null;
+  zoomTargetSpeed?: number | null;
+  cameraMode: '1p' | '3p';
+  terminalPrompt?: { visible: boolean; powered: boolean; menuOpen: boolean };
+  basePower?: BasePowerHudState;
+  minimap?: MinimapSnapshot;
   outOfBounds: boolean;
   alive: boolean;
   respawnTimer: number;
@@ -247,6 +310,20 @@ export interface HudSnapshot {
   carryingEnemyFlag: boolean;
   activeComm: ActiveCommState | null;
   net?: NetHudStatus;
+  telemetryOverlay?: {
+    fps: number;
+    frameTimeMsP95: number;
+    drawCalls: number;
+    triangles: number;
+    pingMs: number;
+    accuracyPct: number;
+    peakSpeedMs: number;
+    armorClass: ArmorClassId;
+    weapon: string;
+    stutters33ms: number;
+    voicePlayed: number;
+    voiceSuppressed: number;
+  } | null;
 }
 
 export type GraphicsQuality = 'high' | 'balanced';

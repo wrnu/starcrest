@@ -1412,7 +1412,7 @@ export class SoundEngine {
         }
       }
 
-      if ((p.weapon === 'discus' || p.weapon === 'grenade') && distSq < 95 * 95) {
+      if ((p.weapon === 'discus' || p.weapon === 'grenade' || p.weapon === 'mortar' || p.weapon === 'plasma') && distSq < 95 * 95) {
         this.projCandidates.push({ proj: p, distSq });
       }
     }
@@ -1509,22 +1509,46 @@ export class SoundEngine {
 
   playWeaponFire(weapon: WeaponId, pos: Vec3, _listenerPos: Vec3, isLocal: boolean): void {
     const key: SoundKey =
-      weapon === 'discus' ? 'fire_discus' : weapon === 'chaingun' ? 'fire_chaingun' : 'fire_grenade';
+      weapon === 'discus' || weapon === 'laser' || weapon === 'plasma'
+        ? 'fire_discus'
+        : weapon === 'chaingun'
+          ? 'fire_chaingun'
+          : 'fire_grenade';
+    const rate =
+      weapon === 'laser'
+        ? 1.55
+        : weapon === 'plasma'
+          ? 1.24
+          : weapon === 'mortar'
+            ? 0.72
+            : 1.0;
     if (isLocal) {
-      const gain = weapon === 'chaingun' ? 0.44 : 0.72;
+      const gain = weapon === 'chaingun' ? 0.44 : weapon === 'mortar' ? 0.85 : weapon === 'laser' ? 0.68 : 0.72;
       const wetSend = weapon === 'chaingun' ? 0.07 : 0.14;
-      this.playLocalBuffer(key, gain, 1.0, 'sfx', 0.035, wetSend);
+      this.playLocalBuffer(key, gain, rate, 'sfx', 0.035, wetSend);
       return;
     }
     this.playSpatialOneShot({
       key,
       pos,
-      gain: weapon === 'chaingun' ? 0.48 : 0.75,
-      maxDist: weapon === 'chaingun' ? 145 : 195,
+      gain: weapon === 'chaingun' ? 0.48 : weapon === 'mortar' ? 0.88 : 0.75,
+      playbackRate: rate,
+      maxDist: weapon === 'chaingun' ? 145 : weapon === 'mortar' ? 240 : 195,
       priority: 1,
       applyDelay: weapon !== 'chaingun',
       refDistance: 10,
     });
+  }
+
+  playPackCue(kind: 'energy' | 'shield' | 'repair' | 'terminal'): void {
+    const key: SoundKey =
+      kind === 'energy'
+        ? 'jet_ignite'
+        : kind === 'terminal'
+          ? 'discus_ready'
+          : 'weapon_switch_discus';
+    const rate = kind === 'energy' ? 1.35 : kind === 'shield' ? 0.85 : kind === 'repair' ? 1.2 : 1.3;
+    this.playLocalBuffer(key, 0.36, rate, 'ui', 0.02);
   }
 
   playDiscusReady(): void {
@@ -1533,7 +1557,7 @@ export class SoundEngine {
 
   playWeaponSwitch(weapon: WeaponId): void {
     const key: SoundKey =
-      weapon === 'discus'
+      weapon === 'discus' || weapon === 'laser' || weapon === 'plasma'
         ? 'weapon_switch_discus'
         : weapon === 'chaingun'
           ? 'weapon_switch_chaingun'

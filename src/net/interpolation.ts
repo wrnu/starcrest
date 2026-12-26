@@ -6,6 +6,7 @@ import {
   type SnapshotActor,
   type SnapshotFlag,
   type SnapshotProjectile,
+  type SnapshotTeamBaseSystems,
 } from './protocol';
 
 const MAX_BUFFERED_SNAPSHOTS = 16;
@@ -29,6 +30,7 @@ export interface InterpolatedWorldState {
   score: Record<Team, number>;
   rematchCountdownSec: number;
   flags: Record<Team, SnapshotFlag>;
+  baseSystems?: Record<Team, SnapshotTeamBaseSystems>;
   actors: SnapshotActor[];
   projectiles: SnapshotProjectile[];
   delayMs: number;
@@ -259,6 +261,7 @@ export class SnapshotInterpolator {
         ),
         azure_spire: interpolateFlag(s0.snapshot.flags.azure_spire, s1.snapshot.flags.azure_spire),
       },
+      baseSystems: s1.snapshot.baseSystems,
       actors,
       projectiles,
       delayMs: this.targetDelayMs,
@@ -315,6 +318,7 @@ export class SnapshotInterpolator {
         crimson_talon: extrapFlag(s.flags.crimson_talon),
         azure_spire: extrapFlag(s.flags.azure_spire),
       },
+      baseSystems: s.baseSystems,
       actors,
       projectiles,
       delayMs: this.targetDelayMs,

@@ -1,7 +1,7 @@
 {
-  "version": 2,
+  "version": 3,
   "engine": "qwen3-tts-12hz-1.7b-voicedesign",
-  "count": 40,
+  "count": 37,
   "lines": [
     {
       "id": "deploy_01",
@@ -36,116 +36,164 @@
       "durationSec": 2.006
     },
     {
-      "id": "engage_01",
+      "id": "flag_grab_01",
       "persona": "vanguard_f",
-      "category": "engage",
-      "text": "Contact on the ridge\u2014engaging!",
-      "file": "audio/voices/engage_01.mp3",
-      "durationSec": 1.761
+      "category": "flag_grab",
+      "text": "I've got their flag! Escort me home!",
+      "file": "audio/voices/flag_grab_01.mp3",
+      "durationSec": 2.081
     },
     {
-      "id": "engage_02",
-      "persona": "command_m",
-      "category": "engage",
-      "text": "Hostile trooper sighted, opening fire!",
-      "file": "audio/voices/engage_02.mp3",
-      "durationSec": 2.436
-    },
-    {
-      "id": "engage_03",
+      "id": "flag_grab_02",
       "persona": "recon_f",
-      "category": "engage",
-      "text": "Locking target\u2014taking the shot!",
-      "file": "audio/voices/engage_03.mp3",
-      "durationSec": 2.275
+      "category": "flag_grab",
+      "text": "Flag secured\u2014burning back to base!",
+      "file": "audio/voices/flag_grab_02.mp3",
+      "durationSec": 2.206
     },
     {
-      "id": "engage_04",
-      "persona": "heavy_m",
-      "category": "engage",
-      "text": "Moving to intercept!",
-      "file": "audio/voices/engage_04.mp3",
-      "durationSec": 1.538
-    },
-    {
-      "id": "engage_05",
-      "persona": "vanguard_f",
-      "category": "engage",
-      "text": "Watch your six, incoming!",
-      "file": "audio/voices/engage_05.mp3",
-      "durationSec": 1.684
-    },
-    {
-      "id": "engage_06",
+      "id": "flag_grab_03",
       "persona": "command_m",
-      "category": "engage",
-      "text": "Suppressing fire on their flank!",
-      "file": "audio/voices/engage_06.mp3",
-      "durationSec": 2.298
+      "category": "flag_grab",
+      "text": "Alert! Enemy took our flag\u2014intercept!",
+      "file": "audio/voices/flag_grab_03.mp3",
+      "durationSec": 3.083
     },
     {
-      "id": "ski_boost_01",
+      "id": "flag_grab_04",
+      "persona": "heavy_m",
+      "category": "flag_grab",
+      "text": "Our flag is loose, cut them off!",
+      "file": "audio/voices/flag_grab_04.mp3",
+      "durationSec": 2.822
+    },
+    {
+      "id": "flag_drop_01",
       "persona": "recon_f",
-      "category": "ski_boost",
-      "text": "Carving down the slope\u2014hitting Mach!",
-      "file": "audio/voices/ski_boost_01.mp3",
-      "durationSec": 1.916
+      "category": "flag_drop",
+      "text": "Enemy flag is loose\u2014grab it!",
+      "file": "audio/voices/flag_drop_01.mp3",
+      "durationSec": 1.884
     },
     {
-      "id": "ski_boost_02",
-      "persona": "vanguard_f",
-      "category": "ski_boost",
-      "text": "Full burn on the jets!",
-      "file": "audio/voices/ski_boost_02.mp3",
-      "durationSec": 1.208
-    },
-    {
-      "id": "ski_boost_03",
+      "id": "flag_drop_02",
       "persona": "command_m",
-      "category": "ski_boost",
-      "text": "Inbound hot on their ramp!",
-      "file": "audio/voices/ski_boost_03.mp3",
-      "durationSec": 1.345
+      "category": "flag_drop",
+      "text": "Our flag is down in the valley\u2014return it now!",
+      "file": "audio/voices/flag_drop_02.mp3",
+      "durationSec": 3.491
     },
     {
-      "id": "ski_boost_04",
+      "id": "flag_return_01",
+      "persona": "vanguard_f",
+      "category": "flag_return",
+      "text": "Our flag is back on the stand!",
+      "file": "audio/voices/flag_return_01.mp3",
+      "durationSec": 2.132
+    },
+    {
+      "id": "flag_return_02",
+      "persona": "command_m",
+      "category": "flag_return",
+      "text": "Flag returned\u2014stand is secure!",
+      "file": "audio/voices/flag_return_02.mp3",
+      "durationSec": 2.431
+    },
+    {
+      "id": "flag_capture_01",
+      "persona": "vanguard_f",
+      "category": "flag_capture",
+      "text": "Touchdown! Point on the board!",
+      "file": "audio/voices/flag_capture_01.mp3",
+      "durationSec": 1.549
+    },
+    {
+      "id": "flag_capture_02",
+      "persona": "command_m",
+      "category": "flag_capture",
+      "text": "Flag captured\u2014keep the pressure on!",
+      "file": "audio/voices/flag_capture_02.mp3",
+      "durationSec": 2.243
+    },
+    {
+      "id": "flag_capture_03",
+      "persona": "recon_f",
+      "category": "flag_capture",
+      "text": "Objective complete! Outstanding run!",
+      "file": "audio/voices/flag_capture_03.mp3",
+      "durationSec": 2.433
+    },
+    {
+      "id": "flag_capture_04",
       "persona": "heavy_m",
-      "category": "ski_boost",
-      "text": "Airborne\u2014clearing the crest!",
-      "file": "audio/voices/ski_boost_04.mp3",
+      "category": "flag_capture",
+      "text": "Score confirmed\u2014re-arm and push!",
+      "file": "audio/voices/flag_capture_04.mp3",
+      "durationSec": 2.536
+    },
+    {
+      "id": "gen_down_01",
+      "persona": "command_m",
+      "category": "gen_down",
+      "text": "Our generator is down! Terminals and turrets offline!",
+      "file": "audio/voices/gen_down_01.mp3",
+      "durationSec": 3.852
+    },
+    {
+      "id": "gen_down_02",
+      "persona": "heavy_m",
+      "category": "gen_down",
+      "text": "Enemy generator destroyed! Push their base now!",
+      "file": "audio/voices/gen_down_02.mp3",
+      "durationSec": 3.318
+    },
+    {
+      "id": "gen_up_01",
+      "persona": "vanguard_f",
+      "category": "gen_up",
+      "text": "Generator back online\u2014base defenses active!",
+      "file": "audio/voices/gen_up_01.mp3",
+      "durationSec": 2.792
+    },
+    {
+      "id": "gen_up_02",
+      "persona": "command_m",
+      "category": "gen_up",
+      "text": "Base power restored\u2014terminals are live!",
+      "file": "audio/voices/gen_up_02.mp3",
+      "durationSec": 2.744
+    },
+    {
+      "id": "base_attack_01",
+      "persona": "heavy_m",
+      "category": "base_attack",
+      "text": "Hostiles breaching our base perimeter!",
+      "file": "audio/voices/base_attack_01.mp3",
+      "durationSec": 2.239
+    },
+    {
+      "id": "base_attack_02",
+      "persona": "command_m",
+      "category": "base_attack",
+      "text": "Enemy raider at our generator\u2014need backup!",
+      "file": "audio/voices/base_attack_02.mp3",
+      "durationSec": 2.618
+    },
+    {
+      "id": "carrier_down_01",
+      "persona": "recon_f",
+      "category": "carrier_down",
+      "text": "Enemy flag carrier eliminated!",
+      "file": "audio/voices/carrier_down_01.mp3",
       "durationSec": 2.052
     },
     {
-      "id": "kill_01",
-      "persona": "command_m",
-      "category": "kill",
-      "text": "Target neutralized!",
-      "file": "audio/voices/kill_01.mp3",
-      "durationSec": 1.58
-    },
-    {
-      "id": "kill_02",
+      "id": "carrier_down_02",
       "persona": "vanguard_f",
-      "category": "kill",
-      "text": "Hostile down, clear the lane!",
-      "file": "audio/voices/kill_02.mp3",
-      "durationSec": 1.744
-    },
-    {
-      "id": "kill_03",
-      "persona": "recon_f",
-      "category": "kill",
-      "text": "Scrap confirmed!",
-      "file": "audio/voices/kill_03.mp3",
-      "durationSec": 1.314
-    },
-    {
-      "id": "kill_04",
-      "persona": "heavy_m",
-      "category": "kill",
-      "text": "One less problem on the ice!",
-      "file": "audio/voices/kill_04.mp3",
-      "durationSec": 2.076
+      "category": "carrier_down",
+      "text": "Carrier down! Recover our flag!",
+      "file": "audio/voices/carrier_down_02.mp3",
+      "durationSec": 2.226
     },
     {
       "id": "skyshot_01",
@@ -180,100 +228,20 @@
       "durationSec": 2.628
     },
     {
-      "id": "under_fire_01",
-      "persona": "vanguard_f",
-      "category": "under_fire",
-      "text": "Taking heavy fire\u2014shields dropping!",
-      "file": "audio/voices/under_fire_01.mp3",
-      "durationSec": 2.295
-    },
-    {
-      "id": "under_fire_02",
-      "persona": "heavy_m",
-      "category": "under_fire",
-      "text": "Armor critical, falling back to repair!",
-      "file": "audio/voices/under_fire_02.mp3",
-      "durationSec": 2.339
-    },
-    {
-      "id": "under_fire_03",
-      "persona": "recon_f",
-      "category": "under_fire",
-      "text": "Pinned down by plasma fire!",
-      "file": "audio/voices/under_fire_03.mp3",
-      "durationSec": 2.356
-    },
-    {
-      "id": "under_fire_04",
+      "id": "repair_gen_01",
       "persona": "command_m",
-      "category": "under_fire",
-      "text": "Need backup at the bastion!",
-      "file": "audio/voices/under_fire_04.mp3",
-      "durationSec": 1.923
+      "category": "repair_gen",
+      "text": "Moving to repair our generator\u2014cover me!",
+      "file": "audio/voices/repair_gen_01.mp3",
+      "durationSec": 2.597
     },
     {
-      "id": "flag_grab_01",
+      "id": "repair_gen_02",
       "persona": "vanguard_f",
-      "category": "flag_grab",
-      "text": "I've got their flag! Escort me home!",
-      "file": "audio/voices/flag_grab_01.mp3",
-      "durationSec": 2.081
-    },
-    {
-      "id": "flag_grab_02",
-      "persona": "recon_f",
-      "category": "flag_grab",
-      "text": "Flag secured\u2014burning back to base!",
-      "file": "audio/voices/flag_grab_02.mp3",
-      "durationSec": 2.206
-    },
-    {
-      "id": "flag_grab_03",
-      "persona": "command_m",
-      "category": "flag_grab",
-      "text": "Alert! Enemy took our flag\u2014intercept!",
-      "file": "audio/voices/flag_grab_03.mp3",
-      "durationSec": 3.083
-    },
-    {
-      "id": "flag_grab_04",
-      "persona": "heavy_m",
-      "category": "flag_grab",
-      "text": "Our flag is loose, cut them off!",
-      "file": "audio/voices/flag_grab_04.mp3",
-      "durationSec": 2.822
-    },
-    {
-      "id": "flag_capture_01",
-      "persona": "vanguard_f",
-      "category": "flag_capture",
-      "text": "Touchdown! Point on the board!",
-      "file": "audio/voices/flag_capture_01.mp3",
-      "durationSec": 1.549
-    },
-    {
-      "id": "flag_capture_02",
-      "persona": "command_m",
-      "category": "flag_capture",
-      "text": "Flag captured\u2014keep the pressure on!",
-      "file": "audio/voices/flag_capture_02.mp3",
-      "durationSec": 2.243
-    },
-    {
-      "id": "flag_capture_03",
-      "persona": "recon_f",
-      "category": "flag_capture",
-      "text": "Objective complete! Outstanding run!",
-      "file": "audio/voices/flag_capture_03.mp3",
-      "durationSec": 2.433
-    },
-    {
-      "id": "flag_capture_04",
-      "persona": "heavy_m",
-      "category": "flag_capture",
-      "text": "Score confirmed\u2014re-arm and push!",
-      "file": "audio/voices/flag_capture_04.mp3",
-      "durationSec": 2.536
+      "category": "repair_gen",
+      "text": "Patching up base power now!",
+      "file": "audio/voices/repair_gen_02.mp3",
+      "durationSec": 1.558
     },
     {
       "id": "quick_comms_01",
@@ -322,6 +290,14 @@
       "text": "Need cover, coming in hot!",
       "file": "audio/voices/quick_comms_06.mp3",
       "durationSec": 1.765
+    },
+    {
+      "id": "quick_comms_07",
+      "persona": "vanguard_f",
+      "category": "quick_comms",
+      "text": "Repair our generator!",
+      "file": "audio/voices/quick_comms_07.mp3",
+      "durationSec": 1.42
     }
   ]
 }

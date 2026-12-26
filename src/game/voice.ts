@@ -5,13 +5,16 @@ export type VoicePersona = 'vanguard_f' | 'command_m' | 'recon_f' | 'heavy_m';
 
 export type VoiceCategory =
   | 'deploy'
-  | 'engage'
-  | 'ski_boost'
-  | 'kill'
-  | 'skyshot'
-  | 'under_fire'
   | 'flag_grab'
+  | 'flag_drop'
+  | 'flag_return'
   | 'flag_capture'
+  | 'gen_down'
+  | 'gen_up'
+  | 'base_attack'
+  | 'carrier_down'
+  | 'skyshot'
+  | 'repair_gen'
   | 'quick_comms';
 
 export interface VoiceManifestEntry {
@@ -34,6 +37,7 @@ export interface VoiceRequest {
   actorId: string;
   actorName: string;
   team: Team;
+  localTeam?: Team;
   role: BotRole | 'player';
   category: VoiceCategory;
   pos: Vec3;
@@ -53,9 +57,25 @@ export interface ActiveVoicePlayback {
   seed: number;
 }
 
-export const GLOBAL_VOICE_COOLDOWN_SEC = 2.4;
-export const ACTOR_VOICE_COOLDOWN_SEC = 6.5;
-export const SPATIAL_VOICE_RANGE_M = 75;
+export const GLOBAL_VOICE_COOLDOWN_SEC = 9.0;
+export const CRITICAL_VOICE_COOLDOWN_SEC = 2.5;
+export const ACTOR_VOICE_COOLDOWN_SEC = 22.0;
+export const SPATIAL_VOICE_RANGE_M = 85;
+
+export const CATEGORY_COOLDOWN_SEC: Record<VoiceCategory, number> = {
+  deploy: 60.0,
+  flag_grab: 3.5,
+  flag_capture: 3.5,
+  flag_drop: 12.0,
+  flag_return: 12.0,
+  gen_down: 10.0,
+  gen_up: 10.0,
+  base_attack: 22.0,
+  carrier_down: 14.0,
+  skyshot: 8.0,
+  repair_gen: 25.0,
+  quick_comms: 0.0,
+};
 
 const PERSONA_BY_NAME: Record<string, VoicePersona> = {
   valkyrie: 'vanguard_f',
@@ -73,33 +93,50 @@ const PERSONA_BY_NAME: Record<string, VoicePersona> = {
 };
 
 const CATEGORY_PRIORITY: Record<VoiceCategory, number> = {
+  quick_comms: 0,
   flag_capture: 0,
   flag_grab: 0,
+  gen_down: 0,
   skyshot: 0,
-  quick_comms: 0,
-  kill: 1,
-  deploy: 1,
-  under_fire: 2,
-  engage: 3,
-  ski_boost: 3,
+  flag_drop: 1,
+  flag_return: 1,
+  gen_up: 1,
+  carrier_down: 1,
+  base_attack: 2,
+  repair_gen: 2,
+  deploy: 2,
 };
 
-// Built-in fallback lines so subtitles & visor pulses work even before manifest.json resolves
+// Built-in contextual fallback lines (meaningful situational callouts only)
 const FALLBACK_LINES: VoiceManifestEntry[] = [
-  { id: 'deploy_01', persona: 'vanguard_f', category: 'deploy', text: 'Drop-jets hot! Mistfall Valley is ours.', file: 'audio/voices/deploy_01.mp3', durationSec: 2.3 },
-  { id: 'engage_01', persona: 'vanguard_f', category: 'engage', text: 'Contact on the ridge—engaging!', file: 'audio/voices/engage_01.mp3', durationSec: 2.0 },
-  { id: 'ski_boost_01', persona: 'recon_f', category: 'ski_boost', text: 'Carving down the slope—hitting Mach!', file: 'audio/voices/ski_boost_01.mp3', durationSec: 2.1 },
-  { id: 'kill_01', persona: 'command_m', category: 'kill', text: 'Target neutralized!', file: 'audio/voices/kill_01.mp3', durationSec: 1.4 },
-  { id: 'skyshot_01', persona: 'vanguard_f', category: 'skyshot', text: 'Mid-air direct! Skyshot confirmed!', file: 'audio/voices/skyshot_01.mp3', durationSec: 2.1 },
-  { id: 'under_fire_01', persona: 'vanguard_f', category: 'under_fire', text: 'Taking heavy fire—shields dropping!', file: 'audio/voices/under_fire_01.mp3', durationSec: 2.0 },
-  { id: 'flag_grab_01', persona: 'vanguard_f', category: 'flag_grab', text: "I've got their flag! Escort me home!", file: 'audio/voices/flag_grab_01.mp3', durationSec: 2.2 },
+  { id: 'deploy_01', persona: 'vanguard_f', category: 'deploy', text: 'Drop-jets hot! Mistfall Valley is ours.', file: 'audio/voices/deploy_01.mp3', durationSec: 2.2 },
+  { id: 'flag_grab_01', persona: 'vanguard_f', category: 'flag_grab', text: "I've got their flag! Escort me home!", file: 'audio/voices/flag_grab_01.mp3', durationSec: 2.1 },
+  { id: 'flag_grab_02', persona: 'recon_f', category: 'flag_grab', text: 'Enemy flag secured—burning out at high speed!', file: 'audio/voices/flag_grab_02.mp3', durationSec: 2.2 },
+  { id: 'flag_grab_03', persona: 'command_m', category: 'flag_grab', text: 'Alert! Hostile grabbed our flag—intercept!', file: 'audio/voices/flag_grab_03.mp3', durationSec: 2.2 },
+  { id: 'flag_grab_04', persona: 'heavy_m', category: 'flag_grab', text: 'Our flag is out—cut off the carrier!', file: 'audio/voices/flag_grab_04.mp3', durationSec: 2.1 },
+  { id: 'flag_drop_01', persona: 'recon_f', category: 'flag_drop', text: 'Enemy flag is loose—grab it!', file: 'audio/voices/flag_drop_01.mp3', durationSec: 1.7 },
+  { id: 'flag_drop_02', persona: 'command_m', category: 'flag_drop', text: 'Our flag is down in the valley—return it now!', file: 'audio/voices/flag_drop_02.mp3', durationSec: 2.0 },
+  { id: 'flag_return_01', persona: 'vanguard_f', category: 'flag_return', text: 'Our flag is back on the stand!', file: 'audio/voices/flag_return_01.mp3', durationSec: 1.7 },
+  { id: 'flag_return_02', persona: 'command_m', category: 'flag_return', text: 'Flag returned—stand is secure!', file: 'audio/voices/flag_return_02.mp3', durationSec: 1.7 },
   { id: 'flag_capture_01', persona: 'vanguard_f', category: 'flag_capture', text: 'Touchdown! Point on the board!', file: 'audio/voices/flag_capture_01.mp3', durationSec: 1.9 },
+  { id: 'gen_down_01', persona: 'command_m', category: 'gen_down', text: 'Our generator is down! Terminals and turrets offline!', file: 'audio/voices/gen_down_01.mp3', durationSec: 2.4 },
+  { id: 'gen_down_02', persona: 'heavy_m', category: 'gen_down', text: 'Enemy generator destroyed! Push their base now!', file: 'audio/voices/gen_down_02.mp3', durationSec: 2.2 },
+  { id: 'gen_up_01', persona: 'vanguard_f', category: 'gen_up', text: 'Generator back online—base defenses active!', file: 'audio/voices/gen_up_01.mp3', durationSec: 2.1 },
+  { id: 'gen_up_02', persona: 'command_m', category: 'gen_up', text: 'Base power restored—terminals are live!', file: 'audio/voices/gen_up_02.mp3', durationSec: 2.0 },
+  { id: 'base_attack_01', persona: 'heavy_m', category: 'base_attack', text: 'Hostiles breaching our base perimeter!', file: 'audio/voices/base_attack_01.mp3', durationSec: 1.9 },
+  { id: 'base_attack_02', persona: 'command_m', category: 'base_attack', text: 'Enemy raider at our generator—need backup!', file: 'audio/voices/base_attack_02.mp3', durationSec: 2.1 },
+  { id: 'carrier_down_01', persona: 'recon_f', category: 'carrier_down', text: 'Enemy flag carrier eliminated!', file: 'audio/voices/carrier_down_01.mp3', durationSec: 1.8 },
+  { id: 'carrier_down_02', persona: 'vanguard_f', category: 'carrier_down', text: 'Carrier down! Recover our flag!', file: 'audio/voices/carrier_down_02.mp3', durationSec: 1.8 },
+  { id: 'skyshot_01', persona: 'vanguard_f', category: 'skyshot', text: 'Mid-air direct! Skyshot confirmed!', file: 'audio/voices/skyshot_01.mp3', durationSec: 2.1 },
+  { id: 'repair_gen_01', persona: 'command_m', category: 'repair_gen', text: 'Moving to repair our generator—cover me!', file: 'audio/voices/repair_gen_01.mp3', durationSec: 2.1 },
+  { id: 'repair_gen_02', persona: 'vanguard_f', category: 'repair_gen', text: 'Patching up base power now!', file: 'audio/voices/repair_gen_02.mp3', durationSec: 1.7 },
   { id: 'quick_comms_01', persona: 'vanguard_f', category: 'quick_comms', text: 'Scrap!', file: 'audio/voices/quick_comms_01.mp3', durationSec: 0.9 },
   { id: 'quick_comms_02', persona: 'vanguard_f', category: 'quick_comms', text: 'I have the flag—cover me!', file: 'audio/voices/quick_comms_02.mp3', durationSec: 1.8 },
   { id: 'quick_comms_03', persona: 'vanguard_f', category: 'quick_comms', text: 'Defend our flag!', file: 'audio/voices/quick_comms_03.mp3', durationSec: 1.3 },
   { id: 'quick_comms_04', persona: 'vanguard_f', category: 'quick_comms', text: 'Thanks—owe you one!', file: 'audio/voices/quick_comms_04.mp3', durationSec: 1.4 },
   { id: 'quick_comms_05', persona: 'vanguard_f', category: 'quick_comms', text: 'Attack their base!', file: 'audio/voices/quick_comms_05.mp3', durationSec: 1.3 },
   { id: 'quick_comms_06', persona: 'vanguard_f', category: 'quick_comms', text: 'Need cover, coming in hot!', file: 'audio/voices/quick_comms_06.mp3', durationSec: 1.7 },
+  { id: 'quick_comms_07', persona: 'vanguard_f', category: 'quick_comms', text: 'Repair our generator!', file: 'audio/voices/quick_comms_07.mp3', durationSec: 1.5 },
 ];
 
 export function resolveVoicePersona(actorName: string): VoicePersona {
@@ -107,10 +144,6 @@ export function resolveVoicePersona(actorName: string): VoicePersona {
   return PERSONA_BY_NAME[key] ?? 'vanguard_f';
 }
 
-/**
- * Deterministic natural syllabic speech amplitude envelope in [0, 1]
- * driving real-time helmet visor pulses and HUD Tactical Comms waveform bars.
- */
 export function computeVoiceEnvelope(elapsedSec: number, durationSec: number, seed = 1): number {
   if (!Number.isFinite(elapsedSec) || !Number.isFinite(durationSec) || durationSec <= 0.05) {
     return 0;
@@ -122,27 +155,38 @@ export function computeVoiceEnvelope(elapsedSec: number, durationSec: number, se
   const s1 = 0.5 + 0.5 * Math.sin(elapsedSec * 23.0 + seed * 1.9);
   const s2 = 0.5 + 0.5 * Math.sin(elapsedSec * 11.4 + seed * 4.3);
   const s3 = 0.5 + 0.5 * Math.cos(elapsedSec * 37.0 + seed * 0.7);
-  const syllabic = 0.22 + 0.78 * Math.pow(Math.max(0.0001, s1 * 0.55 + s2 * 0.30 + s3 * 0.15), 1.25);
+  const syllabic =
+    0.22 + 0.78 * Math.pow(Math.max(0.0001, s1 * 0.55 + s2 * 0.30 + s3 * 0.15), 1.25);
   const pauseDip = 0.82 + 0.18 * Math.sin(u * Math.PI * 5.0 + seed);
   const env = attack * release * syllabic * pauseDip;
   return env < 0 ? 0 : env > 1 ? 1 : env;
 }
 
 /**
- * Pure, unit-testable tactical voice director handling priority selection,
- * anti-spam cooldowns, high-priority interrupts, and per-actor speech envelopes.
+ * Disciplined, low-chatter tactical voice director:
+ * - Strictly friendly-team radio only (enemy bots never leak onto player radio)
+ * - 9.0s global bot cooldown, 22.0s per-bot cooldown, per-category cooldowns
+ * - Priority-0 critical objective interrupts respect >= 2.5s spacing
+ * - Player [V] quick-comms always play immediately
  */
 export class VoiceDirector {
   private lines: VoiceManifestEntry[];
   private active: ActiveVoicePlayback | null = null;
+  private localTeam: Team | null = null;
   private now = 0;
   private globalCooldownUntil = 0;
+  private criticalCooldownUntil = 0;
   private readonly actorCooldownUntil = new Map<string, number>();
+  private readonly categoryCooldownUntil = new Map<VoiceCategory, number>();
   private readonly rrCounters = new Map<string, number>();
   private seedCounter = 1;
 
   constructor(lines: VoiceManifestEntry[] = FALLBACK_LINES) {
     this.lines = lines.length > 0 ? lines : [...FALLBACK_LINES];
+  }
+
+  setLocalTeam(team: Team | null): void {
+    this.localTeam = team;
   }
 
   setLines(lines: VoiceManifestEntry[]): void {
@@ -159,7 +203,9 @@ export class VoiceDirector {
     this.active = null;
     this.now = 0;
     this.globalCooldownUntil = 0;
+    this.criticalCooldownUntil = 0;
     this.actorCooldownUntil.clear();
+    this.categoryCooldownUntil.clear();
   }
 
   step(dt: number): void {
@@ -173,13 +219,22 @@ export class VoiceDirector {
     }
   }
 
-  private pickLine(category: VoiceCategory, persona: VoicePersona, preferredLineId?: string): VoiceManifestEntry | null {
+  private pickLine(
+    category: VoiceCategory,
+    persona: VoicePersona,
+    preferredLineId?: string
+  ): VoiceManifestEntry | null {
     if (preferredLineId) {
       const exact = this.lines.find((l) => l.id === preferredLineId);
       if (exact) return exact;
+      const fallbackExact = FALLBACK_LINES.find((l) => l.id === preferredLineId);
+      if (fallbackExact) return fallbackExact;
     }
     const exactPersona = this.lines.filter((l) => l.category === category && l.persona === persona);
-    const pool = exactPersona.length > 0 ? exactPersona : this.lines.filter((l) => l.category === category);
+    let pool = exactPersona.length > 0 ? exactPersona : this.lines.filter((l) => l.category === category);
+    if (pool.length === 0) {
+      pool = FALLBACK_LINES.filter((l) => l.category === category);
+    }
     if (pool.length === 0) return null;
     const key = `${category}:${persona}`;
     const idx = this.rrCounters.get(key) ?? 0;
@@ -187,21 +242,32 @@ export class VoiceDirector {
     return pool[idx % pool.length];
   }
 
-  /**
-   * Attempts to trigger a voice line. Returns the accepted playback descriptor, or null if suppressed by cooldown/priority.
-   */
   request(req: VoiceRequest): ActiveVoicePlayback | null {
-    const priority = CATEGORY_PRIORITY[req.category] ?? 3;
-    const isHighPriority = priority === 0;
+    // Strictly friendly-team radio only: never broadcast enemy bot chatter
+    const effectiveLocalTeam = req.localTeam ?? this.localTeam;
+    if (!req.isPlayer && effectiveLocalTeam && req.team !== effectiveLocalTeam) {
+      return null;
+    }
 
-    if (!isHighPriority) {
-      if (this.now < this.globalCooldownUntil) return null;
-      const actorCd = this.actorCooldownUntil.get(req.actorId) ?? 0;
-      if (this.now < actorCd) return null;
-      if (this.active && this.active.priority <= priority) return null;
-    } else if (this.active && this.active.priority === 0 && req.category !== 'quick_comms') {
-      // Allow quick_comms to always play immediately; otherwise let an active priority-0 finish most of its phrase
-      if (this.active.elapsed < Math.min(0.6, this.active.duration * 0.45)) return null;
+    const priority = CATEGORY_PRIORITY[req.category] ?? 2;
+    const isPlayerQuickComm = Boolean(req.isPlayer) && req.category === 'quick_comms';
+    const isCritical = priority === 0;
+
+    if (!isPlayerQuickComm) {
+      const catCd = this.categoryCooldownUntil.get(req.category) ?? 0;
+      if (this.now < catCd) return null;
+
+      if (isCritical) {
+        if (this.now < this.criticalCooldownUntil) return null;
+        if (this.active && this.active.priority === 0) {
+          if (this.active.elapsed < Math.min(0.8, this.active.duration * 0.5)) return null;
+        }
+      } else {
+        if (this.now < this.globalCooldownUntil) return null;
+        const actorCd = this.actorCooldownUntil.get(req.actorId) ?? 0;
+        if (this.now < actorCd) return null;
+        if (this.active && this.active.priority <= priority) return null;
+      }
     }
 
     const persona = resolveVoicePersona(req.actorName);
@@ -221,8 +287,15 @@ export class VoiceDirector {
     };
 
     this.active = playback;
-    this.globalCooldownUntil = this.now + (isHighPriority ? 1.1 : GLOBAL_VOICE_COOLDOWN_SEC);
-    this.actorCooldownUntil.set(req.actorId, this.now + (isHighPriority ? 2.0 : ACTOR_VOICE_COOLDOWN_SEC));
+    if (!isPlayerQuickComm) {
+      this.criticalCooldownUntil = this.now + CRITICAL_VOICE_COOLDOWN_SEC;
+      this.globalCooldownUntil = this.now + GLOBAL_VOICE_COOLDOWN_SEC;
+      this.actorCooldownUntil.set(req.actorId, this.now + ACTOR_VOICE_COOLDOWN_SEC);
+      const catSpan = CATEGORY_COOLDOWN_SEC[req.category] ?? 12.0;
+      if (catSpan > 0) {
+        this.categoryCooldownUntil.set(req.category, this.now + catSpan);
+      }
+    }
     return playback;
   }
 
@@ -249,9 +322,6 @@ export class VoiceDirector {
   }
 }
 
-/**
- * Runtime voice comms controller bridging VoiceDirector, lazy MP3 decoding, and SoundEngine 3D HRTF + radio bus.
- */
 export class VoiceCommsEngine {
   readonly director: VoiceDirector;
   private readonly sound: SoundEngine;
@@ -269,7 +339,10 @@ export class VoiceCommsEngine {
     this.director = new VoiceDirector();
   }
 
-  /** Pre-fetches manifest.json & deploy clip bytes on boot (before AudioContext unlock) so opening deploy plays real speech. */
+  setLocalTeam(team: Team | null): void {
+    this.director.setLocalTeam(team);
+  }
+
   prefetch(): void {
     if (this.manifestLoaded || this.manifestLoading || typeof fetch !== 'function') return;
     this.manifestLoading = true;
@@ -280,15 +353,13 @@ export class VoiceCommsEngine {
           this.director.setLines(data.lines);
           this.manifestLoaded = true;
           for (const line of data.lines) {
-            if (line.category === 'deploy' || line.category === 'flag_grab') {
+            if (line.category === 'deploy' || line.category === 'flag_grab' || line.category === 'gen_down') {
               this.fetchRawEntry(line);
             }
           }
         }
       })
-      .catch(() => {
-        // Offline / headless fallback: director keeps built-in subtitles + visor pulse
-      })
+      .catch(() => {})
       .finally(() => {
         this.manifestLoading = false;
       });
@@ -302,21 +373,18 @@ export class VoiceCommsEngine {
       .then((arr) => {
         if (arr) this.rawBuffers.set(entry.id, arr);
       })
-      .catch(() => {
-        // Ignore network errors gracefully
-      })
+      .catch(() => {})
       .finally(() => {
         this.pendingLoads.delete(entry.id);
       });
   }
 
-  /** Ensures manifest is loaded and decodes pre-fetched + core voice clips after AudioContext unlock. */
   ensureLoaded(): void {
     if (!this.manifestLoaded) {
       this.prefetch();
     }
     const lines = this.director.getLines();
-    for (let i = 0; i < Math.min(12, lines.length); i++) {
+    for (let i = 0; i < Math.min(16, lines.length); i++) {
       this.preloadEntry(lines[i]);
     }
     for (const [id, raw] of this.rawBuffers) {
@@ -353,9 +421,7 @@ export class VoiceCommsEngine {
           this.rawBuffers.delete(entry.id);
         }
       })
-      .catch(() => {
-        // Ignore decode errors gracefully
-      })
+      .catch(() => {})
       .finally(() => {
         this.pendingLoads.delete(entry.id);
       });
@@ -385,7 +451,6 @@ export class VoiceCommsEngine {
     } else {
       const raw = this.rawBuffers.get(playback.entry.id);
       if (raw) {
-        // Decode pre-fetched bytes right away (~5-15ms) and play actual voice speech!
         const entryId = playback.entry.id;
         this.sound
           .decodeVoiceArrayBuffer(raw.slice(0))
@@ -404,7 +469,6 @@ export class VoiceCommsEngine {
             this.sound.playFlagCue('comms');
           });
       } else {
-        // Lazy-load for next playback + emit crisp radio squelch fallback right now
         this.preloadEntry(playback.entry);
         this.sound.playFlagCue('comms');
       }

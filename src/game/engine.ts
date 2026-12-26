@@ -1,7 +1,27 @@
 import * as THREE from 'three';
 import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
-import { BASES, CTF, PHYSICS, WEAPON_ORDER, WEAPONS } from './config';
+import {
+  createBaseSystemsState,
+  findActorTerminal,
+  getTeamRadarRange,
+  syncBasePowerFlags,
+  type BaseSystemEvent,
+  type BaseSystemsState,
+} from './baseSystems';
+import {
+  ARMOR_CLASSES,
+  BASES,
+  createDefaultAmmo,
+  CTF,
+  getActorMaxEnergy,
+  MAP,
+  MIDFIELD_STATION,
+  PACKS,
+  PHYSICS,
+  WEAPON_ORDER,
+  WEAPONS,
+} from './config';
 import {
   createCtfState,
   getEnemyTeam,
@@ -14,6 +34,7 @@ import { getSurfaceType } from './surface';
 import { getHeight } from './terrain';
 import type {
   ActorState,
+  ArmorClassId,
   AudioSettings,
   FeedEvent,
   GraphicsQuality,
@@ -21,7 +42,9 @@ import type {
   IffMarker,
   MoveInput,
   NetConnectionState,
+  MinimapBlip,
   NetHudStatus,
+  PackId,
   PlayerCommand,
   ProjectileState,
   QuickCommKey,
@@ -31,7 +54,15 @@ import type {
   Vec3,
   WeaponId,
 } from './types';
-import { resolveVoicePersona, VoiceCommsEngine } from './voice';
+import {
+  clearTelemetryHistory,
+  exportTelemetryJson,
+  saveTelemetryReport,
+  submitTelemetryReport,
+  TelemetryCollector,
+  type TelemetrySessionReport,
+} from './telemetry';
+import { resolveVoicePersona, VoiceCommsEngine, type VoiceRequest } from './voice';
 import type { WeaponEvent } from './weapons';
 import {
   GameWorld,
@@ -58,14 +89,17 @@ const KEY_CODE_TO_COMM: Record<string, QuickCommKey> = {
   KeyS: 'S',
   KeyC: 'C',
   KeyD: 'D',
-  KeyT: 'T',
+  KeyG: 'G',
   KeyA: 'A',
+  KeyF: 'F',
+  KeyT: 'T',
   KeyH: 'H',
 };
 
 const REPAIR_PADS: Vec3[] = [
-  BASES.crimson_talon.repairPad,
-  BASES.azure_spire.repairPad,
+  ...BASES.crimson_talon.inventoryStations,
+  ...BASES.azure_spire.inventoryStations,
+  MIDFIELD_STATION,
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -78,10 +112,19 @@ export class GameEngine {
   private readonly hud: HudRenderer;
   private readonly sound: SoundEngine;
   private readonly voice: VoiceCommsEngine;
+  readonly telemetry: TelemetryCollector;
   private readonly callbacks: EngineCallbacks;
 
   private readonly keys = new Set<string>();
   private jumpTapQueued = false;
+  private packToggleQueued = false;
+  private throwGrenadeQueued = false;
+  private passFlagQueued = false;
+  private zoomLevel: 1 | 2.5 | 5 = 1;
+  private cameraMode: '1p' | '3p' = '1p';
+  private terminalMenuOpen = false;
+  private speedDemonAwarded = false;
+  private baseAttackCheckAccum = 0;
   private mouseLeft = false;
   private mouseRight = false;
   private sensitivity = 1.0;
@@ -102,6 +145,7 @@ export class GameEngine {
   private actors: ActorState[] = [];
   private projectiles: ProjectileState[] = [];
   private ctf: CtfState = createCtfState();
+  private baseSystems: BaseSystemsState = createBaseSystemsState();
 
   // Multiplayer netcode components
   private netClient: NetClient | null = null;
@@ -128,6 +172,8 @@ export class GameEngine {
   private bannerTimer = 0;
   private commsOpen = false;
   private scoreboardVisible = false;
+  private telemetryOverlayVisible = false;
+  private telemetryPingTimer = 0;
 
   // Player foley / VFX edge trackers
   private prevYaw = 0;
@@ -154,18 +200,32 @@ export class GameEngine {
   ) {
     this.canvas = canvas;
     this.world = new GameWorld(renderer, assets);
-    this.hud = new HudRenderer(hudRoot);
+    this.hud = new HudRenderer(hudRoot, {
+      onSelectLoadout: (armorClass, pack) => this.selectPlayerLoadout(armorClass, pack),
+      onCloseTerminal: () => this.closeTerminalMenu(),
+    });
     this.sound = new SoundEngine();
     this.sound.prefetchSfx();
     this.voice = new VoiceCommsEngine(this.sound);
     this.voice.prefetch();
     this.callbacks = callbacks;
+    this.telemetry = new TelemetryCollector({
+      mode: 'offline',
+      mapName: MAP.NAME,
+      mapSize: MAP.SIZE,
+      team: 'crimson_talon',
+      dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+      viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
+      gpuRenderer: this.world.getGpuRendererName(),
+    });
     this.sim = new MatchSimulation({ seed: 1337, teamSize: 5, botBackfill: true });
 
     this.world.registerDebugHooks({
       getAudioTelemetry: () => this.sound.getTelemetry(),
       getNetTelemetry: () => this.getNetDebugTelemetry(),
       triggerTestFx: (kind) => this.handleDebugTriggerTestFx(kind),
+      getTelemetry: () => this.getTelemetryReport(),
     });
 
     this.resetOfflineMatchState();
@@ -184,6 +244,33 @@ export class GameEngine {
 
   getRoomInfo(): RoomSummary | null {
     return this.roomInfo;
+  }
+
+  getTelemetryReport(): TelemetrySessionReport {
+    this.telemetry.setMatchState(
+      this.player.team,
+      this.ctf.score.crimson_talon,
+      this.ctf.score.azure_spire,
+      this.ctf.winner
+    );
+    return this.telemetry.buildReport();
+  }
+
+  flushTelemetry(useBeacon = false): TelemetrySessionReport {
+    const report = this.getTelemetryReport();
+    if (report.gameplay.durationSec >= 1.0) {
+      saveTelemetryReport(report);
+      submitTelemetryReport(report, '/api/telemetry', useBeacon);
+    }
+    return report;
+  }
+
+  exportTelemetry(): string {
+    return exportTelemetryJson(this.getTelemetryReport());
+  }
+
+  clearTelemetry(): void {
+    clearTelemetryHistory();
   }
 
   private getNetDebugTelemetry(): NetDebugTelemetry {
@@ -228,8 +315,7 @@ export class GameEngine {
       const speaker =
         this.actors.find((a) => a.id !== this.localPlayerId && a.alive) ?? this.player;
       const isLocal = speaker.id === this.localPlayerId;
-      this.voice.trigger(
-        {
+      this.triggerVoice({
           actorId: speaker.id,
           actorName: speaker.name,
           team: speaker.team,
@@ -237,9 +323,7 @@ export class GameEngine {
           category: 'flag_grab',
           pos: speaker.pos,
           isPlayer: isLocal,
-        },
-        this.player.pos
-      );
+        });
     } else if (kind === 'chaingun_fire') {
       this.player.weapon = 'chaingun';
       this.player.chaingunSpin = WEAPONS.chaingun.spinUp;
@@ -266,6 +350,43 @@ export class GameEngine {
     this.hud.render(this.buildHudSnapshot());
   }
 
+  private triggerVoice(req: VoiceRequest): boolean {
+    const res = this.voice.trigger({ ...req, localTeam: this.player.team }, this.player.pos);
+    this.telemetry.recordVoice(res !== null);
+    return res !== null;
+  }
+
+  selectPlayerLoadout(armorClass: ArmorClassId, pack: PackId): void {
+    const prevClass = this.player.armorClass;
+    if (this.mode === 'offline') {
+      const res = this.sim.selectLoadout(this.player.id, armorClass, pack);
+      if (!res.ok) {
+        this.bannerText = 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
+        this.bannerTimer = 2.2;
+        return;
+      }
+    } else if (this.netClient) {
+      this.netClient.sendSelectLoadout(armorClass, pack);
+    }
+    if (prevClass !== armorClass) {
+      this.telemetry.recordClassSwitch();
+    }
+    this.sound.playPackCue('terminal');
+    this.pushFeed(
+      `Loadout Equipped: ${ARMOR_CLASSES[armorClass].name} + ${PACKS[pack].name}`,
+      'alert'
+    );
+    this.closeTerminalMenu();
+  }
+
+  private closeTerminalMenu(): void {
+    if (!this.terminalMenuOpen) return;
+    this.terminalMenuOpen = false;
+    if (!this.paused && !this.matchOver) {
+      this.requestPointerLockSafe();
+    }
+  }
+
   private clearHudTransientState(): void {
     this.feed = [];
     this.hitmarkerTimer = 0;
@@ -278,6 +399,14 @@ export class GameEngine {
     this.commsOpen = false;
     this.scoreboardVisible = false;
     this.jumpTapQueued = false;
+    this.packToggleQueued = false;
+    this.throwGrenadeQueued = false;
+    this.passFlagQueued = false;
+    this.zoomLevel = 1;
+    this.world.setZoomLevel(1);
+    this.terminalMenuOpen = false;
+    this.speedDemonAwarded = false;
+    this.baseAttackCheckAccum = 0;
     this.accumulator = 0;
     this.footstepDist = 0;
     this.dryFireTimer = 0;
@@ -307,7 +436,20 @@ export class GameEngine {
     this.actors = this.sim.actors;
     this.projectiles = this.sim.projectiles;
     this.ctf = this.sim.ctf;
+    this.baseSystems = this.sim.baseSystems;
+    this.voice.setLocalTeam(this.player.team);
 
+    this.telemetry.reset({
+      mode: this.mode,
+      mapName: MAP.NAME,
+      mapSize: MAP.SIZE,
+      team: this.player.team,
+      quality: this.world.getLiveRenderStats().quality,
+      dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+      viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
+      gpuRenderer: this.world.getGpuRendererName(),
+    });
     this.clearHudTransientState();
     this.prevYaw = this.player.yaw;
     this.pushFeed('CTF Match Started — First to 5 Captures!', 'alert');
@@ -335,20 +477,24 @@ export class GameEngine {
       skiPulseTimer: 0,
       skiChainTimer: 0,
       skiChain: 0,
-      energy: PHYSICS.MAX_ENERGY,
+      armorClass: entry.armorClass ?? 'medium',
+      pack: entry.pack ?? 'shield',
+      packActive: false,
+      packCooldown: 0,
+      maxEnergy: getActorMaxEnergy(entry.armorClass ?? 'medium', entry.pack ?? 'shield'),
+      beltGrenades: ARMOR_CLASSES[entry.armorClass ?? 'medium'].maxBeltGrenades,
+      beltGrenadeCooldown: 0,
+      loadoutSlots: [...ARMOR_CLASSES[entry.armorClass ?? 'medium'].defaultWeapons] as [WeaponId, WeaponId, WeaponId],
+      energy: getActorMaxEnergy(entry.armorClass ?? 'medium', entry.pack ?? 'shield'),
       jetRechargeTimer: 0,
-      health: CTF.MAX_HEALTH,
-      maxHealth: CTF.MAX_HEALTH,
+      health: ARMOR_CLASSES[entry.armorClass ?? 'medium'].maxHealth,
+      maxHealth: ARMOR_CLASSES[entry.armorClass ?? 'medium'].maxHealth,
       alive: true,
       respawnTimer: 0,
-      weapon: 'discus',
+      weapon: ARMOR_CLASSES[entry.armorClass ?? 'medium'].defaultWeapons[0],
       weaponCooldown: 0,
       chaingunSpin: 0,
-      ammo: {
-        discus: WEAPONS.discus.maxAmmo,
-        chaingun: WEAPONS.chaingun.maxAmmo,
-        grenade: WEAPONS.grenade.maxAmmo,
-      },
+      ammo: createDefaultAmmo(),
       kills: 0,
       deaths: 0,
       caps: 0,
@@ -394,6 +540,7 @@ export class GameEngine {
     const local = this.actorPool.get(this.localPlayerId);
     if (local) {
       this.player = local;
+      this.voice.setLocalTeam(this.player.team);
     }
     this.actors = Array.from(this.actorPool.values());
   }
@@ -425,6 +572,7 @@ export class GameEngine {
     this.pingByActorId.clear();
     this.world.clearActors();
     this.ctf = createCtfState();
+    this.baseSystems = createBaseSystemsState();
     this.projectiles = [];
 
     this.applyRoster(joined.roster, joined.room);
@@ -441,6 +589,17 @@ export class GameEngine {
       this.actors = [this.player];
     }
 
+    this.telemetry.reset({
+      mode: this.mode,
+      mapName: MAP.NAME,
+      mapSize: MAP.SIZE,
+      team: this.player.team,
+      quality: this.world.getLiveRenderStats().quality,
+      dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+      viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
+      gpuRenderer: this.world.getGpuRendererName(),
+    });
     this.clearHudTransientState();
     this.prevYaw = this.player.yaw;
 
@@ -536,6 +695,9 @@ export class GameEngine {
     if (authLocal) {
       const prevAlive = this.player.alive;
       this.predictor.reconcile(this.player, authLocal, snap.ackInputSeq, this.world.colliders);
+      if (this.predictor.lastReconcileErrorM > 0.05) {
+        this.telemetry.recordReconcile(this.predictor.lastReconcileErrorM >= 3.0);
+      }
       if (!prevAlive && this.player.alive) {
         this.damageIndicatorTimer = 0;
         this.sound.playRespawn();
@@ -555,6 +717,7 @@ export class GameEngine {
           winner === 'draw'
             ? 'MATCH DRAW'
             : `${BASES[winner].name.toUpperCase()} VICTORY`;
+        this.flushTelemetry(false);
         const summary = `Final Score — Crimson Talon ${snap.score.crimson_talon} : ${snap.score.azure_spire} Azure Spire | Your Stats: ${this.player.caps} Caps, ${this.player.kills} Kills, ${this.player.deaths} Deaths`;
         this.callbacks.onMatchEnd(title, summary, snap.rematchCountdownSec);
       } else {
@@ -584,6 +747,24 @@ export class GameEngine {
     this.ctf.score.azure_spire = sample.score.azure_spire;
     this.ctf.matchTimeRemaining = sample.matchTimeRemaining;
     this.ctf.winner = sample.winner;
+    if (sample.baseSystems) {
+      const bTeams: Team[] = ['crimson_talon', 'azure_spire'];
+      for (const bt of bTeams) {
+        const src = sample.baseSystems[bt];
+        const dst = this.baseSystems.teams[bt];
+        dst.generator.health = src.generatorHp;
+        dst.generator.online = src.generatorOnline;
+        dst.radar.health = src.radarHp;
+        dst.radar.online = src.radarOnline;
+        for (let ti = 0; ti < 2; ti++) {
+          dst.turrets[ti].health = src.turrets[ti].hp;
+          dst.turrets[ti].online = src.turrets[ti].online;
+          dst.turrets[ti].yaw = src.turrets[ti].yaw;
+          dst.turrets[ti].pitch = src.turrets[ti].pitch;
+        }
+      }
+      syncBasePowerFlags(this.baseSystems);
+    }
 
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
     for (const t of teams) {
@@ -689,12 +870,21 @@ export class GameEngine {
     actor.vel.z = sa.vel.z;
     actor.yaw = sa.yaw;
     actor.pitch = sa.pitch;
+    actor.armorClass = sa.armorClass ?? 'medium';
+    actor.pack = sa.pack ?? 'shield';
+    actor.packActive = Boolean(sa.packActive);
+    actor.packCooldown = sa.packCooldown ?? 0;
+    actor.beltGrenades = sa.beltGrenades ?? 3;
+    actor.maxHealth = sa.maxHealth || ARMOR_CLASSES[actor.armorClass].maxHealth;
+    actor.maxEnergy = sa.maxEnergy || getActorMaxEnergy(actor.armorClass, actor.pack);
+    actor.loadoutSlots = [...ARMOR_CLASSES[actor.armorClass].defaultWeapons];
     actor.health = sa.health;
     actor.energy = sa.energy;
     actor.weapon = sa.weapon;
-    actor.ammo.discus = sa.ammo.discus;
-    actor.ammo.chaingun = sa.ammo.chaingun;
-    actor.ammo.grenade = sa.ammo.grenade;
+    for (let w = 0; w < WEAPON_ORDER.length; w++) {
+      const wid = WEAPON_ORDER[w];
+      if (sa.ammo[wid] !== undefined) actor.ammo[wid] = sa.ammo[wid];
+    }
     actor.weaponCooldown = sa.weaponCooldown;
     actor.respawnTimer = sa.respawnTimer;
     actor.kills = sa.kills;
@@ -719,10 +909,21 @@ export class GameEngine {
     window.addEventListener('contextmenu', this.handleContextMenu);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('pagehide', this.handlePageHide);
   }
 
   private readonly handleResize = (): void => {
     this.world.resize();
+    this.telemetry.setEnvironment(
+      this.world.getLiveRenderStats().quality,
+      window.devicePixelRatio || 1,
+      window.innerWidth,
+      window.innerHeight
+    );
+  };
+
+  private readonly handlePageHide = (): void => {
+    this.flushTelemetry(true);
   };
 
   private readonly handleVisibilityChange = (): void => {
@@ -748,6 +949,11 @@ export class GameEngine {
   }
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    if (!e.repeat && (e.code === 'F3' || e.code === 'Backquote')) {
+      e.preventDefault();
+      this.telemetryOverlayVisible = !this.telemetryOverlayVisible;
+      return;
+    }
     if (this.paused) return;
 
     if (e.code === 'Space' || e.code === 'Tab') {
@@ -755,6 +961,10 @@ export class GameEngine {
     }
 
     if (e.code === 'Escape') {
+      if (this.terminalMenuOpen) {
+        this.closeTerminalMenu();
+        return;
+      }
       this.pause();
       return;
     }
@@ -773,8 +983,7 @@ export class GameEngine {
         } else {
           const entry = QUICK_COMMS[commKey];
           this.pushFeed(`[COMMS] ${this.player.name}: "${entry.text}"`, 'comms');
-          this.voice.trigger(
-            {
+          this.triggerVoice({
               actorId: this.player.id,
               actorName: this.player.name,
               team: this.player.team,
@@ -783,9 +992,7 @@ export class GameEngine {
               pos: this.player.pos,
               isPlayer: true,
               preferredLineId: entry.lineId,
-            },
-            this.player.pos
-          );
+            });
         }
         return;
       }
@@ -800,13 +1007,61 @@ export class GameEngine {
       if (e.code === 'Space') {
         this.jumpTapQueued = true;
       }
+      if (e.code === 'KeyQ' && !this.terminalMenuOpen) {
+        this.packToggleQueued = true;
+        this.telemetry.recordPackActivation(this.player.pack);
+        this.sound.playPackCue(this.player.pack);
+      }
+      if (e.code === 'KeyG' && !this.terminalMenuOpen) {
+        this.throwGrenadeQueued = true;
+        if (this.player.beltGrenades > 0 && this.player.beltGrenadeCooldown <= 0) {
+          this.telemetry.recordBeltGrenadeThrown();
+        }
+      }
+      if (e.code === 'KeyZ' && !this.terminalMenuOpen) {
+        this.zoomLevel = this.zoomLevel === 1 ? 2.5 : this.zoomLevel === 2.5 ? 5 : 1;
+        this.world.setZoomLevel(this.zoomLevel);
+      }
+      if (e.code === 'KeyF' && !this.terminalMenuOpen) {
+        this.passFlagQueued = true;
+      }
+      if (e.code === 'KeyC' && !this.terminalMenuOpen) {
+        this.cameraMode = this.cameraMode === '1p' ? '3p' : '1p';
+        if (this.cameraMode === '3p' && this.zoomLevel !== 1) {
+          this.zoomLevel = 1;
+          this.world.setZoomLevel(1);
+        }
+      }
+      if (e.code === 'KeyK' && !this.terminalMenuOpen && this.player.alive) {
+        if (this.mode === 'offline') {
+          this.sim.kOutActor(this.player.id);
+        } else {
+          this.netClient?.sendKOut();
+        }
+      }
+      if (e.code === 'KeyE') {
+        if (this.terminalMenuOpen) {
+          this.closeTerminalMenu();
+        } else {
+          const hit = findActorTerminal(this.baseSystems, this.player);
+          if (!this.player.alive || (hit && hit.powered)) {
+            this.terminalMenuOpen = true;
+            this.exitPointerLockSafe();
+          } else if (hit && !hit.powered) {
+            this.bannerText = 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
+            this.bannerTimer = 2.2;
+            this.sound.playDryFire();
+          }
+        }
+      }
     }
 
     this.keys.add(e.code);
 
-    if (e.code === 'Digit1') this.switchPlayerWeapon('discus');
-    if (e.code === 'Digit2') this.switchPlayerWeapon('chaingun');
-    if (e.code === 'Digit3') this.switchPlayerWeapon('grenade');
+    const slots = this.player.loadoutSlots;
+    if (e.code === 'Digit1' && slots[0]) this.switchPlayerWeapon(slots[0]);
+    if (e.code === 'Digit2' && slots[1]) this.switchPlayerWeapon(slots[1]);
+    if (e.code === 'Digit3' && slots[2]) this.switchPlayerWeapon(slots[2]);
   };
 
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
@@ -817,7 +1072,7 @@ export class GameEngine {
   };
 
   private readonly handleMouseDown = (e: MouseEvent): void => {
-    if (this.paused) return;
+    if (this.paused || this.terminalMenuOpen) return;
     if (document.pointerLockElement !== this.canvas && e.target === this.canvas) {
       this.requestPointerLockSafe();
     }
@@ -832,7 +1087,7 @@ export class GameEngine {
 
   private readonly handleMouseMove = (e: MouseEvent): void => {
     if (this.paused || document.pointerLockElement !== this.canvas) return;
-    const scale = 0.0022 * this.sensitivity;
+    const scale = (0.0022 * this.sensitivity) / this.zoomLevel;
     this.player.yaw -= e.movementX * scale;
     this.player.pitch = Math.max(
       -Math.PI / 2 + 0.04,
@@ -841,16 +1096,17 @@ export class GameEngine {
   };
 
   private readonly handleWheel = (e: WheelEvent): void => {
-    if (this.paused) return;
-    const idx = WEAPON_ORDER.indexOf(this.player.weapon);
+    if (this.paused || this.terminalMenuOpen) return;
+    const slots = this.player.loadoutSlots;
+    const idx = Math.max(0, slots.indexOf(this.player.weapon));
     const dir = e.deltaY > 0 ? 1 : -1;
-    const next = (idx + dir + WEAPON_ORDER.length) % WEAPON_ORDER.length;
-    this.switchPlayerWeapon(WEAPON_ORDER[next]);
+    const next = (idx + dir + slots.length) % slots.length;
+    this.switchPlayerWeapon(slots[next]);
   };
 
   private readonly handlePointerLockChange = (): void => {
     const locked = document.pointerLockElement === this.canvas;
-    if (!locked && !this.paused && !this.matchOver) {
+    if (!locked && !this.paused && !this.matchOver && !this.terminalMenuOpen) {
       this.pause();
     }
   };
@@ -865,6 +1121,12 @@ export class GameEngine {
 
   setQuality(quality: GraphicsQuality): void {
     this.world.setQuality(quality);
+    this.telemetry.setEnvironment(
+      quality,
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      typeof window !== 'undefined' ? window.innerWidth : 1280,
+      typeof window !== 'undefined' ? window.innerHeight : 720
+    );
     if (this.paused) {
       this.world.render();
     }
@@ -892,25 +1154,22 @@ export class GameEngine {
       (a) => a.id !== this.localPlayerId && a.team === this.player.team && a.alive
     );
     if (lead) {
-      this.voice.trigger(
-        {
+      this.triggerVoice({
           actorId: lead.id,
           actorName: lead.name,
           team: lead.team,
           role: lead.controller === 'human' ? 'player' : lead.role,
           category: 'deploy',
           pos: lead.pos,
-        },
-        this.player.pos
-      );
+        });
     }
     this.sound.setPaused(false);
     this.requestPointerLockSafe();
     this.callbacks.onPauseChange(false);
 
+    this.lastTime = performance.now();
     if (!this.running) {
       this.running = true;
-      this.lastTime = performance.now();
       this.rafId = requestAnimationFrame(this.loop);
     }
   }
@@ -957,6 +1216,8 @@ export class GameEngine {
     window.removeEventListener('contextmenu', this.handleContextMenu);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    window.removeEventListener('pagehide', this.handlePageHide);
+    this.flushTelemetry(true);
     this.voice.dispose();
     this.sound.dispose();
     this.world.dispose();
@@ -1000,8 +1261,29 @@ export class GameEngine {
     }
     const forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
     const right = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    if (this.terminalMenuOpen) {
+      this.jumpTapQueued = false;
+      this.packToggleQueued = false;
+      this.throwGrenadeQueued = false;
+      this.passFlagQueued = false;
+      return {
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: false,
+        yaw: this.player.yaw,
+        pitch: this.player.pitch,
+        fire: false,
+      };
+    }
     const jumpPressed = this.jumpTapQueued;
+    const packToggle = this.packToggleQueued;
+    const throwGrenade = this.throwGrenadeQueued;
+    const passFlag = this.passFlagQueued;
     this.jumpTapQueued = false;
+    this.packToggleQueued = false;
+    this.throwGrenadeQueued = false;
+    this.passFlagQueued = false;
     return {
       forward,
       right,
@@ -1010,6 +1292,9 @@ export class GameEngine {
       yaw: this.player.yaw,
       pitch: this.player.pitch,
       fire: this.mouseLeft,
+      packToggle,
+      throwGrenade,
+      passFlag,
     };
   }
 
@@ -1043,6 +1328,7 @@ export class GameEngine {
   private handleSimEvents(events: SimEvent[], fromNetwork: boolean): void {
     const weaponEvents: WeaponEvent[] = [];
     const ctfEvents: CtfEvent[] = [];
+    const baseEvents: BaseSystemEvent[] = [];
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -1050,11 +1336,12 @@ export class GameEngine {
         weaponEvents.push(ev.event);
       } else if (ev.kind === 'ctf') {
         ctfEvents.push(ev.event);
+      } else if (ev.kind === 'base') {
+        baseEvents.push(ev.event);
       } else if (ev.kind === 'comms') {
         const isLocal = ev.actorId === this.localPlayerId;
         this.pushFeed(`[COMMS] ${ev.actorName}: "${ev.text}"`, 'comms');
-        this.voice.trigger(
-          {
+        this.triggerVoice({
             actorId: ev.actorId,
             actorName: ev.actorName,
             team: ev.team,
@@ -1063,9 +1350,7 @@ export class GameEngine {
             pos: ev.pos,
             isPlayer: isLocal,
             preferredLineId: ev.lineId,
-          },
-          this.player.pos
-        );
+          });
       } else if (ev.kind === 'roster') {
         const teamName = BASES[ev.team].name;
         if (ev.action === 'join') {
@@ -1081,8 +1366,96 @@ export class GameEngine {
     if (weaponEvents.length > 0) {
       this.handleWeaponEvents(weaponEvents, fromNetwork);
     }
+    if (baseEvents.length > 0) {
+      this.handleBaseEvents(baseEvents);
+    }
     if (ctfEvents.length > 0) {
       this.handleCtfEvents(ctfEvents, fromNetwork);
+    }
+  }
+
+  private pickFriendlySpeaker(preferRole?: 'defender' | 'chaser' | 'raider'): ActorState | undefined {
+    if (preferRole) {
+      const exact = this.actors.find(
+        (a) => a.id !== this.localPlayerId && a.team === this.player.team && a.alive && a.role === preferRole
+      );
+      if (exact) return exact;
+    }
+    return (
+      this.actors.find((a) => a.id !== this.localPlayerId && a.team === this.player.team && a.alive) ??
+      this.actors.find((a) => a.id !== this.localPlayerId && a.team === this.player.team)
+    );
+  }
+
+  private handleBaseEvents(events: BaseSystemEvent[]): void {
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.type === 'generator_down') {
+        const teamName = BASES[ev.team].name;
+        const isOwn = ev.team === this.player.team;
+        this.pushFeed(
+          isOwn
+            ? `OUR GENERATOR IS DOWN! Terminals & Turrets Offline!`
+            : `${teamName} Generator DESTROYED!`,
+          'alert'
+        );
+        if (ev.attackerId === this.localPlayerId) {
+          this.telemetry.recordBaseEvent('generator_kill');
+          this.bannerText = 'GENERATOR DOWN!';
+          this.bannerTimer = 2.3;
+        }
+        this.sound.playExplosion(BASES[ev.team].generator, this.player.pos, true);
+        this.world.spawnExplosion(BASES[ev.team].generator, 12, 'mortar', { x: 0, y: 1, z: 0 }, 'metal');
+        const speaker = this.pickFriendlySpeaker(isOwn ? 'defender' : 'raider');
+        if (speaker) {
+          this.triggerVoice({
+            actorId: speaker.id,
+            actorName: speaker.name,
+            team: speaker.team,
+            role: speaker.controller === 'human' ? 'player' : speaker.role,
+            category: 'gen_down',
+            preferredLineId: isOwn ? 'gen_down_01' : 'gen_down_02',
+            pos: speaker.pos,
+          });
+        }
+      } else if (ev.type === 'generator_up') {
+        const isOwn = ev.team === this.player.team;
+        if (ev.repairerId === this.localPlayerId) {
+          this.telemetry.recordBaseEvent('generator_repair');
+        }
+        this.pushFeed(
+          isOwn
+            ? `Our Generator is BACK ONLINE — Base Defenses Restored!`
+            : `${BASES[ev.team].name} Generator restored.`,
+          'alert'
+        );
+        if (isOwn) {
+          const speaker = this.pickFriendlySpeaker('defender');
+          if (speaker) {
+            this.triggerVoice({
+              actorId: speaker.id,
+              actorName: speaker.name,
+              team: speaker.team,
+              role: speaker.controller === 'human' ? 'player' : speaker.role,
+              category: 'gen_up',
+              pos: speaker.pos,
+            });
+          }
+        }
+      } else if (ev.type === 'turret_down') {
+        if (ev.attackerId === this.localPlayerId) {
+          this.telemetry.recordBaseEvent('turret_kill');
+          this.pushFeed('Enemy Defense Turret destroyed!', 'alert');
+        } else if (ev.team === this.player.team) {
+          this.telemetry.recordBaseEvent('turret_death');
+          this.pushFeed('Friendly Watchtower Turret destroyed!', 'alert');
+        }
+      } else if (ev.type === 'terminal_resupply') {
+        if (ev.actorId === this.localPlayerId) {
+          this.telemetry.recordTerminalUse(ev.hpRepaired, ev.ammoRefilled);
+          this.sound.playPackCue('terminal');
+        }
+      }
     }
   }
 
@@ -1092,6 +1465,7 @@ export class GameEngine {
       if (ev.type === 'fire') {
         const isLocal = ev.shooterId === this.localPlayerId;
         if (isLocal) {
+          this.telemetry.recordShot(ev.weapon);
           // In multiplayer, local fire VFX/SFX already played instantaneously on cosmetic prediction
           if (!fromNetwork) {
             this.triggerLocalFireFeedback(ev.weapon, ev.pos);
@@ -1101,20 +1475,31 @@ export class GameEngine {
           const dir = shooter ? getLookDirection(shooter.yaw, shooter.pitch) : { x: 0, y: 0, z: -1 };
           this.world.triggerActorRecoil(ev.shooterId, ev.weapon === 'chaingun' ? 0.35 : 0.92);
           this.world.spawnMuzzleFlashForActor(ev.shooterId, ev.pos, dir, ev.weapon);
-          if (shooter && shooter.controller === 'bot' && Math.random() < 0.14) {
-            this.voice.trigger(
-              {
-                actorId: shooter.id,
-                actorName: shooter.name,
-                team: shooter.team,
-                role: shooter.role,
-                category: 'engage',
-                pos: shooter.pos,
-              },
-              this.player.pos
-            );
-          }
+
           this.sound.playWeaponFire(ev.weapon, ev.pos, this.player.pos, false);
+        }
+      } else if (ev.type === 'beam') {
+        this.world.vfx.spawnLaserBeam(ev.from, ev.to, ev.team);
+      } else if (ev.type === 'repair_beam') {
+        this.world.vfx.spawnRepairBeam(ev.from, ev.to);
+        const repairer = this.findActorById(ev.actorId);
+        if (repairer && repairer.controller === 'bot' && repairer.team === this.player.team) {
+          const ownGen = this.baseSystems.teams[this.player.team].generator;
+          if (ownGen.health < ownGen.maxHealth * 0.9 && Math.hypot(ev.to.x - ownGen.pos.x, ev.to.z - ownGen.pos.z) < 5) {
+            this.triggerVoice({
+              actorId: repairer.id,
+              actorName: repairer.name,
+              team: repairer.team,
+              role: repairer.role,
+              category: 'repair_gen',
+              pos: repairer.pos,
+            });
+          }
+        }
+      } else if (ev.type === 'flag_concuss') {
+        if (ev.attackerId === this.localPlayerId) {
+          this.bannerText = 'FLAG CONCUSSED!';
+          this.bannerTimer = 2.0;
         }
       } else if (ev.type === 'bounce') {
         this.sound.playBounce(ev.pos, this.player.pos, ev.surface ?? 'rock');
@@ -1123,7 +1508,7 @@ export class GameEngine {
         const surface = ev.surface ?? getSurfaceType(ev.pos, this.world.colliders);
         this.world.spawnExplosion(ev.pos, ev.radius, ev.weapon, normal, surface);
         if (ev.radius > 0) {
-          const heavy = ev.weapon === 'grenade';
+          const heavy = ev.weapon === 'grenade' || ev.weapon === 'mortar';
           this.sound.playExplosion(ev.pos, this.player.pos, heavy);
           const dist = Math.hypot(
             ev.pos.x - this.player.pos.x,
@@ -1138,6 +1523,14 @@ export class GameEngine {
           this.sound.playBulletImpact(ev.pos, surface);
         }
       } else if (ev.type === 'hit') {
+        if (ev.attackerId === this.localPlayerId) {
+          const isSelfHit = ev.victimId === this.localPlayerId;
+          this.telemetry.recordHit(ev.weapon, ev.damage, ev.direct, ev.airshot, isSelfHit);
+          if (isSelfHit && ev.weapon === 'grenade' && this.player.armorClass === 'light' && ev.damage <= 8.5) {
+            this.bannerText = 'NITRON BOOST!';
+            this.bannerTimer = 1.6;
+          }
+        }
         if (ev.attackerId === this.localPlayerId && ev.victimId !== this.localPlayerId) {
           this.hitmarkerTimer = 0.24;
           this.hitmarkerAirshot = ev.airshot;
@@ -1169,19 +1562,7 @@ export class GameEngine {
             const dx = src ? victim.pos.x - src.x : 0;
             const dz = src ? victim.pos.z - src.z : 1;
             this.world.triggerActorHitFlinch(victim.id, dx, dz, clamp(ev.damage / 55, 0.35, 1.0));
-            if (victim.alive && victim.health < 35) {
-              this.voice.trigger(
-                {
-                  actorId: victim.id,
-                  actorName: victim.name,
-                  team: victim.team,
-                  role: victim.controller === 'human' ? 'player' : victim.role,
-                  category: 'under_fire',
-                  pos: victim.pos,
-                },
-                this.player.pos
-              );
-            }
+
           }
         }
       } else if (ev.type === 'kill') {
@@ -1190,24 +1571,34 @@ export class GameEngine {
         if (attacker && victim && attacker.id !== victim.id) {
           const isAttackerLocal = attacker.id === this.localPlayerId;
           if (isAttackerLocal) {
+            this.telemetry.recordKill(ev.weapon, victim.pos.x, victim.pos.z);
             this.killConfirmTimer = 0.45;
             this.hitmarkerTimer = Math.max(this.hitmarkerTimer, 0.35);
             this.sound.playKillConfirm();
           }
-          this.voice.trigger(
-            {
+          const ownFlagNow = this.ctf.flags[this.player.team];
+          const wasEnemyCarrier =
+            victim.team !== this.player.team &&
+            ownFlagNow.status === 'CARRIED' &&
+            ownFlagNow.carrierId === victim.id;
+          if (wasEnemyCarrier && isAttackerLocal) {
+            this.bannerText = 'FLAG DEFENDER!';
+            this.bannerTimer = 2.2;
+          }
+          if (attacker.team === this.player.team && (ev.airshot || wasEnemyCarrier)) {
+            this.triggerVoice({
               actorId: attacker.id,
               actorName: attacker.name,
               team: attacker.team,
               role: attacker.controller === 'human' ? 'player' : attacker.role,
-              category: ev.airshot ? 'skyshot' : 'kill',
+              category: ev.airshot ? 'skyshot' : 'carrier_down',
               pos: attacker.pos,
               isPlayer: isAttackerLocal,
-            },
-            this.player.pos
-          );
+            });
+          }
         }
         if (victim && victim.id === this.localPlayerId) {
+          this.telemetry.recordDeath(victim.pos.x, victim.pos.z);
           this.sound.playDeath();
           this.damageIndicatorTimer = 0;
         }
@@ -1243,8 +1634,7 @@ export class GameEngine {
             this.actors.find((a) => a.id !== this.localPlayerId && a.team === this.player.team);
           if (ally) {
             const persona = resolveVoicePersona(ally.name);
-            this.voice.trigger(
-              {
+            this.triggerVoice({
                 actorId: ally.id,
                 actorName: ally.name,
                 team: ally.team,
@@ -1252,15 +1642,12 @@ export class GameEngine {
                 category: 'flag_grab',
                 preferredLineId: persona === 'heavy_m' ? 'flag_grab_04' : 'flag_grab_03',
                 pos: ally.pos,
-              },
-              this.player.pos
-            );
+              });
           }
         } else if (grabber) {
           const isLocal = grabber.id === this.localPlayerId;
           const persona = resolveVoicePersona(grabber.name);
-          this.voice.trigger(
-            {
+          this.triggerVoice({
               actorId: grabber.id,
               actorName: grabber.name,
               team: grabber.team,
@@ -1269,19 +1656,43 @@ export class GameEngine {
               preferredLineId: persona === 'recon_f' ? 'flag_grab_02' : 'flag_grab_01',
               pos: grabber.pos,
               isPlayer: isLocal,
-            },
-            this.player.pos
-          );
+            });
         }
         if (ev.actorId === this.localPlayerId) {
+          this.telemetry.recordFlagEvent('grab');
           this.bannerText = 'YOU HAVE THE ENEMY FLAG!';
           this.bannerTimer = 2.0;
         }
       } else if (ev.type === 'flag_drop') {
+        if (ev.actorId === this.localPlayerId) {
+          this.telemetry.recordFlagEvent(ev.passed ? 'pass' : 'drop');
+        }
         const flagName = BASES[ev.team].name;
-        this.pushFeed(`${ev.actorName} dropped the ${flagName} flag!`, 'alert');
+        this.pushFeed(
+          ev.passed
+            ? `${ev.actorName} passed the ${flagName} flag!`
+            : ev.concussed
+              ? `${ev.actorName} was concussed and dropped the ${flagName} flag!`
+              : `${ev.actorName} dropped the ${flagName} flag!`,
+          'alert'
+        );
         this.sound.playFlagCue('drop');
+        if (!ev.autoReturned && !ev.passed) {
+          const speaker = this.pickFriendlySpeaker('chaser');
+          if (speaker) {
+            this.triggerVoice({
+              actorId: speaker.id,
+              actorName: speaker.name,
+              team: speaker.team,
+              role: speaker.controller === 'human' ? 'player' : speaker.role,
+              category: 'flag_drop',
+              preferredLineId: ev.team === this.player.team ? 'flag_drop_02' : 'flag_drop_01',
+              pos: speaker.pos,
+            });
+          }
+        }
       } else if (ev.type === 'flag_return') {
+        if (ev.byActorName === this.player.name) this.telemetry.recordFlagEvent('return');
         const flagName = BASES[ev.team].name;
         const msg = ev.byActorName
           ? `${ev.byActorName} returned the ${flagName} flag!`
@@ -1289,6 +1700,19 @@ export class GameEngine {
         this.pushFeed(msg, 'alert');
         this.sound.playFlagCue('return');
         this.world.vfx.spawnFlagBurst(this.ctf.flags[ev.team].basePos, ev.team);
+        if (ev.team === this.player.team) {
+          const speaker = this.pickFriendlySpeaker('defender');
+          if (speaker) {
+            this.triggerVoice({
+              actorId: speaker.id,
+              actorName: speaker.name,
+              team: speaker.team,
+              role: speaker.controller === 'human' ? 'player' : speaker.role,
+              category: 'flag_return',
+              pos: speaker.pos,
+            });
+          }
+        }
       } else if (ev.type === 'flag_capture') {
         const teamName = BASES[ev.scoringTeam].name;
         this.pushFeed(
@@ -1302,9 +1726,9 @@ export class GameEngine {
         const capper = this.findActorById(ev.actorId);
         if (capper) {
           const isLocal = capper.id === this.localPlayerId;
+          if (isLocal) this.telemetry.recordFlagEvent('capture');
           this.world.triggerActorCelebrate(capper.id);
-          this.voice.trigger(
-            {
+          this.triggerVoice({
               actorId: capper.id,
               actorName: capper.name,
               team: capper.team,
@@ -1312,9 +1736,7 @@ export class GameEngine {
               category: 'flag_capture',
               pos: capper.pos,
               isPlayer: isLocal,
-            },
-            this.player.pos
-          );
+            });
         }
       } else if (ev.type === 'match_end' && !fromNetwork) {
         this.matchOver = true;
@@ -1326,6 +1748,7 @@ export class GameEngine {
           ev.winner === 'draw'
             ? 'MATCH DRAW'
             : `${BASES[ev.winner].name.toUpperCase()} VICTORY`;
+        this.flushTelemetry(false);
         const summary = `Final Score — Crimson Talon ${this.ctf.score.crimson_talon} : ${this.ctf.score.azure_spire} Azure Spire | Your Stats: ${this.player.caps} Caps, ${this.player.kills} Kills, ${this.player.deaths} Deaths`;
         this.callbacks.onMatchEnd(title, summary);
       }
@@ -1474,6 +1897,8 @@ export class GameEngine {
       this.actors = this.sim.actors;
       this.projectiles = this.sim.projectiles;
       this.ctf = this.sim.ctf;
+    this.baseSystems = this.sim.baseSystems;
+    this.voice.setLocalTeam(this.player.team);
       this.handleSimEvents(events, false);
     } else {
       const { bundle, firedCosmetic } = this.predictor.recordAndPredict(
@@ -1491,6 +1916,28 @@ export class GameEngine {
       }
     }
 
+    const enemyFlagForTel = this.ctf.flags[getEnemyTeam(this.player.team)];
+    const carryingForTel =
+      enemyFlagForTel.status === 'CARRIED' && enemyFlagForTel.carrierId === this.localPlayerId;
+    const stepSpeedMs = Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z);
+    this.telemetry.recordPlayerStep(
+      dt,
+      this.player.pos.x,
+      this.player.pos.y,
+      this.player.pos.z,
+      stepSpeedMs,
+      this.player.alive,
+      this.player.skiing,
+      this.player.jetting,
+      !this.player.grounded,
+      this.player.skiChain,
+      this.player.outOfBounds,
+      carryingForTel,
+      this.player.armorClass ?? 'medium'
+    );
+    if (this.player.alive && this.player.health > playerPrevHealth + 0.01) {
+      this.telemetry.recordTerminalHealDelta(this.player.health - playerPrevHealth);
+    }
     this.stepLocalFoleyAndTimers(
       dt,
       playerWasAlive,
@@ -1507,14 +1954,17 @@ export class GameEngine {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.loop);
 
-    const dt = clampDelta((now - this.lastTime) / 1000);
+    const rawFrameMs = this.lastTime > 0 ? now - this.lastTime : 16.667;
+    const dt = clampDelta(rawFrameMs / 1000);
     this.lastTime = now;
 
     // In multiplayer, simulation & networking keep running even while Esc pause menu is open
     const shouldStep =
       this.mode === 'multiplayer' ? true : !this.paused && !this.matchOver;
 
+    let simStepMs = 0;
     if (shouldStep) {
+      const simT0 = performance.now();
       this.accumulator += dt;
       while (
         this.accumulator >= PHYSICS.FIXED_DT &&
@@ -1522,6 +1972,15 @@ export class GameEngine {
       ) {
         this.stepSimulation(PHYSICS.FIXED_DT, now);
         this.accumulator -= PHYSICS.FIXED_DT;
+      }
+      simStepMs = performance.now() - simT0;
+    }
+
+    if (this.mode === 'multiplayer' && this.netClient) {
+      this.telemetryPingTimer += dt;
+      if (this.telemetryPingTimer >= 0.5) {
+        this.telemetryPingTimer = 0;
+        this.telemetry.recordPing(this.netClient.getPingMs());
       }
     }
 
@@ -1570,7 +2029,7 @@ export class GameEngine {
       grounded: this.player.grounded,
       jetting: this.player.jetting,
       energy: this.player.energy,
-      maxEnergy: PHYSICS.MAX_ENERGY,
+      maxEnergy: this.player.maxEnergy > 0 ? this.player.maxEnergy : PHYSICS.MAX_ENERGY,
       speedMs,
       altitudeY: this.player.pos.y,
       carveRate: yawRate,
@@ -1597,33 +2056,56 @@ export class GameEngine {
     this.world.updateSunShadowFocus(this.player.pos);
     this.voice.step(dt);
 
-    if (!this.paused && !this.matchOver && Math.random() < dt * 0.25) {
-      for (let k = 0; k < this.actors.length; k++) {
-        const a = this.actors[k];
-        if (a.id === this.localPlayerId || a.controller !== 'bot' || !a.alive || !a.skiing) {
-          continue;
-        }
-        if (Math.hypot(a.vel.x, a.vel.z) > 32) {
-          this.voice.trigger(
-            {
-              actorId: a.id,
-              actorName: a.name,
-              team: a.team,
-              role: a.role,
-              category: 'ski_boost',
-              pos: a.pos,
-            },
-            this.player.pos
+    // Grounded base-perimeter breach detection (zero random chatter!)
+    if (!this.paused && !this.matchOver) {
+      if (this.player.alive && this.player.skiing && speedMs >= 70 && !this.speedDemonAwarded) {
+        this.speedDemonAwarded = true;
+        this.bannerText = 'SPEED DEMON!';
+        this.bannerTimer = 1.8;
+      } else if (speedMs < 30) {
+        this.speedDemonAwarded = false;
+      }
+      this.baseAttackCheckAccum += dt;
+      if (this.baseAttackCheckAccum >= 1.0) {
+        this.baseAttackCheckAccum = 0;
+        const ownBase = BASES[this.player.team].center;
+        const intruder = this.actors.find(
+          (a) =>
+            a.alive &&
+            a.team !== this.player.team &&
+            Math.hypot(a.pos.x - ownBase.x, a.pos.z - ownBase.z) < 58
+        );
+        if (intruder) {
+          const defender = this.actors.find(
+            (a) =>
+              a.id !== this.localPlayerId &&
+              a.team === this.player.team &&
+              a.alive &&
+              (a.role === 'defender' || a.role === 'chaser')
           );
-          break;
+          if (defender) {
+            this.triggerVoice({
+              actorId: defender.id,
+              actorName: defender.name,
+              team: defender.team,
+              role: defender.role,
+              category: 'base_attack',
+              pos: defender.pos,
+            });
+          }
         }
       }
     }
 
-    this.world.syncActors(this.actors, dt, this.localPlayerId, (actorId) =>
-      this.voice.getActorVoicePulse(actorId)
+    this.world.syncActors(
+      this.actors,
+      dt,
+      this.localPlayerId,
+      (actorId) => this.voice.getActorVoicePulse(actorId),
+      this.cameraMode === '3p'
     );
     this.world.syncFlags(this.ctf.flags, dt);
+    this.world.syncBaseSystems(this.baseSystems, dt);
     this.world.syncProjectiles(this.projectiles);
     this.world.updateVfx(dt);
     this.world.updateViewmodel(
@@ -1631,10 +2113,25 @@ export class GameEngine {
       dt,
       speedMs,
       this.player.alive,
-      this.player.chaingunSpin
+      this.player.chaingunSpin,
+      this.cameraMode === '3p' || this.zoomLevel > 1
     );
 
+    const renT0 = performance.now();
     this.world.render();
+    const renderMs = performance.now() - renT0;
+    if (!this.paused || this.mode === 'multiplayer') {
+      const rs = this.world.getLiveRenderStats();
+      this.telemetry.recordFrame(
+        rawFrameMs,
+        simStepMs,
+        renderMs,
+        rs.calls,
+        rs.triangles,
+        rs.geometries,
+        rs.textures
+      );
+    }
     this.hud.render(this.buildHudSnapshot());
   };
 
@@ -1643,11 +2140,43 @@ export class GameEngine {
     const ox = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.x : 0;
     const oy = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.y : 0;
     const oz = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.z : 0;
-    this.world.camera.position.set(
-      this.player.pos.x + ox,
-      this.player.pos.y + oy + PHYSICS.PLAYER_EYE_HEIGHT + fx.dipY,
-      this.player.pos.z + oz
-    );
+    const eyeX = this.player.pos.x + ox;
+    const eyeY = this.player.pos.y + oy + PHYSICS.PLAYER_EYE_HEIGHT + fx.dipY;
+    const eyeZ = this.player.pos.z + oz;
+
+    if (this.cameraMode === '3p') {
+      const look = getLookDirection(this.player.yaw, this.player.pitch);
+      const rightX = Math.cos(this.player.yaw);
+      const rightZ = -Math.sin(this.player.yaw);
+      const backDist = 4.2;
+      const shoulderOffset = 0.65;
+      let camX = eyeX - look.x * backDist + rightX * shoulderOffset;
+      let camY = eyeY - look.y * backDist + 0.55;
+      let camZ = eyeZ - look.z * backDist + rightZ * shoulderOffset;
+
+      for (let i = 0; i < this.world.colliders.boxes.length; i++) {
+        const b = this.world.colliders.boxes[i];
+        if (
+          camX >= b.minX - 0.35 &&
+          camX <= b.maxX + 0.35 &&
+          camY >= b.minY - 0.35 &&
+          camY <= b.maxY + 0.35 &&
+          camZ >= b.minZ - 0.35 &&
+          camZ <= b.maxZ + 0.35
+        ) {
+          camX = eyeX - look.x * 1.4;
+          camY = eyeY + 0.35;
+          camZ = eyeZ - look.z * 1.4;
+          break;
+        }
+      }
+      const minCamY = getHeight(camX, camZ) + 0.45;
+      if (camY < minCamY) camY = minCamY;
+      this.world.camera.position.set(camX, camY, camZ);
+    } else {
+      this.world.camera.position.set(eyeX, eyeY, eyeZ);
+    }
+
     this.world.camera.rotation.order = 'YXZ';
     this.world.camera.rotation.y = this.player.yaw + fx.shakeYaw;
     this.world.camera.rotation.x = clamp(
@@ -1693,7 +2222,8 @@ export class GameEngine {
         a.pos.y - this.player.pos.y,
         a.pos.z - this.player.pos.z
       );
-      if (dist > 260) continue;
+      const radarLimit = a.team === this.player.team ? 700 : getTeamRadarRange(this.baseSystems, this.player.team);
+      if (dist > radarLimit) continue;
       const headPos = { x: a.pos.x, y: a.pos.y + 2.6, z: a.pos.z };
       const proj = this.world.projectToScreen(headPos);
       if (proj.visible) {
@@ -1736,6 +2266,97 @@ export class GameEngine {
     };
   }
 
+  private computeScopeRangefinder(): { dist: number | null; speed: number | null } {
+    const look = getLookDirection(this.player.yaw, this.player.pitch);
+    const eyeY = this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT;
+    let bestDist: number | null = null;
+    let bestSpeed: number | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      if (!a.alive || a.id === this.localPlayerId) continue;
+      const dx = a.pos.x - this.player.pos.x;
+      const dy = a.pos.y + 1.0 - eyeY;
+      const dz = a.pos.z - this.player.pos.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < 2 || d > 520) continue;
+      const dot = (dx * look.x + dy * look.y + dz * look.z) / d;
+      if (dot > 0.994 && d < bestScore) {
+        bestScore = d;
+        bestDist = d;
+        bestSpeed = Math.hypot(a.vel.x, a.vel.y, a.vel.z);
+      }
+    }
+    return { dist: bestDist, speed: bestSpeed };
+  }
+
+  private buildTerminalPrompt(): { visible: boolean; powered: boolean; menuOpen: boolean } {
+    const hit = findActorTerminal(this.baseSystems, this.player);
+    if (!this.player.alive) {
+      return { visible: true, powered: true, menuOpen: this.terminalMenuOpen };
+    }
+    if (!hit) {
+      return { visible: false, powered: true, menuOpen: this.terminalMenuOpen };
+    }
+    return { visible: true, powered: hit.powered, menuOpen: this.terminalMenuOpen };
+  }
+
+  private buildMinimapSnapshot(): HudSnapshot['minimap'] {
+    const ownSys = this.baseSystems.teams[this.player.team];
+    const radarRange = getTeamRadarRange(this.baseSystems, this.player.team);
+    const blips: MinimapBlip[] = [];
+
+    blips.push({
+      x: this.ctf.flags.crimson_talon.pos.x,
+      z: this.ctf.flags.crimson_talon.pos.z,
+      kind: 'flag_crimson',
+    });
+    blips.push({
+      x: this.ctf.flags.azure_spire.pos.x,
+      z: this.ctf.flags.azure_spire.pos.z,
+      kind: 'flag_azure',
+    });
+    blips.push({
+      x: this.baseSystems.teams.crimson_talon.generator.pos.x,
+      z: this.baseSystems.teams.crimson_talon.generator.pos.z,
+      kind: 'gen_crimson',
+      online: this.baseSystems.teams.crimson_talon.generator.online,
+    });
+    blips.push({
+      x: this.baseSystems.teams.azure_spire.generator.pos.x,
+      z: this.baseSystems.teams.azure_spire.generator.pos.z,
+      kind: 'gen_azure',
+      online: this.baseSystems.teams.azure_spire.generator.online,
+    });
+
+    blips.push({ x: MIDFIELD_STATION.x, z: MIDFIELD_STATION.z, kind: 'terminal', online: true });
+    for (const t of ownSys.terminals) {
+      blips.push({ x: t.pos.x, z: t.pos.z, kind: 'terminal', online: t.powered });
+    }
+
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      if (!a.alive || a.id === this.localPlayerId) continue;
+      if (a.team === this.player.team) {
+        blips.push({ x: a.pos.x, z: a.pos.z, kind: 'ally' });
+      } else {
+        const d = Math.hypot(a.pos.x - this.player.pos.x, a.pos.z - this.player.pos.z);
+        if (d <= radarRange) {
+          blips.push({ x: a.pos.x, z: a.pos.z, kind: 'enemy' });
+        }
+      }
+    }
+
+    return {
+      playerX: this.player.pos.x,
+      playerZ: this.player.pos.z,
+      playerYaw: this.player.yaw,
+      radarRange,
+      radarOnline: ownSys.radar.online,
+      blips,
+    };
+  }
+
   private buildHudSnapshot(): HudSnapshot {
     const speedMs = Math.hypot(this.player.vel.x, this.player.vel.y, this.player.vel.z);
     const enemyTeam = getEnemyTeam(this.player.team);
@@ -1765,9 +2386,28 @@ export class GameEngine {
       health: this.player.health,
       maxHealth: this.player.maxHealth,
       energy: this.player.energy,
-      maxEnergy: PHYSICS.MAX_ENERGY,
+      maxEnergy: this.player.maxEnergy > 0 ? this.player.maxEnergy : PHYSICS.MAX_ENERGY,
+      armorClass: this.player.armorClass ?? 'medium',
+      pack: this.player.pack ?? 'shield',
+      packActive: this.player.packActive,
+      packCooldown: this.player.packCooldown,
+      beltGrenades: this.player.beltGrenades,
+      beltGrenadeKind: (ARMOR_CLASSES[this.player.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).beltGrenade,
+      loadoutSlots: [...this.player.loadoutSlots] as [WeaponId, WeaponId, WeaponId],
       weapon: this.player.weapon,
       ammo: { ...this.player.ammo },
+      zoomLevel: this.zoomLevel,
+      zoomTargetDist: this.zoomLevel > 1 ? this.computeScopeRangefinder().dist : null,
+      zoomTargetSpeed: this.zoomLevel > 1 ? this.computeScopeRangefinder().speed : null,
+      cameraMode: this.cameraMode,
+      terminalPrompt: this.buildTerminalPrompt(),
+      basePower: {
+        crimsonGeneratorOnline: this.baseSystems.teams.crimson_talon.generator.online,
+        crimsonGeneratorHpPct: Math.round((this.baseSystems.teams.crimson_talon.generator.health / this.baseSystems.teams.crimson_talon.generator.maxHealth) * 100),
+        azureGeneratorOnline: this.baseSystems.teams.azure_spire.generator.online,
+        azureGeneratorHpPct: Math.round((this.baseSystems.teams.azure_spire.generator.health / this.baseSystems.teams.azure_spire.generator.maxHealth) * 100),
+      },
+      minimap: this.buildMinimapSnapshot(),
       outOfBounds: this.player.outOfBounds,
       alive: this.player.alive,
       respawnTimer: this.player.respawnTimer,
@@ -1810,6 +2450,9 @@ export class GameEngine {
       carryingEnemyFlag,
       activeComm: this.voice.getActiveCommState(),
       net: this.buildNetHudStatus(),
+      telemetryOverlay: this.telemetryOverlayVisible
+        ? this.telemetry.getLiveOverlay(this.player.armorClass ?? 'medium', this.player.weapon, localPing)
+        : null,
     };
   }
 }

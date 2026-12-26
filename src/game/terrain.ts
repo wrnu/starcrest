@@ -7,39 +7,52 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Deterministic Mistfall Valley rolling alpine heightfield with symmetrical
- * Crimson Talon (z = +220) and Azure Spire (z = -220) base plateaus,
- * a central midfield ridge, and flanking high-speed ski bowls.
+ * Deterministic 1400m x 1400m Mistfall Valley rolling alpine heightfield with
+ * symmetrical Crimson Talon (z = +460) and Azure Spire (z = -460) base plateaus,
+ * a twin-shoulder central ridge cradling a neutral midfield relay saddle at (0, 0),
+ * wide 180-260m flanking ski bowls, and a high outer alpine bowl rim.
  */
 export function getHeight(x: number, z: number): number {
-  // Base symmetrical rolling ski hills (15-35 degree slopes)
-  const h1 = 15.0 * Math.cos(x * 0.029) * Math.cos(z * 0.025);
-  const h2 = 9.5 * Math.cos(x * 0.052 + 0.45) * Math.cos(z * 0.044);
-  const h3 = 5.5 * Math.sin(x * 0.019) * Math.cos(z * 0.058);
+  // Broad symmetrical rolling classic ski hills
+  const h1 = 24.0 * Math.cos(x * 0.015) * Math.cos(z * 0.013);
+  const h2 = 13.0 * Math.cos(x * 0.028 + 0.45) * Math.cos(z * 0.023);
+  const h3 = 7.0 * Math.sin(x * 0.010) * Math.cos(z * 0.031);
 
-  // Midfield ridge near (0, 0) for dramatic crest launches
-  const midRidge = 17.0 * Math.exp(-(z * z) / 2800) * Math.exp(-(x * x) / 6400);
-
-  // Flanking ski bowls around x = ±120, z = 0 for fast capper routes
   const absX = Math.abs(x);
+  const absZ = Math.abs(z);
+
+  // Twin-shoulder central ridge flanking x = ±95, z = 0 (framing the midfield relay saddle)
+  const midRidge =
+    26.0 *
+    Math.exp(-(z * z) / 9600) *
+    Math.exp(-((absX - 95) * (absX - 95)) / 5200);
+
+  // Wide high-speed flanking ski bowls around |x| = 240, z = 0 (-22m sweeping half-pipes)
   const flankBowl =
-    -13.5 *
-    Math.exp(-((absX - 122) * (absX - 122)) / 3800) *
-    Math.exp(-(z * z) / 9500);
+    -22.0 *
+    Math.exp(-((absX - 240) * (absX - 240)) / 12800) *
+    Math.exp(-(z * z) / 36000);
 
-  // Mid-to-base descent slopes so players can immediately ski off their base hill
+  // Base launch valleys around |z| = 305 so players immediately gain 65-95 m/s launching off base
   const baseLeadValley =
-    -7.5 *
-    Math.exp(-((Math.abs(z) - 135) * (Math.abs(z) - 135)) / 1800) *
-    Math.exp(-(x * x) / 14000);
+    -18.0 *
+    Math.exp(-((absZ - 305) * (absZ - 305)) / 10500) *
+    Math.exp(-(x * x) / 68000);
 
-  // Gentle outer bowl rim past 270m to naturally curve skiers back inbounds
-  const distEdge = Math.max(Math.abs(x), Math.abs(z));
-  const outerRim = 24.0 * smoothstep(265, 350, distEdge);
+  // Smoothly rising outer mountain bowl rim from 560m to 700m
+  const distEdge = Math.max(absX, absZ);
+  const outerRim = 42.0 * smoothstep(560, MAP.HALF_SIZE, distEdge);
 
-  let height = 8.0 + h1 + h2 + h3 + midRidge + flankBowl + baseLeadValley + outerRim;
+  let height = 12.0 + h1 + h2 + h3 + midRidge + flankBowl + baseLeadValley + outerRim;
 
-  // Smoothstep-flatten symmetrical base plateaus at (0, +220) and (0, -220)
+  // Smoothstep-flatten neutral Midfield Relay Saddle at (0, 0)
+  const distMid = Math.hypot(x, z);
+  if (distMid < MAP.MIDFIELD_BLEND_RADIUS) {
+    const midBlend = smoothstep(MAP.MIDFIELD_FLAT_RADIUS, MAP.MIDFIELD_BLEND_RADIUS, distMid);
+    height = MAP.MIDFIELD_SADDLE_HEIGHT * (1 - midBlend) + height * midBlend;
+  }
+
+  // Smoothstep-flatten symmetrical base plateaus at (0, +460) and (0, -460)
   const distSouth = Math.hypot(x, z - MAP.BASE_Z);
   const distNorth = Math.hypot(x, z + MAP.BASE_Z);
   const minBaseDist = Math.min(distSouth, distNorth);

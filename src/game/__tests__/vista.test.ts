@@ -84,7 +84,7 @@ describe('Seamless Alpine Vista Skirt & Atmospheric Scattering (STARCREST-021/02
     for (let s = 0; s <= perimSegs; s++) {
       const idx = rings * stride + s;
       const rDist = Math.hypot(pos.getX(idx), pos.getZ(idx));
-      expect(rDist).toBeCloseTo(1550, 1);
+      expect(rDist).toBeCloseTo(2600, 1);
       expect(pos.getY(idx)).toBeCloseTo(-45, 2);
     }
 

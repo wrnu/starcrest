@@ -1,8 +1,15 @@
+import {
+  ARMOR_CLASSES,
+  createDefaultAmmo,
+  getActorMaxEnergy,
+} from '../game/config';
 import type { SimEvent } from '../game/sim';
 import type {
   ActorController,
+  ArmorClassId,
   BotRole,
   FlagStatus,
+  PackId,
   PlayerCommand,
   QuickCommKey,
   RoomPrivacy,
@@ -13,7 +20,7 @@ import type {
   WeaponId,
 } from '../game/types';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export const PACKET_CLIENT_INPUT = 0x01;
 export const PACKET_SERVER_SNAPSHOT = 0x02;
@@ -24,14 +31,24 @@ export const MAX_REDUNDANT_INPUTS = 3;
 
 export const SNAPSHOT_HEADER_BYTES = 24;
 export const SNAPSHOT_FLAG_BYTES = 28;
-export const SNAPSHOT_ACTOR_BYTES = 40;
+export const SNAPSHOT_BASE_SYSTEM_BYTES = 28;
+export const SNAPSHOT_ACTOR_BYTES = 44;
 export const SNAPSHOT_PROJ_BYTES = 28;
 
 export const MAX_SNAPSHOT_ACTORS = 32;
 export const MAX_SNAPSHOT_PROJECTILES = 128;
 
-const WEAPONS_BY_INDEX: readonly WeaponId[] = ['discus', 'chaingun', 'grenade'];
-const ROLES_BY_INDEX: readonly BotRole[] = ['capper', 'chaser', 'defender'];
+const WEAPONS_BY_INDEX: readonly WeaponId[] = [
+  'discus',
+  'chaingun',
+  'grenade',
+  'laser',
+  'mortar',
+  'plasma',
+];
+const ROLES_BY_INDEX: readonly BotRole[] = ['capper', 'chaser', 'defender', 'raider'];
+const CLASSES_BY_INDEX: readonly ArmorClassId[] = ['light', 'medium', 'heavy'];
+const PACKS_BY_INDEX: readonly PackId[] = ['energy', 'shield', 'repair'];
 const FLAG_STATUS_BY_INDEX: readonly FlagStatus[] = ['AT_BASE', 'CARRIED', 'DROPPED'];
 
 export interface SnapshotFlag {
@@ -43,12 +60,30 @@ export interface SnapshotFlag {
   vel: Vec3;
 }
 
+export interface SnapshotTeamBaseSystems {
+  generatorHp: number;
+  generatorOnline: boolean;
+  radarHp: number;
+  radarOnline: boolean;
+  turrets: [
+    { hp: number; online: boolean; yaw: number; pitch: number },
+    { hp: number; online: boolean; yaw: number; pitch: number },
+  ];
+}
+
 export interface SnapshotActor {
   slotId: number;
   team: Team;
   controller: ActorController;
   weapon: WeaponId;
   role: BotRole;
+  armorClass: ArmorClassId;
+  pack: PackId;
+  packActive: boolean;
+  packCooldown: number;
+  beltGrenades: number;
+  maxHealth: number;
+  maxEnergy: number;
   alive: boolean;
   grounded: boolean;
   skiing: boolean;
@@ -93,6 +128,7 @@ export interface ServerSnapshot {
   score: Record<Team, number>;
   rematchCountdownSec: number;
   flags: Record<Team, SnapshotFlag>;
+  baseSystems?: Record<Team, SnapshotTeamBaseSystems>;
   actors: SnapshotActor[];
   projectiles: SnapshotProjectile[];
 }
@@ -105,6 +141,8 @@ export type ClientControlMessage =
   | { type: 'room_leave' }
   | { type: 'team_switch'; team: Team }
   | { type: 'quick_comms'; key: QuickCommKey }
+  | { type: 'select_loadout'; armorClass: ArmorClassId; pack: PackId }
+  | { type: 'k_out' }
   | { type: 'ping'; clientTimeMs: number };
 
 export type ServerControlMessage =
@@ -137,15 +175,25 @@ export function wrapAnglePi(a: number): number {
 }
 
 function weaponToIndex(w: WeaponId): number {
-  if (w === 'chaingun') return 1;
-  if (w === 'grenade') return 2;
-  return 0;
+  const idx = WEAPONS_BY_INDEX.indexOf(w);
+  return idx >= 0 ? idx : 0;
 }
 
 function roleToIndex(r: BotRole): number {
-  if (r === 'chaser') return 1;
-  if (r === 'defender') return 2;
-  return 0;
+  const idx = ROLES_BY_INDEX.indexOf(r);
+  return idx >= 0 ? idx : 0;
+}
+
+function classToIndex(c: ArmorClassId | undefined): number {
+  if (c === 'light') return 0;
+  if (c === 'heavy') return 2;
+  return 1;
+}
+
+function packToIndex(p: PackId | undefined): number {
+  if (p === 'energy') return 0;
+  if (p === 'repair') return 2;
+  return 1;
 }
 
 function flagStatusToIndex(s: FlagStatus): number {
@@ -162,6 +210,19 @@ function toDataView(data: ArrayBuffer | Uint8Array): DataView | null {
     return new DataView(data.buffer, data.byteOffset, data.byteLength);
   }
   return null;
+}
+
+function defaultBaseSys(): SnapshotTeamBaseSystems {
+  return {
+    generatorHp: 500,
+    generatorOnline: true,
+    radarHp: 180,
+    radarOnline: true,
+    turrets: [
+      { hp: 220, online: true, yaw: 0, pitch: 0 },
+      { hp: 220, online: true, yaw: 0, pitch: 0 },
+    ],
+  };
 }
 
 export function encodeClientInput(
@@ -193,9 +254,13 @@ export function encodeClientInput(
       (cmd.jumpPressed ? 1 : 0) |
       (cmd.jet ? 2 : 0) |
       (cmd.fire ? 4 : 0) |
-      ((wIdx & 0x3) << 3);
+      ((wIdx & 0x7) << 3);
+    const auxFlags =
+      (cmd.packToggle ? 1 : 0) |
+      (cmd.throwGrenade ? 2 : 0) |
+      (cmd.passFlag ? 4 : 0);
     view.setUint8(off + 10, flags);
-    view.setUint8(off + 11, 0);
+    view.setUint8(off + 11, auxFlags);
 
     const yawI16 = Math.round(clamp(wrapAnglePi(cmd.yaw), -Math.PI, Math.PI) * 10000);
     const pitchI16 = Math.round(clamp(cmd.pitch, -1.55, 1.55) * 10000);
@@ -225,7 +290,8 @@ export function decodeClientInput(data: ArrayBuffer | Uint8Array): PlayerCommand
     const forward = clamp(view.getInt8(off + 8) / 127, -1, 1);
     const right = clamp(view.getInt8(off + 9) / 127, -1, 1);
     const flags = view.getUint8(off + 10);
-    const wIdx = (flags >> 3) & 0x3;
+    const auxFlags = view.getUint8(off + 11);
+    const wIdx = (flags >> 3) & 0x7;
     if (wIdx >= WEAPONS_BY_INDEX.length) return null;
 
     const yaw = wrapAnglePi(view.getInt16(off + 12, true) / 10000);
@@ -240,6 +306,9 @@ export function decodeClientInput(data: ArrayBuffer | Uint8Array): PlayerCommand
       jumpPressed: (flags & 1) !== 0,
       jet: (flags & 2) !== 0,
       fire: (flags & 4) !== 0,
+      packToggle: (auxFlags & 1) !== 0,
+      throwGrenade: (auxFlags & 2) !== 0,
+      passFlag: (auxFlags & 4) !== 0,
       weapon: WEAPONS_BY_INDEX[wIdx],
       yaw,
       pitch,
@@ -260,6 +329,7 @@ export function encodeServerSnapshot(
   const totalBytes =
     SNAPSHOT_HEADER_BYTES +
     2 * SNAPSHOT_FLAG_BYTES +
+    2 * SNAPSHOT_BASE_SYSTEM_BYTES +
     actorCount * SNAPSHOT_ACTOR_BYTES +
     projCount * SNAPSHOT_PROJ_BYTES;
 
@@ -280,7 +350,7 @@ export function encodeServerSnapshot(
   view.setUint8(1, headerFlags);
   view.setUint16(2, actorCount, true);
   view.setUint16(4, projCount, true);
-  view.setUint16(6, 0, true);
+  view.setUint16(6, PROTOCOL_VERSION, true);
   view.setUint32(8, snap.serverTick >>> 0, true);
   view.setUint32(12, snap.ackInputSeq >>> 0, true);
   view.setFloat32(16, clamp(snap.matchTimeRemaining, 0, 86400), true);
@@ -306,24 +376,59 @@ export function encodeServerSnapshot(
     off += SNAPSHOT_FLAG_BYTES;
   }
 
+  // Base Systems block (2 x 28 = 56 bytes)
+  const baseList: SnapshotTeamBaseSystems[] = [
+    snap.baseSystems?.crimson_talon ?? defaultBaseSys(),
+    snap.baseSystems?.azure_spire ?? defaultBaseSys(),
+  ];
+  for (let i = 0; i < 2; i++) {
+    const bs = baseList[i];
+    view.setUint16(off, Math.round(clamp(bs.generatorHp, 0, 65535)), true);
+    view.setUint16(off + 2, Math.round(clamp(bs.radarHp, 0, 65535)), true);
+    const pBits =
+      (bs.generatorOnline ? 1 : 0) |
+      (bs.radarOnline ? 2 : 0) |
+      (bs.turrets[0].online ? 4 : 0) |
+      (bs.turrets[1].online ? 8 : 0);
+    view.setUint8(off + 4, pBits);
+    view.setUint8(off + 5, 0);
+    view.setUint16(off + 6, Math.round(clamp(bs.turrets[0].hp, 0, 65535)), true);
+    view.setInt16(off + 8, Math.round(clamp(wrapAnglePi(bs.turrets[0].yaw) * 10000, -32767, 32767)), true);
+    view.setInt16(off + 10, Math.round(clamp(bs.turrets[0].pitch, -1.55, 1.55) * 10000), true);
+    view.setUint16(off + 12, Math.round(clamp(bs.turrets[1].hp, 0, 65535)), true);
+    view.setInt16(off + 14, Math.round(clamp(wrapAnglePi(bs.turrets[1].yaw) * 10000, -32767, 32767)), true);
+    view.setInt16(off + 16, Math.round(clamp(bs.turrets[1].pitch, -1.55, 1.55) * 10000), true);
+    for (let z = 18; z < SNAPSHOT_BASE_SYSTEM_BYTES; z++) view.setUint8(off + z, 0);
+    off += SNAPSHOT_BASE_SYSTEM_BYTES;
+  }
+
   for (let i = 0; i < actorCount; i++) {
     const a = snap.actors[i];
+    const clsId = a.armorClass ?? 'medium';
+    const clsCfg = ARMOR_CLASSES[clsId] ?? ARMOR_CLASSES.medium;
+    const slots = clsCfg.defaultWeapons;
+
     view.setUint8(off, clamp(Math.round(a.slotId), 0, 254));
     const teamAndMeta =
       (a.team === 'azure_spire' ? 1 : 0) |
       (a.controller === 'human' ? 2 : 0) |
-      ((weaponToIndex(a.weapon) & 0x3) << 2) |
-      ((roleToIndex(a.role) & 0x3) << 4);
+      ((weaponToIndex(a.weapon) & 0x7) << 2) |
+      ((roleToIndex(a.role) & 0x3) << 5);
     view.setUint8(off + 1, teamAndMeta);
 
     const skiChainBits = clamp(Math.round(a.skiChain), 0, 7) & 0x7;
+    const clsBits = classToIndex(clsId) & 0x3;
+    const packBits = packToIndex(a.pack) & 0x3;
     const stateBits =
       (a.alive ? 1 : 0) |
       (a.grounded ? 2 : 0) |
       (a.skiing ? 4 : 0) |
       (a.jetting ? 8 : 0) |
       (a.outOfBounds ? 16 : 0) |
-      (skiChainBits << 5);
+      (skiChainBits << 5) |
+      (clsBits << 8) |
+      (packBits << 10) |
+      (a.packActive ? 1 << 12 : 0);
     view.setUint16(off + 2, stateBits, true);
 
     view.setFloat32(off + 4, Number.isFinite(a.pos.x) ? a.pos.x : 0, true);
@@ -339,9 +444,9 @@ export function encodeServerSnapshot(
 
     view.setUint8(off + 26, Math.round(clamp(a.health, 0, 255)));
     view.setUint8(off + 27, Math.round(clamp(a.energy, 0, 255)));
-    view.setUint8(off + 28, Math.round(clamp(a.ammo.discus, 0, 255)));
-    view.setUint8(off + 29, Math.round(clamp(a.ammo.chaingun, 0, 255)));
-    view.setUint8(off + 30, Math.round(clamp(a.ammo.grenade, 0, 255)));
+    view.setUint8(off + 28, Math.round(clamp(a.ammo[slots[0]] ?? 0, 0, 255)));
+    view.setUint8(off + 29, Math.round(clamp(a.ammo[slots[1]] ?? 0, 0, 255)));
+    view.setUint8(off + 30, Math.round(clamp(a.ammo[slots[2]] ?? 0, 0, 255)));
     view.setUint8(off + 31, Math.round(clamp(a.weaponCooldown * 100, 0, 255)));
 
     view.setUint8(off + 32, Math.round(clamp(a.jumpBufferTimer * 100, 0, 255)));
@@ -353,6 +458,10 @@ export function encodeServerSnapshot(
     view.setUint8(off + 37, Math.round(clamp(a.deaths, 0, 255)));
     view.setUint8(off + 38, Math.round(clamp(a.caps, 0, 255)));
     view.setUint8(off + 39, Math.round(clamp(a.pingMs / 2, 0, 255)));
+
+    view.setUint16(off + 40, Math.round(clamp(a.maxHealth || clsCfg.maxHealth, 1, 65535)), true);
+    view.setUint8(off + 42, Math.round(clamp(a.beltGrenades ?? 3, 0, 255)));
+    view.setUint8(off + 43, Math.round(clamp((a.packCooldown ?? 0) * 10, 0, 255)));
     off += SNAPSHOT_ACTOR_BYTES;
   }
 
@@ -378,7 +487,8 @@ export function encodeServerSnapshot(
 
 export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnapshot | null {
   const view = toDataView(data);
-  const minBytes = SNAPSHOT_HEADER_BYTES + 2 * SNAPSHOT_FLAG_BYTES;
+  const minBytes =
+    SNAPSHOT_HEADER_BYTES + 2 * SNAPSHOT_FLAG_BYTES + 2 * SNAPSHOT_BASE_SYSTEM_BYTES;
   if (!view || view.byteLength < minBytes) return null;
   if (view.getUint8(0) !== PACKET_SERVER_SNAPSHOT) return null;
 
@@ -438,17 +548,50 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     off += SNAPSHOT_FLAG_BYTES;
   }
 
+  const decodedBase: Partial<Record<Team, SnapshotTeamBaseSystems>> = {};
+  for (let i = 0; i < 2; i++) {
+    const generatorHp = view.getUint16(off, true);
+    const radarHp = view.getUint16(off + 2, true);
+    const pBits = view.getUint8(off + 4);
+    const t0Hp = view.getUint16(off + 6, true);
+    const t0Yaw = wrapAnglePi(view.getInt16(off + 8, true) / 10000);
+    const t0Pitch = clamp(view.getInt16(off + 10, true) / 10000, -1.55, 1.55);
+    const t1Hp = view.getUint16(off + 12, true);
+    const t1Yaw = wrapAnglePi(view.getInt16(off + 14, true) / 10000);
+    const t1Pitch = clamp(view.getInt16(off + 16, true) / 10000, -1.55, 1.55);
+    decodedBase[teams[i]] = {
+      generatorHp,
+      generatorOnline: (pBits & 1) !== 0,
+      radarHp,
+      radarOnline: (pBits & 2) !== 0,
+      turrets: [
+        { hp: t0Hp, online: (pBits & 4) !== 0, yaw: t0Yaw, pitch: t0Pitch },
+        { hp: t1Hp, online: (pBits & 8) !== 0, yaw: t1Yaw, pitch: t1Pitch },
+      ],
+    };
+    off += SNAPSHOT_BASE_SYSTEM_BYTES;
+  }
+
   const actors: SnapshotActor[] = [];
   for (let i = 0; i < actorCount; i++) {
     const slotId = view.getUint8(off);
     const teamAndMeta = view.getUint8(off + 1);
     const team: Team = (teamAndMeta & 1) !== 0 ? 'azure_spire' : 'crimson_talon';
     const controller: ActorController = (teamAndMeta & 2) !== 0 ? 'human' : 'bot';
-    const wIdx = (teamAndMeta >> 2) & 0x3;
-    const rIdx = (teamAndMeta >> 4) & 0x3;
+    const wIdx = (teamAndMeta >> 2) & 0x7;
+    const rIdx = (teamAndMeta >> 5) & 0x3;
     if (wIdx >= WEAPONS_BY_INDEX.length || rIdx >= ROLES_BY_INDEX.length) return null;
 
     const stateBits = view.getUint16(off + 2, true);
+    const clsIdx = (stateBits >> 8) & 0x3;
+    const packIdx = (stateBits >> 10) & 0x3;
+    if (clsIdx >= CLASSES_BY_INDEX.length || packIdx >= PACKS_BY_INDEX.length) return null;
+
+    const armorClass = CLASSES_BY_INDEX[clsIdx];
+    const pack = PACKS_BY_INDEX[packIdx];
+    const clsCfg = ARMOR_CLASSES[armorClass];
+    const slots = clsCfg.defaultWeapons;
+
     const px = view.getFloat32(off + 4, true);
     const py = view.getFloat32(off + 8, true);
     const pz = view.getFloat32(off + 12, true);
@@ -460,12 +603,24 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     const yaw = wrapAnglePi(view.getInt16(off + 22, true) / 10000);
     const pitch = clamp(view.getInt16(off + 24, true) / 10000, -1.55, 1.55);
 
+    const ammo = createDefaultAmmo();
+    ammo[slots[0]] = view.getUint8(off + 28);
+    ammo[slots[1]] = view.getUint8(off + 29);
+    ammo[slots[2]] = view.getUint8(off + 30);
+
     actors.push({
       slotId,
       team,
       controller,
       weapon: WEAPONS_BY_INDEX[wIdx],
       role: ROLES_BY_INDEX[rIdx],
+      armorClass,
+      pack,
+      packActive: (stateBits & (1 << 12)) !== 0,
+      packCooldown: view.getUint8(off + 43) / 10,
+      beltGrenades: view.getUint8(off + 42),
+      maxHealth: view.getUint16(off + 40, true) || clsCfg.maxHealth,
+      maxEnergy: getActorMaxEnergy(armorClass, pack),
       alive: (stateBits & 1) !== 0,
       grounded: (stateBits & 2) !== 0,
       skiing: (stateBits & 4) !== 0,
@@ -478,11 +633,7 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       pitch,
       health: view.getUint8(off + 26),
       energy: view.getUint8(off + 27),
-      ammo: {
-        discus: view.getUint8(off + 28),
-        chaingun: view.getUint8(off + 29),
-        grenade: view.getUint8(off + 30),
-      },
+      ammo,
       weaponCooldown: view.getUint8(off + 31) / 100,
       jumpBufferTimer: view.getUint8(off + 32) / 100,
       skiPulseTimer: view.getUint8(off + 33) / 100,
@@ -542,6 +693,10 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       crimson_talon: decodedFlags.crimson_talon!,
       azure_spire: decodedFlags.azure_spire!,
     },
+    baseSystems: {
+      crimson_talon: decodedBase.crimson_talon!,
+      azure_spire: decodedBase.azure_spire!,
+    },
     actors,
     projectiles,
   };
@@ -564,7 +719,7 @@ export function sanitizeRoomCode(raw: unknown): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
 
-const VALID_COMM_KEYS = new Set<string>(['S', 'C', 'D', 'T', 'A', 'H']);
+const VALID_COMM_KEYS = new Set<string>(['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H']);
 
 export function parseClientControlMessage(raw: string): ClientControlMessage | null {
   if (raw.length > 4096) return null;
@@ -592,7 +747,6 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
       return { type: 'room_list' };
     case 'room_create': {
       const privacy: RoomPrivacy = rec.privacy === 'private' ? 'private' : 'public';
-      // botBackfill=false is strictly honored only when privacy === 'private'
       const botBackfill = privacy === 'private' ? Boolean(rec.botBackfill) : true;
       const name = typeof rec.name === 'string' ? sanitizeRoomName(rec.name) : undefined;
       return { type: 'room_create', name, privacy, botBackfill };
@@ -619,10 +773,26 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
       if (typeof rec.key !== 'string' || !VALID_COMM_KEYS.has(rec.key)) return null;
       return { type: 'quick_comms', key: rec.key as QuickCommKey };
     }
+    case 'select_loadout': {
+      if (
+        rec.armorClass !== 'light' &&
+        rec.armorClass !== 'medium' &&
+        rec.armorClass !== 'heavy'
+      ) {
+        return null;
+      }
+      if (rec.pack !== 'energy' && rec.pack !== 'shield' && rec.pack !== 'repair') {
+        return null;
+      }
+      return { type: 'select_loadout', armorClass: rec.armorClass, pack: rec.pack };
+    }
+    case 'k_out':
+      return { type: 'k_out' };
     case 'ping': {
-      const t = typeof rec.clientTimeMs === 'number' && Number.isFinite(rec.clientTimeMs)
-        ? rec.clientTimeMs
-        : 0;
+      const t =
+        typeof rec.clientTimeMs === 'number' && Number.isFinite(rec.clientTimeMs)
+          ? rec.clientTimeMs
+          : 0;
       return { type: 'ping', clientTimeMs: t };
     }
     default:

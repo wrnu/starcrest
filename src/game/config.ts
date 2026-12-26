@@ -1,4 +1,4 @@
-import type { Team, Vec3, WeaponId, WorldColliders } from './types';
+import type { ActorState, ArmorClassId, BeltGrenadeKind, PackId, Team, Vec3, WeaponId, WorldColliders } from './types';
 
 export const PHYSICS = {
   FIXED_DT: 1 / 60,
@@ -38,15 +38,18 @@ export const PHYSICS = {
 
 export const MAP = {
   NAME: 'Mistfall Valley',
-  SIZE: 700,
-  HALF_SIZE: 350,
-  SOFT_BOUNDARY: 330,
-  HARD_BOUNDARY: 347,
+  SIZE: 1400,
+  HALF_SIZE: 700,
+  SOFT_BOUNDARY: 660,
+  HARD_BOUNDARY: 694,
   TERRAIN_SEGMENTS: 256,
-  BASE_Z: 220,
-  BASE_PLATEAU_HEIGHT: 12,
-  BASE_FLAT_RADIUS: 34,
-  BASE_BLEND_RADIUS: 74,
+  BASE_Z: 460,
+  BASE_PLATEAU_HEIGHT: 18,
+  BASE_FLAT_RADIUS: 52,
+  BASE_BLEND_RADIUS: 115,
+  MIDFIELD_SADDLE_HEIGHT: 16,
+  MIDFIELD_FLAT_RADIUS: 14,
+  MIDFIELD_BLEND_RADIUS: 34,
 } as const;
 
 export const BASE_GEOMETRY = {
@@ -58,7 +61,17 @@ export const BASE_GEOMETRY = {
   TOWER_OFFSET_X: 16,
   TOWER_SIZE: 5.5,
   TOWER_HEIGHT: 14,
+  GEN_OFFSET_Z: 32,
+  GEN_WALL_WIDTH: 5.5,
+  GEN_WALL_HEIGHT: 4.6,
+  GEN_WALL_THICK: 1.6,
 } as const;
+
+export const MIDFIELD_STATION: Vec3 = {
+  x: 0,
+  y: MAP.MIDFIELD_SADDLE_HEIGHT,
+  z: 0,
+};
 
 export const BASES: Record<
   Team,
@@ -71,6 +84,10 @@ export const BASES: Record<
     center: Vec3;
     flagStand: Vec3;
     repairPad: Vec3;
+    inventoryStations: [Vec3, Vec3];
+    generator: Vec3;
+    turrets: [Vec3, Vec3];
+    radarSensor: Vec3;
     spawns: Vec3[];
   }
 > = {
@@ -82,13 +99,24 @@ export const BASES: Record<
     cssColor: '#ff4d5e',
     center: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z },
     flagStand: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.PLATFORM_HEIGHT, z: MAP.BASE_Z },
-    repairPad: { x: 26, y: MAP.BASE_PLATEAU_HEIGHT + 0.35, z: MAP.BASE_Z - 6 },
+    repairPad: { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z - 14 },
+    inventoryStations: [
+      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z - 14 },
+      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z + 10 },
+    ],
+    generator: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z + BASE_GEOMETRY.GEN_OFFSET_Z },
+    turrets: [
+      { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: MAP.BASE_Z },
+      { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: MAP.BASE_Z },
+    ],
+    radarSensor: { x: -28, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z + 24 },
     spawns: [
-      { x: -10, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 14 },
-      { x: 10, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 14 },
-      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 4 },
-      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 4 },
-      { x: -10, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 18 },
+      { x: -14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 24 },
+      { x: 14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 24 },
+      { x: -32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 10 },
+      { x: 32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 10 },
+      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 12 },
+      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 12 },
     ],
   },
   azure_spire: {
@@ -99,13 +127,24 @@ export const BASES: Record<
     cssColor: '#4aa8ff',
     center: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z },
     flagStand: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.PLATFORM_HEIGHT, z: -MAP.BASE_Z },
-    repairPad: { x: -26, y: MAP.BASE_PLATEAU_HEIGHT + 0.35, z: -MAP.BASE_Z + 6 },
+    repairPad: { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z + 14 },
+    inventoryStations: [
+      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z + 14 },
+      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z - 10 },
+    ],
+    generator: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z - BASE_GEOMETRY.GEN_OFFSET_Z },
+    turrets: [
+      { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: -MAP.BASE_Z },
+      { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: -MAP.BASE_Z },
+    ],
+    radarSensor: { x: 28, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z - 24 },
     spawns: [
-      { x: 10, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 14 },
-      { x: -10, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 14 },
-      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 4 },
-      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 4 },
-      { x: 10, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 18 },
+      { x: 14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 24 },
+      { x: -14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 24 },
+      { x: 32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 10 },
+      { x: -32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 10 },
+      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 12 },
+      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 12 },
     ],
   },
 };
@@ -175,10 +214,201 @@ export function createBaseColliders(): WorldColliders {
         maxZ: cz + towerSize / 2,
       });
     }
+
+    // Armored generator bunker blast-wall baffles (wide side entryways for smooth flanks)
+    const gen = cfg.generator;
+    const zSign = team === 'crimson_talon' ? 1 : -1;
+    const gw = BASE_GEOMETRY.GEN_WALL_WIDTH;
+    const gh = BASE_GEOMETRY.GEN_WALL_HEIGHT;
+    const gt = BASE_GEOMETRY.GEN_WALL_THICK;
+    // Valley-facing blast shield with side entrances at x = ±6..±11
+    colliders.boxes.push({
+      id: `${team}_gen_shield_front`,
+      minX: gen.x - gw,
+      maxX: gen.x + gw,
+      minY: baseY,
+      maxY: baseY + gh,
+      minZ: gen.z - zSign * 5.2 - gt * 0.5,
+      maxZ: gen.z - zSign * 5.2 + gt * 0.5,
+    });
+    // Rear bunker backstop
+    colliders.boxes.push({
+      id: `${team}_gen_shield_back`,
+      minX: gen.x - gw * 1.15,
+      maxX: gen.x + gw * 1.15,
+      minY: baseY,
+      maxY: baseY + gh,
+      minZ: gen.z + zSign * 5.2 - gt * 0.5,
+      maxZ: gen.z + zSign * 5.2 + gt * 0.5,
+    });
   }
 
   return colliders;
 }
+
+export interface ArmorClassConfig {
+  id: ArmorClassId;
+  name: string;
+  maxHealth: number;
+  maxEnergy: number;
+  jetThrust: number;
+  jetDrain: number;
+  jetRegen: number;
+  maxWalkSpeed: number;
+  maxSkiSpeed: number;
+  mass: number;
+  impulseScale: number;
+  visualScale: [number, number, number];
+  defaultWeapons: [WeaponId, WeaponId, WeaponId];
+  defaultPack: PackId;
+  beltGrenade: BeltGrenadeKind;
+  maxBeltGrenades: number;
+}
+
+export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
+  light: {
+    id: 'light',
+    name: 'Strider',
+    maxHealth: 85,
+    maxEnergy: 120,
+    jetThrust: 33.0,
+    jetDrain: 24,
+    jetRegen: 22,
+    maxWalkSpeed: 16.5,
+    maxSkiSpeed: 108,
+    mass: 0.82,
+    impulseScale: 1.22,
+    visualScale: [0.90, 0.96, 0.90],
+    defaultWeapons: ['discus', 'chaingun', 'laser'],
+    defaultPack: 'energy',
+    beltGrenade: 'impulse',
+    maxBeltGrenades: 3,
+  },
+  medium: {
+    id: 'medium',
+    name: 'Vanguard',
+    maxHealth: 120,
+    maxEnergy: 100,
+    jetThrust: 29.5,
+    jetDrain: 27,
+    jetRegen: 18,
+    maxWalkSpeed: 14.2,
+    maxSkiSpeed: 95,
+    mass: 1.0,
+    impulseScale: 1.0,
+    visualScale: [1.0, 1.0, 1.0],
+    defaultWeapons: ['discus', 'chaingun', 'grenade'],
+    defaultPack: 'shield',
+    beltGrenade: 'frag',
+    maxBeltGrenades: 3,
+  },
+  heavy: {
+    id: 'heavy',
+    name: 'Juggernaut',
+    maxHealth: 195,
+    maxEnergy: 95,
+    jetThrust: 26.8,
+    jetDrain: 30,
+    jetRegen: 15,
+    maxWalkSpeed: 11.5,
+    maxSkiSpeed: 76,
+    mass: 1.55,
+    impulseScale: 0.65,
+    visualScale: [1.18, 1.08, 1.16],
+    defaultWeapons: ['discus', 'plasma', 'mortar'],
+    defaultPack: 'repair',
+    beltGrenade: 'frag',
+    maxBeltGrenades: 3,
+  },
+};
+
+export const ARMOR_CLASS_ORDER: readonly ArmorClassId[] = ['light', 'medium', 'heavy'];
+
+export const PACKS = {
+  energy: {
+    id: 'energy' as PackId,
+    name: 'Energy Pack',
+    passiveRegenMult: 1.25,
+    passiveEnergyBonus: 15,
+    burstEnergy: 35,
+    burstDurationSec: 1.4,
+    cooldownSec: 14.0,
+  },
+  shield: {
+    id: 'shield' as PackId,
+    name: 'Shield Pack',
+    passiveDrainPerSec: 3.5,
+    absorbFraction: 0.65,
+    energyPerHpAbsorbed: 0.8,
+  },
+  repair: {
+    id: 'repair' as PackId,
+    name: 'Repair Pack',
+    minEnergyToActivate: 5,
+    drainPerSec: 6.0,
+    beamRange: 16.0,
+    targetHealPerSec: 38.0,
+    selfHealPerSec: 12.0,
+  },
+} as const;
+
+export const PACK_ORDER: readonly PackId[] = ['energy', 'shield', 'repair'];
+
+export const BELT_GRENADES: Record<
+  BeltGrenadeKind,
+  {
+    name: string;
+    throwSpeed: number;
+    inheritance: number;
+    gravity: number;
+    fuseSec: number;
+    bounces: number;
+    restitution: number;
+    directDamage: number;
+    splashDamageMin: number;
+    splashRadius: number;
+    knockback: number;
+    selfDamageCap: number;
+    structureDamageMult: number;
+    concussEnemyFlag: boolean;
+    cooldownSec: number;
+  }
+> = {
+  impulse: {
+    name: 'Impulse Nitron',
+    throwSpeed: 36,
+    inheritance: 0.65,
+    gravity: 19.6,
+    fuseSec: 1.35,
+    bounces: 1,
+    restitution: 0.35,
+    directDamage: 24,
+    splashDamageMin: 8,
+    splashRadius: 10.5,
+    knockback: 36,
+    selfDamageCap: 8,
+    structureDamageMult: 1.0,
+    concussEnemyFlag: true,
+    cooldownSec: 0.85,
+  },
+  frag: {
+    name: 'Frag Grenade',
+    throwSpeed: 36,
+    inheritance: 0.65,
+    gravity: 19.6,
+    fuseSec: 1.35,
+    bounces: 1,
+    restitution: 0.42,
+    directDamage: 110,
+    splashDamageMin: 26,
+    splashRadius: 11.5,
+    knockback: 26,
+    selfDamageCap: 26,
+    structureDamageMult: 1.5,
+    concussEnemyFlag: false,
+    cooldownSec: 0.85,
+  },
+};
 
 export interface WeaponConfig {
   id: WeaponId;
@@ -191,6 +421,7 @@ export interface WeaponConfig {
   spinUp: number;
   spreadRad: number;
   directDamage: number;
+  airshotDamage?: number;
   splashDamageMin: number;
   splashRadius: number;
   knockback: number;
@@ -200,6 +431,11 @@ export interface WeaponConfig {
   bounces: number;
   restitution: number;
   hitRadius: number;
+  isHitscan?: boolean;
+  maxRange?: number;
+  energyCost?: number;
+  minEnergy?: number;
+  structureDamageMult?: number;
 }
 
 export const WEAPONS: Record<WeaponId, WeaponConfig> = {
@@ -223,6 +459,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     bounces: 0,
     restitution: 0,
     hitRadius: 1.05,
+    structureDamageMult: 1.1,
   },
   chaingun: {
     id: 'chaingun',
@@ -244,6 +481,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     bounces: 0,
     restitution: 0,
     hitRadius: 0.75,
+    structureDamageMult: 0.75,
   },
   grenade: {
     id: 'grenade',
@@ -265,10 +503,132 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     bounces: 1,
     restitution: 0.45,
     hitRadius: 1.0,
+    structureDamageMult: 1.5,
+  },
+  laser: {
+    id: 'laser',
+    name: 'Rail Laser',
+    key: '3',
+    muzzleSpeed: 1000,
+    inheritance: 0,
+    gravity: 0,
+    cooldown: 1.35,
+    spinUp: 0,
+    spreadRad: 0,
+    directDamage: 62,
+    airshotDamage: 88,
+    splashDamageMin: 0,
+    splashRadius: 0,
+    knockback: 2.5,
+    selfDamageCap: 0,
+    maxAmmo: 18,
+    maxAge: 0.1,
+    bounces: 0,
+    restitution: 0,
+    hitRadius: 0.9,
+    isHitscan: true,
+    maxRange: 520,
+    energyCost: 26,
+    minEnergy: 12,
+    structureDamageMult: 0.6,
+  },
+  mortar: {
+    id: 'mortar',
+    name: 'Fusion Mortar',
+    key: '3',
+    muzzleSpeed: 64,
+    inheritance: 0.45,
+    gravity: 19.6,
+    cooldown: 1.65,
+    spinUp: 0,
+    spreadRad: 0.004,
+    directDamage: 165,
+    splashDamageMin: 35,
+    splashRadius: 18.0,
+    knockback: 34,
+    selfDamageCap: 42,
+    maxAmmo: 14,
+    maxAge: 3.4,
+    bounces: 1,
+    restitution: 0.35,
+    hitRadius: 1.2,
+    structureDamageMult: 2.2,
+  },
+  plasma: {
+    id: 'plasma',
+    name: 'Plasma Cannon',
+    key: '2',
+    muzzleSpeed: 105,
+    inheritance: 0.5,
+    gravity: 0,
+    cooldown: 0.44,
+    spinUp: 0,
+    spreadRad: 0.004,
+    directDamage: 52,
+    splashDamageMin: 16,
+    splashRadius: 4.5,
+    knockback: 10,
+    selfDamageCap: 14,
+    maxAmmo: 36,
+    maxAge: 2.8,
+    bounces: 0,
+    restitution: 0,
+    hitRadius: 1.15,
+    structureDamageMult: 1.15,
   },
 };
 
-export const WEAPON_ORDER: WeaponId[] = ['discus', 'chaingun', 'grenade'];
+export const WEAPON_ORDER: WeaponId[] = [
+  'discus',
+  'chaingun',
+  'grenade',
+  'laser',
+  'mortar',
+  'plasma',
+];
+
+export function createDefaultAmmo(): Record<WeaponId, number> {
+  return {
+    discus: WEAPONS.discus.maxAmmo,
+    chaingun: WEAPONS.chaingun.maxAmmo,
+    grenade: WEAPONS.grenade.maxAmmo,
+    laser: WEAPONS.laser.maxAmmo,
+    mortar: WEAPONS.mortar.maxAmmo,
+    plasma: WEAPONS.plasma.maxAmmo,
+  };
+}
+
+export function getActorMaxEnergy(armorClass: ArmorClassId, pack: PackId): number {
+  const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
+  return cls.maxEnergy + (pack === 'energy' ? PACKS.energy.passiveEnergyBonus : 0);
+}
+
+export function applyArmorClassToActor(
+  actor: ActorState,
+  armorClass: ArmorClassId,
+  pack?: PackId
+): void {
+  const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
+  const resolvedPack = pack ?? cls.defaultPack;
+  actor.armorClass = cls.id;
+  actor.pack = resolvedPack;
+  actor.packActive = false;
+  actor.packCooldown = 0;
+  actor.maxHealth = cls.maxHealth;
+  actor.health = cls.maxHealth;
+  actor.maxEnergy = getActorMaxEnergy(cls.id, resolvedPack);
+  actor.energy = actor.maxEnergy;
+  actor.loadoutSlots = [...cls.defaultWeapons] as [WeaponId, WeaponId, WeaponId];
+  if (!actor.loadoutSlots.includes(actor.weapon)) {
+    actor.weapon = actor.loadoutSlots[0];
+  }
+  actor.beltGrenades = cls.maxBeltGrenades;
+  actor.beltGrenadeCooldown = 0;
+  const fullAmmo = createDefaultAmmo();
+  for (const wid of WEAPON_ORDER) {
+    actor.ammo[wid] = fullAmmo[wid];
+  }
+}
 
 export const CTF = {
   WIN_SCORE: 5,
@@ -277,7 +637,10 @@ export const CTF = {
   FLAG_TOUCH_RADIUS: 3.0,
   REPAIR_PAD_RADIUS: 4.2,
   REPAIR_HP_PER_SEC: 35,
+  TERMINAL_RADIUS: 3.8,
+  TERMINAL_HEAL_PER_SEC: 45,
+  TERMINAL_ENERGY_PER_SEC: 45,
   RESPAWN_DELAY_SEC: 4.0,
   AIRSHOT_MIN_ALTITUDE: 2.0,
-  MAX_HEALTH: 100,
+  MAX_HEALTH: 120,
 } as const;

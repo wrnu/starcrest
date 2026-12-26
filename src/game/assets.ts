@@ -13,6 +13,12 @@ export type ModelKey =
   | 'weapon_discus'
   | 'weapon_chaingun'
   | 'weapon_grenade'
+  | 'weapon_laser'
+  | 'weapon_mortar'
+  | 'weapon_plasma'
+  | 'inventory_terminal'
+  | 'base_generator'
+  | 'base_turret'
   | 'base_platform'
   | 'base_ramp'
   | 'base_tower'
@@ -62,6 +68,12 @@ const MODEL_KEYS: ModelKey[] = [
   'weapon_discus',
   'weapon_chaingun',
   'weapon_grenade',
+  'weapon_laser',
+  'weapon_mortar',
+  'weapon_plasma',
+  'inventory_terminal',
+  'base_generator',
+  'base_turret',
   'base_platform',
   'base_ramp',
   'base_tower',
@@ -620,7 +632,13 @@ export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): bo
     n.includes('plasma') ||
     n.includes('opticglass') ||
     n.includes('commandglow') ||
-    n.includes('commsglow')
+    n.includes('commsglow') ||
+    n.includes('lasercyan') ||
+    n.includes('mortaremerald') ||
+    n.includes('plasmaamber') ||
+    n.includes('statusglow') ||
+    n.includes('coreglow') ||
+    n.includes('sensorglow')
   );
 }
 

@@ -1,5 +1,24 @@
-import { WEAPON_ORDER, WEAPONS } from '../game/config';
-import type { FlagStatus, HudSnapshot, Team } from '../game/types';
+import {
+  ARMOR_CLASS_ORDER,
+  ARMOR_CLASSES,
+  BELT_GRENADES,
+  PACK_ORDER,
+  PACKS,
+  WEAPONS,
+} from '../game/config';
+import type {
+  ArmorClassId,
+  FlagStatus,
+  HudSnapshot,
+  MinimapSnapshot,
+  PackId,
+  Team,
+} from '../game/types';
+
+export interface HudCallbacks {
+  onSelectLoadout?: (armorClass: ArmorClassId, pack: PackId) => void;
+  onCloseTerminal?: () => void;
+}
 
 function formatFlagPill(status: FlagStatus): string {
   if (status === 'AT_BASE') return 'HOME';
@@ -15,7 +34,6 @@ function formatTimer(sec: number): string {
 }
 
 function buildSpeedLinesSvg(): string {
-  // 24 crisp radial edge wind-streaks leaving center sightline 100% clear
   const lines: string[] = [];
   for (let i = 0; i < 24; i++) {
     const a = (i / 24) * Math.PI * 2;
@@ -34,14 +52,21 @@ function buildSpeedLinesSvg(): string {
 
 export class HudRenderer {
   private readonly root: HTMLElement;
+  private readonly callbacks: HudCallbacks;
   private readonly iffLayerEl: HTMLElement;
   private readonly lowHealthEl: HTMLElement;
+  private readonly shieldBorderEl: HTMLElement;
   private readonly speedLinesEl: HTMLElement;
+  private readonly scopeOverlayEl: HTMLElement;
+  private readonly scopeMagEl: HTMLElement;
+  private readonly scopeRangeEl: HTMLElement;
   private readonly damageArcEl: HTMLElement;
   private readonly ctScoreEl: HTMLElement;
   private readonly asScoreEl: HTMLElement;
   private readonly ctFlagEl: HTMLElement;
   private readonly asFlagEl: HTMLElement;
+  private readonly ctGenEl: HTMLElement;
+  private readonly asGenEl: HTMLElement;
   private readonly timerEl: HTMLElement;
   private readonly netPillEl: HTMLElement;
   private readonly netPingEl: HTMLElement;
@@ -54,6 +79,10 @@ export class HudRenderer {
   private readonly badgeJetEl: HTMLElement;
   private readonly badgeAirEl: HTMLElement;
   private readonly badgeFlagEl: HTMLElement;
+  private readonly badgeCamEl: HTMLElement;
+  private readonly classBadgeEl: HTMLElement;
+  private readonly packRowEl: HTMLElement;
+  private readonly beltRowEl: HTMLElement;
   private readonly healthValEl: HTMLElement;
   private readonly healthFillEl: HTMLElement;
   private readonly energyValEl: HTMLElement;
@@ -73,21 +102,43 @@ export class HudRenderer {
   private readonly sbAsEl: HTMLElement;
   private readonly respawnEl: HTMLElement;
   private readonly muteBadgeEl: HTMLElement;
-  private readonly weaponSlots: Map<string, { el: HTMLElement; ammoEl: HTMLElement }> = new Map();
+  private readonly telemetryEl: HTMLElement;
+  private readonly terminalPromptEl: HTMLElement;
+  private readonly terminalMenuEl: HTMLElement;
+  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly minimapCtx: CanvasRenderingContext2D | null;
+  private readonly minimapLabelEl: HTMLElement;
+  private readonly weaponSlotEls: Array<{ el: HTMLElement; labelEl: HTMLElement; ammoEl: HTMLElement }> = [];
   private readonly iffPool: HTMLElement[] = [];
+  private selectedMenuClass: ArmorClassId = 'medium';
+  private selectedMenuPack: PackId = 'shield';
+  private terminalMenuWasOpen = false;
   private lastFeedSignature = '';
   private lastScoreboardSignature = '';
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, callbacks: HudCallbacks = {}) {
     this.root = root;
+    this.callbacks = callbacks;
     this.root.innerHTML = `
       <div class="hud-low-health" id="hud-low-health"></div>
+      <div class="hud-shield-border" id="hud-shield-border"></div>
       <div class="hud-speed-lines" id="hud-speed-lines">${buildSpeedLinesSvg()}</div>
       <div class="iff-layer" id="hud-iff"></div>
+
+      <div class="hud-scope-overlay" id="hud-scope">
+        <div class="scope-ring"></div>
+        <div class="scope-h-line"></div>
+        <div class="scope-v-line"></div>
+        <div class="scope-readout">
+          <span id="scope-mag">2.5x</span>
+          <span id="scope-range">RANGE ---m</span>
+        </div>
+      </div>
 
       <div class="hud-panel hud-top-bar">
         <div class="team-score crimson">
           <span>CRIMSON TALON</span>
+          <span class="gen-pill online" id="hud-ct-gen">GEN</span>
           <span class="flag-pill" id="hud-ct-flag">HOME</span>
           <span class="score-num" id="hud-ct-score">0</span>
         </div>
@@ -95,6 +146,7 @@ export class HudRenderer {
         <div class="team-score azure">
           <span class="score-num" id="hud-as-score">0</span>
           <span class="flag-pill" id="hud-as-flag">HOME</span>
+          <span class="gen-pill online" id="hud-as-gen">GEN</span>
           <span>AZURE SPIRE</span>
         </div>
       </div>
@@ -109,6 +161,7 @@ export class HudRenderer {
       <div class="net-status-banner" id="hud-net-banner"></div>
       <div class="boundary-warning" id="hud-boundary">OUT OF BOUNDS &mdash; RETURNING TO VALLEY</div>
       <div class="banner-toast" id="hud-banner"></div>
+      <div class="terminal-prompt" id="hud-terminal-prompt"></div>
       <div class="respawn-banner" id="hud-respawn"></div>
 
       <div class="damage-arc-wrap" id="hud-damage-arc">
@@ -118,6 +171,11 @@ export class HudRenderer {
       <div class="hitmarker" id="hud-hitmarker"></div>
 
       <div class="hud-feed" id="hud-feed"></div>
+
+      <div class="hud-panel hud-minimap" id="hud-minimap">
+        <canvas id="hud-minimap-canvas" width="136" height="136"></canvas>
+        <div class="minimap-label" id="hud-minimap-label">RADAR 520m</div>
+      </div>
 
       <div class="hud-panel hud-tactical-comm" id="hud-tactical-comm">
         <div class="tcomm-header">
@@ -135,22 +193,31 @@ export class HudRenderer {
         <div class="comms-row"><kbd>S</kbd> Scrap!</div>
         <div class="comms-row"><kbd>C</kbd> I have the flag—cover me!</div>
         <div class="comms-row"><kbd>D</kbd> Defend our flag!</div>
-        <div class="comms-row"><kbd>T</kbd> Thanks—owe you one!</div>
+        <div class="comms-row"><kbd>G</kbd> Repair our generator!</div>
         <div class="comms-row"><kbd>A</kbd> Attack their base!</div>
-        <div class="comms-row"><kbd>H</kbd> Need cover, coming in hot!</div>
+        <div class="comms-row"><kbd>F</kbd> Flag is loose—grab it!</div>
+        <div class="comms-row"><kbd>T</kbd> Thanks—owe you one!</div>
       </div>
 
       <div class="hud-panel hud-vitals">
+        <div class="vitals-class-row">
+          <span class="class-badge" id="hud-class-badge">MEDIUM // VANGUARD</span>
+          <span class="cam-badge" id="badge-cam">1P</span>
+        </div>
         <div class="bar-group">
-          <div class="bar-label"><span>ARMOR</span><span id="hud-hp-val">100</span></div>
+          <div class="bar-label"><span>ARMOR</span><span id="hud-hp-val">120</span></div>
           <div class="bar-track"><div class="bar-fill health" id="hud-hp-fill" style="width:100%"></div></div>
         </div>
         <div class="bar-group">
           <div class="bar-label"><span>JET ENERGY</span><span id="hud-en-val">100</span></div>
           <div class="bar-track"><div class="bar-fill energy" id="hud-en-fill" style="width:100%"></div></div>
         </div>
+        <div class="gear-row">
+          <span class="gear-pill" id="hud-pack-row">[Q] SHIELD PACK</span>
+          <span class="gear-pill" id="hud-belt-row">[G] FRAG x3</span>
+        </div>
         <div class="bar-label" style="margin-top:2px;color:#8cbeb0;">
-          <span>[V] Comms &bull; [Tab] Scores</span>
+          <span>[Z] Zoom &bull; [C] Cam &bull; [F] Pass &bull; [F3] Stats</span>
           <span id="hud-mute">SFX ON</span>
         </div>
       </div>
@@ -168,6 +235,22 @@ export class HudRenderer {
 
       <div class="hud-panel hud-weapons" id="hud-weapons"></div>
 
+      <div class="hud-panel hud-telemetry" id="hud-telemetry"></div>
+
+      <div class="hud-panel hud-terminal-menu" id="hud-terminal-menu">
+        <div class="term-header">
+          <span>INVENTORY TERMINAL // LOADOUT CONFIGURATION</span>
+          <button type="button" class="mini-btn" id="term-close-btn">CLOSE [E]</button>
+        </div>
+        <div class="term-section-label">ARMOR CLASS</div>
+        <div class="term-class-grid" id="term-class-grid"></div>
+        <div class="term-section-label">ACTIVE PACK [Q]</div>
+        <div class="term-pack-grid" id="term-pack-grid"></div>
+        <div class="term-actions">
+          <button type="button" class="primary-btn" id="term-apply-btn">EQUIP LOADOUT</button>
+        </div>
+      </div>
+
       <div class="hud-panel scoreboard-overlay" id="hud-scoreboard">
         <div class="scoreboard-grid">
           <div class="sb-team crimson">
@@ -183,13 +266,19 @@ export class HudRenderer {
     `;
 
     this.lowHealthEl = this.root.querySelector('#hud-low-health') as HTMLElement;
+    this.shieldBorderEl = this.root.querySelector('#hud-shield-border') as HTMLElement;
     this.speedLinesEl = this.root.querySelector('#hud-speed-lines') as HTMLElement;
+    this.scopeOverlayEl = this.root.querySelector('#hud-scope') as HTMLElement;
+    this.scopeMagEl = this.root.querySelector('#scope-mag') as HTMLElement;
+    this.scopeRangeEl = this.root.querySelector('#scope-range') as HTMLElement;
     this.damageArcEl = this.root.querySelector('#hud-damage-arc') as HTMLElement;
     this.iffLayerEl = this.root.querySelector('#hud-iff') as HTMLElement;
     this.ctScoreEl = this.root.querySelector('#hud-ct-score') as HTMLElement;
     this.asScoreEl = this.root.querySelector('#hud-as-score') as HTMLElement;
     this.ctFlagEl = this.root.querySelector('#hud-ct-flag') as HTMLElement;
     this.asFlagEl = this.root.querySelector('#hud-as-flag') as HTMLElement;
+    this.ctGenEl = this.root.querySelector('#hud-ct-gen') as HTMLElement;
+    this.asGenEl = this.root.querySelector('#hud-as-gen') as HTMLElement;
     this.timerEl = this.root.querySelector('#hud-timer') as HTMLElement;
     this.netPillEl = this.root.querySelector('#hud-net-pill') as HTMLElement;
     this.netPingEl = this.root.querySelector('#hud-net-ping') as HTMLElement;
@@ -202,6 +291,10 @@ export class HudRenderer {
     this.badgeJetEl = this.root.querySelector('#badge-jet') as HTMLElement;
     this.badgeAirEl = this.root.querySelector('#badge-air') as HTMLElement;
     this.badgeFlagEl = this.root.querySelector('#badge-flag') as HTMLElement;
+    this.badgeCamEl = this.root.querySelector('#badge-cam') as HTMLElement;
+    this.classBadgeEl = this.root.querySelector('#hud-class-badge') as HTMLElement;
+    this.packRowEl = this.root.querySelector('#hud-pack-row') as HTMLElement;
+    this.beltRowEl = this.root.querySelector('#hud-belt-row') as HTMLElement;
     this.healthValEl = this.root.querySelector('#hud-hp-val') as HTMLElement;
     this.healthFillEl = this.root.querySelector('#hud-hp-fill') as HTMLElement;
     this.energyValEl = this.root.querySelector('#hud-en-val') as HTMLElement;
@@ -223,21 +316,28 @@ export class HudRenderer {
     this.sbAsEl = this.root.querySelector('#sb-as-rows') as HTMLElement;
     this.respawnEl = this.root.querySelector('#hud-respawn') as HTMLElement;
     this.muteBadgeEl = this.root.querySelector('#hud-mute') as HTMLElement;
+    this.telemetryEl = this.root.querySelector('#hud-telemetry') as HTMLElement;
+    this.terminalPromptEl = this.root.querySelector('#hud-terminal-prompt') as HTMLElement;
+    this.terminalMenuEl = this.root.querySelector('#hud-terminal-menu') as HTMLElement;
+    this.minimapCanvas = this.root.querySelector('#hud-minimap-canvas') as HTMLCanvasElement;
+    this.minimapCtx = this.minimapCanvas.getContext('2d');
+    this.minimapLabelEl = this.root.querySelector('#hud-minimap-label') as HTMLElement;
 
+    // Build 3 dynamic weapon slots ([1], [2], [3])
     const weaponsEl = this.root.querySelector('#hud-weapons') as HTMLElement;
-    for (const id of WEAPON_ORDER) {
-      const cfg = WEAPONS[id];
+    for (let i = 0; i < 3; i++) {
       const row = document.createElement('div');
       row.className = 'weapon-slot';
       const labelSpan = document.createElement('span');
-      labelSpan.textContent = `[${cfg.key}] ${cfg.name}`;
       const ammoSpan = document.createElement('span');
       ammoSpan.className = 'weapon-ammo';
-      ammoSpan.textContent = String(cfg.maxAmmo);
       row.append(labelSpan, ammoSpan);
       weaponsEl.appendChild(row);
-      this.weaponSlots.set(id, { el: row, ammoEl: ammoSpan });
+      this.weaponSlotEls.push({ el: row, labelEl: labelSpan, ammoEl: ammoSpan });
     }
+
+    // Build interactive Inventory Terminal Loadout cards
+    this.buildTerminalMenuDom();
 
     for (let i = 0; i < 16; i++) {
       const el = document.createElement('div');
@@ -251,6 +351,151 @@ export class HudRenderer {
       this.iffLayerEl.appendChild(el);
       this.iffPool.push(el);
     }
+  }
+
+  private buildTerminalMenuDom(): void {
+    const classGrid = this.root.querySelector('#term-class-grid') as HTMLElement;
+    const packGrid = this.root.querySelector('#term-pack-grid') as HTMLElement;
+    const applyBtn = this.root.querySelector('#term-apply-btn') as HTMLButtonElement;
+    const closeBtn = this.root.querySelector('#term-close-btn') as HTMLButtonElement;
+
+    const refreshSelection = (): void => {
+      classGrid.querySelectorAll<HTMLElement>('.term-card').forEach((card) => {
+        card.classList.toggle('selected', card.dataset.classId === this.selectedMenuClass);
+      });
+      packGrid.querySelectorAll<HTMLElement>('.term-pack-btn').forEach((btn) => {
+        btn.classList.toggle('selected', btn.dataset.packId === this.selectedMenuPack);
+      });
+    };
+
+    for (const cid of ARMOR_CLASS_ORDER) {
+      const cfg = ARMOR_CLASSES[cid];
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'term-card';
+      card.dataset.classId = cid;
+      const wList = cfg.defaultWeapons.map((w) => WEAPONS[w].name).join(' · ');
+      const title = document.createElement('div');
+      title.className = 'term-card-title';
+      title.textContent = `${cid.toUpperCase()} — ${cfg.name.toUpperCase()}`;
+      const stats = document.createElement('div');
+      stats.className = 'term-card-stats';
+      stats.textContent = `${cfg.maxHealth} HP • ${cfg.maxEnergy} EN • ${cfg.maxSkiSpeed} m/s`;
+      const wpns = document.createElement('div');
+      wpns.className = 'term-card-wpns';
+      wpns.textContent = `${wList} | ${BELT_GRENADES[cfg.beltGrenade].name}`;
+      card.append(title, stats, wpns);
+      card.addEventListener('click', () => {
+        this.selectedMenuClass = cid;
+        this.selectedMenuPack = cfg.defaultPack;
+        refreshSelection();
+      });
+      classGrid.appendChild(card);
+    }
+
+    for (const pid of PACK_ORDER) {
+      const pcfg = PACKS[pid];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'term-pack-btn';
+      btn.dataset.packId = pid;
+      btn.textContent = pcfg.name.toUpperCase();
+      btn.addEventListener('click', () => {
+        this.selectedMenuPack = pid;
+        refreshSelection();
+      });
+      packGrid.appendChild(btn);
+    }
+
+    applyBtn.addEventListener('click', () => {
+      this.callbacks.onSelectLoadout?.(this.selectedMenuClass, this.selectedMenuPack);
+    });
+    closeBtn.addEventListener('click', () => {
+      this.callbacks.onCloseTerminal?.();
+    });
+    refreshSelection();
+  }
+
+  private renderMinimap(mm: MinimapSnapshot): void {
+    const ctx = this.minimapCtx;
+    if (!ctx) return;
+    const W = this.minimapCanvas.width;
+    const H = this.minimapCanvas.height;
+    const cx = W * 0.5;
+    const cy = H * 0.5;
+    const scale = (W * 0.45) / 560; // Covers ~560m radius around player
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(6, 16, 22, 0.84)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, W * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Radar detection range ring
+    const rangePx = Math.min(W * 0.46, mm.radarRange * scale);
+    ctx.strokeStyle = mm.radarOnline ? 'rgba(69, 255, 154, 0.35)' : 'rgba(255, 92, 92, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rangePx, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Rotate blips into player-heading-up space
+    const cosY = Math.cos(mm.playerYaw);
+    const sinY = Math.sin(mm.playerYaw);
+
+    for (let i = 0; i < mm.blips.length; i++) {
+      const b = mm.blips[i];
+      const dx = b.x - mm.playerX;
+      const dz = b.z - mm.playerZ;
+      // Forward is (-sinY, -cosY), Right is (cosY, -sinY)
+      const right = dx * cosY - dz * sinY;
+      const fwd = -dx * sinY - dz * cosY;
+      let sx = cx + right * scale;
+      let sy = cy - fwd * scale;
+      const rFromC = Math.hypot(sx - cx, sy - cy);
+      const maxR = W * 0.45;
+      if (rFromC > maxR) {
+        sx = cx + ((sx - cx) / rFromC) * maxR;
+        sy = cy + ((sy - cy) / rFromC) * maxR;
+      }
+
+      if (b.kind === 'ally') {
+        ctx.fillStyle = '#45ff9a';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (b.kind === 'enemy') {
+        ctx.fillStyle = '#ff4d5e';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (b.kind === 'flag_crimson' || b.kind === 'flag_azure') {
+        ctx.fillStyle = b.kind === 'flag_crimson' ? '#ff6470' : '#52e5ff';
+        ctx.fillRect(sx - 3, sy - 3, 6, 6);
+      } else if (b.kind === 'gen_crimson' || b.kind === 'gen_azure') {
+        ctx.strokeStyle = b.online ? '#ffdf6b' : '#ff3c4e';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(sx - 3.5, sy - 3.5, 7, 7);
+      } else if (b.kind === 'terminal') {
+        ctx.fillStyle = b.online ? '#52ffb8' : '#803038';
+        ctx.fillRect(sx - 2, sy - 2, 4, 4);
+      }
+    }
+
+    // Center player chevron
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 5);
+    ctx.lineTo(cx + 3.5, cy + 4);
+    ctx.lineTo(cx, cy + 2);
+    ctx.lineTo(cx - 3.5, cy + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    this.minimapLabelEl.textContent = mm.radarOnline
+      ? `RADAR ${mm.radarRange}m`
+      : `RADAR OFFLINE (${mm.radarRange}m)`;
+    this.minimapLabelEl.style.color = mm.radarOnline ? '#8ef5c8' : '#ff7b85';
   }
 
   private renderScoreboardTeam(
@@ -312,8 +557,22 @@ export class HudRenderer {
   render(snap: HudSnapshot): void {
     this.lowHealthEl.style.opacity =
       snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0';
+    this.shieldBorderEl.className =
+      snap.pack === 'shield' && snap.packActive ? 'hud-shield-border visible' : 'hud-shield-border';
     this.speedLinesEl.style.opacity =
       snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0';
+
+    // Optical Scope Zoom overlay ([Z])
+    if (snap.zoomLevel > 1) {
+      this.scopeOverlayEl.className = 'hud-scope-overlay visible';
+      this.scopeMagEl.textContent = `${snap.zoomLevel}x OPTIC`;
+      this.scopeRangeEl.textContent =
+        snap.zoomTargetDist != null
+          ? `TGT ${Math.round(snap.zoomTargetDist)}m • ${Math.round(snap.zoomTargetSpeed ?? 0)} m/s`
+          : 'RANGE ---m';
+    } else {
+      this.scopeOverlayEl.className = 'hud-scope-overlay';
+    }
 
     if (snap.damageIndicatorTimer > 0) {
       const alpha = Math.min(1, snap.damageIndicatorTimer / 0.85);
@@ -324,14 +583,24 @@ export class HudRenderer {
       this.damageArcEl.style.opacity = '0';
     }
 
-    // Score & timer
+    // Score, flags, base generator power pills & timer
     this.ctScoreEl.textContent = String(snap.score.crimson_talon);
     this.asScoreEl.textContent = String(snap.score.azure_spire);
     this.ctFlagEl.textContent = formatFlagPill(snap.flagStatus.crimson_talon);
     this.asFlagEl.textContent = formatFlagPill(snap.flagStatus.azure_spire);
+    if (snap.basePower) {
+      this.ctGenEl.textContent = snap.basePower.crimsonGeneratorOnline
+        ? `GEN ${snap.basePower.crimsonGeneratorHpPct}%`
+        : 'GEN OFF';
+      this.ctGenEl.className = snap.basePower.crimsonGeneratorOnline ? 'gen-pill online' : 'gen-pill offline';
+      this.asGenEl.textContent = snap.basePower.azureGeneratorOnline
+        ? `GEN ${snap.basePower.azureGeneratorHpPct}%`
+        : 'GEN OFF';
+      this.asGenEl.className = snap.basePower.azureGeneratorOnline ? 'gen-pill online' : 'gen-pill offline';
+    }
     this.timerEl.textContent = formatTimer(snap.matchTimeRemaining);
 
-    // Multiplayer compact top-right status pill & connection warning banner
+    // Multiplayer status pill
     if (snap.net && snap.net.mode === 'multiplayer') {
       this.netPillEl.className = 'hud-panel hud-net-pill visible';
       this.netPingEl.textContent = `PING ${Math.round(snap.net.pingMs)}ms`;
@@ -342,9 +611,7 @@ export class HudRenderer {
         this.netBannerEl.textContent = 'DISCONNECTED — PRESS ESC TO RETURN TO LOBBY';
         this.netBannerEl.className = 'net-status-banner visible danger';
       } else if (snap.net.state === 'reconnecting') {
-        this.netBannerEl.textContent = (
-          snap.net.disconnectReason || 'RECONNECTING...'
-        ).toUpperCase();
+        this.netBannerEl.textContent = (snap.net.disconnectReason || 'RECONNECTING...').toUpperCase();
         this.netBannerEl.className = 'net-status-banner visible warn';
       } else if (snap.net.disconnectReason) {
         this.netBannerEl.textContent = snap.net.disconnectReason.toUpperCase();
@@ -365,15 +632,58 @@ export class HudRenderer {
     this.badgeAirEl.className = snap.airborne ? 'badge air-active' : 'badge';
     this.badgeFlagEl.style.display = snap.carryingEnemyFlag ? 'inline-block' : 'none';
     this.badgeFlagEl.className = 'badge flag-active';
+    this.badgeCamEl.textContent = snap.cameraMode === '3p' ? '3P CAM' : '1P CAM';
 
-    // Vitals
-    const hpPct = Math.max(0, Math.min(100, (snap.health / snap.maxHealth) * 100));
-    const enPct = Math.max(0, Math.min(100, (snap.energy / snap.maxEnergy) * 100));
-    this.healthValEl.textContent = String(Math.ceil(snap.health));
+    // Vitals, Armor Class, Pack, Belt Grenades
+    const clsCfg = ARMOR_CLASSES[snap.armorClass] ?? ARMOR_CLASSES.medium;
+    this.classBadgeEl.textContent = `${snap.armorClass.toUpperCase()} // ${clsCfg.name.toUpperCase()}`;
+    const hpPct = Math.max(0, Math.min(100, (snap.health / Math.max(1, snap.maxHealth)) * 100));
+    const enPct = Math.max(0, Math.min(100, (snap.energy / Math.max(1, snap.maxEnergy)) * 100));
+    this.healthValEl.textContent = `${Math.ceil(snap.health)}/${snap.maxHealth}`;
     this.healthFillEl.style.width = `${hpPct}%`;
     this.energyValEl.textContent = String(Math.round(snap.energy));
     this.energyFillEl.style.width = `${enPct}%`;
     this.muteBadgeEl.textContent = snap.muted ? 'MUTED' : 'SFX ON';
+
+    const packName = PACKS[snap.pack]?.name.toUpperCase() ?? 'PACK';
+    const packStatus = snap.packActive
+      ? 'ACTIVE'
+      : snap.packCooldown > 0.1
+        ? `${snap.packCooldown.toFixed(0)}s`
+        : 'READY';
+    this.packRowEl.textContent = `[Q] ${packName} (${packStatus})`;
+    this.packRowEl.className = snap.packActive ? 'gear-pill active' : 'gear-pill';
+
+    const beltName = snap.beltGrenadeKind === 'impulse' ? 'NITRON' : 'FRAG';
+    this.beltRowEl.textContent = `[G] ${beltName} x${snap.beltGrenades}`;
+
+    // Inventory Terminal prompt & interactive Loadout Menu
+    if (snap.terminalPrompt?.visible && !snap.terminalPrompt.menuOpen) {
+      this.terminalPromptEl.className = snap.terminalPrompt.powered
+        ? 'terminal-prompt visible powered'
+        : 'terminal-prompt visible offline';
+      this.terminalPromptEl.textContent = snap.terminalPrompt.powered
+        ? '[E] INVENTORY TERMINAL — SWITCH CLASS / PACK'
+        : 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
+    } else {
+      this.terminalPromptEl.className = 'terminal-prompt';
+    }
+
+    const menuOpen = Boolean(snap.terminalPrompt?.menuOpen);
+    if (menuOpen && !this.terminalMenuWasOpen) {
+      this.selectedMenuClass = snap.armorClass;
+      this.selectedMenuPack = snap.pack;
+      this.terminalMenuEl.querySelectorAll<HTMLElement>('.term-card').forEach((c) => {
+        c.classList.toggle('selected', c.dataset.classId === this.selectedMenuClass);
+      });
+      this.terminalMenuEl.querySelectorAll<HTMLElement>('.term-pack-btn').forEach((b) => {
+        b.classList.toggle('selected', b.dataset.packId === this.selectedMenuPack);
+      });
+    }
+    this.terminalMenuWasOpen = menuOpen;
+    this.terminalMenuEl.className = menuOpen
+      ? 'hud-panel hud-terminal-menu visible'
+      : 'hud-panel hud-terminal-menu';
 
     // Warnings, hitmarkers, banners
     this.boundaryEl.className = snap.outOfBounds
@@ -400,21 +710,29 @@ export class HudRenderer {
     }
 
     if (!snap.alive) {
-      this.respawnEl.textContent = `ELIMINATED — RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s`;
+      this.respawnEl.textContent = `ELIMINATED — RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s ([E] SWITCH LOADOUT)`;
       this.respawnEl.className = 'respawn-banner visible';
     } else {
       this.respawnEl.className = 'respawn-banner';
     }
 
-    // Weapons
-    for (const id of WEAPON_ORDER) {
-      const slot = this.weaponSlots.get(id);
-      if (!slot) continue;
-      slot.el.className = id === snap.weapon ? 'weapon-slot active' : 'weapon-slot';
-      slot.ammoEl.textContent = String(snap.ammo[id]);
+    // Dynamic 3-slot Weapons list
+    for (let i = 0; i < 3; i++) {
+      const wid = snap.loadoutSlots[i];
+      const slot = this.weaponSlotEls[i];
+      if (!slot || !wid) continue;
+      const cfg = WEAPONS[wid];
+      slot.el.className = wid === snap.weapon ? 'weapon-slot active' : 'weapon-slot';
+      slot.labelEl.textContent = `[${i + 1}] ${cfg.name}`;
+      slot.ammoEl.textContent = String(snap.ammo[wid] ?? 0);
     }
 
-    // Live Trooper Tactical Comms Banner with real-time 7-bar audio waveform
+    // Tactical Minimap
+    if (snap.minimap) {
+      this.renderMinimap(snap.minimap);
+    }
+
+    // Live Trooper Tactical Comms Banner
     if (snap.activeComm) {
       const c = snap.activeComm;
       const teamCls = c.team === 'crimson_talon' ? 'crimson' : 'azure';
@@ -435,12 +753,11 @@ export class HudRenderer {
       this.tacticalCommEl.className = 'hud-panel hud-tactical-comm';
     }
 
-    // Quick-Comms menu
     this.commsEl.className = snap.commsOpen
       ? 'hud-panel hud-comms visible'
       : 'hud-panel hud-comms';
 
-    // Event feed (strictly textContent — zero innerHTML XSS risk)
+    // Event feed
     let feedSig = '';
     for (let i = 0; i < snap.feed.length; i++) {
       feedSig += `${snap.feed[i].id},`;
@@ -474,7 +791,22 @@ export class HudRenderer {
       this.iffPool[i].style.display = 'none';
     }
 
-    // Scoreboard (strictly safe DOM nodes + textContent)
+    // Compact live F3 Telemetry Overlay
+    if (snap.telemetryOverlay) {
+      const t = snap.telemetryOverlay;
+      this.telemetryEl.className = 'hud-panel hud-telemetry visible';
+      this.telemetryEl.textContent =
+        `TELEMETRY [F3]  FPS ${t.fps} (p95 ${t.frameTimeMsP95.toFixed(1)}ms) | ` +
+        `DC ${t.drawCalls} | TRIS ${(t.triangles / 1000).toFixed(1)}k | ` +
+        `STUT ${t.stutters33ms} | PING ${t.pingMs}ms\n` +
+        `CLASS ${t.armorClass.toUpperCase()} | WPN ${t.weapon.toUpperCase()} | ` +
+        `ACC ${t.accuracyPct.toFixed(0)}% | PEAK ${t.peakSpeedMs}m/s | ` +
+        `VOICE ${t.voicePlayed}/${t.voicePlayed + t.voiceSuppressed}`;
+    } else {
+      this.telemetryEl.className = 'hud-panel hud-telemetry';
+    }
+
+    // Scoreboard
     this.scoreboardEl.className = snap.scoreboardVisible
       ? 'hud-panel scoreboard-overlay visible'
       : 'hud-panel scoreboard-overlay';

@@ -284,6 +284,19 @@ export class VfxSystem {
   private readonly fireballGeo: THREE.IcosahedronGeometry;
   private readonly ringGeo: THREE.PlaneGeometry;
   private readonly pillarGeo: THREE.CylinderGeometry;
+  private readonly beamGeo: THREE.CylinderGeometry;
+  private readonly beams: Array<{
+    active: boolean;
+    age: number;
+    maxAge: number;
+    baseRadius: number;
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+  }> = [];
+  private readonly tmpBeamStart = new THREE.Vector3();
+  private readonly tmpBeamEnd = new THREE.Vector3();
+  private readonly tmpBeamDir = new THREE.Vector3();
+  private readonly tmpBeamUp = new THREE.Vector3(0, 1, 0);
   private readonly explosions: ExplosionSlot[] = [];
   private readonly explosionLights: ExplosionLightSlot[] = [];
 
@@ -512,6 +525,22 @@ export class VfxSystem {
     this.scene.add(this.snowMesh);
 
     // Objective vertical flag pillar pulses
+    this.beamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x52f2ff,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(this.beamGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.beams.push({ active: false, age: 0, maxAge: 0.22, baseRadius: 0.08, mesh, mat });
+    }
     this.pillarGeo = new THREE.CylinderGeometry(1.1, 2.2, 75, 16, 1, true);
     this.pillarGeo.translate(0, 37.5, 0);
     for (let i = 0; i < 2; i++) {
@@ -1098,6 +1127,63 @@ export class VfxSystem {
    * World-space muzzle light, muzzle smoke wisp, sparks, and 3rd-person muzzle star flash.
    * (1st-person viewmodel 3D star muzzle flash is rendered in viewmodelScene for 100% barrel alignment!)
    */
+  spawnBeam(
+    from: Vec3,
+    to: Vec3,
+    colorHex: number,
+    radius = 0.075,
+    duration = 0.24
+  ): void {
+    let slot = this.beams.find((b) => !b.active);
+    if (!slot) slot = this.beams[0];
+    this.tmpBeamStart.set(from.x, from.y, from.z);
+    this.tmpBeamEnd.set(to.x, to.y, to.z);
+    this.tmpBeamDir.subVectors(this.tmpBeamEnd, this.tmpBeamStart);
+    const len = this.tmpBeamDir.length();
+    if (len < 0.05) return;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = duration;
+    slot.baseRadius = radius;
+    slot.mat.color.setHex(colorHex);
+    slot.mat.opacity = 0.92;
+    slot.mesh.position.addVectors(this.tmpBeamStart, this.tmpBeamEnd).multiplyScalar(0.5);
+    this.tmpBeamDir.divideScalar(len);
+    slot.mesh.quaternion.setFromUnitVectors(this.tmpBeamUp, this.tmpBeamDir);
+    slot.mesh.scale.set(radius, len, radius);
+    slot.mesh.visible = true;
+  }
+
+  spawnLaserBeam(from: Vec3, to: Vec3, team: Team): void {
+    const col = team === 'crimson_talon' ? 0xff7a4d : 0x52f6ff;
+    this.spawnBeam(from, to, col, 0.065, 0.26);
+    // Impact spark flash at beam endpoint
+    this.emitParticle(this.additiveBatch, {
+      x: to.x, y: to.y, z: to.z,
+      vx: 0, vy: 1.5, vz: 0,
+      r: team === 'crimson_talon' ? 3.4 : 0.9,
+      g: team === 'crimson_talon' ? 1.5 : 3.1,
+      b: team === 'crimson_talon' ? 0.6 : 3.6,
+      a: 0.95,
+      startSize: 0.95, endSize: 0.1,
+      lifetime: 0.16, cell: 12,
+    });
+  }
+
+  spawnRepairBeam(from: Vec3, to: Vec3): void {
+    this.spawnBeam(from, to, 0x38ff8c, 0.09, 0.08);
+    this.emitParticle(this.additiveBatch, {
+      x: to.x, y: to.y, z: to.z,
+      vx: (Math.random() - 0.5) * 2.5,
+      vy: 1.5 + Math.random() * 2.0,
+      vz: (Math.random() - 0.5) * 2.5,
+      r: 0.4, g: 3.0, b: 1.5, a: 0.85,
+      startSize: 0.35, endSize: 0.06,
+      lifetime: 0.22, cell: 12,
+    });
+  }
+
   spawnMuzzleFlash(
     muzzleWorldPos: Vec3,
     forwardDir: Vec3,
@@ -1106,11 +1192,12 @@ export class VfxSystem {
     ejectPos?: Vec3,
     rightDir?: Vec3
   ): void {
-    const isDiscus = weapon === 'discus';
-    const isGrenade = weapon === 'grenade';
-    const r = isDiscus ? 0.75 : isGrenade ? 3.0 : 3.2;
-    const g = isDiscus ? 2.85 : isGrenade ? 1.65 : 2.25;
-    const b = isDiscus ? 3.6 : isGrenade ? 0.42 : 0.62;
+    const isDiscus = weapon === 'discus' || weapon === 'laser';
+    const isMortar = weapon === 'mortar';
+    const isGrenade = weapon === 'grenade' || weapon === 'plasma';
+    const r = isMortar ? 0.55 : isDiscus ? 0.75 : isGrenade ? 3.0 : 3.2;
+    const g = isMortar ? 3.2 : isDiscus ? 2.85 : isGrenade ? 1.65 : 2.25;
+    const b = isMortar ? 1.15 : isDiscus ? 3.6 : isGrenade ? 0.42 : 0.62;
 
     if (!isLocal) {
       // Crisp jagged star flash on 3rd-person firing bots
@@ -1712,6 +1799,10 @@ export class VfxSystem {
       p.active = false;
       p.mesh.visible = false;
     }
+    for (const b of this.beams) {
+      b.active = false;
+      b.mesh.visible = false;
+    }
     this.projTrails.clear();
     this.activeRibbonTrails = 0;
     this.discusRibbon.mesh.visible = false;
@@ -1730,6 +1821,8 @@ export class VfxSystem {
     this.fireballGeo.dispose();
     this.ringGeo.dispose();
     this.pillarGeo.dispose();
+    this.beamGeo.dispose();
+    for (const b of this.beams) b.mat.dispose();
     for (const s of this.explosions) {
       for (const l of s.lobes) l.mat.dispose();
       s.ringMat.dispose();

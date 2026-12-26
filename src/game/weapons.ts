@@ -1,9 +1,11 @@
-import { CTF, PHYSICS, WEAPONS } from './config';
+import { ARMOR_CLASSES, BELT_GRENADES, CTF, getActorMaxEnergy, PACKS, PHYSICS, WEAPONS } from './config';
 import { applyRadialImpulse, getAltitudeAboveSupport } from './physics';
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import type {
   ActorState,
+  BeltGrenadeKind,
+  PackId,
   ProjectileState,
   SurfaceType,
   Team,
@@ -49,7 +51,61 @@ export type WeaponEvent =
       weapon: WeaponId;
       airshot: boolean;
       victimPos?: Vec3;
+    }
+  | {
+      type: 'beam';
+      weapon: 'laser';
+      from: Vec3;
+      to: Vec3;
+      hitPos: Vec3 | null;
+      team: Team;
+      shooterId: string;
+    }
+  | {
+      type: 'flag_concuss';
+      attackerId: string;
+      victimId: string;
+      pos: Vec3;
+    }
+  | {
+      type: 'pack_burst';
+      actorId: string;
+      pack: PackId;
+      pos: Vec3;
+      team: Team;
+    }
+  | {
+      type: 'repair_beam';
+      actorId: string;
+      from: Vec3;
+      to: Vec3;
+      team: Team;
     };
+
+export interface StructureDamageHooks {
+  onExplosion?: (
+    pos: Vec3,
+    radius: number,
+    baseDamage: number,
+    structureMult: number,
+    attackerId: string,
+    attackerTeam: Team
+  ) => void;
+  onDirectHit?: (
+    from: Vec3,
+    to: Vec3,
+    damage: number,
+    attackerId: string,
+    attackerTeam: Team
+  ) => { t: number; point: Vec3 } | null;
+  onRepairBeam?: (
+    actor: ActorState,
+    origin: Vec3,
+    dir: Vec3,
+    range: number,
+    healAmount: number
+  ) => Vec3 | null;
+}
 
 export function computeInheritedVelocity(
   dir: Vec3,
@@ -368,11 +424,156 @@ export function updateWeaponCooldowns(
   if (actor.weaponCooldown > 0) {
     actor.weaponCooldown = Math.max(0, actor.weaponCooldown - dt);
   }
+  if (actor.beltGrenadeCooldown > 0) {
+    actor.beltGrenadeCooldown = Math.max(0, actor.beltGrenadeCooldown - dt);
+  }
+  if (actor.packCooldown > 0) {
+    actor.packCooldown = Math.max(0, actor.packCooldown - dt);
+  }
   if (actor.weapon === 'chaingun' && firing && actor.alive && actor.ammo.chaingun > 0) {
     actor.chaingunSpin = Math.min(WEAPONS.chaingun.spinUp, actor.chaingunSpin + dt);
   } else {
     actor.chaingunSpin = Math.max(0, actor.chaingunSpin - dt * 1.5);
   }
+}
+
+export function stepActorPack(
+  actor: ActorState,
+  packToggle: boolean,
+  lookDir: Vec3,
+  actors: ActorState[],
+  dt: number,
+  events: WeaponEvent[],
+  structureHooks?: StructureDamageHooks
+): void {
+  if (!actor.alive) {
+    actor.packActive = false;
+    return;
+  }
+
+  const maxEnergy =
+    actor.maxEnergy > 0
+      ? actor.maxEnergy
+      : getActorMaxEnergy(actor.armorClass ?? 'medium', actor.pack ?? 'shield');
+
+  if (packToggle) {
+    if (actor.pack === 'energy') {
+      if (actor.packCooldown <= 0) {
+        actor.energy = Math.min(maxEnergy, actor.energy + PACKS.energy.burstEnergy);
+        actor.packCooldown = PACKS.energy.cooldownSec;
+        actor.packActive = true;
+        events.push({
+          type: 'pack_burst',
+          actorId: actor.id,
+          pack: 'energy',
+          pos: { ...actor.pos },
+          team: actor.team,
+        });
+      }
+    } else if (actor.pack === 'shield') {
+      actor.packActive = !actor.packActive && actor.energy > 1;
+    } else if (actor.pack === 'repair') {
+      actor.packActive = !actor.packActive && actor.energy > PACKS.repair.minEnergyToActivate;
+    }
+  }
+
+  if (actor.pack === 'energy') {
+    if (actor.packActive && actor.packCooldown <= PACKS.energy.cooldownSec - PACKS.energy.burstDurationSec) {
+      actor.packActive = false;
+    }
+  } else if (actor.pack === 'shield' && actor.packActive) {
+    actor.energy = Math.max(0, actor.energy - PACKS.shield.passiveDrainPerSec * dt);
+    actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, 0.12);
+    if (actor.energy <= 0.05) {
+      actor.packActive = false;
+    }
+  } else if (actor.pack === 'repair' && actor.packActive) {
+    if (actor.energy <= 0.2) {
+      actor.packActive = false;
+      return;
+    }
+    actor.energy = Math.max(0, actor.energy - PACKS.repair.drainPerSec * dt);
+    actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, 0.15);
+
+    // Self nano-repair
+    if (actor.health < actor.maxHealth) {
+      actor.health = Math.min(actor.maxHealth, actor.health + PACKS.repair.selfHealPerSec * dt);
+    }
+
+    const origin: Vec3 = {
+      x: actor.pos.x,
+      y: actor.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.15,
+      z: actor.pos.z,
+    };
+    const range = PACKS.repair.beamRange;
+    const healAmt = PACKS.repair.targetHealPerSec * dt;
+
+    // 1. Check friendly base structures first via hook
+    let beamTarget = structureHooks?.onRepairBeam?.(actor, origin, lookDir, range, healAmt) ?? null;
+
+    // 2. Otherwise check wounded teammates in 16m forward cone
+    if (!beamTarget) {
+      let bestAlly: ActorState | null = null;
+      let bestDist: number = range;
+      const lNorm = Math.hypot(lookDir.x, lookDir.y, lookDir.z) || 1;
+      const lx = lookDir.x / lNorm;
+      const ly = lookDir.y / lNorm;
+      const lz = lookDir.z / lNorm;
+
+      for (let i = 0; i < actors.length; i++) {
+        const other = actors[i];
+        if (!other.alive || other.id === actor.id || other.team !== actor.team) continue;
+        if (other.health >= other.maxHealth - 0.01) continue;
+        const tx = other.pos.x - origin.x;
+        const ty = other.pos.y + 1.0 - origin.y;
+        const tz = other.pos.z - origin.z;
+        const dist = Math.hypot(tx, ty, tz);
+        if (dist > bestDist || dist < 0.1) continue;
+        const dot = (tx * lx + ty * ly + tz * lz) / dist;
+        if (dot >= 0.72) {
+          bestDist = dist;
+          bestAlly = other;
+        }
+      }
+      if (bestAlly) {
+        bestAlly.health = Math.min(bestAlly.maxHealth, bestAlly.health + healAmt);
+        beamTarget = { x: bestAlly.pos.x, y: bestAlly.pos.y + 1.1, z: bestAlly.pos.z };
+      }
+    }
+
+    if (beamTarget) {
+      events.push({
+        type: 'repair_beam',
+        actorId: actor.id,
+        from: origin,
+        to: beamTarget,
+        team: actor.team,
+      });
+    }
+  }
+}
+
+function raycastTerrain(from: Vec3, dir: Vec3, maxDist: number): { dist: number; point: Vec3; normal: Vec3 } | null {
+  const step = 4.0;
+  let prevD = 0;
+  let prevClear = from.y - getHeight(from.x, from.z);
+  for (let d = step; d <= maxDist; d += step) {
+    const x = from.x + dir.x * d;
+    const y = from.y + dir.y * d;
+    const z = from.z + dir.z * d;
+    const clear = y - getHeight(x, z);
+    if (clear <= 0) {
+      const frac = prevClear <= 0 ? 0 : prevClear / Math.max(1e-6, prevClear - clear);
+      const hitD = prevD + (d - prevD) * Math.max(0, Math.min(1, frac));
+      const hx = from.x + dir.x * hitD;
+      const hz = from.z + dir.z * hitD;
+      const hy = getHeight(hx, hz) + 0.05;
+      return { dist: hitD, point: { x: hx, y: hy, z: hz }, normal: getNormal(hx, hz) };
+    }
+    prevD = d;
+    prevClear = clear;
+  }
+  return null;
 }
 
 export function tryFireWeapon(
@@ -381,13 +582,139 @@ export function tryFireWeapon(
   projectiles: ProjectileState[],
   nextId: { value: number },
   events: WeaponEvent[],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  actors: ActorState[] = [],
+  colliders?: WorldColliders,
+  structureHooks?: StructureDamageHooks
 ): ProjectileState | null {
   if (!actor.alive) return null;
   const cfg = WEAPONS[actor.weapon];
   if (actor.weaponCooldown > 0) return null;
   if (actor.ammo[actor.weapon] <= 0) return null;
   if (cfg.spinUp > 0 && actor.chaingunSpin < cfg.spinUp) return null;
+
+  // Hitscan Rail Laser: consumes jet energy (12 min, linear damage scale up to 26 full)
+  if (cfg.isHitscan) {
+    const minEn = cfg.minEnergy ?? 12;
+    const fullEn = cfg.energyCost ?? 26;
+    if (actor.energy < minEn) return null;
+
+    const normL = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+    const dir: Vec3 = { x: aimDir.x / normL, y: aimDir.y / normL, z: aimDir.z / normL };
+    const muzzlePos: Vec3 = {
+      x: actor.pos.x + dir.x * 1.0,
+      y: actor.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.14 + dir.y * 1.0,
+      z: actor.pos.z + dir.z * 1.0,
+    };
+    const maxRange = cfg.maxRange ?? 520;
+    const endPos: Vec3 = {
+      x: muzzlePos.x + dir.x * maxRange,
+      y: muzzlePos.y + dir.y * maxRange,
+      z: muzzlePos.z + dir.z * maxRange,
+    };
+
+    const usedEnergy = Math.min(actor.energy, fullEn);
+    const energyScale = usedEnergy >= fullEn ? 1.0 : usedEnergy / fullEn;
+    actor.energy = Math.max(0, actor.energy - usedEnergy);
+    actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
+    actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+    actor.weaponCooldown = cfg.cooldown;
+
+    events.push({
+      type: 'fire',
+      weapon: actor.weapon,
+      pos: muzzlePos,
+      shooterId: actor.id,
+      shooterPos: { ...actor.pos },
+    });
+
+    // World obstruction check (boxes, ramps, terrain)
+    let bestT = 1.0;
+    let bestHitPos: Vec3 | null = null;
+    if (colliders) {
+      const boxHit = segmentBoxHit(muzzlePos, endPos, colliders);
+      if (boxHit && boxHit.t < bestT) {
+        bestT = boxHit.t;
+        bestHitPos = boxHit.point;
+      }
+      const rampHit = segmentRampHit(muzzlePos, endPos, colliders);
+      if (rampHit && rampHit.t < bestT) {
+        bestT = rampHit.t;
+        bestHitPos = rampHit.point;
+      }
+    }
+    const terHit = raycastTerrain(muzzlePos, dir, maxRange * bestT);
+    if (terHit) {
+      const tTer = terHit.dist / maxRange;
+      if (tTer < bestT) {
+        bestT = tTer;
+        bestHitPos = terHit.point;
+      }
+    }
+
+    // Check enemy actors along the beam
+    let hitVictim: ActorState | null = null;
+    for (let i = 0; i < actors.length; i++) {
+      const other = actors[i];
+      if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+      const center: Vec3 = {
+        x: other.pos.x,
+        y: other.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55,
+        z: other.pos.z,
+      };
+      const hit = segmentSphereHit(muzzlePos, endPos, center, cfg.hitRadius);
+      if (hit.hit && hit.t < bestT) {
+        bestT = hit.t;
+        bestHitPos = hit.point;
+        hitVictim = other;
+      }
+    }
+
+    const clippedEnd: Vec3 = bestHitPos ?? {
+      x: muzzlePos.x + dir.x * maxRange * bestT,
+      y: muzzlePos.y + dir.y * maxRange * bestT,
+      z: muzzlePos.z + dir.z * maxRange * bestT,
+    };
+
+    if (hitVictim) {
+      const alt = getAltitudeAboveSupport(hitVictim.pos, colliders);
+      const airshot = !hitVictim.grounded && alt > CTF.AIRSHOT_MIN_ALTITUDE;
+      const baseDmg = airshot && cfg.airshotDamage ? cfg.airshotDamage : cfg.directDamage;
+      applyDamageToActor(
+        hitVictim,
+        actor.id,
+        actor.team,
+        'laser',
+        baseDmg * energyScale,
+        true,
+        airshot,
+        events,
+        actor.pos
+      );
+    } else if (structureHooks?.onDirectHit) {
+      const sHit = structureHooks.onDirectHit(
+        muzzlePos,
+        clippedEnd,
+        cfg.directDamage * energyScale * (cfg.structureDamageMult ?? 1),
+        actor.id,
+        actor.team
+      );
+      if (sHit) {
+        bestHitPos = sHit.point;
+      }
+    }
+
+    events.push({
+      type: 'beam',
+      weapon: 'laser',
+      from: muzzlePos,
+      to: bestHitPos ?? clippedEnd,
+      hitPos: bestHitPos,
+      team: actor.team,
+      shooterId: actor.id,
+    });
+    return null;
+  }
 
   // Apply weapon spread
   let dx = aimDir.x;
@@ -430,6 +757,57 @@ export function tryFireWeapon(
   return proj;
 }
 
+export function tryThrowBeltGrenade(
+  actor: ActorState,
+  aimDir: Vec3,
+  projectiles: ProjectileState[],
+  nextId: { value: number },
+  events: WeaponEvent[]
+): ProjectileState | null {
+  if (!actor.alive) return null;
+  if (actor.beltGrenades <= 0 || actor.beltGrenadeCooldown > 0) return null;
+  const cls = ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
+  const kind: BeltGrenadeKind = cls.beltGrenade;
+  const cfg = BELT_GRENADES[kind];
+
+  const norm = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const dir: Vec3 = { x: aimDir.x / norm, y: aimDir.y / norm, z: aimDir.z / norm };
+  const muzzlePos: Vec3 = {
+    x: actor.pos.x + dir.x * 0.9,
+    y: actor.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.12 + dir.y * 0.9,
+    z: actor.pos.z + dir.z * 0.9,
+  };
+  const vel = computeInheritedVelocity(dir, cfg.throwSpeed, actor.vel, cfg.inheritance);
+  vel.y += 4.2;
+
+  const proj: ProjectileState = {
+    id: nextId.value++,
+    weapon: 'grenade',
+    beltKind: kind,
+    ownerId: actor.id,
+    team: actor.team,
+    pos: { ...muzzlePos },
+    prevPos: { ...muzzlePos },
+    vel,
+    age: 0,
+    maxAge: cfg.fuseSec,
+    bouncesLeft: cfg.bounces,
+    active: true,
+  };
+  projectiles.push(proj);
+  actor.beltGrenades = Math.max(0, actor.beltGrenades - 1);
+  actor.beltGrenadeCooldown = cfg.cooldownSec;
+  events.push({
+    type: 'fire',
+    weapon: 'grenade',
+    pos: muzzlePos,
+    shooterId: actor.id,
+    vel: { ...vel },
+    shooterPos: { ...actor.pos },
+  });
+  return proj;
+}
+
 function applyDamageToActor(
   victim: ActorState,
   attackerId: string,
@@ -447,12 +825,23 @@ function applyDamageToActor(
   const isSelf = victim.id === attackerId;
   if (!isSelf && victim.team === attackerTeam) return;
 
-  victim.health = Math.max(0, victim.health - damage);
+  let finalDamage = damage;
+  if (!isSelf && victim.pack === 'shield' && victim.packActive && victim.energy > 0) {
+    const desiredAbsorb = finalDamage * PACKS.shield.absorbFraction;
+    const maxAbsorbable = victim.energy / PACKS.shield.energyPerHpAbsorbed;
+    const absorbed = Math.min(desiredAbsorb, maxAbsorbable);
+    victim.energy = Math.max(0, victim.energy - absorbed * PACKS.shield.energyPerHpAbsorbed);
+    finalDamage = Math.max(0, finalDamage - absorbed);
+    if (victim.energy <= 0.05) {
+      victim.packActive = false;
+    }
+  }
+  victim.health = Math.max(0, victim.health - finalDamage);
   events.push({
     type: 'hit',
     attackerId,
     victimId: victim.id,
-    damage,
+    damage: finalDamage,
     weapon,
     direct,
     airshot,
@@ -482,10 +871,34 @@ function detonateProjectile(
   actors: ActorState[],
   colliders: WorldColliders,
   events: WeaponEvent[],
-  impactNormal: Vec3 = { x: 0, y: 1, z: 0 }
+  impactNormal: Vec3 = { x: 0, y: 1, z: 0 },
+  structureHooks?: StructureDamageHooks
 ): void {
   proj.active = false;
-  const cfg = WEAPONS[proj.weapon];
+  const baseCfg = WEAPONS[proj.weapon];
+  const beltCfg = proj.beltKind ? BELT_GRENADES[proj.beltKind] : null;
+  const cfg: { directDamage: number; splashDamageMin: number; splashRadius: number; knockback: number; selfDamageCap: number; structureDamageMult?: number } = proj.fromTurret
+    ? {
+        ...baseCfg,
+        directDamage: 16,
+        splashDamageMin: 6,
+        splashRadius: 2.5,
+        knockback: 4,
+        selfDamageCap: 0,
+        structureDamageMult: 0,
+      }
+    : beltCfg
+      ? {
+          ...baseCfg,
+          directDamage: beltCfg.directDamage,
+          splashDamageMin: beltCfg.splashDamageMin,
+          splashRadius: beltCfg.splashRadius,
+          knockback: beltCfg.knockback,
+          selfDamageCap: beltCfg.selfDamageCap,
+          structureDamageMult: beltCfg.structureDamageMult,
+        }
+      : baseCfg;
+  const concussEnemyFlag = beltCfg ? beltCfg.concussEnemyFlag : false;
   const surface = getSurfaceType(impactPos, colliders);
 
   events.push({
@@ -503,7 +916,7 @@ function detonateProjectile(
     const isEnemy = directVictim.team !== proj.team;
     const altitude = getAltitudeAboveSupport(directVictim.pos, colliders);
     const airshot =
-      proj.weapon === 'discus' &&
+      (proj.weapon === 'discus' || proj.weapon === 'plasma' || proj.weapon === 'mortar') &&
       isEnemy &&
       !directVictim.grounded &&
       altitude > CTF.AIRSHOT_MIN_ALTITUDE;
@@ -522,10 +935,19 @@ function detonateProjectile(
     );
 
     if (cfg.knockback > 0 && (isSelf || isEnemy)) {
+      const impScale = (ARMOR_CLASSES[directVictim.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
       const inv = 1 / (Math.hypot(proj.vel.x, proj.vel.y, proj.vel.z) || 1);
-      directVictim.vel.x += proj.vel.x * inv * cfg.knockback * 0.65;
-      directVictim.vel.y += Math.max(4, proj.vel.y * inv * cfg.knockback * 0.4 + 4.5);
-      directVictim.vel.z += proj.vel.z * inv * cfg.knockback * 0.65;
+      directVictim.vel.x += proj.vel.x * inv * cfg.knockback * impScale * 0.65;
+      directVictim.vel.y += Math.max(4, proj.vel.y * inv * cfg.knockback * impScale * 0.4 + 4.5);
+      directVictim.vel.z += proj.vel.z * inv * cfg.knockback * impScale * 0.65;
+    }
+    if (concussEnemyFlag && isEnemy && !isSelf) {
+      events.push({
+        type: 'flag_concuss',
+        attackerId: proj.ownerId,
+        victimId: directVictim.id,
+        pos: { ...directVictim.pos },
+      });
     }
   }
 
@@ -540,15 +962,25 @@ function detonateProjectile(
       const isEnemy = target.team !== proj.team;
       if (!isSelf && !isEnemy) continue;
 
+      const impScale = (ARMOR_CLASSES[target.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
       const falloff = applyRadialImpulse(
         target.pos,
         target.vel,
         impactPos,
         cfg.splashRadius,
-        cfg.knockback
+        cfg.knockback,
+        impScale
       );
 
       if (falloff > 0) {
+        if (concussEnemyFlag && isEnemy && !isSelf) {
+          events.push({
+            type: 'flag_concuss',
+            attackerId: proj.ownerId,
+            victimId: target.id,
+            pos: { ...target.pos },
+          });
+        }
         const rawSplash =
           cfg.splashDamageMin + (cfg.directDamage * 0.85 - cfg.splashDamageMin) * falloff;
         const dmg = isSelf ? Math.min(rawSplash, cfg.selfDamageCap) : rawSplash;
@@ -566,13 +998,25 @@ function detonateProjectile(
       }
     }
   }
+
+  if (structureHooks?.onExplosion) {
+    structureHooks.onExplosion(
+      impactPos,
+      Math.max(1.8, cfg.splashRadius),
+      cfg.directDamage,
+      cfg.structureDamageMult ?? 1.0,
+      proj.ownerId,
+      proj.team
+    );
+  }
 }
 
 export function stepProjectiles(
   projectiles: ProjectileState[],
   actors: ActorState[],
   colliders: WorldColliders,
-  dt: number
+  dt: number,
+  structureHooks?: StructureDamageHooks
 ): WeaponEvent[] {
   const events: WeaponEvent[] = [];
 
@@ -599,6 +1043,19 @@ export function stepProjectiles(
       bestWorldHit = rampHit;
     }
 
+    if (structureHooks?.onDirectHit && !p.fromTurret) {
+      const sHit = structureHooks.onDirectHit(
+        p.prevPos,
+        p.pos,
+        (p.beltKind ? BELT_GRENADES[p.beltKind].directDamage : cfg.directDamage) *
+          (p.beltKind ? BELT_GRENADES[p.beltKind].structureDamageMult : (cfg.structureDamageMult ?? 1.0)),
+        p.ownerId,
+        p.team
+      );
+      if (sHit && (!bestWorldHit || sHit.t < bestWorldHit.t)) {
+        bestWorldHit = { t: sHit.t, point: sHit.point, normal: { x: 0, y: 1, z: 0 } };
+      }
+    }
     const groundY = getHeight(p.pos.x, p.pos.z);
     if (p.pos.y <= groundY) {
       const prevGroundY = getHeight(p.prevPos.x, p.prevPos.z);
@@ -646,7 +1103,7 @@ export function stepProjectiles(
 
     // 3. Resolve whichever impact occurred first along the swept segment
     if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
-      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events);
+      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks);
       continue;
     }
 
@@ -655,23 +1112,24 @@ export function stepProjectiles(
         p.bouncesLeft -= 1;
         const n = bestWorldHit.normal;
         const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
-        p.vel.x = (p.vel.x - 2 * vn * n.x) * cfg.restitution;
-        p.vel.y = (p.vel.y - 2 * vn * n.y) * cfg.restitution;
-        p.vel.z = (p.vel.z - 2 * vn * n.z) * cfg.restitution;
+        const rest = p.beltKind ? BELT_GRENADES[p.beltKind].restitution : cfg.restitution;
+        p.vel.x = (p.vel.x - 2 * vn * n.x) * rest;
+        p.vel.y = (p.vel.y - 2 * vn * n.y) * rest;
+        p.vel.z = (p.vel.z - 2 * vn * n.z) * rest;
         p.pos.x = bestWorldHit.point.x + n.x * 0.15;
         p.pos.y = bestWorldHit.point.y + n.y * 0.15;
         p.pos.z = bestWorldHit.point.z + n.z * 0.15;
         events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders) });
         continue;
       }
-      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal);
+      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks);
       continue;
     }
 
     // 4. Fuse / max age expiry
     if (p.age >= p.maxAge) {
       if (cfg.splashRadius > 0) {
-        detonateProjectile(p, p.pos, null, actors, colliders, events);
+        detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks);
       } else {
         p.active = false;
       }

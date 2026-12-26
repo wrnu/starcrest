@@ -23,9 +23,9 @@ export function createAtmosphereUniforms(sunDir: THREE.Vector3): AtmosphereUnifo
     uAtmoZenithColor: { value: new THREE.Color('#6f9fd4') },
     uAtmoSunScatterColor: { value: new THREE.Color('#ffe2ba') },
     uAtmoHeightFalloff: { value: 0.018 },
-    uAtmoDensity: { value: 0.00072 },
-    uAtmoFadeStart: { value: 720.0 },
-    uAtmoFadeEnd: { value: 1480.0 },
+    uAtmoDensity: { value: 0.00042 },
+    uAtmoFadeStart: { value: 1250.0 },
+    uAtmoFadeEnd: { value: 2450.0 },
     uAtmoBaseY: { value: 6.0 },
   };
 }
@@ -204,7 +204,7 @@ export function buildSeamlessAlpineVistaGeometry(
   const size = half * 2;
   const sideSegs = cfg.sideSegments ?? MAP.TERRAIN_SEGMENTS;
   const rings = cfg.rings ?? 28;
-  const outerR = cfg.outerRadius ?? 1550;
+  const outerR = cfg.outerRadius ?? 2600;
 
   const perimSegs = sideSegs * 4;
   const stride = perimSegs + 1;

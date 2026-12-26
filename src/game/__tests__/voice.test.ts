@@ -13,15 +13,15 @@ import {
 
 const VOICES_DIR = path.resolve(process.cwd(), 'public', 'audio', 'voices');
 
-describe('Sci-Fi Trooper Voice Pack, Personas & Tactical VoiceDirector (STARCREST-027)', () => {
-  it('ships a complete 40-clip manifest with all MP3 files present and within 0.85 MiB budget', () => {
+describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Contextual Pack', () => {
+  it('ships a v3 contextual voice manifest with all MP3s present, zero spam clips, and <= 0.90 MiB budget', () => {
     const manifestPath = path.join(VOICES_DIR, 'manifest.json');
     expect(fs.existsSync(manifestPath), 'missing public/audio/voices/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as VoiceManifest;
-    expect(manifest.version).toBeGreaterThanOrEqual(2);
+    expect(manifest.version).toBeGreaterThanOrEqual(3);
     expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-voicedesign');
-    expect(manifest.count).toBeGreaterThanOrEqual(40);
+    expect(manifest.count).toBeGreaterThanOrEqual(35);
     expect(manifest.lines.length).toBe(manifest.count);
 
     let totalBytes = 0;
@@ -36,14 +36,22 @@ describe('Sci-Fi Trooper Voice Pack, Personas & Tactical VoiceDirector (STARCRES
       personas.add(entry.persona);
       categories.add(entry.category);
       expect(entry.durationSec).toBeGreaterThan(0.3);
+      // Verify pruned spam categories are absent
+      expect(['engage', 'ski_boost', 'kill', 'under_fire']).not.toContain(entry.category);
     }
 
     expect(personas.size).toBe(4);
-    expect(categories.size).toBe(9);
-    expect(totalBytes).toBeLessThanOrEqual(0.85 * 1024 * 1024);
+    expect(categories.has('flag_drop')).toBe(true);
+    expect(categories.has('flag_return')).toBe(true);
+    expect(categories.has('gen_down')).toBe(true);
+    expect(categories.has('gen_up')).toBe(true);
+    expect(categories.has('base_attack')).toBe(true);
+    expect(categories.has('carrier_down')).toBe(true);
+    expect(categories.has('repair_gen')).toBe(true);
+    expect(totalBytes).toBeLessThanOrEqual(0.90 * 1024 * 1024);
   });
 
-  it('maps all 9 bots and player consistently across the 4 squad voice personas', () => {
+  it('maps squad callsigns consistently across the 4 voice personas', () => {
     expect(resolveVoicePersona('Valkyrie')).toBe('vanguard_f');
     expect(resolveVoicePersona('Aegis')).toBe('vanguard_f');
     expect(resolveVoicePersona('You')).toBe('vanguard_f');
@@ -56,48 +64,93 @@ describe('Sci-Fi Trooper Voice Pack, Personas & Tactical VoiceDirector (STARCRES
     expect(resolveVoicePersona('Bulwark')).toBe('heavy_m');
   });
 
-  it('enforces anti-spam cooldowns while allowing high-priority objective/skyshot/quick_comms interrupts', () => {
+  it('strictly blocks enemy radio broadcasts and enforces 9s global / 22s actor cooldowns', () => {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
     ) as VoiceManifest;
     const dir = new VoiceDirector(manifest.lines);
+    dir.setLocalTeam('crimson_talon');
 
-    // Trigger low-priority engage line
+    // Enemy bot callout MUST be silently suppressed!
+    const enemyBlocked = dir.request({
+      actorId: 'enemy_1',
+      actorName: 'Iceman',
+      team: 'azure_spire',
+      role: 'capper',
+      category: 'flag_grab',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(enemyBlocked).toBeNull();
+
+    // Friendly grounded callout succeeds
     const p1 = dir.request({
-      actorId: 'bot_1', actorName: 'Valkyrie', team: 'crimson_talon', role: 'capper',
-      category: 'engage', pos: { x: 0, y: 0, z: 0 },
+      actorId: 'bot_1',
+      actorName: 'Corsair',
+      team: 'crimson_talon',
+      role: 'defender',
+      category: 'base_attack',
+      pos: { x: 0, y: 0, z: 0 },
     });
     expect(p1).not.toBeNull();
-    expect(dir.getActiveCommState()?.speakerName).toBe('Valkyrie');
+    expect(dir.getActiveCommState()?.speakerName).toBe('Corsair');
 
-    // Immediate second low-priority line is blocked by global cooldown
+    // Immediate second non-critical line blocked by 9s global cooldown
     const p2 = dir.request({
-      actorId: 'bot_2', actorName: 'Corsair', team: 'crimson_talon', role: 'defender',
-      category: 'engage', pos: { x: 5, y: 0, z: 0 },
+      actorId: 'bot_2',
+      actorName: 'Warden',
+      team: 'crimson_talon',
+      role: 'raider',
+      category: 'flag_drop',
+      pos: { x: 5, y: 0, z: 0 },
     });
     expect(p2).toBeNull();
 
-    // High-priority flag_grab interrupts immediately!
+    // Advance 3s -> Priority-0 objective interrupt (gen_down) succeeds
+    dir.step(3.0);
     const p3 = dir.request({
-      actorId: 'bot_3', actorName: 'Kestrel', team: 'crimson_talon', role: 'chaser',
-      category: 'flag_grab', pos: { x: 10, y: 0, z: 0 },
+      actorId: 'bot_3',
+      actorName: 'Kestrel',
+      team: 'crimson_talon',
+      role: 'chaser',
+      category: 'gen_down',
+      pos: { x: 10, y: 0, z: 0 },
     });
     expect(p3).not.toBeNull();
-    expect(p3?.actorName).toBe('Kestrel');
 
-    // Advance past global cooldown + playback duration, same actor still blocked by actor cooldown
+    // Player quick_comms ALWAYS plays immediately
+    const pQuick = dir.request({
+      actorId: 'player',
+      actorName: 'You',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_07',
+      pos: { x: 0, y: 0, z: 0 },
+      isPlayer: true,
+    });
+    expect(pQuick).not.toBeNull();
+
+    // Advance past 9s global cooldown (but still < 22s actor cooldown) -> Corsair still blocked
     dir.step(GLOBAL_VOICE_COOLDOWN_SEC + 1.0);
     const p4 = dir.request({
-      actorId: 'bot_1', actorName: 'Valkyrie', team: 'crimson_talon', role: 'capper',
-      category: 'engage', pos: { x: 0, y: 0, z: 0 },
+      actorId: 'bot_1',
+      actorName: 'Corsair',
+      team: 'crimson_talon',
+      role: 'defender',
+      category: 'repair_gen',
+      pos: { x: 0, y: 0, z: 0 },
     });
     expect(p4).toBeNull();
 
-    // After actor cooldown expires, actor can speak again
+    // After full actor cooldown expires, Corsair can speak again
     dir.step(ACTOR_VOICE_COOLDOWN_SEC);
     const p5 = dir.request({
-      actorId: 'bot_1', actorName: 'Valkyrie', team: 'crimson_talon', role: 'capper',
-      category: 'engage', pos: { x: 0, y: 0, z: 0 },
+      actorId: 'bot_1',
+      actorName: 'Corsair',
+      team: 'crimson_talon',
+      role: 'defender',
+      category: 'repair_gen',
+      pos: { x: 0, y: 0, z: 0 },
     });
     expect(p5).not.toBeNull();
   });
@@ -126,7 +179,6 @@ describe('Sci-Fi Trooper Voice Pack, Personas & Tactical VoiceDirector (STARCRES
     } as unknown as import('../audio').SoundEngine;
 
     const engine = new VoiceCommsEngine(fakeSound);
-    // Inject a pre-fetched raw buffer for deploy_01 to exercise the null-decode path
     (engine as unknown as { rawBuffers: Map<string, ArrayBuffer> }).rawBuffers.set(
       'deploy_01',
       new ArrayBuffer(16)

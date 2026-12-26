@@ -62,6 +62,12 @@ const mpSwitchTeamBtn = document.getElementById('mp-switch-team-btn') as HTMLBut
 const mpCopyInviteBtn = document.getElementById('mp-copy-invite-btn') as HTMLButtonElement;
 const mpLeaveBtn = document.getElementById('mp-leave-btn') as HTMLButtonElement;
 const pauseMpToast = document.getElementById('pause-mp-toast') as HTMLElement;
+const pauseTelemetryStrip = document.getElementById('pause-telemetry-strip') as HTMLElement;
+const endTelemetryStrip = document.getElementById('end-telemetry-strip') as HTMLElement;
+const pauseExportTelBtn = document.getElementById('pause-export-telemetry-btn') as HTMLButtonElement;
+const pauseClearTelBtn = document.getElementById('pause-clear-telemetry-btn') as HTMLButtonElement;
+const endExportTelBtn = document.getElementById('end-export-telemetry-btn') as HTMLButtonElement;
+const endClearTelBtn = document.getElementById('end-clear-telemetry-btn') as HTMLButtonElement;
 
 const startSens = document.getElementById('start-sens') as HTMLInputElement;
 const pauseSens = document.getElementById('pause-sens') as HTMLInputElement;
@@ -262,7 +268,40 @@ async function refreshPublicRooms(): Promise<void> {
   }
 }
 
+function formatTelemetryStrip(): string {
+  if (!engine) return '';
+  const rep = engine.getTelemetryReport();
+  const p = rep.perf;
+  const g = rep.gameplay;
+  return `FPS ${p.fpsAvg.toFixed(0)} (p95 ${p.frameTimeMsP95.toFixed(1)}ms) • DC ${p.drawCallsAvg.toFixed(0)} • Peak ${g.peakSpeedMs.toFixed(0)} m/s • K/D ${g.kills}/${g.deaths} • Caps ${g.caps}`;
+}
+
+function triggerTelemetryExport(): void {
+  if (!engine) return;
+  const json = engine.exportTelemetry();
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `starcrest-telemetry-${Date.now()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  pauseMpToast.textContent = 'Telemetry JSON exported.';
+}
+
+function triggerTelemetryClear(): void {
+  if (!engine) return;
+  engine.clearTelemetry();
+  pauseMpToast.textContent = 'Local telemetry history cleared.';
+}
+
+pauseExportTelBtn.addEventListener('click', triggerTelemetryExport);
+endExportTelBtn.addEventListener('click', triggerTelemetryExport);
+pauseClearTelBtn.addEventListener('click', triggerTelemetryClear);
+endClearTelBtn.addEventListener('click', triggerTelemetryClear);
+
 function updatePauseOverlayForMode(): void {
+  pauseTelemetryStrip.textContent = formatTelemetryStrip();
   const isMp = engine?.getMode() === 'multiplayer';
   pauseEyebrow.textContent = isMp ? 'MULTIPLAYER LINK LIVE' : 'COMBAT LINK PAUSED';
   pauseOfflineActions.classList.toggle('hidden', isMp);
@@ -584,6 +623,7 @@ void loadGameAssets(renderer, (pct) => {
       if (isMp && rematchCountdownSec !== undefined) {
         endSummary.textContent = `${summary}`;
       }
+      endTelemetryStrip.textContent = formatTelemetryStrip();
       endOverlay.classList.add('visible');
     },
     onMatchResume: () => {

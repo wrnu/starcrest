@@ -21,6 +21,13 @@ function makeActorSnap(slotId: number): SnapshotActor {
     controller: slotId < 2 ? 'human' : 'bot',
     weapon: slotId % 3 === 0 ? 'discus' : slotId % 3 === 1 ? 'chaingun' : 'grenade',
     role: slotId % 3 === 0 ? 'capper' : slotId % 3 === 1 ? 'chaser' : 'defender',
+    armorClass: 'medium',
+    pack: 'shield',
+    packActive: false,
+    packCooldown: 0,
+    beltGrenades: 3,
+    maxHealth: 120,
+    maxEnergy: 100,
     alive: true,
     grounded: slotId % 2 === 0,
     skiing: slotId % 2 === 1,
@@ -33,7 +40,7 @@ function makeActorSnap(slotId: number): SnapshotActor {
     pitch: -0.35 + slotId * 0.08,
     health: 88,
     energy: 74,
-    ammo: { discus: 20, chaingun: 112, grenade: 14 },
+    ammo: { discus: 20, chaingun: 112, grenade: 14, laser: 18, mortar: 14, plasma: 36 },
     weaponCooldown: 0.42,
     jumpBufferTimer: 0.14,
     skiPulseTimer: 0.28,
@@ -160,7 +167,7 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(bytes[0]).toBe(PACKET_SERVER_SNAPSHOT);
     // <= 1,750 bytes guarantees <= 35 KB/s @ 20 Hz
     expect(bytes.byteLength).toBeLessThanOrEqual(1750);
-    expect(bytes.byteLength).toBe(24 + 56 + 10 * 40 + 16 * 28);
+    expect(bytes.byteLength).toBe(24 + 56 + 56 + 10 * 44 + 16 * 28);
 
     const decoded = decodeServerSnapshot(bytes);
     expect(decoded).not.toBeNull();
@@ -205,7 +212,7 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
         pitch: 0,
       },
     ]);
-    badWeapon[2 + 10] = 3 << 3;
+    badWeapon[2 + 10] = 7 << 3;
     expect(decodeClientInput(badWeapon)).toBeNull();
 
     // Truncated / bogus snapshot

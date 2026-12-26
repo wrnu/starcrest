@@ -1,28 +1,48 @@
-import { BASES, CTF, MAP, PHYSICS, WEAPONS } from './config';
+import {
+  ARMOR_CLASSES,
+  BASES,
+  createDefaultAmmo,
+  getActorMaxEnergy,
+  MAP,
+  PHYSICS,
+  WEAPONS,
+} from './config';
+import type { BaseSystemsState } from './baseSystems';
 import { getEnemyTeam, type CtfState } from './ctf';
 import { getAltitudeAboveTerrain } from './physics';
 import { getHeight, getNormal } from './terrain';
-import type { ActorState, BotRole, MoveInput, Team, Vec3, WeaponId } from './types';
+import type {
+  ActorState,
+  ArmorClassId,
+  BotRole,
+  MoveInput,
+  PackId,
+  Team,
+  Vec3,
+  WeaponId,
+} from './types';
 
 export interface BotRosterEntry {
   name: string;
   role: BotRole;
+  armorClass: ArmorClassId;
+  pack: PackId;
 }
 
 export const BOT_ROSTERS: Record<Team, BotRosterEntry[]> = {
   crimson_talon: [
-    { name: 'Valkyrie', role: 'capper' },
-    { name: 'Kestrel', role: 'chaser' },
-    { name: 'Corsair', role: 'defender' },
-    { name: 'Warden', role: 'defender' },
-    { name: 'Raptor', role: 'capper' },
+    { name: 'Valkyrie', role: 'capper', armorClass: 'light', pack: 'energy' },
+    { name: 'Raptor', role: 'capper', armorClass: 'light', pack: 'energy' },
+    { name: 'Kestrel', role: 'chaser', armorClass: 'medium', pack: 'shield' },
+    { name: 'Corsair', role: 'defender', armorClass: 'medium', pack: 'repair' },
+    { name: 'Warden', role: 'raider', armorClass: 'heavy', pack: 'repair' },
   ],
   azure_spire: [
-    { name: 'Iceman', role: 'capper' },
-    { name: 'Phantom', role: 'capper' },
-    { name: 'Striker', role: 'chaser' },
-    { name: 'Aegis', role: 'defender' },
-    { name: 'Bulwark', role: 'defender' },
+    { name: 'Iceman', role: 'capper', armorClass: 'light', pack: 'energy' },
+    { name: 'Phantom', role: 'capper', armorClass: 'light', pack: 'energy' },
+    { name: 'Striker', role: 'chaser', armorClass: 'medium', pack: 'shield' },
+    { name: 'Aegis', role: 'defender', armorClass: 'medium', pack: 'repair' },
+    { name: 'Bulwark', role: 'raider', armorClass: 'heavy', pack: 'repair' },
   ],
 };
 
@@ -35,6 +55,7 @@ export function createSingleBot(
   const roster = BOT_ROSTERS[team];
   const idx = ((slotIndex % roster.length) + roster.length) % roster.length;
   const entry = roster[idx];
+  const cls = ARMOR_CLASSES[entry.armorClass];
   const spawns = BASES[team].spawns;
   const spawn = spawns[(idx + spawnOffset) % spawns.length];
   const groundY = getHeight(spawn.x, spawn.z);
@@ -48,6 +69,8 @@ export function createSingleBot(
     }
   }
 
+  const maxEnergy = getActorMaxEnergy(cls.id, entry.pack);
+
   return {
     id,
     name: entry.name,
@@ -55,6 +78,14 @@ export function createSingleBot(
     controller: 'bot',
     isPlayer: false,
     role: entry.role,
+    armorClass: cls.id,
+    pack: entry.pack,
+    packActive: false,
+    packCooldown: 0,
+    maxEnergy,
+    beltGrenades: cls.maxBeltGrenades,
+    beltGrenadeCooldown: 0,
+    loadoutSlots: [...cls.defaultWeapons] as [WeaponId, WeaponId, WeaponId],
     pos: { x: spawn.x, y: Math.max(spawn.y, groundY), z: spawn.z },
     vel: { x: 0, y: 0, z: 0 },
     yaw: team === 'crimson_talon' ? 0 : Math.PI,
@@ -67,20 +98,16 @@ export function createSingleBot(
     skiPulseTimer: 0,
     skiChainTimer: 0,
     skiChain: 0,
-    energy: PHYSICS.MAX_ENERGY,
+    energy: maxEnergy,
     jetRechargeTimer: 0,
-    health: CTF.MAX_HEALTH,
-    maxHealth: CTF.MAX_HEALTH,
+    health: cls.maxHealth,
+    maxHealth: cls.maxHealth,
     alive: true,
     respawnTimer: 0,
-    weapon: 'discus',
+    weapon: cls.defaultWeapons[0],
     weaponCooldown: 0,
     chaingunSpin: 0,
-    ammo: {
-      discus: WEAPONS.discus.maxAmmo,
-      chaingun: WEAPONS.chaingun.maxAmmo,
-      grenade: WEAPONS.grenade.maxAmmo,
-    },
+    ammo: createDefaultAmmo(),
     kills: 0,
     deaths: 0,
     caps: 0,
@@ -92,11 +119,9 @@ export function createSingleBot(
 
 export function createTeamBots(): ActorState[] {
   const bots: ActorState[] = [];
-  // Player takes Crimson Talon spawn 0; 4 CT bots take spawns 1..4
   for (let i = 0; i < 4; i++) {
     bots.push(createSingleBot('crimson_talon', i, undefined, 1));
   }
-  // 5 Azure Spire bots take spawns 0..4
   for (let i = 0; i < 5; i++) {
     bots.push(createSingleBot('azure_spire', i, undefined, 0));
   }
@@ -107,22 +132,22 @@ function getCapperRoute(team: Team, flankSign: number, returning: boolean): Vec3
   const zSign = team === 'crimson_talon' ? 1 : -1;
   const enemyStand = BASES[getEnemyTeam(team)].flagStand;
   const homeStand = BASES[team].flagStand;
-  const xFlank = flankSign * 102;
+  const xFlank = flankSign * 210;
 
   if (!returning) {
     return [
-      { x: xFlank * 0.6, y: MAP.BASE_PLATEAU_HEIGHT, z: zSign * 120 },
-      { x: xFlank * 0.85, y: 6, z: 0 },
-      // Align dead-center with the enemy base's valley-facing ski ramp
-      { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: enemyStand.z + zSign * 22 },
+      { x: xFlank * 0.38, y: 0, z: zSign * 285 },
+      { x: xFlank * 0.92, y: 6, z: 0 },
+      { x: xFlank * 0.32, y: 0, z: -zSign * 285 },
+      { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: enemyStand.z + zSign * 26 },
       enemyStand,
     ];
   }
   return [
-    { x: -xFlank * 0.55, y: MAP.BASE_PLATEAU_HEIGHT, z: -zSign * 120 },
-    { x: -xFlank * 0.85, y: 6, z: 0 },
-    // Align dead-center with home base's valley-facing ski ramp
-    { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: homeStand.z - zSign * 22 },
+    { x: -xFlank * 0.38, y: 0, z: -zSign * 285 },
+    { x: -xFlank * 0.92, y: 6, z: 0 },
+    { x: -xFlank * 0.32, y: 0, z: zSign * 285 },
+    { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: homeStand.z - zSign * 26 },
     homeStand,
   ];
 }
@@ -134,22 +159,45 @@ function wrapAngle(a: number): number {
   return out;
 }
 
-function selectBotWeapon(bot: ActorState, dist: number, targetAirborne: boolean): WeaponId {
-  if (targetAirborne && dist < 85 && bot.ammo.chaingun > 10) {
+function selectBotWeapon(
+  bot: ActorState,
+  dist: number,
+  targetAirborne: boolean,
+  attackingStructure = false
+): WeaponId {
+  const slots = bot.loadoutSlots ?? ARMOR_CLASSES[bot.armorClass ?? 'medium'].defaultWeapons;
+  const has = (w: WeaponId) => slots.includes(w) && bot.ammo[w] > 0;
+
+  if (attackingStructure) {
+    if (has('mortar') && dist > 22 && dist < 150) return 'mortar';
+    if (has('grenade') && dist < 60) return 'grenade';
+    if (has('plasma') && dist < 75) return 'plasma';
+    if (has('discus')) return 'discus';
+  }
+
+  if (has('laser') && dist > 80 && dist < 240 && bot.energy > 36) {
+    return 'laser';
+  }
+  if (has('mortar') && !targetAirborne && dist > 35 && dist < 135) {
+    return 'mortar';
+  }
+  if (has('plasma') && dist < 48) {
+    return 'plasma';
+  }
+  if (targetAirborne && dist < 85 && has('chaingun') && bot.ammo.chaingun > 10) {
     return 'chaingun';
   }
-  if (dist < 42 && !targetAirborne && bot.ammo.grenade > 0 && Math.sin(bot.botTimer * 2) > 0.5) {
+  if (dist < 42 && !targetAirborne && has('grenade') && Math.sin(bot.botTimer * 2) > 0.5) {
     return 'grenade';
   }
-  if (bot.ammo.discus > 0) return 'discus';
-  if (bot.ammo.chaingun > 0) return 'chaingun';
-  if (bot.ammo.grenade > 0) return 'grenade';
-  return 'discus';
+  for (let i = 0; i < slots.length; i++) {
+    if (bot.ammo[slots[i]] > 0) return slots[i];
+  }
+  return slots[0];
 }
 
 /**
- * Predictive lead aiming accounting for target velocity and the bot's own 50%
- * velocity inheritance.
+ * Predictive lead aiming accounting for target velocity and velocity inheritance.
  */
 export function computeLeadAim(
   shooter: ActorState,
@@ -166,9 +214,8 @@ export function computeLeadAim(
   const tz = target.pos.z;
 
   const dist = Math.hypot(tx - sx, ty - sy, tz - sz);
-  const tHit = Math.min(2.2, dist / Math.max(1, cfg.muzzleSpeed));
+  const tHit = cfg.isHitscan ? 0 : Math.min(2.2, dist / Math.max(1, cfg.muzzleSpeed));
 
-  // Lead target velocity and compensate for shooter's 50% velocity inheritance
   const leadX = tx + target.vel.x * tHit * 0.85 - shooter.vel.x * cfg.inheritance * tHit;
   const leadY =
     ty +
@@ -191,7 +238,8 @@ export function computeBotInput(
   bot: ActorState,
   actors: ActorState[],
   ctf: CtfState,
-  dt: number
+  dt: number,
+  baseSystems?: BaseSystemsState
 ): MoveInput {
   bot.botTimer += dt;
   const ownTeam = bot.team;
@@ -202,47 +250,66 @@ export function computeBotInput(
   const zSign = ownTeam === 'crimson_talon' ? 1 : -1;
   const altitude = getAltitudeAboveTerrain(bot.pos);
 
-  // Choose primary navigation target by role + live flag state
   let navTarget: Vec3;
   let isPreciseObjective = false;
   let isElevatedStand = false;
   let escapeBurst = false;
+  let packToggle = false;
+  let throwGrenade = false;
+  let repairTargetPos: Vec3 | null = null;
+  let siegeTargetPos: Vec3 | null = null;
+
   const flankSign = bot.id.endsWith('1') || bot.id.endsWith('3') ? 1 : -1;
+  const ownSys = baseSystems?.teams[ownTeam];
+  const enemySys = baseSystems?.teams[enemyTeam];
 
-  if (bot.health < 34 && !isCarryingFlag) {
-    // Detour to home repair pad when low HP
-    navTarget = BASES[ownTeam].repairPad;
+  // Check if home inventory terminal is powered and nearby when wounded or low ammo
+  const homeTerminal = BASES[ownTeam].inventoryStations[0];
+  const distToHomePad = Math.hypot(homeTerminal.x - bot.pos.x, homeTerminal.z - bot.pos.z);
+  const homePowered = ownSys ? ownSys.generator.online : true;
+  const lowAmmo = bot.ammo[bot.loadoutSlots[0]] <= 2;
+
+  // Engineer defender prioritizes repairing damaged friendly Generator / Turrets!
+  const damagedOwnStructure: Vec3 | null =
+    bot.pack === 'repair' && ownSys && !isCarryingFlag && bot.role === 'defender'
+      ? ownSys.generator.health < ownSys.generator.maxHealth * 0.92
+        ? ownSys.generator.pos
+        : ownSys.turrets.find((t) => t.health < t.maxHealth * 0.85)?.pos ?? null
+      : null;
+
+  if ((bot.health < bot.maxHealth * 0.34 || lowAmmo) && !isCarryingFlag && homePowered && distToHomePad < 260) {
+    navTarget = homeTerminal;
     isPreciseObjective = true;
+  } else if (damagedOwnStructure) {
+    navTarget = damagedOwnStructure;
+    isPreciseObjective = true;
+    repairTargetPos = damagedOwnStructure;
   } else if (isCarryingFlag) {
-    // Carrying enemy flag -> race home along ski route
     const route = getCapperRoute(ownTeam, flankSign, true);
-
-    // If carrier picked up a dropped flag already on the home half, skip stale waypoints
-    if (bot.botWaypointIndex < 2 && bot.pos.z * zSign > 20) {
-      bot.botWaypointIndex = 2;
+    if (bot.botWaypointIndex < 3 && bot.pos.z * zSign > 220) {
+      bot.botWaypointIndex = 3;
     }
 
     const idx = Math.min(bot.botWaypointIndex, route.length - 1);
     const wp = route[idx];
-    const advanceRadius = idx === 2 ? 14 : 38;
-    const lowEnough = idx !== 2 || altitude < 12;
+    const advanceRadius = idx === route.length - 2 ? 20 : 68;
+    const lowEnough = idx !== route.length - 2 || altitude < 14;
     if (lowEnough && Math.hypot(wp.x - bot.pos.x, wp.z - bot.pos.z) < advanceRadius && idx < route.length - 1) {
       bot.botWaypointIndex = idx + 1;
     }
 
     const activeIdx = Math.min(bot.botWaypointIndex, route.length - 1);
-    // Boost cleanly away from enemy base right after grabbing the flag
     const distFromEnemyBase = Math.hypot(
       bot.pos.x - BASES[enemyTeam].center.x,
       bot.pos.z - BASES[enemyTeam].center.z
     );
-    if (activeIdx === 0 && distFromEnemyBase < 45) {
+    if (activeIdx === 0 && distFromEnemyBase < 75) {
       escapeBurst = true;
     }
 
     if (activeIdx === route.length - 1 && ownFlag.status === 'DROPPED') {
       const dropDist = Math.hypot(ownFlag.pos.x - bot.pos.x, ownFlag.pos.z - bot.pos.z);
-      if (dropDist < 100) {
+      if (dropDist < 120) {
         navTarget = ownFlag.pos;
         isPreciseObjective = true;
       } else {
@@ -251,26 +318,24 @@ export function computeBotInput(
         isElevatedStand = true;
       }
     } else if (activeIdx === route.length - 1 && ownFlag.status === 'CARRIED') {
-      // Circle safely on home base plateau until teammates recover our flag
       const base = BASES[ownTeam].center;
       const angle = bot.botTimer * 0.7;
       navTarget = {
-        x: base.x + Math.cos(angle) * 20,
+        x: base.x + Math.cos(angle) * 24,
         y: base.y + 1,
-        z: base.z - zSign * 18 + Math.sin(angle) * 10,
+        z: base.z - zSign * 18 + Math.sin(angle) * 12,
       };
       isPreciseObjective = true;
     } else {
       navTarget = route[activeIdx];
-      isPreciseObjective = activeIdx >= 2;
+      const distToActiveWp = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z);
+      isPreciseObjective = activeIdx === route.length - 1 || (activeIdx === route.length - 2 && distToActiveWp < 65);
       isElevatedStand = activeIdx === route.length - 1;
     }
   } else if (ownFlag.status === 'DROPPED' && (bot.role === 'defender' || bot.role === 'chaser')) {
-    // Rush to return dropped friendly flag
     navTarget = ownFlag.pos;
     isPreciseObjective = true;
   } else if (ownFlag.status === 'CARRIED' && bot.role === 'chaser') {
-    // Chase enemy flag carrier
     navTarget = ownFlag.pos;
     isPreciseObjective = Math.hypot(ownFlag.pos.x - bot.pos.x, ownFlag.pos.z - bot.pos.z) < 40;
   } else if (bot.role === 'capper') {
@@ -281,39 +346,55 @@ export function computeBotInput(
       const route = getCapperRoute(ownTeam, flankSign, false);
       const idx = Math.min(bot.botWaypointIndex, route.length - 1);
       const wp = route[idx];
-      const advanceRadius = idx === 2 ? 14 : 38;
-      const lowEnough = idx !== 2 || altitude < 12;
+      const advanceRadius = idx === route.length - 2 ? 20 : 68;
+      const lowEnough = idx !== route.length - 2 || altitude < 14;
       if (lowEnough && Math.hypot(wp.x - bot.pos.x, wp.z - bot.pos.z) < advanceRadius && idx < route.length - 1) {
         bot.botWaypointIndex = idx + 1;
       }
       const activeIdx = Math.min(bot.botWaypointIndex, route.length - 1);
       navTarget = route[activeIdx];
-      isPreciseObjective = activeIdx >= 2;
+      const distToActiveWp = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z);
+      isPreciseObjective = activeIdx === route.length - 1 || (activeIdx === route.length - 2 && distToActiveWp < 65);
       isElevatedStand = activeIdx === route.length - 1;
     } else {
-      // Escort friendly carrier
       navTarget = enemyFlag.pos;
     }
+  } else if (bot.role === 'raider') {
+    // Heavy Juggernaut: raid enemy generator/turrets if online, else anchor enemy/home flag stand
+    if (enemySys && enemySys.generator.online) {
+      const gen = enemySys.generator.pos;
+      // Stand at siege shelling distance (~45m) facing the enemy generator bunker
+      navTarget = {
+        x: gen.x + flankSign * 26,
+        y: gen.y + 1,
+        z: gen.z + zSign * 36,
+      };
+      siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+      isPreciseObjective = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z) < 55;
+    } else {
+      // Heavy-on-Flag (HoF) anchor near home stand
+      const stand = BASES[ownTeam].flagStand;
+      navTarget = { x: stand.x + 8, y: stand.y, z: stand.z - zSign * 14 };
+      isPreciseObjective = true;
+    }
   } else if (bot.role === 'defender') {
-    // Patrol outer perimeter of home base stand
     const base = BASES[ownTeam].center;
     const angle = bot.botTimer * 0.45 + (bot.id.endsWith('4') ? Math.PI : 0);
     navTarget = {
-      x: base.x + Math.cos(angle) * 28,
+      x: base.x + Math.cos(angle) * 38,
       y: base.y + 1,
-      z: base.z + Math.sin(angle) * 28,
+      z: base.z + Math.sin(angle) * 38,
     };
   } else {
-    // Chaser midfield patrol
     const angle = bot.botTimer * 0.35;
     navTarget = {
-      x: Math.cos(angle) * 95,
-      y: 12,
-      z: Math.sin(angle) * 70,
+      x: Math.cos(angle) * 190,
+      y: 16,
+      z: Math.sin(angle) * 140,
     };
   }
 
-  // Desired travel vector & velocity-compensated steering (cancels lateral ski drift)
+  // Desired travel vector & velocity-compensated steering
   const moveDx = navTarget.x - bot.pos.x;
   const moveDz = navTarget.z - bot.pos.z;
   const moveDist = Math.hypot(moveDx, moveDz);
@@ -354,6 +435,7 @@ export function computeBotInput(
   // Find combat target within engagement range
   let bestTarget: ActorState | null = null;
   let bestScore = Infinity;
+  const maxEngageRange = bot.loadoutSlots.includes('laser') ? 210 : 135;
   for (let i = 0; i < actors.length; i++) {
     const other = actors[i];
     if (!other.alive || other.team === ownTeam) continue;
@@ -362,7 +444,7 @@ export function computeBotInput(
       other.pos.y - bot.pos.y,
       other.pos.z - bot.pos.z
     );
-    if (d > 125) continue;
+    if (d > maxEngageRange) continue;
     const isCarrier = ownFlag.status === 'CARRIED' && ownFlag.carrierId === other.id;
     const score = isCarrier ? d * 0.45 : d;
     if (score < bestScore) {
@@ -371,30 +453,109 @@ export function computeBotInput(
     }
   }
 
-  // Determine aim yaw/pitch and fire decision
   let desiredYaw = steerYaw;
   let desiredPitch = 0;
   let shouldFire = false;
 
-  if (bestTarget) {
-    const targetAlt = getAltitudeAboveTerrain(bestTarget.pos);
-    const dist = Math.hypot(
-      bestTarget.pos.x - bot.pos.x,
-      bestTarget.pos.y - bot.pos.y,
-      bestTarget.pos.z - bot.pos.z
-    );
-    bot.weapon = selectBotWeapon(bot, dist, !bestTarget.grounded || targetAlt > 3.5);
-    const lead = computeLeadAim(bot, bestTarget, bot.weapon);
-    // Subtle natural aim sway so duels feel human rather than aimbot-perfect
-    const sway = 0.055 * Math.sin(bot.botTimer * 3.7 + (bot.id.charCodeAt(0) % 7));
-    desiredYaw = lead.yaw + sway;
-    desiredPitch = Math.max(-1.25, Math.min(1.25, lead.pitch + sway * 0.45));
-
-    const yawErr = Math.abs(wrapAngle(desiredYaw - bot.yaw));
-    const maxRange = bot.weapon === 'grenade' ? 68 : bot.weapon === 'chaingun' ? 92 : 112;
-    if (dist < maxRange && yawErr < 0.24) {
-      shouldFire = true;
+  if (repairTargetPos && moveDist < 14) {
+    // Engineer aims at damaged generator/turret and toggles Repair Pack ON
+    const rx = repairTargetPos.x - bot.pos.x;
+    const ry = repairTargetPos.y + 1.5 - (bot.pos.y + PHYSICS.PLAYER_EYE_HEIGHT);
+    const rz = repairTargetPos.z - bot.pos.z;
+    desiredYaw = Math.atan2(-rx, -rz);
+    desiredPitch = Math.max(-1.0, Math.min(1.0, Math.atan2(ry, Math.hypot(rx, rz) || 0.1)));
+    if (!bot.packActive && bot.energy > 12) {
+      packToggle = true;
     }
+  } else {
+    if (bot.pack === 'repair' && bot.packActive && bot.health >= bot.maxHealth * 0.92) {
+      packToggle = true; // Turn off repair pack when done repairing
+    }
+
+    if (bestTarget) {
+      const targetAlt = getAltitudeAboveTerrain(bestTarget.pos);
+      const dist = Math.hypot(
+        bestTarget.pos.x - bot.pos.x,
+        bestTarget.pos.y - bot.pos.y,
+        bestTarget.pos.z - bot.pos.z
+      );
+      bot.weapon = selectBotWeapon(bot, dist, !bestTarget.grounded || targetAlt > 3.5, false);
+      const lead = computeLeadAim(bot, bestTarget, bot.weapon);
+      const sway = 0.055 * Math.sin(bot.botTimer * 3.7 + (bot.id.charCodeAt(0) % 7));
+      desiredYaw = lead.yaw + sway;
+      desiredPitch = Math.max(-1.25, Math.min(1.25, lead.pitch + sway * 0.45));
+
+      const yawErr = Math.abs(wrapAngle(desiredYaw - bot.yaw));
+      const maxRange =
+        bot.weapon === 'laser'
+          ? 220
+          : bot.weapon === 'mortar'
+            ? 140
+            : bot.weapon === 'grenade'
+              ? 68
+              : bot.weapon === 'chaingun'
+                ? 92
+                : 112;
+      if (dist < maxRange && yawErr < 0.24) {
+        let clearShot = true;
+        if (WEAPONS[bot.weapon].splashRadius > 0) {
+          const cosP = Math.cos(bot.pitch);
+          const dx = -Math.sin(bot.yaw) * cosP;
+          const dy = Math.sin(bot.pitch);
+          const dz = -Math.cos(bot.yaw) * cosP;
+          const eyeY = bot.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.16;
+          for (const dCheck of [3.5, 7.5]) {
+            const sx = bot.pos.x + dx * dCheck;
+            const sy = eyeY + dy * dCheck;
+            const sz = bot.pos.z + dz * dCheck;
+            if (sy <= getHeight(sx, sz) + 0.35) {
+              clearShot = false;
+              break;
+            }
+          }
+        }
+        if (clearShot) {
+          shouldFire = true;
+        }
+      }
+
+      // Shield Pack activation under combat pressure for Medium chasers
+      if (bot.pack === 'shield') {
+        const shouldShield = dist < 75 && bot.health < bot.maxHealth * 0.85 && bot.energy > 35;
+        if (shouldShield && !bot.packActive) packToggle = true;
+        else if (!shouldShield && bot.packActive && bot.energy < 25) packToggle = true;
+      }
+
+      // Light chasers/cappers throw Impulse Nitron at enemy flag carrier within 32m!
+      const isEnemyCarrier = ownFlag.status === 'CARRIED' && ownFlag.carrierId === bestTarget.id;
+      if (isEnemyCarrier && dist < 34 && bot.beltGrenades > 0 && bot.beltGrenadeCooldown <= 0 && yawErr < 0.3) {
+        throwGrenade = true;
+      }
+    } else if (siegeTargetPos) {
+      const sDist = Math.hypot(
+        siegeTargetPos.x - bot.pos.x,
+        siegeTargetPos.y - bot.pos.y,
+        siegeTargetPos.z - bot.pos.z
+      );
+      if (sDist < 130) {
+        bot.weapon = selectBotWeapon(bot, sDist, false, true);
+        const cfg = WEAPONS[bot.weapon];
+        const tHit = Math.min(2.4, sDist / Math.max(1, cfg.muzzleSpeed));
+        const dx = siegeTargetPos.x - bot.pos.x;
+        const dy = siegeTargetPos.y - (bot.pos.y + PHYSICS.PLAYER_EYE_HEIGHT) + 0.5 * cfg.gravity * tHit * tHit;
+        const dz = siegeTargetPos.z - bot.pos.z;
+        desiredYaw = Math.atan2(-dx, -dz);
+        desiredPitch = Math.max(-0.9, Math.min(0.9, Math.atan2(dy, Math.hypot(dx, dz) || 0.1)));
+        if (Math.abs(wrapAngle(desiredYaw - bot.yaw)) < 0.22) {
+          shouldFire = true;
+        }
+      }
+    }
+  }
+
+  // Light Energy Pack overcharge burst when climbing/escaping at low energy
+  if (bot.pack === 'energy' && bot.packCooldown <= 0 && bot.energy < 35 && (isCarryingFlag || bot.jetting)) {
+    packToggle = true;
   }
 
   // Smooth yaw/pitch tracking
@@ -403,25 +564,23 @@ export function computeBotInput(
   const nextYaw = bot.yaw + Math.max(-turnRate, Math.min(turnRate, yawDiff));
   const nextPitch = bot.pitch + (desiredPitch - bot.pitch) * Math.min(1, 6 * dt);
 
-  // Convert desired steering direction into local forward/right relative to facing yaw
   const relAngle = wrapAngle(steerYaw - nextYaw);
-  const stopDist = isPreciseObjective ? 0.6 : 4;
+  const stopDist = repairTargetPos ? 8.5 : isPreciseObjective ? 0.6 : 4;
   const forward = moveDist > stopDist ? Math.cos(relAngle) : 0;
   const right = moveDist > stopDist ? -Math.sin(relAngle) : 0;
 
-  // Alpine Ski + Jet decision logic (bounded altitude so bots carve valleys instead of sky-orbiting)
   const n = getNormal(bot.pos.x, bot.pos.z);
   const slopeDot = n.x * dirX + n.z * dirZ;
 
   let wantsSki: boolean;
-  if (isPreciseObjective) {
-    // Release ski on final approach or when drifting sideways so traction locks onto the ramp/flag
+  if (repairTargetPos && moveDist < 20) {
+    wantsSki = false;
+  } else if (isPreciseObjective) {
     wantsSki = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 15);
   } else {
-    wantsSki = moveDist > 16 && perpSpeed < 24 && (slopeDot > 0.02 || alongSpeed > 13);
+    wantsSki = moveDist > 16 && perpSpeed < 28 && (slopeDot > 0.015 || alongSpeed > 12);
   }
 
-  // Jet directly onto elevated flag stands on final approach, or crest valley hills at low altitude
   const needsPlatformClimb =
     isElevatedStand && moveDist < 22 && bot.pos.y < navTarget.y + 0.35;
   const needsHillClimb =
@@ -437,7 +596,6 @@ export function computeBotInput(
     : (needsHillClimb || needsEscapeJet || antiStuckJet) &&
       (bot.energy > 30 || (bot.jetting && bot.energy > 14));
 
-  // Emit rhythmic landing-timed Space taps using the exact same jump-tap ski physics as humans
   const vRelNormal = bot.vel.x * n.x + bot.vel.y * n.y + bot.vel.z * n.z;
   const landingSoon =
     !bot.grounded && vRelNormal < -0.5 && altitude < Math.max(1.6, -vRelNormal * 0.16);
@@ -450,18 +608,19 @@ export function computeBotInput(
     !wantsSki &&
     !jet &&
     bot.grounded &&
-    horizSpeed < 2.2 &&
-    moveDist > 8 &&
-    Math.sin(bot.botTimer * 4.0) > 0.78;
-  const jumpPressed = wantSkiTap || wantObstacleHop;
+    moveDist > 6 &&
+    horizSpeed < 2.5 &&
+    Math.sin(bot.botTimer * 4.0) > 0.85;
 
   return {
     forward,
     right,
-    jumpPressed,
+    jumpPressed: wantSkiTap || wantObstacleHop,
     jet,
     yaw: nextYaw,
     pitch: nextPitch,
     fire: shouldFire,
+    packToggle,
+    throwGrenade,
   };
 }

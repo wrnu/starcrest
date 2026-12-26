@@ -1,4 +1,4 @@
-import { PHYSICS, WEAPONS } from '../game/config';
+import { ARMOR_CLASSES, getActorMaxEnergy, PHYSICS, WEAPON_ORDER, WEAPONS } from '../game/config';
 import { getLookDirection, stepActorPhysics } from '../game/physics';
 import type {
   ActorState,
@@ -90,6 +90,9 @@ export class ClientPredictor {
       yaw: input.yaw,
       pitch: input.pitch,
       fire: input.fire,
+      packToggle: Boolean(input.packToggle),
+      throwGrenade: Boolean(input.throwGrenade),
+      passFlag: Boolean(input.passFlag),
       weapon: actor.weapon,
       clientTimeMs: Math.floor(nowMs) >>> 0,
     };
@@ -103,6 +106,7 @@ export class ClientPredictor {
     if (cmd.fire && actor.alive) {
       const cfg = WEAPONS[actor.weapon];
       if (
+        !cfg.isHitscan &&
         actor.weaponCooldown <= 0 &&
         actor.ammo[actor.weapon] > 0 &&
         (cfg.spinUp <= 0 || actor.chaingunSpin >= cfg.spinUp)
@@ -251,11 +255,22 @@ export class ClientPredictor {
     localActor.vel.x = auth.vel.x;
     localActor.vel.y = auth.vel.y;
     localActor.vel.z = auth.vel.z;
+    const clsChanged = localActor.armorClass !== auth.armorClass;
+    localActor.armorClass = auth.armorClass ?? 'medium';
+    localActor.pack = auth.pack ?? 'shield';
+    localActor.packActive = Boolean(auth.packActive);
+    localActor.packCooldown = auth.packCooldown ?? 0;
+    localActor.beltGrenades = auth.beltGrenades ?? 3;
+    const clsCfg = ARMOR_CLASSES[localActor.armorClass] ?? ARMOR_CLASSES.medium;
+    localActor.maxHealth = auth.maxHealth || clsCfg.maxHealth;
+    localActor.maxEnergy = auth.maxEnergy || getActorMaxEnergy(localActor.armorClass, localActor.pack);
+    localActor.loadoutSlots = [...clsCfg.defaultWeapons];
     localActor.health = auth.health;
     localActor.energy = auth.energy;
-    localActor.ammo.discus = auth.ammo.discus;
-    localActor.ammo.chaingun = auth.ammo.chaingun;
-    localActor.ammo.grenade = auth.ammo.grenade;
+    for (let w = 0; w < WEAPON_ORDER.length; w++) {
+      const wid = WEAPON_ORDER[w];
+      if (auth.ammo[wid] !== undefined) localActor.ammo[wid] = auth.ammo[wid];
+    }
     localActor.weaponCooldown = auth.weaponCooldown;
     localActor.jumpBufferTimer = auth.jumpBufferTimer;
     localActor.skiPulseTimer = auth.skiPulseTimer;
@@ -265,7 +280,7 @@ export class ClientPredictor {
     localActor.deaths = auth.deaths;
     localActor.caps = auth.caps;
 
-    const respawnedOrSwapped = (!prevAlive && auth.alive) || prevTeam !== auth.team;
+    const respawnedOrSwapped = (!prevAlive && auth.alive) || prevTeam !== auth.team || clsChanged;
     if (respawnedOrSwapped || !auth.alive) {
       localActor.yaw = auth.yaw;
       localActor.pitch = auth.pitch;

@@ -2,6 +2,8 @@ import type { SimEvent } from '../game/sim';
 import type {
   NetConnectionState,
   PlayerCommand,
+  ArmorClassId,
+  PackId,
   QuickCommKey,
   RoomPrivacy,
   RoomSummary,
@@ -453,6 +455,14 @@ export class NetClient {
 
   sendQuickComm(key: QuickCommKey): void {
     this.sendControl({ type: 'quick_comms', key });
+  }
+
+  sendSelectLoadout(armorClass: ArmorClassId, pack: PackId): void {
+    this.sendControl({ type: 'select_loadout', armorClass, pack });
+  }
+
+  sendKOut(): void {
+    this.sendControl({ type: 'k_out' });
   }
 
   sendInputPacket(commands: readonly PlayerCommand[]): void {

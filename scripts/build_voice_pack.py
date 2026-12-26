@@ -26,7 +26,7 @@ import soundfile as sf
 
 MODEL_ID = "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit"
 ENGINE_TAG = "qwen3-tts-12hz-1.7b-voicedesign"
-BUDGET_MIB = 0.85
+BUDGET_MIB = 0.90
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = PROJECT_ROOT / "public" / "audio" / "voices"
@@ -51,55 +51,55 @@ PERSONA_INSTRUCTIONS: dict[str, str] = {
 }
 
 VOICE_LINES: list[dict[str, str]] = [
-    # deploy (4)
+    # deploy (4) — played once at match start
     {"id": "deploy_01", "persona": "vanguard_f", "category": "deploy", "text": "Drop-jets hot! Mistfall Valley is ours."},
     {"id": "deploy_02", "persona": "command_m", "category": "deploy", "text": "Systems green—hit the ridge!"},
     {"id": "deploy_03", "persona": "recon_f", "category": "deploy", "text": "Ski-rails locked. Moving out!"},
     {"id": "deploy_04", "persona": "heavy_m", "category": "deploy", "text": "All units, push the valley floor!"},
-    # engage (6)
-    {"id": "engage_01", "persona": "vanguard_f", "category": "engage", "text": "Contact on the ridge—engaging!"},
-    {"id": "engage_02", "persona": "command_m", "category": "engage", "text": "Hostile trooper sighted, opening fire!"},
-    {"id": "engage_03", "persona": "recon_f", "category": "engage", "text": "Locking target—taking the shot!"},
-    {"id": "engage_04", "persona": "heavy_m", "category": "engage", "text": "Moving to intercept!"},
-    {"id": "engage_05", "persona": "vanguard_f", "category": "engage", "text": "Watch your six, incoming!"},
-    {"id": "engage_06", "persona": "command_m", "category": "engage", "text": "Suppressing fire on their flank!"},
-    # ski_boost (4)
-    {"id": "ski_boost_01", "persona": "recon_f", "category": "ski_boost", "text": "Carving down the slope—hitting Mach!"},
-    {"id": "ski_boost_02", "persona": "vanguard_f", "category": "ski_boost", "text": "Full burn on the jets!"},
-    {"id": "ski_boost_03", "persona": "command_m", "category": "ski_boost", "text": "Inbound hot on their ramp!"},
-    {"id": "ski_boost_04", "persona": "heavy_m", "category": "ski_boost", "text": "Airborne—clearing the crest!"},
-    # kill (4)
-    {"id": "kill_01", "persona": "command_m", "category": "kill", "text": "Target neutralized!"},
-    {"id": "kill_02", "persona": "vanguard_f", "category": "kill", "text": "Hostile down, clear the lane!"},
-    {"id": "kill_03", "persona": "recon_f", "category": "kill", "text": "Scrap confirmed!"},
-    {"id": "kill_04", "persona": "heavy_m", "category": "kill", "text": "One less problem on the ice!"},
-    # skyshot (4)
-    {"id": "skyshot_01", "persona": "vanguard_f", "category": "skyshot", "text": "Mid-air direct! Skyshot confirmed!"},
-    {"id": "skyshot_02", "persona": "recon_f", "category": "skyshot", "text": "Bullseye in flight—incredible shot!"},
-    {"id": "skyshot_03", "persona": "command_m", "category": "skyshot", "text": "Pulled him right out of the sky!"},
-    {"id": "skyshot_04", "persona": "heavy_m", "category": "skyshot", "text": "Clean airshot! That's going on the reel!"},
-    # under_fire (4)
-    {"id": "under_fire_01", "persona": "vanguard_f", "category": "under_fire", "text": "Taking heavy fire—shields dropping!"},
-    {"id": "under_fire_02", "persona": "heavy_m", "category": "under_fire", "text": "Armor critical, falling back to repair!"},
-    {"id": "under_fire_03", "persona": "recon_f", "category": "under_fire", "text": "Pinned down by plasma fire!"},
-    {"id": "under_fire_04", "persona": "command_m", "category": "under_fire", "text": "Need backup at the bastion!"},
     # flag_grab (4)
     {"id": "flag_grab_01", "persona": "vanguard_f", "category": "flag_grab", "text": "I've got their flag! Escort me home!"},
     {"id": "flag_grab_02", "persona": "recon_f", "category": "flag_grab", "text": "Flag secured—burning back to base!"},
     {"id": "flag_grab_03", "persona": "command_m", "category": "flag_grab", "text": "Alert! Enemy took our flag—intercept!"},
     {"id": "flag_grab_04", "persona": "heavy_m", "category": "flag_grab", "text": "Our flag is loose, cut them off!"},
+    # flag_drop (2) — NEW v10
+    {"id": "flag_drop_01", "persona": "recon_f", "category": "flag_drop", "text": "Enemy flag is loose—grab it!"},
+    {"id": "flag_drop_02", "persona": "command_m", "category": "flag_drop", "text": "Our flag is down in the valley—return it now!"},
+    # flag_return (2) — NEW v10
+    {"id": "flag_return_01", "persona": "vanguard_f", "category": "flag_return", "text": "Our flag is back on the stand!"},
+    {"id": "flag_return_02", "persona": "command_m", "category": "flag_return", "text": "Flag returned—stand is secure!"},
     # flag_capture (4)
     {"id": "flag_capture_01", "persona": "vanguard_f", "category": "flag_capture", "text": "Touchdown! Point on the board!"},
     {"id": "flag_capture_02", "persona": "command_m", "category": "flag_capture", "text": "Flag captured—keep the pressure on!"},
     {"id": "flag_capture_03", "persona": "recon_f", "category": "flag_capture", "text": "Objective complete! Outstanding run!"},
     {"id": "flag_capture_04", "persona": "heavy_m", "category": "flag_capture", "text": "Score confirmed—re-arm and push!"},
-    # quick_comms (6)
+    # gen_down (2) — NEW v10
+    {"id": "gen_down_01", "persona": "command_m", "category": "gen_down", "text": "Our generator is down! Terminals and turrets offline!"},
+    {"id": "gen_down_02", "persona": "heavy_m", "category": "gen_down", "text": "Enemy generator destroyed! Push their base now!"},
+    # gen_up (2) — NEW v10
+    {"id": "gen_up_01", "persona": "vanguard_f", "category": "gen_up", "text": "Generator back online—base defenses active!"},
+    {"id": "gen_up_02", "persona": "command_m", "category": "gen_up", "text": "Base power restored—terminals are live!"},
+    # base_attack (2) — NEW v10
+    {"id": "base_attack_01", "persona": "heavy_m", "category": "base_attack", "text": "Hostiles breaching our base perimeter!"},
+    {"id": "base_attack_02", "persona": "command_m", "category": "base_attack", "text": "Enemy raider at our generator—need backup!"},
+    # carrier_down (2) — NEW v10
+    {"id": "carrier_down_01", "persona": "recon_f", "category": "carrier_down", "text": "Enemy flag carrier eliminated!"},
+    {"id": "carrier_down_02", "persona": "vanguard_f", "category": "carrier_down", "text": "Carrier down! Recover our flag!"},
+    # skyshot (4)
+    {"id": "skyshot_01", "persona": "vanguard_f", "category": "skyshot", "text": "Mid-air direct! Skyshot confirmed!"},
+    {"id": "skyshot_02", "persona": "recon_f", "category": "skyshot", "text": "Bullseye in flight—incredible shot!"},
+    {"id": "skyshot_03", "persona": "command_m", "category": "skyshot", "text": "Pulled him right out of the sky!"},
+    {"id": "skyshot_04", "persona": "heavy_m", "category": "skyshot", "text": "Clean airshot! That's going on the reel!"},
+    # repair_gen (2) — NEW v10
+    {"id": "repair_gen_01", "persona": "command_m", "category": "repair_gen", "text": "Moving to repair our generator—cover me!"},
+    {"id": "repair_gen_02", "persona": "vanguard_f", "category": "repair_gen", "text": "Patching up base power now!"},
+    # quick_comms (7) — expanded VGS
     {"id": "quick_comms_01", "persona": "vanguard_f", "category": "quick_comms", "text": "Scrap!"},
     {"id": "quick_comms_02", "persona": "vanguard_f", "category": "quick_comms", "text": "I have the flag—cover me!"},
     {"id": "quick_comms_03", "persona": "vanguard_f", "category": "quick_comms", "text": "Defend our flag!"},
     {"id": "quick_comms_04", "persona": "vanguard_f", "category": "quick_comms", "text": "Thanks—owe you one!"},
     {"id": "quick_comms_05", "persona": "vanguard_f", "category": "quick_comms", "text": "Attack their base!"},
     {"id": "quick_comms_06", "persona": "vanguard_f", "category": "quick_comms", "text": "Need cover, coming in hot!"},
+    {"id": "quick_comms_07", "persona": "vanguard_f", "category": "quick_comms", "text": "Repair our generator!"},
 ]
 
 
@@ -359,14 +359,14 @@ def main() -> int:
                 "durationSec": dur,
             })
             print(
-                f"  [{idx + 1:02d}/40] {lid:<16} ({entry['persona']:<10}) "
+                f"  [{idx + 1:02d}/{len(VOICE_LINES)}] {lid:<16} ({entry['persona']:<10}) "
                 f"take={meta['take']} raw={meta['dur']:.2f}s out={dur:.2f}s "
                 f"{sz / 1024:.1f}KB ({meta['gen_s']:.1f}s)",
                 flush=True,
             )
 
     manifest = {
-        "version": 2,
+        "version": 3,
         "engine": ENGINE_TAG,
         "count": len(lines_out),
         "lines": lines_out,

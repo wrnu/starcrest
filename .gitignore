@@ -8,3 +8,4 @@ assets_raw/
 *.blend1
 __pycache__/
 server/dist/
+data/

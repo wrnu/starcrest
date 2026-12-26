@@ -43,8 +43,10 @@
               <div><kbd>RMB</kbd> / <kbd>Shift</kbd> Jetpack</div>
               <div><kbd>LMB</kbd> Fire Weapon</div>
               <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Wheel</kbd> Weapons</div>
-              <div><kbd>V</kbd> Quick-Comms</div>
-              <div><kbd>Tab</kbd> Scoreboard</div>
+              <div><kbd>Q</kbd> Pack &bull; <kbd>G</kbd> Belt Grenade</div>
+              <div><kbd>E</kbd> Inventory Terminal &bull; <kbd>Z</kbd> Scope</div>
+              <div><kbd>F</kbd> Pass Flag &bull; <kbd>C</kbd> 1P/3P &bull; <kbd>K</kbd> Respawn</div>
+              <div><kbd>V</kbd> Radio &bull; <kbd>Tab</kbd> Scores &bull; <kbd>F3</kbd> Telemetry</div>
               <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
             </div>
             <div class="settings-row settings-row-3">
@@ -241,6 +243,11 @@
             <button id="mp-copy-invite-btn" class="secondary-btn" type="button">COPY INVITE</button>
             <button id="mp-leave-btn" class="secondary-btn danger-btn" type="button">LEAVE MATCH</button>
           </div>
+          <div id="pause-telemetry-strip" class="telemetry-strip"></div>
+          <div class="telemetry-btn-row">
+            <button id="pause-export-telemetry-btn" class="mini-btn" type="button">EXPORT TELEMETRY JSON</button>
+            <button id="pause-clear-telemetry-btn" class="mini-btn" type="button">CLEAR TELEMETRY</button>
+          </div>
           <div id="pause-mp-toast" class="mp-status"></div>
         </div>
       </div>
@@ -251,6 +258,11 @@
           <div class="eyebrow">MATCH COMPLETE</div>
           <h2 id="end-title" class="title small">CRIMSON TALON VICTORY</h2>
           <p id="end-summary" class="subtitle"></p>
+          <div id="end-telemetry-strip" class="telemetry-strip"></div>
+          <div class="telemetry-btn-row">
+            <button id="end-export-telemetry-btn" class="mini-btn" type="button">EXPORT TELEMETRY JSON</button>
+            <button id="end-clear-telemetry-btn" class="mini-btn" type="button">CLEAR TELEMETRY</button>
+          </div>
           <div class="btn-row">
             <button id="rematch-btn" class="primary-btn">PLAY REMATCH</button>
             <button id="end-leave-btn" class="secondary-btn danger-btn hidden" type="button">

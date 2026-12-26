@@ -15,6 +15,10 @@ const SHARED_UV_MATERIALS = new Set([
   'AlpineRockShared',
   'PineBark',
   'PineFoliage',
+  'BrushedTitanium',
+  'GunmetalBarrels',
+  'GunmetalDrum',
+  'CarbonUndersuit',
 ]);
 
 const ENV_MODELS = [
@@ -28,6 +32,9 @@ const ENV_MODELS = [
   'base_tower.glb',
   'flag_pole.glb',
   'repair_pad.glb',
+  'inventory_terminal.glb',
+  'base_generator.glb',
+  'base_turret.glb',
 ];
 
 const HERO_MODELS = [
@@ -37,6 +44,12 @@ const HERO_MODELS = [
   'weapon_grenade.glb',
 ];
 
+const V10_WEAPON_MODELS = [
+  'weapon_laser.glb',
+  'weapon_mortar.glb',
+  'weapon_plasma.glb',
+];
+
 describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/014)', () => {
   it('retains TEXCOORD_0 on all 10 shared-texture environment GLBs and trooper_lod1.glb', async () => {
     await MeshoptDecoder.ready;
@@ -44,7 +57,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       .registerExtensions(ALL_EXTENSIONS)
       .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
 
-    for (const file of ENV_MODELS) {
+    for (const file of [...ENV_MODELS, ...V10_WEAPON_MODELS]) {
       const fullPath = path.join(MODELS_DIR, file);
       expect(fs.existsSync(fullPath), `missing ${file}`).toBe(true);
       const doc = await io.read(fullPath);

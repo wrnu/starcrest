@@ -1,11 +1,11 @@
-import { BASES, CTF, MAP, PHYSICS, WEAPONS } from './config';
+import { ARMOR_CLASSES, BASES, createDefaultAmmo, CTF, MAP, PHYSICS, WEAPON_ORDER } from './config';
 import { EMPTY_COLLIDERS } from './physics';
 import { getHeight } from './terrain';
 import type { ActorState, FlagState, Team, Vec3, WorldColliders } from './types';
 
 export type CtfEvent =
   | { type: 'flag_grab'; team: Team; actorId: string; actorName: string; fromBase: boolean }
-  | { type: 'flag_drop'; team: Team; actorId: string; actorName: string; autoReturned: boolean }
+  | { type: 'flag_drop'; team: Team; actorId: string; actorName: string; autoReturned: boolean; passed?: boolean; concussed?: boolean }
   | { type: 'flag_return'; team: Team; byActorName: string | null }
   | { type: 'flag_capture'; scoringTeam: Team; actorId: string; actorName: string; newScore: number }
   | { type: 'match_end'; winner: Team | 'draw' };
@@ -36,6 +36,8 @@ export function createCtfState(): CtfState {
         basePos: cloneVec(BASES.crimson_talon.flagStand),
         carrierId: null,
         dropTimer: 0,
+        pickupLockoutId: null,
+        pickupLockoutTimer: 0,
       },
       azure_spire: {
         team: 'azure_spire',
@@ -45,6 +47,8 @@ export function createCtfState(): CtfState {
         basePos: cloneVec(BASES.azure_spire.flagStand),
         carrierId: null,
         dropTimer: 0,
+        pickupLockoutId: null,
+        pickupLockoutTimer: 0,
       },
     },
     score: {
@@ -60,6 +64,8 @@ export function returnFlagToBase(flag: FlagState): void {
   flag.status = 'AT_BASE';
   flag.carrierId = null;
   flag.dropTimer = 0;
+  flag.pickupLockoutId = null;
+  flag.pickupLockoutTimer = 0;
   flag.pos.x = flag.basePos.x;
   flag.pos.y = flag.basePos.y;
   flag.pos.z = flag.basePos.z;
@@ -196,6 +202,68 @@ export function dropFlagForActor(
   });
 }
 
+export function concussFlagForActor(
+  ctf: CtfState,
+  victim: ActorState,
+  events: CtfEvent[],
+  colliders: WorldColliders = EMPTY_COLLIDERS
+): boolean {
+  const enemyTeam = getEnemyTeam(victim.team);
+  const flag = ctf.flags[enemyTeam];
+  if (flag.status !== 'CARRIED' || flag.carrierId !== victim.id) return false;
+  dropFlagForActor(ctf, victim, events, colliders);
+  flag.pickupLockoutId = victim.id;
+  flag.pickupLockoutTimer = 1.2;
+  const last = events[events.length - 1];
+  if (last && last.type === 'flag_drop') {
+    last.concussed = true;
+  }
+  return true;
+}
+
+export function passFlagForActor(
+  ctf: CtfState,
+  actor: ActorState,
+  lookDir: Vec3,
+  events: CtfEvent[],
+  colliders: WorldColliders = EMPTY_COLLIDERS
+): boolean {
+  if (!actor.alive) return false;
+  const enemyTeam = getEnemyTeam(actor.team);
+  const flag = ctf.flags[enemyTeam];
+  if (flag.status !== 'CARRIED' || flag.carrierId !== actor.id) return false;
+
+  const norm = Math.hypot(lookDir.x, lookDir.y, lookDir.z) || 1;
+  const lx = lookDir.x / norm;
+  const ly = lookDir.y / norm;
+  const lz = lookDir.z / norm;
+
+  flag.status = 'DROPPED';
+  flag.carrierId = null;
+  flag.dropTimer = CTF.FLAG_DROP_RETURN_SEC;
+  flag.pickupLockoutId = actor.id;
+  flag.pickupLockoutTimer = 0.5;
+
+  const startY = actor.pos.y + 1.5;
+  const supportY = sampleFlagSupportHeight(actor.pos.x, startY, actor.pos.z, colliders);
+  flag.pos.x = actor.pos.x + lx * 1.1;
+  flag.pos.y = Math.max(startY, supportY + 0.5);
+  flag.pos.z = actor.pos.z + lz * 1.1;
+  flag.vel.x = lx * 24 + actor.vel.x * 0.85;
+  flag.vel.y = Math.max(4.5, ly * 24 + actor.vel.y * 0.85 + 3.0);
+  flag.vel.z = lz * 24 + actor.vel.z * 0.85;
+
+  events.push({
+    type: 'flag_drop',
+    team: enemyTeam,
+    actorId: actor.id,
+    actorName: actor.name,
+    autoReturned: false,
+    passed: true,
+  });
+  return true;
+}
+
 function dist3(a: Vec3, b: Vec3): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
@@ -204,7 +272,8 @@ export function stepCtf(
   ctf: CtfState,
   actors: ActorState[],
   dt: number,
-  colliders: WorldColliders = EMPTY_COLLIDERS
+  colliders: WorldColliders = EMPTY_COLLIDERS,
+  handleLegacyRepairPad = true
 ): CtfEvent[] {
   const events: CtfEvent[] = [];
   if (ctf.winner !== null) return events;
@@ -266,6 +335,10 @@ export function stepCtf(
         flag.vel.z *= Math.max(0, 1 - 6 * dt);
       }
 
+      if (flag.pickupLockoutTimer && flag.pickupLockoutTimer > 0) {
+        flag.pickupLockoutTimer = Math.max(0, flag.pickupLockoutTimer - dt);
+        if (flag.pickupLockoutTimer <= 0) flag.pickupLockoutId = null;
+      }
       flag.dropTimer -= dt;
       if (flag.dropTimer <= 0 || isOutOfBoundsPos(flag.pos)) {
         returnFlagToBase(flag);
@@ -279,15 +352,19 @@ export function stepCtf(
     const actor = actors[i];
     if (!actor.alive) continue;
 
-    // 1. Friendly repair / inventory pad
+    // 1. Friendly repair / inventory pad (handled by stepBaseSystems when integrated in MatchSimulation)
     const pad = BASES[actor.team].repairPad;
     const padDist = Math.hypot(actor.pos.x - pad.x, actor.pos.z - pad.z);
-    if (padDist <= CTF.REPAIR_PAD_RADIUS && Math.abs(actor.pos.y - pad.y) <= 3.0) {
+    if (handleLegacyRepairPad && padDist <= CTF.REPAIR_PAD_RADIUS && Math.abs(actor.pos.y - pad.y) <= 3.0) {
       actor.health = Math.min(actor.maxHealth, actor.health + CTF.REPAIR_HP_PER_SEC * dt);
-      actor.ammo.discus = WEAPONS.discus.maxAmmo;
-      actor.ammo.chaingun = WEAPONS.chaingun.maxAmmo;
-      actor.ammo.grenade = WEAPONS.grenade.maxAmmo;
-      actor.energy = Math.min(PHYSICS.MAX_ENERGY, actor.energy + 30 * dt);
+      const full = createDefaultAmmo();
+      for (let w = 0; w < WEAPON_ORDER.length; w++) {
+        actor.ammo[WEAPON_ORDER[w]] = full[WEAPON_ORDER[w]];
+      }
+      const cls = ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
+      actor.beltGrenades = cls.maxBeltGrenades;
+      const maxEn = actor.maxEnergy > 0 ? actor.maxEnergy : PHYSICS.MAX_ENERGY;
+      actor.energy = Math.min(maxEn, actor.energy + 30 * dt);
     }
 
     const ownFlag = ctf.flags[actor.team];
@@ -301,8 +378,13 @@ export function stepCtf(
       events.push({ type: 'flag_return', team: actor.team, byActorName: actor.name });
     }
 
-    // 3. Touching enemy flag (AT_BASE or DROPPED) -> grab
+    // 3. Touching enemy flag (AT_BASE or DROPPED) -> grab (respecting flag-pass / concuss pickup lockout)
+    const lockedOut =
+      enemyFlag.status === 'DROPPED' &&
+      enemyFlag.pickupLockoutId === actor.id &&
+      (enemyFlag.pickupLockoutTimer ?? 0) > 0;
     if (
+      !lockedOut &&
       (enemyFlag.status === 'AT_BASE' || enemyFlag.status === 'DROPPED') &&
       dist3(actorCenter, enemyFlag.pos) <= CTF.FLAG_TOUCH_RADIUS
     ) {

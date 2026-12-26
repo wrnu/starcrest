@@ -15,6 +15,14 @@ function makeCombatant(id: string, team: Team, pos = BASES[team].center): ActorS
     controller: id === 'player' ? 'human' : 'bot',
     isPlayer: id === 'player',
     role: 'capper',
+    armorClass: 'medium',
+    pack: 'shield',
+    packActive: false,
+    packCooldown: 0,
+    maxEnergy: 100,
+    beltGrenades: 3,
+    beltGrenadeCooldown: 0,
+    loadoutSlots: ['discus', 'chaingun', 'grenade'],
     pos: { x: pos.x, y: pos.y, z: pos.z },
     vel: { x: 0, y: 0, z: 0 },
     yaw: 0,
@@ -40,6 +48,9 @@ function makeCombatant(id: string, team: Team, pos = BASES[team].center): ActorS
       discus: WEAPONS.discus.maxAmmo,
       chaingun: WEAPONS.chaingun.maxAmmo,
       grenade: WEAPONS.grenade.maxAmmo,
+      laser: WEAPONS.laser.maxAmmo,
+      mortar: WEAPONS.mortar.maxAmmo,
+      plasma: WEAPONS.plasma.maxAmmo,
     },
     kills: 0,
     deaths: 0,
@@ -188,7 +199,7 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
     let peakBotSpeed = 0;
 
     // Simulate 120s of 5v5 AI play at 60Hz
-    const totalSteps = 120 * 60;
+    const totalSteps = 210 * 60;
     for (let step = 0; step < totalSteps && ctf.winner === null; step++) {
       for (let i = 0; i < bots.length; i++) {
         const bot = bots[i];

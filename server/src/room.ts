@@ -1,6 +1,9 @@
 import { PHYSICS } from '../../src/game/config';
+import type { TelemetryStore } from './telemetryStore';
 import { MatchSimulation, type SimEvent } from '../../src/game/sim';
 import type {
+  ArmorClassId,
+  PackId,
   PlayerCommand,
   QuickCommKey,
   RoomPrivacy,
@@ -53,6 +56,7 @@ export interface MatchRoomOptions {
   seed?: number;
   teamSize?: number;
   autoStart?: boolean;
+  telemetryStore?: TelemetryStore;
 }
 
 export class MatchRoom {
@@ -75,6 +79,11 @@ export class MatchRoom {
   private accumNs = 0n;
   private timer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
+  private readonly telemetryStore?: TelemetryStore;
+  private readonly tickDurationsMs: number[] = [];
+  private matchStartTick = 0;
+  private genOnlineTicks = 0;
+  private genTotalTicks = 0;
 
   constructor(opts: MatchRoomOptions) {
     this.code = opts.code;
@@ -82,6 +91,7 @@ export class MatchRoom {
     this.privacy = opts.privacy;
     // Enforce spec invariant: botBackfill=false only honored for private rooms
     this.botBackfill = opts.privacy === 'private' ? opts.botBackfill : true;
+    this.telemetryStore = opts.telemetryStore;
     const teamSize = opts.teamSize ?? 5;
     this.maxHumans = teamSize * 2;
     this.sim = new MatchSimulation({
@@ -185,6 +195,8 @@ export class MatchRoom {
       team: a.team,
       controller: a.controller,
       role: a.role,
+      armorClass: a.armorClass,
+      pack: a.pack,
     }));
   }
 
@@ -287,6 +299,31 @@ export class MatchRoom {
     this.flushImmediateEvents(this.sim.drainPendingEvents());
   }
 
+  handleSelectLoadout(clientId: string, armorClass: ArmorClassId, pack: PackId): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    const res = this.sim.selectLoadout(player.actorId, armorClass, pack);
+    if (!res.ok) {
+      player.socket.sendJson({
+        type: 'error',
+        code: 'LOADOUT_DENIED',
+        message: res.reason ?? 'Cannot change loadout here.',
+      });
+      return;
+    }
+    this.broadcastRoster();
+    this.broadcastSnapshots();
+  }
+
+  handleKOut(clientId: string): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    if (this.sim.kOutActor(player.actorId)) {
+      this.flushImmediateEvents(this.sim.drainPendingEvents());
+      this.broadcastSnapshots();
+    }
+  }
+
   handleClientInputs(clientId: string, commands: PlayerCommand[]): void {
     const player = this.clients.get(clientId);
     if (!player || commands.length === 0) return;
@@ -385,6 +422,10 @@ export class MatchRoom {
         this.rematchCountdownSec = Math.max(0, this.rematchCountdownSec - PHYSICS.FIXED_DT);
         if (this.rematchCountdownSec <= 0) {
           this.sim.resetForRematch((this.sim.config.seed + 1013904223) >>> 0);
+          this.matchStartTick = this.sim.tick;
+          this.tickDurationsMs.length = 0;
+          this.genOnlineTicks = 0;
+          this.genTotalTicks = 0;
           this.syncSlotAssignments();
           this.broadcastRoster();
           this.broadcastSnapshots();
@@ -426,7 +467,17 @@ export class MatchRoom {
       }
     }
 
+    const t0 = process.hrtime.bigint();
     const tickEvents = this.sim.step(PHYSICS.FIXED_DT, humanInputs, leadSecByActor);
+    this.genTotalTicks += 2;
+    if (this.sim.baseSystems.teams.crimson_talon.generator.online) this.genOnlineTicks += 1;
+    if (this.sim.baseSystems.teams.azure_spire.generator.online) this.genOnlineTicks += 1;
+    const tickMs = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (this.tickDurationsMs.length < 3600) {
+      this.tickDurationsMs.push(tickMs);
+    } else {
+      this.tickDurationsMs[this.sim.tick % 3600] = tickMs;
+    }
     let urgent = false;
     for (let i = 0; i < tickEvents.length; i++) {
       const ev = tickEvents[i];
@@ -434,6 +485,7 @@ export class MatchRoom {
       if (
         ev.kind === 'comms' ||
         ev.kind === 'roster' ||
+        ev.kind === 'base' ||
         (ev.kind === 'weapon' && ev.event.type === 'kill') ||
         (ev.kind === 'ctf' &&
           (ev.event.type === 'flag_capture' || ev.event.type === 'match_end'))
@@ -442,6 +494,25 @@ export class MatchRoom {
       }
       if (ev.kind === 'ctf' && ev.event.type === 'match_end') {
         this.rematchCountdownSec = REMATCH_DELAY_SEC;
+        if (this.telemetryStore) {
+          let tickP95 = 0;
+          if (this.tickDurationsMs.length > 0) {
+            const sorted = [...this.tickDurationsMs].sort((a, b) => a - b);
+            tickP95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+          }
+          this.telemetryStore.recordServerMatch({
+            roomCode: this.code,
+            durationSec: (this.sim.tick - this.matchStartTick) * PHYSICS.FIXED_DT,
+            humanCount: this.clients.size,
+            winner: ev.event.winner,
+            score: {
+              crimson_talon: this.sim.ctf.score.crimson_talon,
+              azure_spire: this.sim.ctf.score.azure_spire,
+            },
+            tickMsP95: tickP95,
+            generatorUptimePct: this.genTotalTicks > 0 ? (this.genOnlineTicks / this.genTotalTicks) * 100 : 100,
+          });
+        }
       }
     }
 
@@ -474,6 +545,13 @@ export class MatchRoom {
       controller: a.controller,
       weapon: a.weapon,
       role: a.role,
+      armorClass: a.armorClass,
+      pack: a.pack,
+      packActive: a.packActive,
+      packCooldown: a.packCooldown,
+      beltGrenades: a.beltGrenades,
+      maxHealth: a.maxHealth,
+      maxEnergy: a.maxEnergy,
       alive: a.alive,
       grounded: a.grounded,
       skiing: a.skiing,
@@ -511,6 +589,8 @@ export class MatchRoom {
 
     const ctFlag = this.sim.ctf.flags.crimson_talon;
     const asFlag = this.sim.ctf.flags.azure_spire;
+    const ctSys = this.sim.baseSystems.teams.crimson_talon;
+    const asSys = this.sim.baseSystems.teams.azure_spire;
 
     return {
       serverTick: this.sim.tick,
@@ -539,6 +619,48 @@ export class MatchRoom {
           dropTimer: asFlag.dropTimer,
           pos: asFlag.pos,
           vel: asFlag.vel,
+        },
+      },
+      baseSystems: {
+        crimson_talon: {
+          generatorHp: ctSys.generator.health,
+          generatorOnline: ctSys.generator.online,
+          radarHp: ctSys.radar.health,
+          radarOnline: ctSys.radar.online,
+          turrets: [
+            {
+              hp: ctSys.turrets[0].health,
+              online: ctSys.turrets[0].online,
+              yaw: ctSys.turrets[0].yaw,
+              pitch: ctSys.turrets[0].pitch,
+            },
+            {
+              hp: ctSys.turrets[1].health,
+              online: ctSys.turrets[1].online,
+              yaw: ctSys.turrets[1].yaw,
+              pitch: ctSys.turrets[1].pitch,
+            },
+          ],
+        },
+        azure_spire: {
+          generatorHp: asSys.generator.health,
+          generatorOnline: asSys.generator.online,
+          radarHp: asSys.radar.health,
+          radarOnline: asSys.radar.online,
+          turrets: [
+            {
+              hp: asSys.turrets[0].health,
+              online: asSys.turrets[0].online,
+              yaw: asSys.turrets[0].yaw,
+              pitch: asSys.turrets[0].pitch,
+            },
+            {
+              hp: asSys.turrets[1].health,
+              online: asSys.turrets[1].online,
+              yaw: asSys.turrets[1].yaw,
+              pitch: asSys.turrets[1].pitch,
+            },
+          ],
         },
       },
       actors,

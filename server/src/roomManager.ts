@@ -1,6 +1,7 @@
 import type { RoomPrivacy, RoomSummary } from '../../src/game/types';
 import { sanitizeRoomCode, sanitizeRoomName } from '../../src/net/protocol';
 import { MatchRoom } from './room';
+import type { TelemetryStore } from './telemetryStore';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const EMPTY_GC_MS = 60_000;
@@ -8,9 +9,11 @@ const EMPTY_GC_MS = 60_000;
 export class RoomManager {
   private readonly rooms = new Map<string, MatchRoom>();
   private readonly maxRooms: number;
+  private readonly telemetryStore?: TelemetryStore;
   private gcTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(maxRooms?: number) {
+  constructor(maxRooms?: number, telemetryStore?: TelemetryStore) {
+    this.telemetryStore = telemetryStore;
     const envMax = Number(process.env.MAX_ROOMS);
     this.maxRooms =
       maxRooms ?? (Number.isFinite(envMax) && envMax > 0 ? Math.floor(envMax) : 24);
@@ -89,6 +92,7 @@ export class RoomManager {
       name,
       privacy,
       botBackfill,
+      telemetryStore: this.telemetryStore,
     });
     this.rooms.set(code, room);
     return { ok: true, room };

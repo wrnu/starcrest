@@ -11,6 +11,7 @@ import {
 } from '../../src/net/protocol';
 import type { MatchRoom, RoomClientSocket } from './room';
 import { RoomManager } from './roomManager';
+import { MAX_TELEMETRY_BODY_BYTES, TelemetryStore } from './telemetryStore';
 
 const HEARTBEAT_MS = 15_000;
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
@@ -50,12 +51,14 @@ export interface StarcrestServerOptions {
   distDir?: string;
   maxRooms?: number;
   roomCreateCooldownMs?: number;
+  telemetryFilePath?: string;
 }
 
 export interface StarcrestServerHandle {
   readonly server: http.Server;
   readonly wss: WebSocketServer;
   readonly rooms: RoomManager;
+  readonly telemetry: TelemetryStore;
   readonly port: number;
   close(): Promise<void>;
 }
@@ -93,7 +96,8 @@ export function createStarcrestServer(
   options: StarcrestServerOptions = {}
 ): Promise<StarcrestServerHandle> {
   const startedAtMs = Date.now();
-  const rooms = new RoomManager(options.maxRooms);
+  const telemetry = new TelemetryStore(options.telemetryFilePath);
+  const rooms = new RoomManager(options.maxRooms, telemetry);
   const roomCreateCooldownMs = options.roomCreateCooldownMs ?? ROOM_CREATE_COOLDOWN_MS;
   const distDir = resolveDistDir(options.distDir);
   let nextClientNum = 1;
@@ -125,6 +129,57 @@ export function createStarcrestServer(
         'Cache-Control': 'no-store',
       });
       res.end(body);
+      return;
+    }
+
+    if (method === 'GET' && urlPath === '/api/telemetry/summary') {
+      const body = JSON.stringify(telemetry.getSummary());
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(body);
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/telemetry') {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let aborted = false;
+      req.on('data', (chunk: Buffer) => {
+        if (aborted) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_TELEMETRY_BODY_BYTES) {
+          aborted = true;
+          res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Telemetry payload exceeds 64 KiB limit.' }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (aborted) return;
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        const ip = req.socket.remoteAddress ?? 'unknown';
+        const result = telemetry.ingestClientJson(rawBody, ip);
+        if (!result.ok) {
+          res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: result.error }));
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ ok: true, id: result.id }));
+      });
+      req.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'Request stream error.' }));
+        }
+      });
       return;
     }
 
@@ -413,6 +468,16 @@ export function createStarcrestServer(
           session.room.handleQuickComm(session.clientId, msg.key);
           break;
         }
+        case 'select_loadout': {
+          if (!session.room) return;
+          session.room.handleSelectLoadout(session.clientId, msg.armorClass, msg.pack);
+          break;
+        }
+        case 'k_out': {
+          if (!session.room) return;
+          session.room.handleKOut(session.clientId);
+          break;
+        }
         case 'ping': {
           session.sendJson({
             type: 'pong',
@@ -465,6 +530,7 @@ export function createStarcrestServer(
         server,
         wss,
         rooms,
+        telemetry,
         port: boundPort,
         close: async () => {
           clearInterval(heartbeat);

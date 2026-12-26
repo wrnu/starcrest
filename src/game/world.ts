@@ -18,8 +18,10 @@ import {
   disposeGameAssets,
   type GameAssets,
 } from './assets';
-import { BASE_GEOMETRY, BASES, createBaseColliders, MAP } from './config';
+import { ARMOR_CLASSES, BASE_GEOMETRY, BASES, createBaseColliders, MAP, MIDFIELD_STATION } from './config';
+import type { BaseSystemsState } from './baseSystems';
 import type { AudioTelemetry } from './audio';
+import type { TelemetrySessionReport } from './telemetry';
 import {
   applyAerialPerspectiveFog,
   buildSeamlessAlpineVistaGeometry,
@@ -122,6 +124,7 @@ export interface StarcrestDebugApi {
   readonly interpDelayMs: number;
   readonly reconcileErrorM: number;
   triggerTestFx: (kind: TestFxKind) => void;
+  getTelemetry: () => TelemetrySessionReport | null;
 }
 
 declare global {
@@ -151,7 +154,7 @@ function createSeamlessAlpineVista(material: THREE.Material): THREE.Mesh {
 }
 
 function createTerrainMesh(material: THREE.Material): THREE.Mesh {
-  const segs = 256;
+  const segs = MAP.TERRAIN_SEGMENTS;
   const geo = new THREE.PlaneGeometry(MAP.SIZE, MAP.SIZE, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -183,6 +186,8 @@ interface ActorVisual {
   flameMat: THREE.ShaderMaterial;
   weaponMount: THREE.Group;
   weapons: Record<WeaponId, THREE.Group>;
+  shieldMesh: THREE.Mesh;
+  shieldMat: THREE.MeshBasicMaterial;
   muzzleFlash: THREE.Group;
   muzzleGeo: THREE.BufferGeometry;
   muzzleMat: THREE.ShaderMaterial;
@@ -211,6 +216,9 @@ interface ViewmodelRig {
   discus: THREE.Group;
   chaingun: THREE.Group;
   grenade: THREE.Group;
+  laser: THREE.Group;
+  mortar: THREE.Group;
+  plasma: THREE.Group;
   spinDisc: THREE.Object3D | null;
   barrelCluster: THREE.Object3D | null;
   ammoDrum: THREE.Object3D | null;
@@ -268,6 +276,7 @@ export class GameWorld {
 
   // Camera dynamic FOV & ski-carve roll state
   private baseFov = 90;
+  private zoomLevel: 1 | 2.5 | 5 = 1;
   private currentFov = 90;
   private currentRoll = 0;
   private landingDipY = 0;
@@ -276,6 +285,7 @@ export class GameWorld {
   private debugAudioGetter: (() => AudioTelemetry) | null = null;
   private debugNetGetter: (() => NetDebugTelemetry) | null = null;
   private debugTriggerFx: ((kind: TestFxKind) => void) | null = null;
+  private debugTelemetryGetter: (() => TelemetrySessionReport) | null = null;
   private readonly activeActorIds = new Set<string>();
 
   // First-person hero weapon viewmodels
@@ -299,6 +309,28 @@ export class GameWorld {
   private readonly radarDishes: THREE.Object3D[] = [];
   private readonly repairEmitters: THREE.Object3D[] = [];
   private readonly beaconBeams: THREE.Mesh[] = [];
+  private readonly terminalStatusMats: Array<{ team: Team | 'neutral'; mat: THREE.MeshStandardMaterial }> = [];
+  private readonly generatorVisuals: Partial<
+    Record<
+      Team,
+      {
+        rings: THREE.Object3D | null;
+        coreMats: THREE.MeshStandardMaterial[];
+        pos: Vec3;
+      }
+    >
+  > = {};
+  private readonly turretVisuals: Partial<
+    Record<
+      Team,
+      Array<{
+        yawNode: THREE.Object3D | null;
+        barrelNode: THREE.Object3D | null;
+        sensorMats: THREE.MeshStandardMaterial[];
+      }>
+    >
+  > = {};
+  private readonly radarByTeam: Partial<Record<Team, THREE.Object3D[]>> = {};
   private readonly extraDisposables: Array<{ dispose(): void }> = [];
   private thirdPersonWeaponTemplates: Record<WeaponId, THREE.Group> | null = null;
 
@@ -306,6 +338,8 @@ export class GameWorld {
   private readonly discusPool: THREE.Group[] = [];
   private readonly chaingunPool: THREE.Mesh[] = [];
   private readonly grenadePool: THREE.Mesh[] = [];
+  private readonly mortarPool: THREE.Mesh[] = [];
+  private readonly plasmaPool: THREE.Mesh[] = [];
 
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEjectPos = new THREE.Vector3();
@@ -349,12 +383,12 @@ export class GameWorld {
     this.renderer = renderer;
     this.assets = assets;
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xc4d8ea, 0.00095);
+    this.scene.fog = new THREE.FogExp2(0xc4d8ea, 0.00055);
     this.colliders = createBaseColliders();
 
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(90, w / h, 0.12, 2200);
+    this.camera = new THREE.PerspectiveCamera(90, w / h, 0.12, 3600);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.microDetailTex = createMicroDetailTexture(maxAniso);
@@ -416,6 +450,7 @@ export class GameWorld {
     // Symmetrical Crimson Talon & Azure Spire Trim-Sheet PBR Bases
     this.buildBase('crimson_talon');
     this.buildBase('azure_spire');
+    this.buildMidfieldStation();
 
     // CTF Flags (machined lance + vertex-waving cloth)
     this.flagVisuals = {
@@ -622,7 +657,7 @@ export class GameWorld {
       this.scene.environmentRotation.set(0, THREE.MathUtils.degToRad(38), 0);
     } else {
       const sky = new Sky();
-      sky.scale.setScalar(1800);
+      sky.scale.setScalar(3400);
       const uniforms = sky.material.uniforms;
       uniforms['turbidity'].value = 2.6;
       uniforms['rayleigh'].value = 1.35;
@@ -659,8 +694,8 @@ export class GameWorld {
       fog: false,
     });
     const sunSprite = new THREE.Sprite(sunSpriteMat);
-    sunSprite.position.copy(this.sunDir).multiplyScalar(1150);
-    sunSprite.scale.setScalar(260);
+    sunSprite.position.copy(this.sunDir).multiplyScalar(2200);
+    sunSprite.scale.setScalar(420);
     this.scene.add(sunSprite);
   }
 
@@ -668,10 +703,38 @@ export class GameWorld {
     getAudioTelemetry?: () => AudioTelemetry;
     getNetTelemetry?: () => NetDebugTelemetry;
     triggerTestFx?: (kind: TestFxKind) => void;
+    getTelemetry?: () => TelemetrySessionReport;
   }): void {
     if (hooks.getAudioTelemetry) this.debugAudioGetter = hooks.getAudioTelemetry;
     if (hooks.getNetTelemetry) this.debugNetGetter = hooks.getNetTelemetry;
     if (hooks.triggerTestFx) this.debugTriggerFx = hooks.triggerTestFx;
+    if (hooks.getTelemetry) this.debugTelemetryGetter = hooks.getTelemetry;
+  }
+
+  getLiveRenderStats(): { calls: number; triangles: number; geometries: number; textures: number; quality: GraphicsQuality } {
+    return {
+      calls: this.lastSceneCalls,
+      triangles: this.lastSceneTriangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+      quality: this.quality,
+    };
+  }
+
+  getGpuRendererName(): string {
+    try {
+      const gl = this.renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const val = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+        if (typeof val === 'string' && val.trim()) return val.trim().slice(0, 128);
+      }
+      const fallback = gl.getParameter(gl.RENDERER);
+      if (typeof fallback === 'string' && fallback.trim()) return fallback.trim().slice(0, 128);
+    } catch {
+      // ignore WebGL query errors
+    }
+    return 'unknown';
   }
 
   private installDebugHook(): void {
@@ -742,6 +805,8 @@ export class GameWorld {
           self.debugTriggerFx(kind);
         }
       },
+      getTelemetry: (): TelemetrySessionReport | null =>
+        self.debugTelemetryGetter ? self.debugTelemetryGetter() : null,
     };
   }
 
@@ -754,10 +819,12 @@ export class GameWorld {
     const dNorth = Math.hypot(x, z + MAP.BASE_Z);
     if (Math.min(dSouth, dNorth) < MAP.BASE_BLEND_RADIUS + 10) return true;
 
+    if (Math.hypot(x, z) < MAP.MIDFIELD_BLEND_RADIUS + 8) return true;
+
     const ax = Math.abs(x);
     const az = Math.abs(z);
-    if (ax >= 75 && ax <= 145 && az < 165) return true;
-    if (ax < 28 && az < 215) return true;
+    if (ax >= 175 && ax <= 305 && az < 340) return true;
+    if (ax < 36 && az < MAP.BASE_Z - 10) return true;
     if (ax > MAP.SOFT_BOUNDARY - 12 || az > MAP.SOFT_BOUNDARY - 12) return true;
 
     return false;
@@ -767,7 +834,8 @@ export class GameWorld {
     source: THREE.Group,
     transforms: THREE.Matrix4[],
     castShadow: boolean,
-    receiveShadow: boolean
+    receiveShadow: boolean,
+    respectSourceCastShadow = false
   ): void {
     if (transforms.length === 0) return;
 
@@ -796,7 +864,7 @@ export class GameWorld {
         mat,
         transforms.length
       );
-      inst.castShadow = castShadow;
+      inst.castShadow = respectSourceCastShadow ? (castShadow && srcMesh.castShadow) : castShadow;
       inst.receiveShadow = receiveShadow;
 
       // Custom alpha-tested depth material for branch-card pine canopies so CSM casts real needle shadows
@@ -945,7 +1013,7 @@ export class GameWorld {
       );
 
       // Use LOD0 in central valley & base approaches, LOD1 on far perimeter ridges
-      if (Math.hypot(x, z) < 250) {
+      if (Math.hypot(x, z) < 340) {
         pineLod0Transforms.push(mat);
       } else {
         pineLod1Transforms.push(mat);
@@ -1013,32 +1081,44 @@ export class GameWorld {
     this.setupCsmForObject(platform);
     this.scene.add(platform);
 
-    // 2. North & South Ski Launch Ramps (7.5 x 4.4 x 11 exact match to RampCollider)
-    const northRamp = cloneTeamModel(this.assets.models.base_ramp, team, true, true);
-    northRamp.position.set(cx, baseY, cz - platD / 2 - rampLen / 2);
-    northRamp.rotation.y = 0;
-    this.setupCsmForObject(northRamp);
-    this.scene.add(northRamp);
-
-    const southRamp = cloneTeamModel(this.assets.models.base_ramp, team, true, true);
-    southRamp.position.set(cx, baseY, cz + platD / 2 + rampLen / 2);
-    southRamp.rotation.y = Math.PI;
-    this.setupCsmForObject(southRamp);
-    this.scene.add(southRamp);
+    // 2. North & South Ski Launch Ramps instanced together per base (saves 4 draw calls)
+    const rampProto = cloneTeamModel(this.assets.models.base_ramp, team, true, true);
+    const rampMats = [
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(cx, baseY, cz - platD / 2 - rampLen / 2),
+        new THREE.Quaternion(),
+        new THREE.Vector3(1, 1, 1)
+      ),
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(cx, baseY, cz + platD / 2 + rampLen / 2),
+        new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI),
+        new THREE.Vector3(1, 1, 1)
+      ),
+    ];
+    this.createInstancedProp(rampProto, rampMats, true, true, true);
 
     // 3. Twin Flanking Armored Watchtowers (5.5 x 14 x 5.5 + rotating RadarDish)
+    // Instance the 5 static tower sub-meshes across both flanking towers per base (-10 draw calls total),
+    // while keeping each tower's RadarDish independently rotating.
     const towerOffsets = [-BASE_GEOMETRY.TOWER_OFFSET_X, BASE_GEOMETRY.TOWER_OFFSET_X];
+    const towerRotY = team === 'crimson_talon' ? 0 : Math.PI;
+    const towerQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), towerRotY);
+    const towerUnit = new THREE.Vector3(1, 1, 1);
+    const towerProto = cloneTeamModel(this.assets.models.base_tower, team, true, true);
+    const protoRadar = towerProto.getObjectByName('RadarDish');
+    if (protoRadar && protoRadar.parent) {
+      protoRadar.parent.remove(protoRadar);
+    }
+    const towerMatrices = towerOffsets.map((ox) =>
+      new THREE.Matrix4().compose(new THREE.Vector3(cx + ox, baseY, cz), towerQuat, towerUnit)
+    );
+    this.createInstancedProp(towerProto, towerMatrices, true, true, true);
+
     for (let i = 0; i < towerOffsets.length; i++) {
+      // Extract animated RadarDish & exhaust vent world positions from lightweight tower clone
       const tower = cloneTeamModel(this.assets.models.base_tower, team, true, true);
       tower.position.set(cx + towerOffsets[i], baseY, cz);
-      tower.rotation.y = team === 'crimson_talon' ? 0 : Math.PI;
-      const radar = tower.getObjectByName('RadarDish');
-      if (radar) {
-        radar.rotation.y = i * 1.7;
-        this.radarDishes.push(radar);
-      }
-      this.setupCsmForObject(tower);
-      this.scene.add(tower);
+      tower.rotation.y = towerRotY;
       tower.updateMatrixWorld(true);
       for (const vn of ['ExhaustVentL', 'ExhaustVentR']) {
         const vent = tower.getObjectByName(vn);
@@ -1048,17 +1128,117 @@ export class GameWorld {
           this.exhaustVents.push(wp);
         }
       }
+      const radar = tower.getObjectByName('RadarDish');
+      if (radar) {
+        const worldPos = new THREE.Vector3();
+        const worldQuat = new THREE.Quaternion();
+        const worldScale = new THREE.Vector3();
+        radar.getWorldPosition(worldPos);
+        radar.getWorldQuaternion(worldQuat);
+        radar.getWorldScale(worldScale);
+        radar.parent?.remove(radar);
+        radar.position.copy(worldPos);
+        radar.quaternion.copy(worldQuat);
+        radar.scale.copy(worldScale);
+        radar.rotation.y += i * 1.7;
+        this.setupCsmForObject(radar);
+        this.scene.add(radar);
+        this.radarDishes.push(radar);
+        if (!this.radarByTeam[team]) this.radarByTeam[team] = [];
+        this.radarByTeam[team]!.push(radar);
+      }
+
+      // Articulated Watchtower Auto-Defense Turret mounted cleanly atop roof deck
+      const turPos = cfg.turrets[i];
+      const turret = cloneTeamModel(this.assets.models.base_turret, team, false, true);
+      turret.position.set(turPos.x, turPos.y, turPos.z);
+      const sensorMats: THREE.MeshStandardMaterial[] = [];
+      turret.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+          const m = mats[mIdx];
+          if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('sensorglow')) {
+            const cm = m.clone();
+            this.extraDisposables.push(cm);
+            if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+            else obj.material = cm;
+            sensorMats.push(cm);
+          }
+        }
+      });
+      this.setupCsmForObject(turret);
+      this.scene.add(turret);
+      if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
+      this.turretVisuals[team]!.push({
+        yawNode: turret.getObjectByName('TurretYaw') ?? null,
+        barrelNode: turret.getObjectByName('TurretBarrel') ?? null,
+        sensorMats,
+      });
     }
 
-    // 4. Sculpted Hexagonal Nano-Repair Bay (with rotating emerald EmitterRing)
-    const repairPad = cloneAssetScene(this.assets.models.repair_pad, true, true);
-    repairPad.position.set(cfg.repairPad.x, baseY, cfg.repairPad.z);
-    const emitter = repairPad.getObjectByName('EmitterRing');
-    if (emitter) {
-      this.repairEmitters.push(emitter);
+    // 4. Powered Inventory Terminals are instanced in buildMidfieldStation() for minimal draw calls
+
+    // 5. Armored Base Generator Reactor + Blast-Wall Bunker Baffles
+    const gen = cfg.generator;
+    const genModel = cloneTeamModel(this.assets.models.base_generator, team, true, true);
+    genModel.position.set(gen.x, baseY, gen.z);
+    const coreMats: THREE.MeshStandardMaterial[] = [];
+    genModel.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+        const m = mats[mIdx];
+        if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('coreglow')) {
+          const cm = m.clone();
+          this.extraDisposables.push(cm);
+          if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+          else obj.material = cm;
+          coreMats.push(cm);
+        }
+      }
+    });
+    this.setupCsmForObject(genModel);
+    this.scene.add(genModel);
+    this.generatorVisuals[team] = {
+      rings: genModel.getObjectByName('ContainmentRings') ?? null,
+      coreMats,
+      pos: { x: gen.x, y: baseY + 2.2, z: gen.z },
+    };
+
+    // Visual bunker blast-wall baffles matching createBaseColliders() exactly
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x626b75,
+      roughness: 0.52,
+      metalness: 0.65,
+    });
+    if (this.assets.sharedTextures.baseTrim.albedo) {
+      wallMat.map = this.assets.sharedTextures.baseTrim.albedo;
+      wallMat.color.setHex(0xffffff);
     }
-    this.setupCsmForObject(repairPad);
-    this.scene.add(repairPad);
+    if (this.assets.sharedTextures.baseTrim.normal) {
+      wallMat.normalMap = this.assets.sharedTextures.baseTrim.normal;
+    }
+    if (this.assets.sharedTextures.baseTrim.orm) {
+      wallMat.roughnessMap = this.assets.sharedTextures.baseTrim.orm;
+      wallMat.metalnessMap = this.assets.sharedTextures.baseTrim.orm;
+      wallMat.aoMap = this.assets.sharedTextures.baseTrim.orm;
+    }
+    this.setupCsmForMaterial(wallMat);
+    this.extraDisposables.push(wallMat);
+    const zSign = team === 'crimson_talon' ? 1 : -1;
+    const fWallGeo = new THREE.BoxGeometry(BASE_GEOMETRY.GEN_WALL_WIDTH * 2, BASE_GEOMETRY.GEN_WALL_HEIGHT, BASE_GEOMETRY.GEN_WALL_THICK);
+    fWallGeo.translate(gen.x, baseY + BASE_GEOMETRY.GEN_WALL_HEIGHT * 0.5, gen.z - zSign * 5.2);
+    const bWallGeo = new THREE.BoxGeometry(BASE_GEOMETRY.GEN_WALL_WIDTH * 2.3, BASE_GEOMETRY.GEN_WALL_HEIGHT, BASE_GEOMETRY.GEN_WALL_THICK);
+    bWallGeo.translate(gen.x, baseY + BASE_GEOMETRY.GEN_WALL_HEIGHT * 0.5, gen.z + zSign * 5.2);
+    const mergedWallGeo = mergeGeometries([fWallGeo, bWallGeo], false) ?? fWallGeo;
+    fWallGeo.dispose();
+    bWallGeo.dispose();
+    this.extraDisposables.push(mergedWallGeo);
+    const bunkerWalls = new THREE.Mesh(mergedWallGeo, wallMat);
+    bunkerWalls.castShadow = true;
+    bunkerWalls.receiveShadow = true;
+    this.scene.add(bunkerWalls);
 
     // 5. Subtle Translucent Vertical Base Beacon Beam
     const beamMat = new THREE.MeshBasicMaterial({
@@ -1076,6 +1256,82 @@ export class GameWorld {
     beam.position.set(cx, baseY + 69, cz);
     this.scene.add(beam);
     this.beaconBeams.push(beam);
+  }
+
+  private buildMidfieldStation(): void {
+    // Batch all 5 Inventory Terminals (2 CT + 2 AS + 1 neutral midfield):
+    // 1 InstancedMesh for all 5 chassis + 1 InstancedMesh per team for power-reactive status strips (4 draw calls vs 10).
+    const placements: Array<{ pos: Vec3; rotY: number; team: Team | 'neutral' }> = [];
+    for (const team of ['crimson_talon', 'azure_spire'] as const) {
+      const cfg = BASES[team];
+      for (const st of cfg.inventoryStations) {
+        placements.push({ pos: st, rotY: Math.atan2(cfg.center.x - st.x, cfg.center.z - st.z), team });
+      }
+    }
+    placements.push({
+      pos: { x: MIDFIELD_STATION.x, y: getHeight(MIDFIELD_STATION.x, MIDFIELD_STATION.z), z: MIDFIELD_STATION.z },
+      rotY: 0,
+      team: 'neutral',
+    });
+
+    const src = this.assets.models.inventory_terminal;
+    src.updateMatrixWorld(true);
+    let chassisMesh: THREE.Mesh | null = null;
+    let glowMesh: THREE.Mesh | null = null;
+    src.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (mat instanceof THREE.MeshStandardMaterial && (mat.name || '').toLowerCase().includes('statusglow')) {
+        glowMesh = obj;
+      } else if (!chassisMesh) {
+        chassisMesh = obj;
+      }
+    });
+
+    const up = new THREE.Vector3(0, 1, 0);
+    const one = new THREE.Vector3(1, 1, 1);
+    const makeMat = (p: { pos: Vec3; rotY: number }, local: THREE.Matrix4): THREE.Matrix4 =>
+      new THREE.Matrix4()
+        .compose(new THREE.Vector3(p.pos.x, p.pos.y, p.pos.z), new THREE.Quaternion().setFromAxisAngle(up, p.rotY), one)
+        .multiply(local);
+
+    if (chassisMesh) {
+      const cm = chassisMesh as THREE.Mesh;
+      const mat = Array.isArray(cm.material) ? cm.material[0] : cm.material;
+      this.setupCsmForMaterial(mat);
+      const inst = new THREE.InstancedMesh(cm.geometry, mat, placements.length);
+      inst.castShadow = false;
+      inst.receiveShadow = true;
+      for (let i = 0; i < placements.length; i++) {
+        inst.setMatrixAt(i, makeMat(placements[i], cm.matrixWorld));
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      this.scene.add(inst);
+    }
+
+    if (glowMesh) {
+      const gm = glowMesh as THREE.Mesh;
+      const baseGlowMat = Array.isArray(gm.material) ? gm.material[0] : gm.material;
+      for (const team of ['crimson_talon', 'azure_spire', 'neutral'] as const) {
+        const subset = placements.filter((p) => p.team === team);
+        if (subset.length === 0) continue;
+        const clonedMat = baseGlowMat instanceof THREE.MeshStandardMaterial ? baseGlowMat.clone() : baseGlowMat;
+        if (clonedMat instanceof THREE.MeshStandardMaterial) {
+          this.extraDisposables.push(clonedMat);
+          this.terminalStatusMats.push({ team, mat: clonedMat });
+        }
+        const inst = new THREE.InstancedMesh(gm.geometry, clonedMat, subset.length);
+        inst.castShadow = false;
+        inst.receiveShadow = false;
+        for (let i = 0; i < subset.length; i++) {
+          inst.setMatrixAt(i, makeMat(subset[i], gm.matrixWorld));
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        inst.computeBoundingSphere();
+        this.scene.add(inst);
+      }
+    }
   }
 
   private createFlagVisual(team: Team): FlagVisual {
@@ -1216,6 +1472,9 @@ export class GameWorld {
         discus: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_discus),
         chaingun: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_chaingun),
         grenade: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_grenade),
+        laser: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_laser),
+        mortar: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_mortar),
+        plasma: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
       };
     }
     return this.thirdPersonWeaponTemplates;
@@ -1282,12 +1541,36 @@ export class GameWorld {
     const wDiscus = cloneAssetScene(tpTemplates.discus, false, true);
     const wChaingun = cloneAssetScene(tpTemplates.chaingun, false, true);
     const wGrenade = cloneAssetScene(tpTemplates.grenade, false, true);
+    const wLaser = cloneAssetScene(tpTemplates.laser, false, true);
+    const wMortar = cloneAssetScene(tpTemplates.mortar, false, true);
+    const wPlasma = cloneAssetScene(tpTemplates.plasma, false, true);
     this.setupCsmForObject(wDiscus);
     this.setupCsmForObject(wChaingun);
     this.setupCsmForObject(wGrenade);
+    this.setupCsmForObject(wLaser);
+    this.setupCsmForObject(wMortar);
+    this.setupCsmForObject(wPlasma);
     wChaingun.visible = false;
     wGrenade.visible = false;
-    weaponMount.add(wDiscus, wChaingun, wGrenade);
+    wLaser.visible = false;
+    wMortar.visible = false;
+    wPlasma.visible = false;
+    weaponMount.add(wDiscus, wChaingun, wGrenade, wLaser, wMortar, wPlasma);
+
+    // Translucent hexagonal energy aura for active Shield Pack
+    const shieldGeo = new THREE.IcosahedronGeometry(1.18, 1);
+    const shieldMat = new THREE.MeshBasicMaterial({
+      color: actor.team === 'crimson_talon' ? 0xff623c : 0x52e5ff,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const shieldMesh = new THREE.Mesh(shieldGeo, shieldMat);
+    shieldMesh.position.set(0, 1.08, 0);
+    shieldMesh.visible = false;
+    group.add(shieldMesh);
 
     // 3rd-person directional 3D multi-fin muzzle flash cone for cinematic alpine firefights
     const { group: muzzleFlash, geo: muzzleGeo, mat: muzzleMat } = this.createMuzzleStarGroup(
@@ -1315,7 +1598,9 @@ export class GameWorld {
       flameR,
       flameMat,
       weaponMount,
-      weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade },
+      weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade, laser: wLaser, mortar: wMortar, plasma: wPlasma },
+      shieldMesh,
+      shieldMat,
       muzzleFlash,
       muzzleGeo,
       muzzleMat,
@@ -1359,10 +1644,16 @@ export class GameWorld {
     const discus = cloneAssetScene(this.assets.models.weapon_discus, false, false);
     const chaingun = cloneAssetScene(this.assets.models.weapon_chaingun, false, false);
     const grenade = cloneAssetScene(this.assets.models.weapon_grenade, false, false);
+    const laser = cloneAssetScene(this.assets.models.weapon_laser, false, false);
+    const mortar = cloneAssetScene(this.assets.models.weapon_mortar, false, false);
+    const plasma = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
 
     this.enhanceViewmodelMaterials(discus);
     this.enhanceViewmodelMaterials(chaingun);
     this.enhanceViewmodelMaterials(grenade);
+    this.enhanceViewmodelMaterials(laser);
+    this.enhanceViewmodelMaterials(mortar);
+    this.enhanceViewmodelMaterials(plasma);
 
     // Tuned proportions for dedicated 62-deg FOV viewmodel camera
     discus.scale.setScalar(0.78);
@@ -1370,9 +1661,18 @@ export class GameWorld {
     chaingun.position.set(0.02, -0.02, 0.04);
     grenade.scale.setScalar(0.80);
     grenade.position.set(0.0, -0.01, 0.02);
+    laser.scale.setScalar(0.76);
+    laser.position.set(0.01, -0.01, 0.02);
+    mortar.scale.setScalar(0.78);
+    mortar.position.set(0.03, -0.03, 0.04);
+    plasma.scale.setScalar(0.80);
+    plasma.position.set(0.01, -0.01, 0.02);
 
     chaingun.visible = false;
     grenade.visible = false;
+    laser.visible = false;
+    mortar.visible = false;
+    plasma.visible = false;
 
     // Locate BarrelTipHeat material on Chaingun for dynamic cherry-orange barrel overheating glow
     let barrelHeatMat: THREE.MeshStandardMaterial | null = null;
@@ -1404,6 +1704,9 @@ export class GameWorld {
       discus: attachMuzzle(discus, [0, 0.04, -0.62], 0x3ef4ff, 0.46, 0.66, 0.095),
       chaingun: attachMuzzle(chaingun, [0, 0.02, -0.84], 0xffb83d, 0.48, 0.74, 0.068),
       grenade: attachMuzzle(grenade, [0, 0.04, -0.60], 0xff8224, 0.56, 0.72, 0.11),
+      laser: attachMuzzle(laser, [0, 0.03, -0.86], 0x52f6ff, 0.42, 0.80, 0.085),
+      mortar: attachMuzzle(mortar, [0, 0.06, -0.72], 0x38ff7a, 0.68, 0.85, 0.13),
+      plasma: attachMuzzle(plasma, [0, 0.02, -0.60], 0xffa624, 0.50, 0.66, 0.09),
     };
 
     // Twin crackling plasma-arc strips merged into 1 draw call along the front Arc Discus emitter prongs!
@@ -1426,12 +1729,15 @@ export class GameWorld {
     discusArcs.visible = false;
     discus.add(discusArcs);
 
-    this.viewmodelRoot.add(discus, chaingun, grenade);
+    this.viewmodelRoot.add(discus, chaingun, grenade, laser, mortar, plasma);
 
     return {
       discus,
       chaingun,
       grenade,
+      laser,
+      mortar,
+      plasma,
       spinDisc: discus.getObjectByName('SpinDisc') ?? null,
       barrelCluster: chaingun.getObjectByName('BarrelCluster') ?? null,
       ammoDrum: grenade.getObjectByName('AmmoDrum') ?? grenade.getObjectByName('GrenadeDrum') ?? null,
@@ -1571,6 +1877,8 @@ export class GameWorld {
     vis.flameMat.dispose();
     vis.muzzleGeo.dispose();
     vis.muzzleMat.dispose();
+    vis.shieldMesh.geometry.dispose();
+    vis.shieldMat.dispose();
   }
 
   clearActors(): void {
@@ -1584,7 +1892,8 @@ export class GameWorld {
     actors: ActorState[],
     dt = 1 / 60,
     localPlayerId = 'player',
-    voicePulseGetter?: (actorId: string) => number
+    voicePulseGetter?: (actorId: string) => number,
+    showLocalActor = false
   ): void {
     const t = performance.now() * 0.02;
     const camPos = this.camera.position;
@@ -1592,7 +1901,7 @@ export class GameWorld {
 
     for (let i = 0; i < actors.length; i++) {
       const actor = actors[i];
-      if (actor.id === localPlayerId) continue;
+      if (actor.id === localPlayerId && !showLocalActor) continue;
       this.activeActorIds.add(actor.id);
 
       let vis = this.actorVisuals.get(actor.id);
@@ -1630,6 +1939,15 @@ export class GameWorld {
         vis.flameL.visible = false;
         vis.flameR.visible = false;
         continue;
+      }
+
+      const clsScale = (ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).visualScale;
+      vis.group.scale.set(clsScale[0], clsScale[1], clsScale[2]);
+      const shieldOn = actor.alive && actor.pack === 'shield' && actor.packActive;
+      vis.shieldMesh.visible = shieldOn;
+      if (shieldOn) {
+        vis.shieldMesh.rotation.y += dt * 1.4;
+        vis.shieldMat.opacity = 0.28 + 0.14 * Math.sin(t * 0.25);
       }
 
       if (actor.alive) {
@@ -1703,6 +2021,9 @@ export class GameWorld {
       vis.weapons.discus.visible = actor.weapon === 'discus';
       vis.weapons.chaingun.visible = actor.weapon === 'chaingun';
       vis.weapons.grenade.visible = actor.weapon === 'grenade';
+      vis.weapons.laser.visible = actor.weapon === 'laser';
+      vis.weapons.mortar.visible = actor.weapon === 'mortar';
+      vis.weapons.plasma.visible = actor.weapon === 'plasma';
     }
 
     // Dispose and remove rigs for disconnected actors or local player swap
@@ -1763,6 +2084,86 @@ export class GameWorld {
     }
   }
 
+  syncBaseSystems(state: BaseSystemsState, dt: number): void {
+    const t = performance.now() * 0.006;
+    const teams: Team[] = ['crimson_talon', 'azure_spire'];
+
+    // Update terminal status strips (emerald when powered, pulsing crimson when offline)
+    for (let i = 0; i < this.terminalStatusMats.length; i++) {
+      const entry = this.terminalStatusMats[i];
+      const powered = entry.team === 'neutral' ? true : state.teams[entry.team].generator.online;
+      if (powered) {
+        entry.mat.color.setHex(0x34ff9e);
+        entry.mat.emissive.setHex(0x34ff9e);
+        entry.mat.emissiveIntensity = 2.2 + 0.35 * Math.sin(t * 1.2);
+      } else {
+        const pulse = 0.55 + 0.45 * Math.sin(t * 3.0);
+        entry.mat.color.setHex(0xff3844);
+        entry.mat.emissive.setHex(0xff2a38);
+        entry.mat.emissiveIntensity = 0.7 + 1.8 * pulse;
+      }
+    }
+
+    for (let ti = 0; ti < teams.length; ti++) {
+      const team = teams[ti];
+      const sys = state.teams[team];
+
+      // Generator spinning containment rings & glowing core
+      const genVis = this.generatorVisuals[team];
+      if (genVis) {
+        if (genVis.rings && sys.generator.online) {
+          genVis.rings.rotation.y += dt * 1.85;
+        }
+        for (let m = 0; m < genVis.coreMats.length; m++) {
+          const cm = genVis.coreMats[m];
+          if (sys.generator.online) {
+            const hpRatio = sys.generator.health / Math.max(1, sys.generator.maxHealth);
+            cm.color.setHex(hpRatio < 0.4 ? 0xffaa30 : 0x48eaff);
+            cm.emissive.setHex(hpRatio < 0.4 ? 0xff8820 : 0x48eaff);
+            cm.emissiveIntensity = 2.4 + 0.5 * Math.sin(t * 2.0);
+          } else {
+            cm.color.setHex(0x282c32);
+            cm.emissive.setHex(0x801818);
+            cm.emissiveIntensity = 0.25 + 0.25 * Math.sin(t * 4.5);
+          }
+        }
+      }
+
+      // Articulated watchtower auto-turrets
+      const tVisList = this.turretVisuals[team];
+      if (tVisList) {
+        for (let i = 0; i < sys.turrets.length && i < tVisList.length; i++) {
+          const tur = sys.turrets[i];
+          const tv = tVisList[i];
+          if (tv.yawNode) {
+            tv.yawNode.rotation.y = tur.yaw;
+          }
+          if (tv.barrelNode) {
+            tv.barrelNode.rotation.x = tur.pitch;
+          }
+          for (let m = 0; m < tv.sensorMats.length; m++) {
+            const sm = tv.sensorMats[m];
+            if (tur.online) {
+              sm.emissive.setHex(tur.targetId ? 0xff2828 : 0xffaa2c);
+              sm.emissiveIntensity = tur.targetId ? 3.5 : 1.8;
+            } else {
+              sm.emissive.setHex(0x202428);
+              sm.emissiveIntensity = 0.1;
+            }
+          }
+        }
+      }
+
+      // Radar dishes pause when offline
+      const dishes = this.radarByTeam[team];
+      if (dishes && !sys.radar.online) {
+        for (let d = 0; d < dishes.length; d++) {
+          dishes[d].rotation.y -= dt * (0.55 + (d % 2) * 0.15);
+        }
+      }
+    }
+  }
+
   projectToScreen(worldPos: Vec3): { visible: boolean; x: number; y: number } {
     this.tmpProj.set(worldPos.x, worldPos.y, worldPos.z);
     this.tmpProj.project(this.camera);
@@ -1789,12 +2190,17 @@ export class GameWorld {
     }
   }
 
+  setZoomLevel(zoom: 1 | 2.5 | 5): void {
+    this.zoomLevel = zoom;
+  }
+
   updateViewmodel(
     weapon: WeaponId,
     dt: number,
     speedMs: number,
     alive: boolean,
-    chaingunSpin = 0
+    chaingunSpin = 0,
+    hideViewmodel = false
   ): void {
     if (weapon !== this.lastWeapon) {
       this.lastWeapon = weapon;
@@ -1802,10 +2208,13 @@ export class GameWorld {
     }
     this.weaponSwitchRaise = Math.max(0, this.weaponSwitchRaise - dt * 5.2);
 
-    this.viewmodelRoot.visible = alive && !this.showcaseCameraActive;
+    this.viewmodelRoot.visible = alive && !this.showcaseCameraActive && !hideViewmodel;
     this.viewRig.discus.visible = weapon === 'discus';
     this.viewRig.chaingun.visible = weapon === 'chaingun';
     this.viewRig.grenade.visible = weapon === 'grenade';
+    this.viewRig.laser.visible = weapon === 'laser';
+    this.viewRig.mortar.visible = weapon === 'mortar';
+    this.viewRig.plasma.visible = weapon === 'plasma';
 
     this.discSpinBoost = Math.max(0, this.discSpinBoost - dt * 18);
     if (this.viewRig.spinDisc) {
@@ -1901,7 +2310,7 @@ export class GameWorld {
     }
 
     const fovBoost = Math.max(0, Math.min(10, (speedMs - 22) * 0.18));
-    const targetFov = this.baseFov + fovBoost;
+    const targetFov = (this.baseFov + fovBoost) / this.zoomLevel;
     this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 7);
     if (Math.abs(this.camera.fov - this.currentFov) > 0.02) {
       this.camera.fov = this.currentFov;
@@ -1944,6 +2353,8 @@ export class GameWorld {
     let discIdx = 0;
     let cgIdx = 0;
     let glIdx = 0;
+    let mortIdx = 0;
+    let plasIdx = 0;
 
     for (let i = 0; i < projectiles.length; i++) {
       const p = projectiles[i];
@@ -1966,12 +2377,22 @@ export class GameWorld {
         m.position.set(p.pos.x, p.pos.y, p.pos.z);
         m.rotation.x += 0.16;
         m.rotation.z += 0.12;
+      } else if (p.weapon === 'mortar' && mortIdx < this.mortarPool.length) {
+        const m = this.mortarPool[mortIdx++];
+        m.visible = true;
+        m.position.set(p.pos.x, p.pos.y, p.pos.z);
+      } else if (p.weapon === 'plasma' && plasIdx < this.plasmaPool.length) {
+        const m = this.plasmaPool[plasIdx++];
+        m.visible = true;
+        m.position.set(p.pos.x, p.pos.y, p.pos.z);
       }
     }
 
     for (let i = discIdx; i < this.discusPool.length; i++) this.discusPool[i].visible = false;
     for (let i = cgIdx; i < this.chaingunPool.length; i++) this.chaingunPool[i].visible = false;
     for (let i = glIdx; i < this.grenadePool.length; i++) this.grenadePool[i].visible = false;
+    for (let i = mortIdx; i < this.mortarPool.length; i++) this.mortarPool[i].visible = false;
+    for (let i = plasIdx; i < this.plasmaPool.length; i++) this.plasmaPool[i].visible = false;
     this.vfx.syncProjectileRibbons(projectiles);
   }
 

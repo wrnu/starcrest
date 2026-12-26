@@ -1425,6 +1425,269 @@ def build_alpine_rocks():
         assert 250 <= tris <= 650, f"alpine_rock_{idx} tris out of range: {tris}"
 
 
+
+
+# =============================================================================
+# Starcrest v10 — 3 Classic Weapons + 3 Base Power Grid Assets (STARCREST-049/050)
+# Joins sub-meshes per animated node + reuses shared CC0 KTX2 materials so all 6
+# GLBs add < 0.20 MiB total and keep live scene draw calls well under <= 95.
+# =============================================================================
+
+def _make_v10_mat(name, base_color, metallic=0.6, roughness=0.35, emission=None, emission_strength=0.0):
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
+    bsdf.inputs["Metallic"].default_value = metallic
+    bsdf.inputs["Roughness"].default_value = roughness
+    if emission is not None and emission_strength > 0.0:
+        bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = emission_strength
+    return mat
+
+
+def _v10_box_uv(obj, scale=1.0):
+    mesh = obj.data
+    if not mesh.uv_layers:
+        mesh.uv_layers.new(name="UVMap")
+    uv_layer = mesh.uv_layers.active.data
+    for poly in mesh.polygons:
+        n = poly.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for li in poly.loop_indices:
+            co = mesh.vertices[mesh.loops[li].vertex_index].co
+            if az >= ax and az >= ay:
+                uv_layer[li].uv = (co.x * scale, co.y * scale)
+            elif ax >= ay:
+                uv_layer[li].uv = (co.y * scale, co.z * scale)
+            else:
+                uv_layer[li].uv = (co.x * scale, co.z * scale)
+
+
+def _v10_add_box(name, size, loc, mat, parent=None, rot=(0, 0, 0), bevel=0.008, uv_scale=2.0):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc, rotation=rot)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.scale = size
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    if bevel > 0:
+        mod = obj.modifiers.new("Bevel", "BEVEL")
+        mod.width = bevel
+        mod.segments = 2
+        bpy.ops.object.modifier_apply(modifier="Bevel")
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+    _v10_box_uv(obj, uv_scale)
+    obj.data.materials.append(mat)
+    if parent:
+        obj.parent = parent
+    return obj
+
+
+def _v10_add_cyl(name, radius, depth, loc, mat, parent=None, rot=(0, 0, 0), verts=16, uv_scale=2.0):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=verts, radius=radius, depth=depth, location=loc, rotation=rot)
+    obj = bpy.context.active_object
+    obj.name = name
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+    _v10_box_uv(obj, uv_scale)
+    obj.data.materials.append(mat)
+    if parent:
+        obj.parent = parent
+    return obj
+
+
+def _v10_join(objs, new_name, parent=None, pivot=(0.0, 0.0, 0.0)):
+    """Joins a list of mesh objects into a single multi-material mesh positioned at pivot."""
+    if not objs:
+        return None
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    if len(objs) > 1:
+        bpy.ops.object.join()
+    joined = bpy.context.active_object
+    joined.name = new_name
+    # Shift vertices relative to pivot so rotation pivots cleanly at pivot
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    px, py, pz = pivot
+    if px != 0.0 or py != 0.0 or pz != 0.0:
+        for v in joined.data.vertices:
+            v.co.x -= px
+            v.co.y -= py
+            v.co.z -= pz
+        joined.data.update()
+        joined.location = (px, py, pz)
+    if parent:
+        joined.parent = parent
+    return joined
+
+
+def build_weapon_laser():
+    """Sleek long-barrel sniper railgun with twin cooling coils & optic scope (2 draw calls)."""
+    reset_scene()
+    root = make_empty("WeaponLaserRoot", (0, 0, 0))
+    m_ti = _make_v10_mat("BrushedTitanium", (0.62, 0.68, 0.76), metallic=0.86, roughness=0.34)
+    m_glow = _make_v10_mat("LaserCyan", (0.35, 0.96, 1.0), metallic=0.1, roughness=0.12, emission=(0.35, 0.96, 1.0), emission_strength=3.2)
+
+    parts = [
+        _v10_add_box("Stock", (0.06, 0.28, 0.11), (0, -0.20, -0.02), m_ti, bevel=0.008),
+        _v10_add_box("Receiver", (0.085, 0.44, 0.11), (0, 0.08, 0.02), m_ti, bevel=0.01),
+        _v10_add_box("PistolGrip", (0.048, 0.07, 0.14), (0, -0.02, -0.10), m_ti, rot=(0.24, 0, 0), bevel=0.006),
+        _v10_add_box("ForeGrip", (0.068, 0.24, 0.07), (0, 0.30, -0.02), m_ti, bevel=0.006),
+        _v10_add_box("UpperRail", (0.042, 0.56, 0.032), (0, 0.58, 0.055), m_ti, bevel=0.004),
+        _v10_add_box("LowerRail", (0.042, 0.54, 0.030), (0, 0.56, -0.005), m_ti, bevel=0.004),
+        _v10_add_cyl("InnerBarrel", 0.016, 0.62, (0, 0.58, 0.025), m_ti, rot=(math.pi / 2, 0, 0), verts=14),
+        _v10_add_box("LaserCore", (0.024, 0.48, 0.018), (0, 0.54, 0.025), m_glow, bevel=0.002),
+        _v10_add_box("ScopeMount", (0.036, 0.18, 0.04), (0, 0.08, 0.09), m_ti, bevel=0.003),
+        _v10_add_cyl("ScopeTube", 0.028, 0.28, (0, 0.09, 0.135), m_ti, rot=(math.pi / 2, 0, 0), verts=16),
+        _v10_add_cyl("ScopeLensF", 0.024, 0.015, (0, 0.23, 0.135), m_glow, rot=(math.pi / 2, 0, 0), verts=14),
+        _v10_add_cyl("ScopeLensR", 0.020, 0.015, (0, -0.05, 0.135), m_glow, rot=(math.pi / 2, 0, 0), verts=14),
+    ]
+    for i in range(5):
+        y = 0.34 + i * 0.095
+        parts.append(_v10_add_box(f"CoolCoil_{i}", (0.072, 0.024, 0.072), (0, y, 0.025), m_ti, bevel=0.003))
+    _v10_join(parts, "WeaponLaserMesh", root)
+    export_glb("weapon_laser.glb")
+
+
+def build_weapon_mortar():
+    """Heavy wide-bore green/titanium siege mortar launcher with drum cradle (2 draw calls)."""
+    reset_scene()
+    root = make_empty("WeaponMortarRoot", (0, 0, 0))
+    m_ti = _make_v10_mat("BrushedTitanium", (0.58, 0.64, 0.62), metallic=0.84, roughness=0.38)
+    m_glow = _make_v10_mat("MortarEmerald", (0.22, 1.0, 0.45), metallic=0.1, roughness=0.15, emission=(0.22, 1.0, 0.45), emission_strength=3.0)
+
+    parts = [
+        _v10_add_box("MortarStock", (0.11, 0.28, 0.15), (0, -0.20, 0.0), m_ti, bevel=0.012),
+        _v10_add_box("MortarChassis", (0.14, 0.46, 0.16), (0, 0.12, 0.02), m_ti, bevel=0.014),
+        _v10_add_box("MortarGrip", (0.052, 0.075, 0.14), (0, -0.02, -0.11), m_ti, rot=(0.22, 0, 0), bevel=0.006),
+        _v10_add_box("MortarForegrip", (0.09, 0.20, 0.08), (0, 0.34, -0.06), m_ti, bevel=0.008),
+        _v10_add_cyl("FusionDrum", 0.085, 0.16, (0, 0.14, -0.06), m_ti, rot=(0, math.pi / 2, 0), verts=16),
+        _v10_add_cyl("LaunchTube", 0.072, 0.62, (0, 0.40, 0.06), m_ti, rot=(math.pi / 2, 0, 0), verts=18),
+        _v10_add_cyl("MuzzleCollar", 0.088, 0.09, (0, 0.68, 0.06), m_ti, rot=(math.pi / 2, 0, 0), verts=18),
+        _v10_add_box("SightArch", (0.08, 0.18, 0.05), (0, 0.16, 0.145), m_ti, bevel=0.006),
+    ]
+    for y in (0.26, 0.44, 0.60):
+        parts.append(_v10_add_cyl(f"FusionRing_{y:.2f}", 0.078, 0.026, (0, y, 0.06), m_glow, rot=(math.pi / 2, 0, 0), verts=16))
+    _v10_join(parts, "WeaponMortarMesh", root)
+    export_glb("weapon_mortar.glb")
+
+
+def build_weapon_plasma():
+    """Compact twin-capacitor plasma rifle with glowing amber coils (2 draw calls)."""
+    reset_scene()
+    root = make_empty("WeaponPlasmaRoot", (0, 0, 0))
+    m_ti = _make_v10_mat("BrushedTitanium", (0.66, 0.68, 0.74), metallic=0.84, roughness=0.34)
+    m_glow = _make_v10_mat("PlasmaAmber", (1.0, 0.68, 0.16), metallic=0.1, roughness=0.15, emission=(1.0, 0.68, 0.16), emission_strength=3.2)
+
+    parts = [
+        _v10_add_box("PlasmaStock", (0.07, 0.24, 0.12), (0, -0.18, -0.01), m_ti, bevel=0.01),
+        _v10_add_box("PlasmaBody", (0.10, 0.42, 0.14), (0, 0.10, 0.02), m_ti, bevel=0.012),
+        _v10_add_box("PlasmaGrip", (0.048, 0.07, 0.13), (0, -0.02, -0.10), m_ti, rot=(0.24, 0, 0), bevel=0.006),
+        _v10_add_box("PlasmaFore", (0.08, 0.20, 0.07), (0, 0.30, -0.04), m_ti, bevel=0.006),
+        _v10_add_box("EmitterShroud", (0.095, 0.22, 0.11), (0, 0.44, 0.02), m_ti, bevel=0.008),
+        _v10_add_box("EmitterCore", (0.056, 0.10, 0.064), (0, 0.54, 0.02), m_glow, bevel=0.004),
+    ]
+    for side in (-1, 1):
+        parts.append(_v10_add_cyl(f"CapCoil_{side}", 0.036, 0.34, (side * 0.068, 0.26, 0.03), m_ti, rot=(math.pi / 2, 0, 0), verts=14))
+        parts.append(_v10_add_cyl(f"CapGlow_{side}", 0.028, 0.24, (side * 0.072, 0.26, 0.03), m_glow, rot=(math.pi / 2, 0, 0), verts=12))
+    _v10_join(parts, "WeaponPlasmaMesh", root)
+    export_glb("weapon_plasma.glb")
+
+
+def build_inventory_terminal():
+    """Iconic sci-fi upright concave resupply bay joined into 2 draw calls (BaseTrimSheet + TerminalStatusGlow)."""
+    reset_scene()
+    root = make_empty("InventoryTerminalRoot", (0, 0, 0))
+    m_base = _make_v10_mat("BaseTrimSheet", (0.64, 0.68, 0.74), metallic=0.65, roughness=0.42)
+    m_glow = _make_v10_mat("TerminalStatusGlow", (0.20, 1.0, 0.62), metallic=0.1, roughness=0.12, emission=(0.20, 1.0, 0.62), emission_strength=2.8)
+
+    body_parts = [
+        _v10_add_cyl("FloorPad", 2.35, 0.26, (0, 0, 0.13), m_base, verts=8, uv_scale=0.35),
+        _v10_add_cyl("InnerStep", 1.75, 0.14, (0, 0, 0.30), m_base, verts=8, uv_scale=0.45),
+        _v10_add_box("BackSpine", (2.1, 0.55, 3.6), (0, 1.35, 1.95), m_base, bevel=0.08, uv_scale=0.3),
+        _v10_add_box("TopArch", (3.2, 1.55, 0.45), (0, 0.85, 3.72), m_base, bevel=0.06, uv_scale=0.3),
+    ]
+    glow_parts = [
+        _v10_add_cyl("PadHaloRing", 1.88, 0.08, (0, 0, 0.28), m_glow, verts=16, uv_scale=0.5),
+        _v10_add_box("HoloProjector", (1.6, 0.35, 0.14), (0, 0.55, 3.45), m_glow, bevel=0.02, uv_scale=0.5),
+    ]
+    for side in (-1, 1):
+        body_parts.append(_v10_add_box(f"SidePylon_{side}", (0.62, 1.45, 3.35), (side * 1.45, 0.75, 1.82), m_base, rot=(0, 0, -side * 0.28), bevel=0.06, uv_scale=0.35))
+        glow_parts.append(_v10_add_box(f"StatusStrip_{side}", (0.12, 0.14, 2.75), (side * 1.12, 0.22, 1.75), m_glow, bevel=0.02, uv_scale=0.5))
+
+    _v10_join(body_parts, "TerminalChassis", root)
+    _v10_join(glow_parts, "TerminalStatusGlowMesh", root)
+    export_glb("inventory_terminal.glb")
+
+
+def build_base_generator():
+    """Armored cylindrical plasma reactor core joined into 3 draw calls (Chassis, Core, Spinning ContainmentRings)."""
+    reset_scene()
+    root = make_empty("BaseGeneratorRoot", (0, 0, 0))
+    m_base = _make_v10_mat("BaseTrimSheet", (0.58, 0.62, 0.68), metallic=0.70, roughness=0.42)
+    m_ti = _make_v10_mat("BrushedTitanium", (0.74, 0.78, 0.84), metallic=0.88, roughness=0.30)
+    m_core = _make_v10_mat("GeneratorCoreGlow", (0.28, 0.92, 1.0), metallic=0.1, roughness=0.10, emission=(0.28, 0.92, 1.0), emission_strength=3.2)
+
+    chassis_parts = [
+        _v10_add_cyl("GenPedestal", 2.35, 0.75, (0, 0, 0.375), m_base, verts=12, uv_scale=0.3),
+        _v10_add_cyl("GenCap", 2.05, 0.65, (0, 0, 4.35), m_base, verts=12, uv_scale=0.3),
+        _v10_add_cyl("GenSpire", 0.55, 1.15, (0, 0, 5.15), m_base, verts=12, uv_scale=0.4),
+    ]
+    for i in range(4):
+        ang = i * (math.pi / 2) + math.pi / 4
+        rx = math.cos(ang) * 1.85
+        ry = math.sin(ang) * 1.85
+        chassis_parts.append(_v10_add_box(f"SupportRib_{i}", (0.48, 0.78, 3.65), (rx, ry, 2.40), m_base, rot=(0, 0, ang), bevel=0.05, uv_scale=0.35))
+    _v10_join(chassis_parts, "GeneratorChassis", root)
+
+    _v10_add_cyl("GeneratorCore", 0.92, 3.35, (0, 0, 2.40), m_core, root, verts=16, uv_scale=0.5)
+
+    ring_parts = [
+        _v10_add_cyl(f"MagRing_{idx}", 1.48, 0.24, (0, 0, 2.40 + dz), m_ti, verts=16, uv_scale=0.4)
+        for idx, dz in enumerate((-0.95, 0.0, 0.95))
+    ]
+    _v10_join(ring_parts, "ContainmentRings", root, pivot=(0.0, 0.0, 2.40))
+    export_glb("base_generator.glb")
+
+
+def build_base_turret():
+    """Articulated dual-barrel defense turret with TurretBase -> TurretYaw -> TurretBarrel (3 joined meshes)."""
+    reset_scene()
+    root = make_empty("BaseTurretRoot", (0, 0, 0))
+    m_base = _make_v10_mat("BaseTrimSheet", (0.58, 0.62, 0.68), metallic=0.72, roughness=0.40)
+    m_gun = _make_v10_mat("GunmetalBarrels", (0.24, 0.27, 0.31), metallic=0.86, roughness=0.36)
+    m_glow = _make_v10_mat("TurretSensorGlow", (1.0, 0.42, 0.25), metallic=0.1, roughness=0.12, emission=(1.0, 0.42, 0.25), emission_strength=3.0)
+
+    base_parts = [
+        _v10_add_cyl("MountRing", 1.35, 0.45, (0, 0, 0.225), m_base, verts=12, uv_scale=0.4),
+        _v10_add_cyl("SwivelCollar", 0.92, 0.48, (0, 0, 0.68), m_base, verts=12, uv_scale=0.5),
+    ]
+    turret_base = _v10_join(base_parts, "TurretBase", root, pivot=(0.0, 0.0, 0.0))
+
+    yaw_parts = [
+        _v10_add_box("TurretHousing", (1.35, 1.55, 0.82), (0, -0.08, 1.30), m_base, bevel=0.06, uv_scale=0.45),
+        _v10_add_box("TurretCheekL", (0.24, 1.15, 0.62), (-0.72, -0.05, 1.33), m_base, bevel=0.04, uv_scale=0.5),
+        _v10_add_box("TurretCheekR", (0.24, 1.15, 0.62), (0.72, -0.05, 1.33), m_base, bevel=0.04, uv_scale=0.5),
+        _v10_add_box("SensorEye", (0.46, 0.16, 0.24), (0, 0.72, 1.51), m_glow, bevel=0.02, uv_scale=0.6),
+    ]
+    turret_yaw = _v10_join(yaw_parts, "TurretYaw", turret_base, pivot=(0.0, 0.0, 1.05))
+
+    barrel_parts = [
+        _v10_add_box("BarrelCradle", (0.86, 0.75, 0.42), (0, 0.70, 1.29), m_gun, bevel=0.04, uv_scale=0.5),
+    ]
+    for side in (-1, 1):
+        barrel_parts.append(_v10_add_cyl(f"BarrelTube_{side}", 0.11, 2.05, (side * 0.26, 1.67, 1.29), m_gun, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
+        barrel_parts.append(_v10_add_cyl(f"BarrelTip_{side}", 0.145, 0.24, (side * 0.26, 2.65, 1.29), m_gun, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
+    turret_barrel = _v10_join(barrel_parts, "TurretBarrel", turret_yaw, pivot=(0.0, 0.35, 1.29))
+    # Shift barrel local position relative to turret_yaw pivot (0, 0, 1.05)
+    turret_barrel.location = (0.0, 0.35, 0.24)
+    export_glb("base_turret.glb")
+
+
 def main():
     print("=" * 96)
     print("Starcrest v3 (STARCREST-011) — Environment & Base PBR Asset Pipeline | Blender", bpy.app.version_string)
@@ -1445,6 +1708,14 @@ def main():
         build_alpine_pine_variant("alpine_pine_lod1.glb", is_lod1=True)
     if only in (None, "scenery", "rocks"):
         build_alpine_rocks()
+    if only in (None, "v10", "weapons"):
+        build_weapon_laser()
+        build_weapon_mortar()
+        build_weapon_plasma()
+    if only in (None, "v10", "base_systems"):
+        build_inventory_terminal()
+        build_base_generator()
+        build_base_turret()
     print("=== STARCREST-011 Blender exports complete! ===")
 
 
