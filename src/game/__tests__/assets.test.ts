@@ -245,4 +245,55 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       sumDir(path.join(pub, 'audio'));
     expect(grandTotal).toBeLessThanOrEqual(44 * 1024 * 1024);
   });
+
+  it('ships v9 SubD anatomical exo-trooper geometry, smooth 24-bone skinning, and material/size budgets (STARCREST-043/045)', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    const countTris = (doc: Awaited<ReturnType<typeof io.read>>): number => {
+      let tris = 0;
+      for (const mesh of doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          const idx = prim.getIndices();
+          if (idx) tris += Math.floor(idx.getCount() / 3);
+          else {
+            const pos = prim.getAttribute('POSITION');
+            if (pos) tris += Math.floor(pos.getCount() / 3);
+          }
+        }
+      }
+      return tris;
+    };
+
+    const trooperPath = path.join(MODELS_DIR, 'trooper.glb');
+    const lod1Path = path.join(MODELS_DIR, 'trooper_lod1.glb');
+    expect(fs.statSync(trooperPath).size).toBeLessThanOrEqual(1.8 * 1024 * 1024);
+    expect(fs.statSync(lod1Path).size).toBeLessThanOrEqual(0.25 * 1024 * 1024);
+
+    const trooperDoc = await io.read(trooperPath);
+    const trooperTris = countTris(trooperDoc);
+    expect(trooperTris).toBeGreaterThanOrEqual(10_000);
+    expect(trooperTris).toBeLessThanOrEqual(22_000);
+
+    expect(trooperDoc.getRoot().listSkins().length).toBe(1);
+    const prims = trooperDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+    expect(prims.length).toBeLessThanOrEqual(6);
+    for (const prim of prims) {
+      expect(prim.getAttribute('JOINTS_0'), 'trooper.glb primitive missing JOINTS_0').not.toBeNull();
+      expect(prim.getAttribute('WEIGHTS_0'), 'trooper.glb primitive missing WEIGHTS_0').not.toBeNull();
+      expect(prim.getAttribute('TEXCOORD_0'), 'trooper.glb primitive missing TEXCOORD_0').not.toBeNull();
+    }
+
+    const matNames = new Set(trooperDoc.getRoot().listMaterials().map((m) => m.getName()));
+    for (const reqMat of ['TeamArmor', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow', 'CommsGlow']) {
+      expect(matNames.has(reqMat), `trooper.glb missing material ${reqMat}`).toBe(true);
+    }
+
+    const lod1Doc = await io.read(lod1Path);
+    const lod1Tris = countTris(lod1Doc);
+    expect(lod1Tris).toBeGreaterThan(0);
+    expect(lod1Tris).toBeLessThanOrEqual(2_800);
+  });
 });

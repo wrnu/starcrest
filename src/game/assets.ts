@@ -85,18 +85,18 @@ const TEAM_PALETTE: Record<
   }
 > = {
   crimson_talon: {
-    armorHex: 0xb83024,
-    bakedArmorTint: 0xe66454,
-    accentHex: 0xe84832,
-    glowHex: 0xff5a3c,
-    visorHex: 0xff5430,
+    armorHex: 0x9e342c,
+    bakedArmorTint: 0xe86458,
+    accentHex: 0xd94b3b,
+    glowHex: 0xff623c,
+    visorHex: 0xff6038,
   },
   azure_spire: {
-    armorHex: 0x1d72cc,
-    bakedArmorTint: 0x56a8f2,
-    accentHex: 0x2894f6,
-    glowHex: 0x3ad8ff,
-    visorHex: 0x3ae2ff,
+    armorHex: 0x4c6e8e,
+    bakedArmorTint: 0x9ab8d4,
+    accentHex: 0x3b8ed4,
+    glowHex: 0x4ef0d0,
+    visorHex: 0x52f6cc,
   },
 };
 
@@ -241,12 +241,12 @@ function bindSharedEnvironmentMaterials(
         });
       } else if (name.includes('brushedtitanium')) {
         applySharedPbrMaps(m, shared.mechSteel, {
-          normalScale: 0.95,
-          roughness: 0.92,
-          metalness: 1.0,
+          normalScale: 0.85,
+          roughness: 0.34,
+          metalness: 0.9,
           aoIntensity: 0.9,
         });
-        m.color.setHex(0xe2eaf4);
+        m.color.setHex(0xd4dce6);
       } else if (name.includes('gunmetalbarrels') || name.includes('gunmetaldrum')) {
         applySharedPbrMaps(m, shared.mechSteel, {
           normalScale: 1.0,
@@ -257,12 +257,12 @@ function bindSharedEnvironmentMaterials(
         m.color.setHex(0x6c7480);
       } else if (name.includes('carbonundersuit')) {
         applySharedPbrMaps(m, shared.mechCarbon, {
-          normalScale: 1.05,
-          roughness: 1.0,
-          metalness: 1.0,
-          aoIntensity: 0.95,
+          normalScale: 0.65,
+          roughness: 0.92,
+          metalness: 0.12,
+          aoIntensity: 1.0,
         });
-        m.color.setHex(0xffffff);
+        m.color.setHex(0x30353c);
       } else if (name.includes('opticglass')) {
         m.transparent = true;
         m.opacity = 0.62;
@@ -370,10 +370,10 @@ function getOrCreateTeamMaterial(
   } else if (name.includes('visorglow')) {
     mat.color.setHex(palette.visorHex);
     mat.emissive.setHex(palette.visorHex);
-    mat.emissiveIntensity = Math.max(1.9, mat.emissiveIntensity || 2.0);
-    mat.roughness = 0.06;
-    mat.metalness = 0.35;
-    mat.envMapIntensity = 1.8;
+    mat.emissiveIntensity = Math.max(1.9, mat.emissiveIntensity || 1.9);
+    mat.roughness = 0.05;
+    mat.metalness = 0.25;
+    mat.envMapIntensity = 2.0;
   } else if (name.includes('teamaccent') || name.includes('teamtrim')) {
     mat.color.setHex(palette.accentHex);
     if (!mat.roughnessMap) mat.roughness = 0.34;

@@ -24,7 +24,8 @@
     "server:dev": "tsx watch server/src/index.ts",
     "server:build": "tsc -p server/tsconfig.json && printf '{\"type\":\"commonjs\"}\\n' > server/dist/package.json",
     "server:start": "node server/dist/server/src/index.js",
-    "dev:mp": "concurrently -n vite,server \"npm run dev\" \"npm run server:dev\""
+    "dev:mp": "concurrently -n vite,server \"npm run dev\" \"npm run server:dev\"",
+    "assets:trooper": "/opt/homebrew/bin/blender --background --python scripts/build_trooper.py && node scripts/optimize_assets.mjs --skip-atlases --file trooper && node scripts/optimize_assets.mjs --skip-atlases --file trooper_lod1"
   },
   "dependencies": {
     "n8ao": "^2.1.2",
