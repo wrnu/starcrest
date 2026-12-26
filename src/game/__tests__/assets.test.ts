@@ -6,7 +6,9 @@ import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { MeshoptDecoder } from 'meshoptimizer';
 import { read as readKtx } from 'ktx-parse';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applySharedPbrMaps, isDecorativeNoShadow } from '../assets';
+import { normalizeGeometryForMerge } from '../world';
 
 const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
 
@@ -375,5 +377,108 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
 
     checkTeamArmorOutward(trooperDoc, 'trooper.glb');
     checkTeamArmorOutward(lod1Doc, 'trooper_lod1.glb');
+  });
+
+  it('dequantizes KHR_mesh_quantization Int16/Uint16 geometry to Float32 BEFORE applyMatrix4 in normalizeGeometryForMerge (P0-R2-1)', () => {
+    // Reproduces Meshopt/KHR quantized base GLBs (Int16 normalized positions/normals, Uint16 normalized UVs)
+    const mkQuantizedQuad = () => {
+      const geo = new THREE.BufferGeometry();
+      const pos = new Int16Array([
+        -32767, 0, -32767,
+         32767, 0, -32767,
+         32767, 0,  32767,
+        -32767, 0,  32767,
+      ]);
+      const norm = new Int16Array([
+        0, 32767, 0,
+        0, 32767, 0,
+        0, 32767, 0,
+        0, 32767, 0,
+      ]);
+      const uv = new Uint16Array([
+        0, 0,
+        65535, 0,
+        65535, 65535,
+        0, 65535,
+      ]);
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3, true));
+      geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3, true));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2, true));
+      geo.setIndex([0, 1, 2, 0, 2, 3]);
+      return geo;
+    };
+
+    const srcGeo = mkQuantizedQuad();
+    const crimsonBaseMatrix = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, 18, 460),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 0.5),
+      new THREE.Vector3(6, 6, 6)
+    );
+    const azureBaseMatrix = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, 18, -460),
+      new THREE.Quaternion(),
+      new THREE.Vector3(6, 6, 6)
+    );
+
+    const crimsonNorm = normalizeGeometryForMerge(srcGeo, crimsonBaseMatrix);
+    const azureNorm = normalizeGeometryForMerge(srcGeo, azureBaseMatrix);
+    srcGeo.dispose();
+
+    expect(crimsonNorm).not.toBeNull();
+    expect(azureNorm).not.toBeNull();
+
+    // Unnormalized Float32Array attributes preserved at world coordinates (never overflowed into [-1, 1])
+    const cPos = crimsonNorm!.getAttribute('position');
+    const cNorm = crimsonNorm!.getAttribute('normal');
+    const cUv = crimsonNorm!.getAttribute('uv');
+    expect(cPos.array).toBeInstanceOf(Float32Array);
+    expect(cPos.normalized).toBe(false);
+    expect(cNorm.array).toBeInstanceOf(Float32Array);
+    expect(cNorm.normalized).toBe(false);
+    expect(cUv.array).toBeInstanceOf(Float32Array);
+    expect(cUv.normalized).toBe(false);
+
+    expect(crimsonNorm!.boundingBox).not.toBeNull();
+    expect(crimsonNorm!.boundingBox!.min.x).toBeCloseTo(-6, 2);
+    expect(crimsonNorm!.boundingBox!.max.x).toBeCloseTo(6, 2);
+    expect(crimsonNorm!.boundingBox!.min.y).toBeCloseTo(18, 2);
+    expect(crimsonNorm!.boundingBox!.max.y).toBeCloseTo(18, 2);
+    expect(crimsonNorm!.boundingBox!.min.z).toBeCloseTo(454, 2);
+    expect(crimsonNorm!.boundingBox!.max.z).toBeCloseTo(466, 2);
+
+    // Valid unit upward normals
+    for (let i = 0; i < cNorm.count; i++) {
+      expect(cNorm.getX(i)).toBeCloseTo(0, 3);
+      expect(cNorm.getY(i)).toBeCloseTo(1, 3);
+      expect(cNorm.getZ(i)).toBeCloseTo(0, 3);
+    }
+
+    // Merges cleanly with another transformed quantized geometry
+    const merged = mergeGeometries([crimsonNorm!, azureNorm!], false);
+    crimsonNorm!.dispose();
+    azureNorm!.dispose();
+    expect(merged).not.toBeNull();
+    merged!.computeBoundingBox();
+    expect(merged!.boundingBox!.min.z).toBeCloseTo(-466, 2);
+    expect(merged!.boundingBox!.max.z).toBeCloseTo(466, 2);
+    merged!.dispose();
+
+    // Also synthesizes Float32 normals & UVs when omitted on quantized input
+    const noNormGeo = new THREE.BufferGeometry();
+    noNormGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Int16Array([0, 0, 0, 32767, 0, 0, 0, 0, 32767]), 3, true)
+    );
+    const outNoNorm = normalizeGeometryForMerge(
+      noNormGeo,
+      new THREE.Matrix4().makeTranslation(0, 18, 460)
+    );
+    noNormGeo.dispose();
+    expect(outNoNorm).not.toBeNull();
+    expect(outNoNorm!.getAttribute('position').getZ(0)).toBeCloseTo(460, 2);
+    expect(outNoNorm!.getAttribute('normal').array).toBeInstanceOf(Float32Array);
+    expect(Math.abs(outNoNorm!.getAttribute('normal').getY(0))).toBeCloseTo(1, 3);
+    expect(outNoNorm!.getAttribute('uv').array).toBeInstanceOf(Float32Array);
+    outNoNorm!.dispose();
   });
 });

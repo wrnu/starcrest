@@ -232,6 +232,62 @@ interface ViewmodelRig {
 
 const TROOPER_LOD1_DIST_SQ = 36 * 36;
 
+/**
+ * Converts a (possibly indexed, interleaved, or KHR_mesh_quantization normalized Int16/Uint16)
+ * BufferGeometry into a non-indexed, unnormalized Float32Array geometry (`position`, `normal`, `uv`)
+ * BEFORE applying `worldMatrix`. Converting to Float32Array first prevents quantized integer
+ * attributes from overflowing/clamping into [-1, 1] when transformed into world coordinates
+ * (e.g. bases at z = ±460m).
+ */
+export function normalizeGeometryForMerge(
+  sourceGeo: THREE.BufferGeometry,
+  worldMatrix: THREE.Matrix4
+): THREE.BufferGeometry | null {
+  const raw = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  const posAttr = raw.getAttribute('position');
+  if (!posAttr) {
+    raw.dispose();
+    return null;
+  }
+
+  const toF32 = (
+    attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+    itemSize: number
+  ): THREE.BufferAttribute => {
+    const out = new Float32Array(attr.count * itemSize);
+    for (let i = 0; i < attr.count; i++) {
+      out[i * itemSize] = attr.getX(i);
+      if (itemSize >= 2) out[i * itemSize + 1] = attr.getY(i);
+      if (itemSize >= 3) out[i * itemSize + 2] = attr.getZ(i);
+    }
+    return new THREE.BufferAttribute(out, itemSize);
+  };
+
+  const clean = new THREE.BufferGeometry();
+  clean.setAttribute('position', toF32(posAttr, 3));
+
+  const normAttr = raw.getAttribute('normal');
+  if (normAttr) {
+    clean.setAttribute('normal', toF32(normAttr, 3));
+  }
+
+  const uvAttr = raw.getAttribute('uv');
+  if (uvAttr) {
+    clean.setAttribute('uv', toF32(uvAttr, 2));
+  } else {
+    clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+  }
+  raw.dispose();
+
+  clean.applyMatrix4(worldMatrix);
+  if (!normAttr) {
+    clean.computeVertexNormals();
+  }
+  clean.computeBoundingBox();
+  clean.computeBoundingSphere();
+  return clean;
+}
+
 export class GameWorld {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
@@ -1097,38 +1153,6 @@ export class GameWorld {
     );
   }
 
-  private normalizeGeometryForMerge(
-    sourceGeo: THREE.BufferGeometry,
-    worldMatrix: THREE.Matrix4
-  ): THREE.BufferGeometry | null {
-    const raw = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
-    raw.applyMatrix4(worldMatrix);
-    const posAttr = raw.getAttribute('position');
-    if (!posAttr) {
-      raw.dispose();
-      return null;
-    }
-    if (!raw.getAttribute('normal')) raw.computeVertexNormals();
-    if (!raw.getAttribute('uv')) {
-      raw.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
-    }
-    const toF32 = (attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, itemSize: number): THREE.BufferAttribute => {
-      const out = new Float32Array(attr.count * itemSize);
-      for (let i = 0; i < attr.count; i++) {
-        out[i * itemSize] = attr.getX(i);
-        if (itemSize >= 2) out[i * itemSize + 1] = attr.getY(i);
-        if (itemSize >= 3) out[i * itemSize + 2] = attr.getZ(i);
-      }
-      return new THREE.BufferAttribute(out, itemSize);
-    };
-    const clean = new THREE.BufferGeometry();
-    clean.setAttribute('position', toF32(raw.getAttribute('position'), 3));
-    clean.setAttribute('normal', toF32(raw.getAttribute('normal'), 3));
-    clean.setAttribute('uv', toF32(raw.getAttribute('uv'), 2));
-    raw.dispose();
-    return clean;
-  }
-
   private buildAllBases(): void {
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
     const platD = BASE_GEOMETRY.PLATFORM_DEPTH;
@@ -1182,7 +1206,7 @@ export class GameWorld {
             staticBuckets.set(key, bucket);
           }
           combined.multiplyMatrices(worldTransform, obj.matrixWorld);
-          const norm = this.normalizeGeometryForMerge(obj.geometry, combined);
+          const norm = normalizeGeometryForMerge(obj.geometry, combined);
           if (norm) bucket.geos.push(norm);
         });
       };
@@ -1367,8 +1391,8 @@ export class GameWorld {
       const idMat = new THREE.Matrix4();
       const trimBucket = staticBuckets.get('basetrimsheet');
       if (trimBucket) {
-        const nf = this.normalizeGeometryForMerge(fWallGeo, idMat);
-        const nb = this.normalizeGeometryForMerge(bWallGeo, idMat);
+        const nf = normalizeGeometryForMerge(fWallGeo, idMat);
+        const nb = normalizeGeometryForMerge(bWallGeo, idMat);
         if (nf) trimBucket.geos.push(nf);
         if (nb) trimBucket.geos.push(nb);
       }
@@ -1634,23 +1658,8 @@ export class GameWorld {
       }
       if (!fallbackMat) fallbackMat = mat;
 
-      const raw = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
-      raw.applyMatrix4(relMat);
-      const posAttr = raw.getAttribute('position');
-      if (!posAttr) {
-        raw.dispose();
-        return;
-      }
-      if (!raw.getAttribute('normal')) raw.computeVertexNormals();
-      if (!raw.getAttribute('uv')) {
-        raw.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
-      }
-      const clean = new THREE.BufferGeometry();
-      clean.setAttribute('position', raw.getAttribute('position').clone());
-      clean.setAttribute('normal', raw.getAttribute('normal').clone());
-      clean.setAttribute('uv', raw.getAttribute('uv').clone());
-      raw.dispose();
-      metalGeos.push(clean);
+      const clean = normalizeGeometryForMerge(obj.geometry, relMat);
+      if (clean) metalGeos.push(clean);
     });
 
     if (metalGeos.length > 0 && (metalMat ?? fallbackMat)) {
