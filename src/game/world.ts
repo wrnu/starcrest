@@ -1264,11 +1264,12 @@ export class GameWorld {
     flameR.visible = false;
     nozzleR.add(flameR);
 
-    // 3rd-person CNC weapon silhouettes mounted to WeaponMount on ElbowR
+    // 3rd-person CNC weapon silhouettes mounted to WeaponMount on ElbowR (aligned in trooperAnim.ts)
     const weaponMount = new THREE.Group();
     if (rig.weaponMount) {
-      weaponMount.rotation.x = -1.18;
-      weaponMount.scale.setScalar(0.95);
+      weaponMount.position.set(0.0, 0.085, -0.05);
+      weaponMount.rotation.set(0, 0, 0);
+      weaponMount.scale.setScalar(0.88);
       rig.weaponMount.add(weaponMount);
     } else {
       weaponMount.position.set(0.04, -0.50, -0.10);

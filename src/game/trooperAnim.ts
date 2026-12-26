@@ -3,6 +3,11 @@ import type { Vec3 } from './types';
 
 export const DEATH_COLLAPSE_DURATION = 1.35;
 
+// Module-level zero-allocation scratch math for root-space weapon alignment
+const _qChain = new THREE.Quaternion();
+const _qTarget = new THREE.Quaternion();
+const _eTarget = new THREE.Euler(0, 0, 0, 'YXZ');
+
 export interface TrooperRigNodes {
   hips: THREE.Object3D | null;
   spine: THREE.Object3D | null;
@@ -86,8 +91,11 @@ export interface TrooperAnimState {
   shLYaw: number;
   elLPitch: number;
   shRPitch: number;
+  shRYaw: number;
   shRRoll: number;
   elRPitch: number;
+  wmPitch: number;
+  wmYaw: number;
   hipLPitch: number;
   hipLRoll: number;
   kneeLPitch: number;
@@ -219,13 +227,16 @@ export function createTrooperAnimState(seed = 0, hipsRestY = 0.96): TrooperAnimS
     headYaw: 0,
     headRoll: 0,
     wingSpread: 0,
-    shLPitch: 0.72,
-    shLRoll: -0.24,
-    shLYaw: -0.45,
-    elLPitch: 0.85,
-    shRPitch: 0.88,
-    shRRoll: 0.08,
-    elRPitch: 0.32,
+    shLPitch: 0.70,
+    shLRoll: -0.35,
+    shLYaw: -0.58,
+    elLPitch: 0.73,
+    shRPitch: 0.24,
+    shRYaw: 0.56,
+    shRRoll: -0.06,
+    elRPitch: 1.32,
+    wmPitch: 0,
+    wmYaw: 0.36,
     hipLPitch: 0.10,
     hipLRoll: -0.05,
     kneeLPitch: -0.18,
@@ -462,8 +473,8 @@ export function updateTrooperAnimation(
     landHip * 0.18;
 
   const tgtHipsYaw =
-    wI * 0.14 +
-    wR * (Math.sin(ph) * 0.14) +
+    wI * -0.14 +
+    wR * (-0.08 + Math.sin(ph) * 0.10) +
     wS * clamp(-state.bankAngle * 0.45, -0.22, 0.22);
 
   // Spine & Chest (distribute aim pitch + counter-rotate against pelvis stride + recoil + flinch)
@@ -482,8 +493,8 @@ export function updateTrooperAnimation(
     recoilKick * 0.45;
 
   const tgtSpineYaw =
-    wI * -0.08 +
-    wR * (-Math.sin(ph) * 0.16);
+    wI * -0.10 +
+    wR * (-0.08 - Math.sin(ph) * 0.10);
 
   const tgtChestPitch =
     wI * (-0.02 + breath * 0.03) +
@@ -494,12 +505,12 @@ export function updateTrooperAnimation(
     flinchPitch * 0.65 +
     recoilKick * 0.55;
 
-  const tgtChestYaw = wI * -0.06 + wR * (-Math.sin(ph) * 0.12);
+  const tgtChestYaw = wI * -0.10 + wR * (-0.08 - Math.sin(ph) * 0.08);
 
-  // Head tracks aim elevation + idle scan + conversational speech nod/tilt
+  // Head tracks aim elevation + counter-rotates bladed combat stance + idle scan + speech tilt
   const voiceTilt = state.voicePulse * Math.sin(state.breathPhase * 7.5) * 0.09;
   const tgtHeadPitch = clamp(state.aimPitch * 0.40 - tgtSpinePitch * 0.22 + state.voicePulse * 0.05, -0.52, 0.52);
-  const tgtHeadYaw = state.headScanYaw;
+  const tgtHeadYaw = state.headScanYaw + wI * 0.30 + wR * 0.20;
   const tgtHeadRoll = voiceTilt - state.bankAngle * 0.35;
 
   // Jetpack articulated aero wings flare dramatically during jetpack flight & ski boosts
@@ -553,48 +564,64 @@ export function updateTrooperAnimation(
   const tgtHipLRoll = wI * -0.06 + wS * -0.12 + wJ * -0.08;
   const tgtHipRRoll = wI * 0.06 + wS * 0.12 + wJ * 0.08;
 
-  // Arms: two-handed tactical rifle hold (idle/run), flared balance arm (ski/jet), celebrate fist-pump!
+  // Arms: mathematically solved two-handed tactical rifle hold (idle/run, left palm <6cm on foregrip),
+  // flared balance arm (ski/jet), celebrate fist-pump!
   const celeb = state.celebrateTimer > 0 ? Math.sin(clamp(state.celebrateTimer / 1.4, 0, 1) * Math.PI) : 0;
+  const aimArmPitch = clamp(state.aimPitch * 0.48, -0.50, 0.50);
   const tgtShLPitch =
-    wI * (0.76 + breath * 0.03) +
-    wR * (0.68 - sL * 0.18) +
-    wS * -0.34 +
-    wJ * -0.28 +
-    wA * 0.22 +
+    wI * (0.70 + breath * 0.02 + aimArmPitch * 0.65) +
+    wR * (0.86 + sL * 0.04 + aimArmPitch * 0.65) +
+    wS * -0.30 +
+    wJ * -0.26 +
+    wA * 0.20 +
     celeb * 1.95;
   const tgtShLRoll =
-    wI * -0.26 +
-    wR * -0.22 +
+    wI * -0.35 +
+    wR * -0.35 +
     wS * -0.46 +
     wJ * -0.52 +
     wA * -0.32 -
     celeb * 0.35;
-  const tgtShLYaw = wI * -0.44 + wR * -0.36;
+  const tgtShLYaw =
+    wI * -0.58 +
+    wR * -0.58 +
+    wS * -0.14 +
+    wJ * -0.12 +
+    wA * -0.16;
   const tgtElLPitch =
-    wI * 0.88 +
-    wR * 0.82 +
+    wI * 0.73 +
+    wR * 0.73 +
     wS * 0.42 +
-    wJ * 0.35 +
-    wA * 0.55 +
+    wJ * 0.36 +
+    wA * 0.52 +
     celeb * 0.45;
 
-  const aimArmPitch = clamp(state.aimPitch * 0.55, -0.55, 0.55);
   const tgtShRPitch =
-    wI * (0.86 + breath * 0.02) +
-    wR * (0.84 + sR * 0.10) +
-    wS * 0.96 +
-    wJ * 0.88 +
-    wA * 0.82 +
+    wI * (0.24 + breath * 0.015) +
+    wR * (0.36 + sR * 0.05) +
+    wS * 0.68 +
+    wJ * 0.54 +
+    wA * 0.48 +
     aimArmPitch +
-    state.recoilImpulse * 0.24;
-  const tgtShRRoll = 0.08 + flinchRoll * 0.5;
+    state.recoilImpulse * 0.18;
+  const tgtShRYaw =
+    wI * 0.56 +
+    wR * 0.54 +
+    wS * 0.16 +
+    wJ * 0.18 +
+    wA * 0.24;
+  const tgtShRRoll = -0.06 + flinchRoll * 0.45;
   const tgtElRPitch =
-    wI * 0.34 +
-    wR * 0.38 +
-    wS * 0.44 +
-    wJ * 0.30 +
-    wA * 0.34 +
-    state.recoilImpulse * 0.30;
+    wI * 1.32 +
+    wR * 1.30 +
+    wS * 1.08 +
+    wJ * 1.12 +
+    wA * 1.16 +
+    state.recoilImpulse * 0.22;
+
+  // Root-space weapon barrel aim orientation (compensates torso pitch/yaw so barrel never dips/pitches wildly!)
+  const tgtWmPitch = clamp(state.aimPitch * 0.85, -0.75, 0.75) + state.recoilImpulse * 0.14;
+  const tgtWmYaw = wI * 0.36 + wR * 0.36 + (wS + wJ + wA) * 0.08;
 
   // Critically-damped interpolation of every joint (silky movie-like motion, zero snaps!)
   const jRate = 13.5;
@@ -616,8 +643,11 @@ export function updateTrooperAnimation(
   state.shLYaw = damp(state.shLYaw, tgtShLYaw, jRate, dt);
   state.elLPitch = damp(state.elLPitch, tgtElLPitch, jRate, dt);
   state.shRPitch = damp(state.shRPitch, tgtShRPitch, 16, dt);
+  state.shRYaw = damp(state.shRYaw, tgtShRYaw, 14, dt);
   state.shRRoll = damp(state.shRRoll, tgtShRRoll, 14, dt);
   state.elRPitch = damp(state.elRPitch, tgtElRPitch, 16, dt);
+  state.wmPitch = damp(state.wmPitch, tgtWmPitch, 18, dt);
+  state.wmYaw = damp(state.wmYaw, tgtWmYaw, 14, dt);
 
   state.hipLPitch = damp(state.hipLPitch, tgtHipLPitch, jRate, dt);
   state.hipLRoll = damp(state.hipLRoll, tgtHipLRoll, jRate, dt);
@@ -651,10 +681,33 @@ function applyRigTransforms(
   if (rig.wingL) rig.wingL.rotation.set(0, -s.wingSpread, s.wingSpread * 0.55);
   if (rig.wingR) rig.wingR.rotation.set(0, s.wingSpread, -s.wingSpread * 0.55);
 
-  if (rig.shoulderL) rig.shoulderL.rotation.set(s.shLPitch, s.shLYaw, s.shLRoll);
+  if (rig.shoulderL) {
+    rig.shoulderL.rotation.order = 'YXZ';
+    rig.shoulderL.rotation.set(s.shLPitch, s.shLYaw, s.shLRoll);
+  }
   if (rig.elbowL) rig.elbowL.rotation.set(s.elLPitch, 0, 0);
-  if (rig.shoulderR) rig.shoulderR.rotation.set(s.shRPitch, 0, s.shRRoll);
+  if (rig.shoulderR) {
+    rig.shoulderR.rotation.order = 'YXZ';
+    rig.shoulderR.rotation.set(s.shRPitch, s.shRYaw, s.shRRoll);
+  }
   if (rig.elbowR) rig.elbowR.rotation.set(s.elRPitch, 0, 0);
+
+  if (rig.weaponMount) {
+    if (dying) {
+      rig.weaponMount.rotation.set(-1.15, 0, 0);
+    } else {
+      // Compose local chain (Hips -> Spine -> Chest -> ShoulderR -> ElbowR) with zero heap allocations
+      _qChain.identity();
+      if (rig.hips) _qChain.multiply(rig.hips.quaternion);
+      if (rig.spine) _qChain.multiply(rig.spine.quaternion);
+      if (rig.chest) _qChain.multiply(rig.chest.quaternion);
+      if (rig.shoulderR) _qChain.multiply(rig.shoulderR.quaternion);
+      if (rig.elbowR) _qChain.multiply(rig.elbowR.quaternion);
+      _eTarget.set(s.wmPitch, s.wmYaw, 0, 'YXZ');
+      _qTarget.setFromEuler(_eTarget);
+      rig.weaponMount.quaternion.copy(_qChain).invert().multiply(_qTarget);
+    }
+  }
 
   if (rig.hipL) rig.hipL.rotation.set(s.hipLPitch, 0, s.hipLRoll);
   if (rig.kneeL) rig.kneeL.rotation.set(s.kneeLPitch, 0, 0);

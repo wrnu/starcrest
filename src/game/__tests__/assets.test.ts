@@ -295,5 +295,72 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     const lod1Tris = countTris(lod1Doc);
     expect(lod1Tris).toBeGreaterThan(0);
     expect(lod1Tris).toBeLessThanOrEqual(2_800);
+
+    const lod1Mats = new Set(lod1Doc.getRoot().listMaterials().map((m) => m.getName()));
+    for (const reqLod1 of ['TeamArmor', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow']) {
+      expect(lod1Mats.has(reqLod1), `trooper_lod1.glb missing material ${reqLod1}`).toBe(true);
+    }
+
+    // Regression guard: TeamArmor shells must have strictly outward triangle winding on LOD0 & LOD1
+    const checkTeamArmorOutward = (doc: Awaited<ReturnType<typeof io.read>>, label: string) => {
+      let outArea = 0;
+      let inArea = 0;
+      const v0 = [0, 0, 0];
+      const v1 = [0, 0, 0];
+      const v2 = [0, 0, 0];
+      for (const node of doc.getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        const m = node.getWorldMatrix();
+        const xf = (p: number[], out: number[]) => {
+          out[0] = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+          out[1] = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+          out[2] = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
+        };
+        for (const prim of mesh.listPrimitives()) {
+          if (prim.getMaterial()?.getName() !== 'TeamArmor') continue;
+          const pos = prim.getAttribute('POSITION');
+          const idx = prim.getIndices();
+          if (!pos || !idx) continue;
+          const count = idx.getCount();
+          const tmp = [0, 0, 0];
+          for (let i = 0; i < count; i += 3) {
+            pos.getElement(idx.getScalar(i), tmp); xf(tmp, v0);
+            pos.getElement(idx.getScalar(i + 1), tmp); xf(tmp, v1);
+            pos.getElement(idx.getScalar(i + 2), tmp); xf(tmp, v2);
+            const cx = (v0[0] + v1[0] + v2[0]) / 3;
+            const cy = (v0[1] + v1[1] + v2[1]) / 3;
+            const cz = (v0[2] + v1[2] + v2[2]) / 3;
+            // Skip closed jetpack pods & boot soles; audit helmet, chest, abs, thighs, knees, shins
+            if (cz > 0.115 && cy >= 1.22 && cy <= 1.66) continue;
+            if (cy < 0.13) continue;
+            const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
+            const e2x = v2[0] - v0[0], e2y = v2[1] - v0[1], e2z = v2[2] - v0[2];
+            const nx = e1y * e2z - e1z * e2y;
+            const ny = e1z * e2x - e1x * e2z;
+            const nz = e1x * e2y - e1y * e2x;
+            const nLen = Math.hypot(nx, ny, nz);
+            if (nLen < 1e-8) continue;
+            const area = 0.5 * nLen;
+            // Anatomical radial reference in glTF +Y up, -Z forward space
+            let rx = 0, ry = cy, rz = 0;
+            if (cy > 1.64) { rx = 0; ry = 1.766; rz = -0.008; }
+            else if (Math.abs(cx) > 0.195 && cy >= 0.90 && cy <= 1.56) { rx = cx < 0 ? -0.24 : 0.24; ry = cy; rz = 0.01; }
+            else if (cy < 0.88) { rx = cx < 0 ? -0.112 : 0.112; ry = cy; rz = 0; }
+            const dx = cx - rx, dy = cy - ry, dz = cz - rz;
+            const dLen = Math.hypot(dx, dy, dz);
+            if (dLen < 0.03) continue;
+            const dot = (nx * dx + ny * dy + nz * dz) / (nLen * dLen);
+            if (dot > 0.45) outArea += area;
+            else if (dot < -0.45) inArea += area;
+          }
+        }
+      }
+      const ratio = outArea / Math.max(1e-8, outArea + inArea);
+      expect(ratio, `${label} TeamArmor outward winding ratio`).toBeGreaterThanOrEqual(0.88);
+    };
+
+    checkTeamArmorOutward(trooperDoc, 'trooper.glb');
+    checkTeamArmorOutward(lod1Doc, 'trooper_lod1.glb');
   });
 });

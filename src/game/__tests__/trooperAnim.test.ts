@@ -169,4 +169,62 @@ describe('Hard-surface 19-node trooper procedural animation engine (STARCREST-02
     }
     expect(visible).toBe(false);
   });
+
+  it('aligns the left support hand onto the weapon foregrip in idle/run and keeps the barrel level in ski tuck', () => {
+    // Build rig with exact canonical glTF bone offsets from build_trooper.py BONE_SPECS
+    const root = new THREE.Group();
+    const mkPos = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const g = new THREE.Group();
+      g.name = name;
+      g.position.set(x, y, z);
+      parent.add(g);
+      return g;
+    };
+    const hips = mkPos('Hips', root, 0, 0.990, 0);
+    const spine = mkPos('Spine', hips, 0, 0.130, 0);
+    const chest = mkPos('Chest', spine, 0, 0.210, 0);
+    const shL = mkPos('ShoulderL', chest, -0.215, 0.200, 0.010);
+    const elL = mkPos('ElbowL', shL, -0.035, -0.280, 0.010);
+    const palmL = mkPos('PalmL', elL, -0.015, -0.290, -0.035);
+    const shR = mkPos('ShoulderR', chest, 0.215, 0.200, 0.010);
+    const elR = mkPos('ElbowR', shR, 0.035, -0.280, 0.010);
+    const wmBone = mkPos('WeaponMount', elR, 0.015, -0.290, -0.035);
+
+    const weaponGroup = new THREE.Group();
+    weaponGroup.position.set(0.0, 0.085, -0.05);
+    weaponGroup.scale.setScalar(0.88);
+    wmBone.add(weaponGroup);
+    const foregrip = mkPos('Foregrip', weaponGroup, 0.0, -0.055, -0.26);
+
+    const rig = bindTrooperRig(root);
+    const state = createTrooperAnimState(1, rig.hipsRestY);
+
+    // Settle into Idle tactical hold
+    for (let i = 0; i < 60; i++) {
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: true, skiing: false, jetting: false,
+        pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0,
+      }, 1 / 60);
+    }
+    root.updateMatrixWorld(true);
+    const pL = new THREE.Vector3();
+    const pF = new THREE.Vector3();
+    palmL.getWorldPosition(pL);
+    foregrip.getWorldPosition(pF);
+    expect(pL.distanceTo(pF)).toBeLessThan(0.08);
+
+    // Settle into deep forward-leaning ski tuck with pitch=0: weapon barrel must stay level!
+    for (let i = 0; i < 60; i++) {
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: true, skiing: true, jetting: false,
+        pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: -26 }, yaw: 0, pitch: 0,
+      }, 1 / 60);
+    }
+    root.updateMatrixWorld(true);
+    const barrelDir = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      weaponGroup.getWorldQuaternion(new THREE.Quaternion())
+    );
+    expect(Math.abs(barrelDir.y)).toBeLessThan(0.08);
+    expect(barrelDir.z).toBeLessThan(-0.95);
+  });
 });

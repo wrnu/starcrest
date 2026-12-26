@@ -86,17 +86,17 @@ const TEAM_PALETTE: Record<
 > = {
   crimson_talon: {
     armorHex: 0x9e342c,
-    bakedArmorTint: 0xe86458,
+    bakedArmorTint: 0xa8382e,
     accentHex: 0xd94b3b,
     glowHex: 0xff623c,
-    visorHex: 0xff6038,
+    visorHex: 0xff6238,
   },
   azure_spire: {
     armorHex: 0x4c6e8e,
-    bakedArmorTint: 0x9ab8d4,
+    bakedArmorTint: 0x566f86,
     accentHex: 0x3b8ed4,
     glowHex: 0x4ef0d0,
-    visorHex: 0x52f6cc,
+    visorHex: 0x56f6ce,
   },
 };
 
@@ -379,8 +379,9 @@ function getOrCreateTeamMaterial(
     if (!mat.roughnessMap) mat.roughness = 0.34;
     if (!mat.metalnessMap) mat.metalness = 0.55;
   } else if (name.includes('teamarmor')) {
-    // Preserve baked AI sculpt albedo panel detail if a color map is present
+    // Preserve baked satin-composite albedo detail with balanced single-pass AO alongside N8AO
     mat.color.setHex(mat.map ? palette.bakedArmorTint : palette.armorHex);
+    if (mat.aoMap) mat.aoMapIntensity = 0.85;
   }
 
   mat.needsUpdate = true;
