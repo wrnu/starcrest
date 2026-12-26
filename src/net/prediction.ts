@@ -8,7 +8,7 @@ import type {
   Vec3,
   WorldColliders,
 } from '../game/types';
-import { computeInheritedVelocity, updateWeaponCooldowns } from '../game/weapons';
+import { computeInheritedVelocity, stepActorPack, updateWeaponCooldowns } from '../game/weapons';
 import type { SnapshotActor, SnapshotProjectile } from './protocol';
 
 const RING_CAPACITY = 128;
@@ -100,13 +100,23 @@ export class ClientPredictor {
     if (actor.alive) {
       stepActorPhysics(actor, cmd, dt, colliders);
       updateWeaponCooldowns(actor, cmd.fire, dt);
+      const lookDir = getLookDirection(actor.yaw, actor.pitch);
+      stepActorPack(actor, Boolean(cmd.packToggle), lookDir, [], dt, []);
     }
 
     let firedCosmetic: ProjectileState | null = null;
     if (cmd.fire && actor.alive) {
       const cfg = WEAPONS[actor.weapon];
-      if (
-        !cfg.isHitscan &&
+      if (cfg.isHitscan) {
+        const minEn = cfg.minEnergy ?? 12;
+        const fullEn = cfg.energyCost ?? 26;
+        if (actor.weaponCooldown <= 0 && actor.ammo[actor.weapon] > 0 && actor.energy >= minEn) {
+          actor.energy = Math.max(0, actor.energy - Math.min(actor.energy, fullEn));
+          actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
+          actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+          actor.weaponCooldown = cfg.cooldown;
+        }
+      } else if (
         actor.weaponCooldown <= 0 &&
         actor.ammo[actor.weapon] > 0 &&
         (cfg.spinUp <= 0 || actor.chaingunSpin >= cfg.spinUp)
@@ -310,6 +320,28 @@ export class ClientPredictor {
         localActor.weapon = entry.cmd.weapon;
         stepActorPhysics(localActor, entry.cmd, PHYSICS.FIXED_DT, colliders);
         updateWeaponCooldowns(localActor, entry.cmd.fire, PHYSICS.FIXED_DT);
+        const lookDir = getLookDirection(localActor.yaw, localActor.pitch);
+        stepActorPack(localActor, Boolean(entry.cmd.packToggle), lookDir, [], PHYSICS.FIXED_DT, []);
+        if (entry.cmd.fire) {
+          const cfg = WEAPONS[localActor.weapon];
+          if (cfg.isHitscan) {
+            const minEn = cfg.minEnergy ?? 12;
+            const fullEn = cfg.energyCost ?? 26;
+            if (
+              localActor.weaponCooldown <= 0 &&
+              localActor.ammo[localActor.weapon] > 0 &&
+              localActor.energy >= minEn
+            ) {
+              localActor.energy = Math.max(0, localActor.energy - Math.min(localActor.energy, fullEn));
+              localActor.jetRechargeTimer = Math.max(
+                localActor.jetRechargeTimer,
+                PHYSICS.JET_RECHARGE_DELAY
+              );
+              localActor.ammo[localActor.weapon] = Math.max(0, localActor.ammo[localActor.weapon] - 1);
+              localActor.weaponCooldown = cfg.cooldown;
+            }
+          }
+        }
         entry.pos.x = localActor.pos.x;
         entry.pos.y = localActor.pos.y;
         entry.pos.z = localActor.pos.z;

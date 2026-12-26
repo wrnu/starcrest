@@ -9,8 +9,12 @@ import {
 import type { ArmorClassId, Team } from '../../src/game/types';
 
 export const MAX_TELEMETRY_BODY_BYTES = 64 * 1024; // 64 KiB
+export const MAX_IN_MEMORY_RECORDS = 2000;
+export const MAX_TELEMETRY_FILE_BYTES = 16 * 1024 * 1024; // 16 MiB rotation ceiling
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_PER_MIN = 12;
+const SUMMARY_RATE_LIMIT_MAX_PER_MIN = 60;
+const MAX_TRACKED_RATE_LIMIT_IPS = 4096;
 
 export interface StoredClientRecord {
   kind: 'client_session';
@@ -250,37 +254,124 @@ export function validateAndSanitizeReport(raw: unknown): TelemetrySessionReport 
 export class TelemetryStore {
   readonly filePath: string;
   private readonly ipTimestamps = new Map<string, number[]>();
+  private readonly summaryIpTimestamps = new Map<string, number[]>();
+  private readonly records: StoredTelemetryRecord[] = [];
+  private cachedSummary: TelemetrySummary | null = null;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private dirReady = false;
+  private ratePruneCounter = 0;
   private nextId = 1;
 
   constructor(explicitFilePath?: string) {
     this.filePath =
       explicitFilePath ??
       path.resolve(process.env.STARCREST_TELEMETRY_DIR || 'data', 'telemetry.ndjson');
+    this.loadInitialRecords();
   }
 
-  private ensureDir(): void {
-    const dir = path.dirname(this.filePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+  private loadInitialRecords(): void {
+    if (!fs.existsSync(this.filePath)) return;
+    try {
+      const content = fs.readFileSync(this.filePath, 'utf8');
+      const lines = content.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        try {
+          const parsed = JSON.parse(line) as StoredTelemetryRecord;
+          if (parsed && (parsed.kind === 'client_session' || parsed.kind === 'server_match')) {
+            this.records.push(parsed);
+          }
+        } catch {
+          // Skip corrupted NDJSON lines gracefully
+        }
+      }
+      if (this.records.length > MAX_IN_MEMORY_RECORDS) {
+        this.records.splice(0, this.records.length - MAX_IN_MEMORY_RECORDS);
+      }
+    } catch {
+      // Never fail startup on unreadable telemetry log
     }
+  }
+
+  private pruneRateLimitMap(map: Map<string, number[]>, cutoff: number): void {
+    for (const [k, arr] of map) {
+      let firstValid = 0;
+      while (firstValid < arr.length && arr[firstValid] < cutoff) {
+        firstValid++;
+      }
+      if (firstValid >= arr.length) {
+        map.delete(k);
+      } else if (firstValid > 0) {
+        arr.splice(0, firstValid);
+      }
+    }
+    while (map.size > MAX_TRACKED_RATE_LIMIT_IPS) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+
+  private checkWindowRateLimit(
+    map: Map<string, number[]>,
+    ip: string,
+    maxPerMin: number,
+    nowMs: number
+  ): boolean {
+    const key = ip || 'unknown';
+    const cutoff = nowMs - RATE_LIMIT_WINDOW_MS;
+    this.ratePruneCounter += 1;
+    if (this.ratePruneCounter >= 64 || map.size > 256) {
+      this.ratePruneCounter = 0;
+      this.pruneRateLimitMap(map, cutoff);
+    }
+
+    let arr = map.get(key);
+    if (arr) {
+      let firstValid = 0;
+      while (firstValid < arr.length && arr[firstValid] < cutoff) {
+        firstValid++;
+      }
+      if (firstValid > 0) arr.splice(0, firstValid);
+      if (arr.length === 0) {
+        map.delete(key);
+        arr = undefined;
+      }
+    }
+
+    if (arr && arr.length >= maxPerMin) {
+      return false;
+    }
+
+    if (!arr) {
+      if (map.size >= MAX_TRACKED_RATE_LIMIT_IPS) {
+        this.pruneRateLimitMap(map, cutoff);
+      }
+      arr = [nowMs];
+      map.set(key, arr);
+    } else {
+      arr.push(nowMs);
+    }
+    return true;
   }
 
   checkRateLimit(ip: string, nowMs = Date.now()): boolean {
-    const key = ip || 'unknown';
-    const arr = this.ipTimestamps.get(key) ?? [];
-    const cutoff = nowMs - RATE_LIMIT_WINDOW_MS;
-    let firstValid = 0;
-    while (firstValid < arr.length && arr[firstValid] < cutoff) {
-      firstValid++;
-    }
-    if (firstValid > 0) arr.splice(0, firstValid);
-    if (arr.length >= RATE_LIMIT_MAX_PER_MIN) {
-      this.ipTimestamps.set(key, arr);
-      return false;
-    }
-    arr.push(nowMs);
-    this.ipTimestamps.set(key, arr);
-    return true;
+    return this.checkWindowRateLimit(this.ipTimestamps, ip, RATE_LIMIT_MAX_PER_MIN, nowMs);
+  }
+
+  checkSummaryRateLimit(ip: string, nowMs = Date.now()): boolean {
+    return this.checkWindowRateLimit(
+      this.summaryIpTimestamps,
+      ip,
+      SUMMARY_RATE_LIMIT_MAX_PER_MIN,
+      nowMs
+    );
+  }
+
+  /** Test/diagnostics helper: number of active rate-limit IP entries currently tracked. */
+  getTrackedIpCount(): number {
+    return this.ipTimestamps.size;
   }
 
   ingestClientJson(
@@ -331,40 +422,47 @@ export class TelemetryStore {
   }
 
   private appendRecord(record: StoredTelemetryRecord): void {
-    try {
-      this.ensureDir();
-      fs.appendFileSync(this.filePath, `${JSON.stringify(record)}\n`, 'utf8');
-    } catch {
-      // Never crash game server on disk telemetry write error
+    this.records.push(record);
+    if (this.records.length > MAX_IN_MEMORY_RECORDS) {
+      this.records.splice(0, this.records.length - MAX_IN_MEMORY_RECORDS);
     }
+    this.cachedSummary = null;
+
+    const line = `${JSON.stringify(record)}\n`;
+    this.writeQueue = this.writeQueue
+      .then(() => this.appendLineAsync(line))
+      .catch(() => {
+        // Never crash game server on disk telemetry write error
+      });
+  }
+
+  private async appendLineAsync(line: string): Promise<void> {
+    if (!this.dirReady) {
+      await fs.promises.mkdir(path.dirname(this.filePath), { recursive: true });
+      this.dirReady = true;
+    }
+    try {
+      const st = await fs.promises.stat(this.filePath);
+      if (st.size >= MAX_TELEMETRY_FILE_BYTES) {
+        await fs.promises.rename(this.filePath, `${this.filePath}.1`).catch(() => {});
+      }
+    } catch {
+      // File may not exist yet
+    }
+    await fs.promises.appendFile(this.filePath, line, 'utf8');
+  }
+
+  async flush(): Promise<void> {
+    await this.writeQueue;
   }
 
   readAllRecords(): StoredTelemetryRecord[] {
-    if (!fs.existsSync(this.filePath)) return [];
-    try {
-      const content = fs.readFileSync(this.filePath, 'utf8');
-      const lines = content.split('\n');
-      const out: StoredTelemetryRecord[] = [];
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-        try {
-          const parsed = JSON.parse(line) as StoredTelemetryRecord;
-          if (parsed && (parsed.kind === 'client_session' || parsed.kind === 'server_match')) {
-            out.push(parsed);
-          }
-        } catch {
-          // Skip corrupted NDJSON lines gracefully
-        }
-      }
-      return out;
-    } catch {
-      return [];
-    }
+    return this.records.slice();
   }
 
   getSummary(): TelemetrySummary {
-    const records = this.readAllRecords();
+    if (this.cachedSummary) return this.cachedSummary;
+    const records = this.records;
     const clientRecs: StoredClientRecord[] = [];
     const serverRecs: StoredServerMatchRecord[] = [];
     for (let i = 0; i < records.length; i++) {
@@ -449,7 +547,7 @@ export class TelemetryStore {
         peakSpeedMs: r.report.gameplay.peakSpeedMs,
       }));
 
-    return {
+    const summary: TelemetrySummary = {
       totalSessions: clientRecs.length,
       serverMatches: serverRecs.length,
       perf: {
@@ -468,5 +566,7 @@ export class TelemetryStore {
       },
       recentSessions,
     };
+    this.cachedSummary = summary;
+    return summary;
   }
 }

@@ -83,6 +83,15 @@ export type WeaponEvent =
       team: Team;
     };
 
+export interface StructureHitResult {
+  t: number;
+  point: Vec3;
+  normal: Vec3;
+  targetKind: 'generator' | 'turret' | 'radar';
+  team: Team;
+  turretIndex?: number;
+}
+
 export interface StructureDamageHooks {
   onExplosion?: (
     pos: Vec3,
@@ -92,6 +101,19 @@ export interface StructureDamageHooks {
     attackerId: string,
     attackerTeam: Team
   ) => void;
+  /** Pure segment-vs-structure intersection query (no HP mutation). */
+  querySegmentHit?: (
+    from: Vec3,
+    to: Vec3,
+    attackerTeam: Team
+  ) => StructureHitResult | null;
+  /** Applies direct-hit damage to a previously resolved structure hit. */
+  applyStructureHit?: (
+    hit: StructureHitResult,
+    damage: number,
+    attackerId: string
+  ) => void;
+  /** Legacy combined query+damage fallback when querySegmentHit/applyStructureHit are omitted. */
   onDirectHit?: (
     from: Vec3,
     to: Vec3,
@@ -158,7 +180,7 @@ interface WorldHit {
   normal: Vec3;
 }
 
-function segmentBoxHit(
+export function segmentBoxHit(
   a: Vec3,
   b: Vec3,
   colliders: WorldColliders
@@ -653,6 +675,17 @@ export function tryFireWeapon(
       }
     }
 
+    // Pure structure intersection check before actor resolution
+    let hitStructure: StructureHitResult | null = null;
+    if (structureHooks?.querySegmentHit) {
+      const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
+      if (sHit && sHit.t < bestT) {
+        bestT = sHit.t;
+        bestHitPos = sHit.point;
+        hitStructure = sHit;
+      }
+    }
+
     // Check enemy actors along the beam
     let hitVictim: ActorState | null = null;
     for (let i = 0; i < actors.length; i++) {
@@ -668,6 +701,7 @@ export function tryFireWeapon(
         bestT = hit.t;
         bestHitPos = hit.point;
         hitVictim = other;
+        hitStructure = null;
       }
     }
 
@@ -692,7 +726,13 @@ export function tryFireWeapon(
         events,
         actor.pos
       );
-    } else if (structureHooks?.onDirectHit) {
+    } else if (hitStructure && structureHooks?.applyStructureHit) {
+      structureHooks.applyStructureHit(
+        hitStructure,
+        cfg.directDamage * energyScale * (cfg.structureDamageMult ?? 1),
+        actor.id
+      );
+    } else if (!structureHooks?.querySegmentHit && structureHooks?.onDirectHit) {
       const sHit = structureHooks.onDirectHit(
         muzzlePos,
         clippedEnd,
@@ -874,7 +914,8 @@ function detonateProjectile(
   colliders: WorldColliders,
   events: WeaponEvent[],
   impactNormal: Vec3 = { x: 0, y: 1, z: 0 },
-  structureHooks?: StructureDamageHooks
+  structureHooks?: StructureDamageHooks,
+  directStructureHit: StructureHitResult | null = null
 ): void {
   proj.active = false;
   const baseCfg = WEAPONS[proj.weapon];
@@ -1001,15 +1042,26 @@ function detonateProjectile(
     }
   }
 
-  if (structureHooks?.onExplosion) {
-    structureHooks.onExplosion(
-      impactPos,
-      Math.max(1.8, cfg.splashRadius),
-      cfg.directDamage,
-      cfg.structureDamageMult ?? 1.0,
-      proj.ownerId,
-      proj.team
-    );
+  const structMult = cfg.structureDamageMult ?? 1.0;
+  if (!proj.fromTurret && structMult > 0) {
+    if (cfg.splashRadius > 0) {
+      if (structureHooks?.onExplosion) {
+        structureHooks.onExplosion(
+          impactPos,
+          cfg.splashRadius,
+          cfg.directDamage,
+          structMult,
+          proj.ownerId,
+          proj.team
+        );
+      }
+    } else if (directStructureHit && structureHooks?.applyStructureHit) {
+      structureHooks.applyStructureHit(
+        directStructureHit,
+        cfg.directDamage * structMult,
+        proj.ownerId
+      );
+    }
   }
 }
 
@@ -1045,17 +1097,12 @@ export function stepProjectiles(
       bestWorldHit = rampHit;
     }
 
-    if (structureHooks?.onDirectHit && !p.fromTurret) {
-      const sHit = structureHooks.onDirectHit(
-        p.prevPos,
-        p.pos,
-        (p.beltKind ? BELT_GRENADES[p.beltKind].directDamage : cfg.directDamage) *
-          (p.beltKind ? BELT_GRENADES[p.beltKind].structureDamageMult : (cfg.structureDamageMult ?? 1.0)),
-        p.ownerId,
-        p.team
-      );
+    let bestStructureHit: StructureHitResult | null = null;
+    if (structureHooks?.querySegmentHit && !p.fromTurret) {
+      const sHit = structureHooks.querySegmentHit(p.prevPos, p.pos, p.team);
       if (sHit && (!bestWorldHit || sHit.t < bestWorldHit.t)) {
-        bestWorldHit = { t: sHit.t, point: sHit.point, normal: { x: 0, y: 1, z: 0 } };
+        bestWorldHit = { t: sHit.t, point: sHit.point, normal: sHit.normal };
+        bestStructureHit = sHit;
       }
     }
     const groundY = getHeight(p.pos.x, p.pos.z);
@@ -1076,6 +1123,7 @@ export function stepProjectiles(
           point: { x: hx, y: hy, z: hz },
           normal: getNormal(hx, hz),
         };
+        bestStructureHit = null;
       }
     }
 
@@ -1105,7 +1153,7 @@ export function stepProjectiles(
 
     // 3. Resolve whichever impact occurred first along the swept segment
     if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
-      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks);
+      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null);
       continue;
     }
 
@@ -1124,7 +1172,7 @@ export function stepProjectiles(
         events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders) });
         continue;
       }
-      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks);
+      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit);
       continue;
     }
 

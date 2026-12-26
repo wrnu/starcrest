@@ -133,6 +133,12 @@ export function createStarcrestServer(
     }
 
     if (method === 'GET' && urlPath === '/api/telemetry/summary') {
+      const ip = req.socket.remoteAddress ?? 'unknown';
+      if (!telemetry.checkSummaryRateLimit(ip)) {
+        res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Telemetry summary rate limit exceeded.' }));
+        return;
+      }
       const body = JSON.stringify(telemetry.getSummary());
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -543,6 +549,7 @@ export function createStarcrestServer(
           }
           sessions.clear();
           rooms.dispose();
+          await telemetry.flush();
           await new Promise<void>((res) => wss.close(() => res()));
           await new Promise<void>((res) => server.close(() => res()));
         },

@@ -15,7 +15,7 @@ import type {
   Vec3,
   WorldColliders,
 } from './types';
-import type { StructureDamageHooks, WeaponEvent } from './weapons';
+import type { StructureDamageHooks, StructureHitResult, WeaponEvent } from './weapons';
 
 export const GENERATOR_MAX_HP = 500;
 export const GENERATOR_ONLINE_THRESHOLD = 250;
@@ -46,6 +46,9 @@ export interface GeneratorState {
   backupTimer: number;
 }
 
+export const TURRET_ONLINE_THRESHOLD = TURRET_MAX_HP * 0.5;
+export const RADAR_ONLINE_THRESHOLD = RADAR_MAX_HP * 0.5;
+
 export interface TurretState {
   id: string;
   team: Team;
@@ -54,6 +57,7 @@ export interface TurretState {
   health: number;
   maxHealth: number;
   online: boolean;
+  destroyed: boolean;
   yaw: number;
   pitch: number;
   cooldown: number;
@@ -67,6 +71,7 @@ export interface RadarState {
   health: number;
   maxHealth: number;
   online: boolean;
+  destroyed: boolean;
 }
 
 export interface InventoryTerminalState {
@@ -132,6 +137,7 @@ function createTeamSystems(team: Team): TeamBaseSystems {
         health: TURRET_MAX_HP,
         maxHealth: TURRET_MAX_HP,
         online: true,
+        destroyed: false,
         yaw: defaultYaw,
         pitch: -0.05,
         cooldown: 0,
@@ -145,6 +151,7 @@ function createTeamSystems(team: Team): TeamBaseSystems {
         health: TURRET_MAX_HP,
         maxHealth: TURRET_MAX_HP,
         online: true,
+        destroyed: false,
         yaw: defaultYaw,
         pitch: -0.05,
         cooldown: 0,
@@ -158,6 +165,7 @@ function createTeamSystems(team: Team): TeamBaseSystems {
       health: RADAR_MAX_HP,
       maxHealth: RADAR_MAX_HP,
       online: true,
+      destroyed: false,
     },
     terminals: [
       {
@@ -197,9 +205,11 @@ export function syncBasePowerFlags(state: BaseSystemsState): void {
     const sys = state.teams[teamIds[t]];
     const genOnline = sys.generator.online && sys.generator.health > 0;
     sys.generator.online = genOnline;
-    sys.radar.online = genOnline && sys.radar.health > 0;
+    if (sys.radar.health <= 0) sys.radar.destroyed = true;
+    sys.radar.online = genOnline && !sys.radar.destroyed && sys.radar.health > 0;
     for (let i = 0; i < sys.turrets.length; i++) {
-      sys.turrets[i].online = genOnline && sys.turrets[i].health > 0;
+      if (sys.turrets[i].health <= 0) sys.turrets[i].destroyed = true;
+      sys.turrets[i].online = genOnline && !sys.turrets[i].destroyed && sys.turrets[i].health > 0;
     }
     for (let i = 0; i < sys.terminals.length; i++) {
       sys.terminals[i].powered = genOnline;
@@ -267,12 +277,15 @@ export function damageTurret(
   events: BaseSystemEvent[]
 ): boolean {
   if (damage <= 0 || turret.health <= 0) return false;
-  const wasAlive = turret.health > 0;
+  const wasDestroyed = turret.destroyed;
   turret.health = Math.max(0, turret.health - damage);
-  if (turret.health <= 0 && wasAlive) {
+  if (turret.health <= 0) {
+    turret.destroyed = true;
     turret.online = false;
     turret.targetId = null;
-    events.push({ type: 'turret_down', team: turret.team, turretId: turret.id, attackerId });
+    if (!wasDestroyed) {
+      events.push({ type: 'turret_down', team: turret.team, turretId: turret.id, attackerId });
+    }
   }
   return true;
 }
@@ -287,11 +300,54 @@ export function damageRadar(
   if (damage <= 0) return false;
   const rad = state.teams[team].radar;
   if (rad.health <= 0) return false;
-  const wasAlive = rad.health > 0;
+  const wasDestroyed = rad.destroyed;
   rad.health = Math.max(0, rad.health - damage);
-  if (rad.health <= 0 && wasAlive) {
+  if (rad.health <= 0) {
+    rad.destroyed = true;
     rad.online = false;
-    events.push({ type: 'radar_down', team, attackerId });
+    if (!wasDestroyed) {
+      events.push({ type: 'radar_down', team, attackerId });
+    }
+  }
+  return true;
+}
+
+export function repairTurret(
+  state: BaseSystemsState,
+  turret: TurretState,
+  amount: number,
+  repairerId: string | null,
+  events: BaseSystemEvent[]
+): boolean {
+  if (amount <= 0 || turret.health >= turret.maxHealth) return false;
+  const sys = state.teams[turret.team];
+  const wasDestroyed = turret.destroyed;
+  turret.health = Math.min(turret.maxHealth, turret.health + amount);
+  if (wasDestroyed && turret.health >= TURRET_ONLINE_THRESHOLD) {
+    turret.destroyed = false;
+    turret.online = sys.generator.online;
+    events.push({ type: 'turret_up', team: turret.team, turretId: turret.id, repairerId });
+  }
+  return true;
+}
+
+export function repairRadar(
+  state: BaseSystemsState,
+  team: Team,
+  amount: number,
+  repairerId: string | null,
+  events: BaseSystemEvent[]
+): boolean {
+  if (amount <= 0) return false;
+  const sys = state.teams[team];
+  const rad = sys.radar;
+  if (rad.health >= rad.maxHealth) return false;
+  const wasDestroyed = rad.destroyed;
+  rad.health = Math.min(rad.maxHealth, rad.health + amount);
+  if (wasDestroyed && rad.health >= RADAR_ONLINE_THRESHOLD) {
+    rad.destroyed = false;
+    rad.online = sys.generator.online;
+    events.push({ type: 'radar_up', team, repairerId });
   }
   return true;
 }
@@ -399,25 +455,50 @@ export function createStructureDamageHooks(
       }
     },
 
-    onDirectHit: (from, to, damage, attackerId, attackerTeam) => {
+    querySegmentHit: (from, to, attackerTeam) => {
       const abx = to.x - from.x;
       const aby = to.y - from.y;
       const abz = to.z - from.z;
       const abLenSq = abx * abx + aby * aby + abz * abz;
       if (abLenSq < 1e-8) return null;
 
-      const hitSphere = (cx: number, cy: number, cz: number, rad: number) => {
-        const t = Math.max(
-          0,
-          Math.min(1, ((cx - from.x) * abx + (cy - from.y) * aby + (cz - from.z) * abz) / abLenSq)
-        );
+      const hitSphere = (
+        cx: number,
+        cy: number,
+        cz: number,
+        rad: number
+      ): { t: number; point: Vec3; normal: Vec3 } | null => {
+        const ox = from.x - cx;
+        const oy = from.y - cy;
+        const oz = from.z - cz;
+        const b = 2 * (ox * abx + oy * aby + oz * abz);
+        const c = ox * ox + oy * oy + oz * oz - rad * rad;
+        let t: number;
+        if (c <= 0) {
+          t = 0;
+        } else {
+          const disc = b * b - 4 * abLenSq * c;
+          if (disc < 0) return null;
+          const sqrtD = Math.sqrt(disc);
+          const t0 = (-b - sqrtD) / (2 * abLenSq);
+          const t1 = (-b + sqrtD) / (2 * abLenSq);
+          if (t0 >= 0 && t0 <= 1) t = t0;
+          else if (t1 >= 0 && t1 <= 1) t = t1;
+          else return null;
+        }
         const px = from.x + abx * t;
         const py = from.y + aby * t;
         const pz = from.z + abz * t;
-        const dSq = (px - cx) * (px - cx) + (py - cy) * (py - cy) + (pz - cz) * (pz - cz);
-        return dSq <= rad * rad ? { t, point: { x: px, y: py, z: pz } } : null;
+        const nx = px - cx;
+        const ny = py - cy;
+        const nz = pz - cz;
+        const nLen = Math.hypot(nx, ny, nz);
+        const normal: Vec3 =
+          nLen > 1e-5 ? { x: nx / nLen, y: ny / nLen, z: nz / nLen } : { x: 0, y: 1, z: 0 };
+        return { t, point: { x: px, y: py, z: pz }, normal };
       };
 
+      let best: StructureHitResult | null = null;
       const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
       for (let t = 0; t < teamIds.length; t++) {
         const team = teamIds[t];
@@ -426,29 +507,37 @@ export function createStructureDamageHooks(
 
         if (sys.generator.health > 0) {
           const gHit = hitSphere(sys.generator.pos.x, sys.generator.pos.y + 2.2, sys.generator.pos.z, 2.5);
-          if (gHit) {
-            damageGenerator(state, team, damage, attackerId, baseEvents);
-            return gHit;
+          if (gHit && (!best || gHit.t < best.t)) {
+            best = { ...gHit, targetKind: 'generator', team };
           }
         }
         for (let i = 0; i < sys.turrets.length; i++) {
           const tur = sys.turrets[i];
           if (tur.health <= 0) continue;
           const tHit = hitSphere(tur.pos.x, tur.pos.y + 1.0, tur.pos.z, 1.8);
-          if (tHit) {
-            damageTurret(state, tur, damage, attackerId, baseEvents);
-            return tHit;
+          if (tHit && (!best || tHit.t < best.t)) {
+            best = { ...tHit, targetKind: 'turret', team, turretIndex: i };
           }
         }
         if (sys.radar.health > 0) {
           const rHit = hitSphere(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z, 1.8);
-          if (rHit) {
-            damageRadar(state, team, damage, attackerId, baseEvents);
-            return rHit;
+          if (rHit && (!best || rHit.t < best.t)) {
+            best = { ...rHit, targetKind: 'radar', team };
           }
         }
       }
-      return null;
+      return best;
+    },
+
+    applyStructureHit: (hit, damage, attackerId) => {
+      if (hit.targetKind === 'generator') {
+        damageGenerator(state, hit.team, damage, attackerId, baseEvents);
+      } else if (hit.targetKind === 'turret' && hit.turretIndex !== undefined) {
+        const tur = state.teams[hit.team].turrets[hit.turretIndex];
+        if (tur) damageTurret(state, tur, damage, attackerId, baseEvents);
+      } else if (hit.targetKind === 'radar') {
+        damageRadar(state, hit.team, damage, attackerId, baseEvents);
+      }
     },
 
     onRepairBeam: (actor, origin, dir, range, healAmount) => {
@@ -478,24 +567,14 @@ export function createStructureDamageHooks(
       for (let i = 0; i < sys.turrets.length; i++) {
         const tur = sys.turrets[i];
         if (tur.health < tur.maxHealth && checkTarget(tur.pos, 1.0)) {
-          const wasDead = tur.health <= 0;
-          tur.health = Math.min(tur.maxHealth, tur.health + healAmount);
-          if (wasDead && tur.health >= TURRET_MAX_HP * 0.5 && sys.generator.online) {
-            tur.online = true;
-            baseEvents.push({ type: 'turret_up', team: actor.team, turretId: tur.id, repairerId: actor.id });
-          }
+          repairTurret(state, tur, healAmount, actor.id, baseEvents);
           return { x: tur.pos.x, y: tur.pos.y + 1.0, z: tur.pos.z };
         }
       }
 
       // Priority 3: Radar
       if (sys.radar.health < sys.radar.maxHealth && checkTarget(sys.radar.pos, 1.6)) {
-        const wasDead = sys.radar.health <= 0;
-        sys.radar.health = Math.min(sys.radar.maxHealth, sys.radar.health + healAmount);
-        if (wasDead && sys.radar.health >= RADAR_MAX_HP * 0.5 && sys.generator.online) {
-          sys.radar.online = true;
-          baseEvents.push({ type: 'radar_up', team: actor.team, repairerId: actor.id });
-        }
+        repairRadar(state, actor.team, healAmount, actor.id, baseEvents);
         return { x: sys.radar.pos.x, y: sys.radar.pos.y + 1.6, z: sys.radar.pos.z };
       }
 

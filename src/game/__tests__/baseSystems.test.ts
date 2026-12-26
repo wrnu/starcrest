@@ -4,19 +4,26 @@ import {
   createBaseSystemsState,
   createStructureDamageHooks,
   damageGenerator,
+  damageRadar,
+  damageTurret,
   GENERATOR_BACKUP_DELAY_SEC,
   GENERATOR_MAX_HP,
   getTeamRadarRange,
+  RADAR_MAX_HP,
+  RADAR_ONLINE_THRESHOLD,
   RADAR_RANGE_OFFLINE,
   RADAR_RANGE_ONLINE,
   repairGenerator,
   stepBaseSystems,
+  syncBasePowerFlags,
+  TURRET_MAX_HP,
+  TURRET_ONLINE_THRESHOLD,
   type BaseSystemEvent,
 } from '../baseSystems';
 import { BASES, createBaseColliders, PHYSICS, WEAPONS } from '../config';
 import { MatchSimulation } from '../sim';
 import type { ProjectileState } from '../types';
-import { stepProjectiles, type WeaponEvent } from '../weapons';
+import { stepActorPack, stepProjectiles, type WeaponEvent } from '../weapons';
 
 describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
   it('powers down terminals, turrets, and radar when Generator is destroyed and restores at 50% repair', () => {
@@ -125,28 +132,157 @@ describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
     expect(weaponEvents.some((e) => e.type === 'fire' && e.shooterId === 'azure_spire_turret_0')).toBe(true);
   });
 
-  it('applies 2.2x Fusion Mortar siege multiplier to enemy Generator', () => {
+  it('applies 2.2x Fusion Mortar siege multiplier ONCE to enemy Generator (no double damage, bounce, or pre-intercept mutation)', () => {
     const state = createBaseSystemsState();
     const colliders = createBaseColliders();
     const events: BaseSystemEvent[] = [];
     const hooks = createStructureDamageHooks(state, events);
     const genPos = BASES.azure_spire.generator;
+
+    // 1. Bouncing mortar shell hitting generator bounces cleanly with 0 structure damage
+    const bouncingProj: ProjectileState = {
+      id: 10,
+      weapon: 'mortar',
+      ownerId: 'ct_heavy',
+      team: 'crimson_talon',
+      pos: { x: genPos.x, y: genPos.y + 2.2, z: genPos.z + 3.0 },
+      prevPos: { x: genPos.x, y: genPos.y + 2.2, z: genPos.z + 3.5 },
+      vel: { x: 0, y: 0, z: -60 },
+      age: 0.5,
+      maxAge: 3.4,
+      bouncesLeft: 2,
+      active: true,
+    };
+    stepProjectiles([bouncingProj], [], colliders, PHYSICS.FIXED_DT, hooks);
+    expect(bouncingProj.active).toBe(true);
+    expect(bouncingProj.bouncesLeft).toBe(1);
+    expect(state.teams.azure_spire.generator.health).toBe(GENERATOR_MAX_HP);
+
+    // 2. Defending trooper standing in open side doorway in front of generator intercepts Chaingun bullet -> 0 generator damage
+    const sim = new MatchSimulation({ seed: 112, teamSize: 2, botBackfill: false });
+    const defender = sim.addHumanPlayer('as_def', 'Defender', 'azure_spire');
+    defender.pos = { x: genPos.x + 3.5, y: genPos.y + 1.2, z: genPos.z };
+    const cgProj: ProjectileState = {
+      id: 11,
+      weapon: 'chaingun',
+      ownerId: 'ct_raider',
+      team: 'crimson_talon',
+      pos: { x: genPos.x + 5.0, y: genPos.y + 2.2, z: genPos.z },
+      prevPos: { x: genPos.x + 5.5, y: genPos.y + 2.2, z: genPos.z },
+      vel: { x: -260, y: 0, z: 0 },
+      age: 0.2,
+      maxAge: 1.5,
+      bouncesLeft: 0,
+      active: true,
+    };
+    const defHpBefore = defender.health;
+    stepProjectiles([cgProj], [defender], colliders, PHYSICS.FIXED_DT, hooks);
+    expect(defender.health).toBeLessThan(defHpBefore);
+    expect(state.teams.azure_spire.generator.health).toBe(GENERATOR_MAX_HP);
+
+    // 3. Single detonating Fusion Mortar deals 165 * 2.2 = 363 damage ONCE (500 -> ~137 HP, NOT 0!)
     const mortarProj: ProjectileState = {
       id: 1,
       weapon: 'mortar',
       ownerId: 'ct_heavy',
       team: 'crimson_talon',
-      pos: { x: genPos.x, y: genPos.y + 1.5, z: genPos.z + 1.0 },
-      prevPos: { x: genPos.x, y: genPos.y + 2.0, z: genPos.z + 2.0 },
-      vel: { x: 0, y: -5, z: -10 },
+      pos: { x: genPos.x, y: genPos.y + 2.2, z: genPos.z + 2.6 },
+      prevPos: { x: genPos.x, y: genPos.y + 2.2, z: genPos.z + 3.4 },
+      vel: { x: 0, y: 0, z: -50 },
       age: 3.5,
       maxAge: 3.4,
       bouncesLeft: 0,
       active: true,
     };
     stepProjectiles([mortarProj], [], colliders, PHYSICS.FIXED_DT, hooks);
-    // 165 * 2.2 = 363 structure damage from a single direct/close mortar shell!
-    expect(state.teams.azure_spire.generator.health).toBeLessThan(200);
+    expect(state.teams.azure_spire.generator.health).toBeGreaterThanOrEqual(130);
+    expect(state.teams.azure_spire.generator.health).toBeLessThanOrEqual(142);
+    expect(state.teams.azure_spire.generator.online).toBe(true);
+  });
+
+  it('enforces 50% repair hysteresis on destroyed Turret and Radar at 60 Hz and emits turret_up / radar_up once', () => {
+    const sim = new MatchSimulation({ seed: 113, teamSize: 2, botBackfill: false });
+    const eng = sim.addHumanPlayer('as_eng', 'Engineer', 'azure_spire');
+    eng.pack = 'repair';
+    eng.packActive = true;
+    eng.energy = 100;
+
+    const state = createBaseSystemsState();
+    const events: BaseSystemEvent[] = [];
+    const hooks = createStructureDamageHooks(state, events);
+    const turret = state.teams.azure_spire.turrets[0];
+    const radar = state.teams.azure_spire.radar;
+
+    // Destroy Turret -> offline & destroyed
+    damageTurret(state, turret, TURRET_MAX_HP, 'ct_raider', events);
+    syncBasePowerFlags(state);
+    expect(turret.health).toBe(0);
+    expect(turret.destroyed).toBe(true);
+    expect(turret.online).toBe(false);
+    expect(events.filter((e) => e.type === 'turret_down').length).toBe(1);
+
+    // Repair turret at 60 Hz with Repair Pack
+    eng.pos = { x: turret.pos.x, y: turret.pos.y, z: turret.pos.z + 4.0 };
+    const lookAtTurret = { x: 0, y: 0, z: -1 };
+    const wev: WeaponEvent[] = [];
+
+    // Tick 1 (0.633 HP): MUST remain offline & zero turret_up events
+    stepActorPack(eng, false, lookAtTurret, [], PHYSICS.FIXED_DT, wev, hooks);
+    syncBasePowerFlags(state);
+    expect(turret.health).toBeGreaterThan(0);
+    expect(turret.health).toBeLessThan(TURRET_ONLINE_THRESHOLD);
+    expect(turret.online).toBe(false);
+    expect(events.filter((e) => e.type === 'turret_up').length).toBe(0);
+
+    // Continue 60 Hz ticks until full repair
+    for (let tick = 0; tick < 360; tick++) {
+      eng.energy = 100;
+      eng.packActive = true;
+      stepActorPack(eng, false, lookAtTurret, [], PHYSICS.FIXED_DT, wev, hooks);
+      syncBasePowerFlags(state);
+      if (turret.health < TURRET_ONLINE_THRESHOLD) {
+        expect(turret.online).toBe(false);
+      } else {
+        expect(turret.online).toBe(true);
+      }
+    }
+    expect(turret.online).toBe(true);
+    expect(turret.destroyed).toBe(false);
+    expect(events.filter((e) => e.type === 'turret_up').length).toBe(1);
+
+    // Destroy Radar -> offline (220m range) & destroyed
+    damageRadar(state, 'azure_spire', RADAR_MAX_HP, 'ct_raider', events);
+    syncBasePowerFlags(state);
+    expect(radar.health).toBe(0);
+    expect(radar.destroyed).toBe(true);
+    expect(radar.online).toBe(false);
+    expect(getTeamRadarRange(state, 'azure_spire')).toBe(RADAR_RANGE_OFFLINE);
+    expect(events.filter((e) => e.type === 'radar_down').length).toBe(1);
+
+    // Repair radar at 60 Hz
+    eng.pos = { x: radar.pos.x, y: radar.pos.y, z: radar.pos.z + 4.0 };
+    const lookAtRadar = { x: 0, y: 0.1, z: -1 };
+    stepActorPack(eng, false, lookAtRadar, [], PHYSICS.FIXED_DT, wev, hooks);
+    syncBasePowerFlags(state);
+    expect(radar.online).toBe(false);
+    expect(getTeamRadarRange(state, 'azure_spire')).toBe(RADAR_RANGE_OFFLINE);
+    expect(events.filter((e) => e.type === 'radar_up').length).toBe(0);
+
+    for (let tick = 0; tick < 300; tick++) {
+      eng.energy = 100;
+      eng.packActive = true;
+      stepActorPack(eng, false, lookAtRadar, [], PHYSICS.FIXED_DT, wev, hooks);
+      syncBasePowerFlags(state);
+      if (radar.health < RADAR_ONLINE_THRESHOLD) {
+        expect(radar.online).toBe(false);
+      } else {
+        expect(radar.online).toBe(true);
+      }
+    }
+    expect(radar.online).toBe(true);
+    expect(radar.destroyed).toBe(false);
+    expect(getTeamRadarRange(state, 'azure_spire')).toBe(RADAR_RANGE_ONLINE);
+    expect(events.filter((e) => e.type === 'radar_up').length).toBe(1);
   });
 
   it('keeps dead player health at 0 when selecting loadout during respawn and returns accurate denial reasons', () => {

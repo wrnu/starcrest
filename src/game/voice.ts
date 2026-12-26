@@ -336,6 +336,7 @@ export class VoiceCommsEngine {
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly rawBuffers = new Map<string, ArrayBuffer>();
   private readonly pendingLoads = new Set<string>();
+  private readonly pendingFetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
   private readonly pendingDecodePromises = new Map<string, Promise<AudioBuffer | null>>();
   private manifestLoaded = false;
   private manifestLoading = false;
@@ -382,30 +383,49 @@ export class VoiceCommsEngine {
       });
   }
 
+  private fetchRawBuffer(entry: VoiceManifestEntry): Promise<ArrayBuffer | null> {
+    const existingRaw = this.rawBuffers.get(entry.id);
+    if (existingRaw) return Promise.resolve(existingRaw);
+
+    const inFlight = this.pendingFetchPromises.get(entry.id);
+    if (inFlight) return inFlight;
+
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+
+    this.pendingLoads.add(entry.id);
+    let promise!: Promise<ArrayBuffer | null>;
+    promise = (async (): Promise<ArrayBuffer | null> => {
+      try {
+        const res = await fetch(`${this.baseUrl}${entry.file}`);
+        if (!res.ok) return null;
+        const arr = await res.arrayBuffer();
+        this.rawBuffers.set(entry.id, arr);
+        return arr;
+      } catch {
+        return null;
+      } finally {
+        if (this.pendingFetchPromises.get(entry.id) === promise) {
+          this.pendingFetchPromises.delete(entry.id);
+        }
+        if (!this.pendingDecodePromises.has(entry.id)) {
+          this.pendingLoads.delete(entry.id);
+        }
+      }
+    })();
+
+    this.pendingFetchPromises.set(entry.id, promise);
+    return promise;
+  }
+
   private fetchRawEntry(entry: VoiceManifestEntry): void {
-    if (
-      this.buffers.has(entry.id) ||
-      this.rawBuffers.has(entry.id) ||
-      this.pendingLoads.has(entry.id) ||
-      typeof fetch !== 'function'
-    ) {
+    if (this.buffers.has(entry.id) || this.rawBuffers.has(entry.id)) {
       return;
     }
-    this.pendingLoads.add(entry.id);
-    fetch(`${this.baseUrl}${entry.file}`)
-      .then((res) => (res.ok ? res.arrayBuffer() : null))
-      .then((arr) => {
-        if (arr) {
-          this.rawBuffers.set(entry.id, arr);
-          if (this.decodeRequested) {
-            void this.loadAndDecodeEntry(entry);
-          }
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.pendingLoads.delete(entry.id);
-      });
+    void this.fetchRawBuffer(entry).then((arr) => {
+      if (arr && this.decodeRequested) {
+        void this.loadAndDecodeEntry(entry);
+      }
+    });
   }
 
   ensureLoaded(): void {
@@ -438,34 +458,33 @@ export class VoiceCommsEngine {
     const raw = this.rawBuffers.get(entry.id);
     let promise: Promise<AudioBuffer | null>;
     if (raw) {
-      promise = this.sound.decodeVoiceArrayBuffer(raw.slice(0)).then(
-        (buf) => {
+      promise = (async (): Promise<AudioBuffer | null> => {
+        try {
+          const buf = await this.sound.decodeVoiceArrayBuffer(raw.slice(0));
           if (buf) {
             this.buffers.set(entry.id, buf);
             this.rawBuffers.delete(entry.id);
           }
           return buf;
-        },
-        () => null
-      );
+        } catch {
+          return null;
+        }
+      })();
     } else if (typeof fetch === 'function') {
-      promise = fetch(`${this.baseUrl}${entry.file}`)
-        .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .then((arr) => {
+      promise = (async (): Promise<AudioBuffer | null> => {
+        try {
+          const arr = await this.fetchRawBuffer(entry);
           if (!arr) return null;
-          this.rawBuffers.set(entry.id, arr);
-          return this.sound.decodeVoiceArrayBuffer(arr.slice(0));
-        })
-        .then(
-          (buf) => {
-            if (buf) {
-              this.buffers.set(entry.id, buf);
-              this.rawBuffers.delete(entry.id);
-            }
-            return buf;
-          },
-          () => null
-        );
+          const buf = await this.sound.decodeVoiceArrayBuffer(arr.slice(0));
+          if (buf) {
+            this.buffers.set(entry.id, buf);
+            this.rawBuffers.delete(entry.id);
+          }
+          return buf;
+        } catch {
+          return null;
+        }
+      })();
     } else {
       return Promise.resolve(null);
     }

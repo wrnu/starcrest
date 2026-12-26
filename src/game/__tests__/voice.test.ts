@@ -337,4 +337,51 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
     });
     expect(enemyQuick).toBeNull();
   });
+
+  it('STARCREST-053: deduplicates in-flight startup fetches between prefetch() and ensureLoaded()', async () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+    const quickLine = manifest.lines.find((l) => l.id === 'quick_comms_01')!;
+    const fetchCounts = new Map<string, number>();
+    let releaseQuick!: () => void;
+    const quickGate = new Promise<void>((resolve) => {
+      releaseQuick = resolve;
+    });
+
+    const fakeSound = {
+      decodeVoiceArrayBuffer: vi.fn(async () => ({ duration: 1.0 } as AudioBuffer)),
+      playVoiceBuffer: vi.fn(() => true),
+      playFlagCue: vi.fn(),
+    } as unknown as ConstructorParameters<typeof VoiceCommsEngine>[0];
+
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+        if (url.endsWith('manifest.json')) {
+          return { ok: true, json: async () => ({ version: 1, lines: [quickLine] }) };
+        }
+        await quickGate;
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
+      })
+    );
+
+    try {
+      const engine = new VoiceCommsEngine(fakeSound);
+      engine.prefetch();
+      await Promise.resolve();
+      await Promise.resolve();
+      // Calling ensureLoaded() while prefetch() fetch is still in flight must NOT double-fetch!
+      engine.ensureLoaded();
+      releaseQuick();
+      await new Promise((r) => setTimeout(r, 20));
+      const mp3Fetches = [...fetchCounts.entries()].filter(([u]) => u.endsWith(quickLine.file));
+      expect(mp3Fetches.length).toBe(1);
+      expect(mp3Fetches[0][1]).toBe(1);
+    } finally {
+      vi.stubGlobal('fetch', origFetch);
+    }
+  });
 });

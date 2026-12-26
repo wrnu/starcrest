@@ -1424,13 +1424,20 @@ export class VfxSystem {
 
       let entry = this.projTrails.get(p.id);
       if (!entry) {
-        const cap = p.weapon === 'discus' ? 16 : p.weapon === 'grenade' ? 14 : 5;
+        const cap =
+          p.weapon === 'discus'
+            ? 16
+            : p.weapon === 'grenade' || p.weapon === 'mortar'
+              ? 14
+              : p.weapon === 'plasma'
+                ? 10
+                : 5;
         entry = { weapon: p.weapon, history: new RibbonRingHistory(cap), lastPush: -1 };
         entry.history.push(p.prevPos.x, p.prevPos.y, p.prevPos.z);
         entry.history.push(p.pos.x, p.pos.y, p.pos.z);
         this.projTrails.set(p.id, entry);
       } else {
-        const interval = p.weapon === 'chaingun' ? 0.008 : 0.015;
+        const interval = p.weapon === 'chaingun' ? 0.008 : p.weapon === 'plasma' ? 0.012 : 0.015;
         if (this.elapsed - entry.lastPush >= interval) {
           entry.history.push(p.pos.x, p.pos.y, p.pos.z);
           entry.lastPush = this.elapsed;
@@ -1441,17 +1448,42 @@ export class VfxSystem {
       if (len < 2) continue;
 
       const batch =
-        p.weapon === 'discus'
+        p.weapon === 'discus' || p.weapon === 'mortar' || p.weapon === 'plasma'
           ? this.discusRibbon
           : p.weapon === 'grenade'
             ? this.grenadeRibbon
             : this.chaingunRibbon;
 
-      const halfWidthBase = p.weapon === 'discus' ? 0.40 : p.weapon === 'grenade' ? 0.34 : 0.095;
-      const rCol = p.weapon === 'discus' ? 0.62 : p.weapon === 'grenade' ? 0.72 : 3.2;
-      const gCol = p.weapon === 'discus' ? 2.85 : p.weapon === 'grenade' ? 0.74 : 2.25;
-      const bCol = p.weapon === 'discus' ? 3.55 : p.weapon === 'grenade' ? 0.78 : 0.75;
-      const aMax = p.weapon === 'discus' ? 0.94 : p.weapon === 'grenade' ? 0.44 : 0.88;
+      let halfWidthBase = 0.095;
+      let rCol = 3.2;
+      let gCol = 2.25;
+      let bCol = 0.75;
+      let aMax = 0.88;
+      if (p.weapon === 'discus') {
+        halfWidthBase = 0.40;
+        rCol = 0.62;
+        gCol = 2.85;
+        bCol = 3.55;
+        aMax = 0.94;
+      } else if (p.weapon === 'mortar') {
+        halfWidthBase = 0.38;
+        rCol = 0.45;
+        gCol = 3.10;
+        bCol = 1.05;
+        aMax = 0.90;
+      } else if (p.weapon === 'plasma') {
+        halfWidthBase = 0.24;
+        rCol = 3.30;
+        gCol = 1.55;
+        bCol = 0.35;
+        aMax = 0.92;
+      } else if (p.weapon === 'grenade') {
+        halfWidthBase = 0.34;
+        rCol = 0.72;
+        gCol = 0.74;
+        bCol = 0.78;
+        aMax = 0.44;
+      }
 
       for (let s = 0; s < len - 1; s++) {
         if (batch.quadCursor >= batch.maxQuads) break;

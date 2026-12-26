@@ -196,5 +196,29 @@ describe('STARCREST-047 Telemetry Collector & Server Store', () => {
     expect(summary.gameplay.classSharePct.light).toBe(100);
     expect(summary.gameplay.weaponStats.discus.accuracyPct).toBe(100);
     expect(summary.recentSessions.length).toBe(1);
+
+    // Cached in-memory summary + async disk flush persistence across restarts
+    const cached1 = srv.telemetry.getSummary();
+    const cached2 = srv.telemetry.getSummary();
+    expect(cached1).toBe(cached2);
+    await srv.telemetry.flush();
+    const reloaded = new TelemetryStore(telPath);
+    expect(reloaded.getSummary().totalSessions).toBe(1);
+
+    // Expired rate-limit IP keys are evicted and summary endpoint enforces rate limits
+    const rlStore = new TelemetryStore(path.join(tmpDir, 'rl.ndjson'));
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 300; i++) {
+      expect(rlStore.checkRateLimit(`192.0.2.${i}`, t0)).toBe(true);
+    }
+    expect(rlStore.getTrackedIpCount()).toBeGreaterThan(200);
+    // Advance past 60s window -> stale IP entries pruned
+    expect(rlStore.checkRateLimit('198.51.100.1', t0 + 120_000)).toBe(true);
+    expect(rlStore.getTrackedIpCount()).toBe(1);
+
+    for (let i = 0; i < 60; i++) {
+      expect(rlStore.checkSummaryRateLimit('198.51.100.9', t0)).toBe(true);
+    }
+    expect(rlStore.checkSummaryRateLimit('198.51.100.9', t0)).toBe(false);
   });
 });

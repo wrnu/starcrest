@@ -63,7 +63,7 @@ import {
   type TelemetrySessionReport,
 } from './telemetry';
 import { resolveVoicePersona, VoiceCommsEngine, type VoiceRequest } from './voice';
-import type { WeaponEvent } from './weapons';
+import { segmentBoxHit, type WeaponEvent } from './weapons';
 import {
   GameWorld,
   type CameraFxOffsets,
@@ -825,9 +825,12 @@ export class GameEngine {
         dst.generator.online = src.generatorOnline;
         dst.radar.health = src.radarHp;
         dst.radar.online = src.radarOnline;
+        dst.radar.destroyed = src.radarHp <= 0 || (src.generatorOnline && !src.radarOnline);
         for (let ti = 0; ti < 2; ti++) {
           dst.turrets[ti].health = src.turrets[ti].hp;
           dst.turrets[ti].online = src.turrets[ti].online;
+          dst.turrets[ti].destroyed =
+            src.turrets[ti].hp <= 0 || (src.generatorOnline && !src.turrets[ti].online);
           dst.turrets[ti].yaw = src.turrets[ti].yaw;
           dst.turrets[ti].pitch = src.turrets[ti].pitch;
         }
@@ -1524,9 +1527,24 @@ export class GameEngine {
           this.telemetry.recordBaseEvent('turret_death');
           this.pushFeed('Friendly Watchtower Turret destroyed!', 'alert');
         }
+      } else if (ev.type === 'turret_up') {
+        if (ev.team === this.player.team) {
+          this.pushFeed('Friendly Watchtower Turret restored!', 'alert');
+        }
+      } else if (ev.type === 'radar_down') {
+        if (ev.team === this.player.team) {
+          this.pushFeed('WARNING: Friendly Base Radar offline (220m range)!', 'alert');
+        } else if (ev.attackerId === this.localPlayerId) {
+          this.pushFeed('Enemy Base Radar Sensor destroyed!', 'alert');
+        }
+      } else if (ev.type === 'radar_up') {
+        if (ev.team === this.player.team) {
+          this.pushFeed('Friendly Base Radar restored (520m range)!', 'alert');
+        }
       } else if (ev.type === 'terminal_resupply') {
         if (ev.actorId === this.localPlayerId) {
-          this.telemetry.recordTerminalUse(ev.hpRepaired, ev.ammoRefilled);
+          // HP delta is tracked per-tick via recordTerminalHealDelta() so pass 0 here to prevent double counting
+          this.telemetry.recordTerminalUse(0, ev.ammoRefilled);
           this.sound.playPackCue('terminal');
         }
       }
@@ -1853,6 +1871,11 @@ export class GameEngine {
         this.closeTerminalMenu();
       }
       this.sound.playRespawn();
+    } else if (this.terminalMenuOpen && this.player.alive) {
+      const termHit = findActorTerminal(this.baseSystems, this.player);
+      if (!termHit || !termHit.powered) {
+        this.closeTerminalMenu();
+      }
     }
 
     if (this.player.alive) {
@@ -1961,6 +1984,7 @@ export class GameEngine {
     const playerPrevSkiChain = this.player.skiChain;
     const playerPrevDiscusCd = this.player.weapon === 'discus' ? this.player.weaponCooldown : 0;
     const playerPrevHealth = this.player.health;
+    const playerPrevMaxHealth = this.player.maxHealth;
 
     const input = this.getPlayerInput();
     if (input.fire && this.player.alive && this.player.ammo[this.player.weapon] <= 0 && this.dryFireTimer <= 0) {
@@ -2020,7 +2044,16 @@ export class GameEngine {
       carryingForTel,
       this.player.armorClass ?? 'medium'
     );
-    if (this.player.alive && this.player.health > playerPrevHealth + 0.01) {
+    const termNow = this.player.alive ? findActorTerminal(this.baseSystems, this.player) : null;
+    const atPoweredTerm = Boolean(termNow && termNow.powered);
+    if (
+      playerWasAlive &&
+      this.player.alive &&
+      atPoweredTerm &&
+      !(this.player.pack === 'repair' && this.player.packActive) &&
+      this.player.maxHealth === playerPrevMaxHealth &&
+      this.player.health > playerPrevHealth + 0.01
+    ) {
       this.telemetry.recordTerminalHealDelta(this.player.health - playerPrevHealth);
     }
     this.stepLocalFoleyAndTimers(
@@ -2248,20 +2281,33 @@ export class GameEngine {
       let camY = eyeY - look.y * backDist + 0.55;
       let camZ = eyeZ - look.z * backDist + rightZ * shoulderOffset;
 
-      for (let i = 0; i < this.world.colliders.boxes.length; i++) {
-        const b = this.world.colliders.boxes[i];
-        if (
-          camX >= b.minX - 0.35 &&
-          camX <= b.maxX + 0.35 &&
-          camY >= b.minY - 0.35 &&
-          camY <= b.maxY + 0.35 &&
-          camZ >= b.minZ - 0.35 &&
-          camZ <= b.maxZ + 0.35
-        ) {
-          camX = eyeX - look.x * 1.4;
-          camY = eyeY + 0.35;
-          camZ = eyeZ - look.z * 1.4;
-          break;
+      // Swept raycast from eye -> desired 3P camera so thin bunker blast walls never occlude trooper
+      const camWallHit = segmentBoxHit(
+        { x: eyeX, y: eyeY, z: eyeZ },
+        { x: camX, y: camY, z: camZ },
+        this.world.colliders
+      );
+      if (camWallHit) {
+        const safeT = Math.max(0.18, camWallHit.t - 0.10);
+        camX = eyeX + (camX - eyeX) * safeT;
+        camY = eyeY + (camY - eyeY) * safeT;
+        camZ = eyeZ + (camZ - eyeZ) * safeT;
+      } else {
+        for (let i = 0; i < this.world.colliders.boxes.length; i++) {
+          const b = this.world.colliders.boxes[i];
+          if (
+            camX >= b.minX - 0.35 &&
+            camX <= b.maxX + 0.35 &&
+            camY >= b.minY - 0.35 &&
+            camY <= b.maxY + 0.35 &&
+            camZ >= b.minZ - 0.35 &&
+            camZ <= b.maxZ + 0.35
+          ) {
+            camX = eyeX - look.x * 1.4;
+            camY = eyeY + 0.35;
+            camZ = eyeZ - look.z * 1.4;
+            break;
+          }
         }
       }
       const minCamY = getHeight(camX, camZ) + 0.45;
