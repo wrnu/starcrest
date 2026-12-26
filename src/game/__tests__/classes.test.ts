@@ -285,4 +285,15 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     expect(vMed).toBeGreaterThan(vHeavy + 3.0);
     expect(vLight).toBeLessThan(68);
   });
+
+  it('tags belt grenade throws with isBeltGrenade: true so Grenade Launcher shot stats stay clean', () => {
+    const actor = makeActor('light_1', 'crimson_talon', 'light', 'energy');
+    const projs: ProjectileState[] = [];
+    const nextId = { value: 1 };
+    const events: WeaponEvent[] = [];
+    const proj = tryThrowBeltGrenade(actor, { x: 0, y: 0, z: -1 }, projs, nextId, events);
+    expect(proj).not.toBeNull();
+    const fireEv = events.find((e) => e.type === 'fire');
+    expect(fireEv && fireEv.type === 'fire' && fireEv.isBeltGrenade).toBe(true);
+  });
 });

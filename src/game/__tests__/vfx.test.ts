@@ -184,5 +184,14 @@ describe('GPU VFX ring buffers, decal normal alignment & trauma shake (STARCREST
     expect(vfxSrc).toContain('this.additiveBatch.params.fill(0)');
     expect(vfxSrc).toContain('this.alphaBatch.params.fill(0)');
     expect(vfxSrc).toContain('this.muzzleLight.visible = false');
+    expect(vfxSrc).toContain('this.beamInst.visible = false');
+  });
+
+  it('batches laser/repair beams into one decaying InstancedMesh and enables explosion frustum culling', () => {
+    const vfxSrc = readFileSync(resolve(__dirname, '../vfx.ts'), 'utf8');
+    expect(vfxSrc).toContain('this.beamInst = new THREE.InstancedMesh');
+    expect(vfxSrc).toContain('this.beamInst.count = activeBeams');
+    expect(vfxSrc).toContain('mesh.frustumCulled = true');
+    expect(vfxSrc).toContain('ringMesh.frustumCulled = true');
   });
 });

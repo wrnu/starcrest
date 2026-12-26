@@ -22,6 +22,7 @@ export type WeaponEvent =
       shooterId: string;
       vel?: Vec3;
       shooterPos?: Vec3;
+      isBeltGrenade?: boolean;
     }
   | { type: 'bounce'; pos: Vec3; normal?: Vec3; surface?: SurfaceType }
   | {
@@ -804,6 +805,7 @@ export function tryThrowBeltGrenade(
     shooterId: actor.id,
     vel: { ...vel },
     shooterPos: { ...actor.pos },
+    isBeltGrenade: true,
   });
   return proj;
 }

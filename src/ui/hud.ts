@@ -172,11 +172,6 @@ export class HudRenderer {
 
       <div class="hud-feed" id="hud-feed"></div>
 
-      <div class="hud-panel hud-minimap" id="hud-minimap">
-        <canvas id="hud-minimap-canvas" width="136" height="136"></canvas>
-        <div class="minimap-label" id="hud-minimap-label">RADAR 520m</div>
-      </div>
-
       <div class="hud-panel hud-tactical-comm" id="hud-tactical-comm">
         <div class="tcomm-header">
           <span class="tcomm-speaker" id="tcomm-speaker">VALKYRIE</span>
@@ -200,7 +195,12 @@ export class HudRenderer {
         <div class="comms-row"><kbd>H</kbd> Need cover, coming in hot!</div>
       </div>
 
-      <div class="hud-panel hud-vitals">
+      <div class="hud-bottom-left">
+        <div class="hud-panel hud-minimap" id="hud-minimap">
+          <canvas id="hud-minimap-canvas" width="136" height="136"></canvas>
+          <div class="minimap-label" id="hud-minimap-label">RADAR 520m</div>
+        </div>
+        <div class="hud-panel hud-vitals">
         <div class="vitals-class-row">
           <span class="class-badge" id="hud-class-badge">MEDIUM // VANGUARD</span>
           <span class="cam-badge" id="badge-cam">1P</span>
@@ -220,6 +220,7 @@ export class HudRenderer {
         <div class="bar-label" style="margin-top:2px;color:#8cbeb0;">
           <span>[Z] Zoom &bull; [C] Cam &bull; [F] Pass &bull; [F3] Stats</span>
           <span id="hud-mute">SFX ON</span>
+        </div>
         </div>
       </div>
 

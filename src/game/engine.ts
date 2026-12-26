@@ -123,6 +123,13 @@ export class GameEngine {
   private zoomLevel: 1 | 2.5 | 5 = 1;
   private cameraMode: '1p' | '3p' = '1p';
   private terminalMenuOpen = false;
+  private pendingMpLoadout: {
+    armorClass: ArmorClassId;
+    pack: PackId;
+    prevClass: ArmorClassId;
+    prevPack: PackId;
+    sentAtMs: number;
+  } | null = null;
   private speedDemonAwarded = false;
   private baseAttackCheckAccum = 0;
   private mouseLeft = false;
@@ -359,17 +366,47 @@ export class GameEngine {
 
   selectPlayerLoadout(armorClass: ArmorClassId, pack: PackId): void {
     const prevClass = this.player.armorClass;
+    const prevPack = this.player.pack;
     if (this.mode === 'offline') {
       const res = this.sim.selectLoadout(this.player.id, armorClass, pack);
       if (!res.ok) {
-        this.bannerText = 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
-        this.bannerTimer = 2.2;
+        this.bannerText = (res.reason ?? 'Cannot change loadout here.').toUpperCase();
+        this.bannerTimer = 2.4;
+        this.sound.playDryFire();
+        this.closeTerminalMenu();
         return;
       }
-    } else if (this.netClient) {
+      if (prevClass !== armorClass) {
+        this.telemetry.recordClassSwitch();
+      }
+      this.sound.playPackCue('terminal');
+      this.pushFeed(
+        `Loadout Equipped: ${ARMOR_CLASSES[armorClass].name} + ${PACKS[pack].name}`,
+        'alert'
+      );
+      this.closeTerminalMenu();
+      return;
+    }
+
+    if (this.netClient) {
+      this.pendingMpLoadout = {
+        armorClass,
+        pack,
+        prevClass,
+        prevPack,
+        sentAtMs: performance.now(),
+      };
       this.netClient.sendSelectLoadout(armorClass, pack);
     }
-    if (prevClass !== armorClass) {
+    this.closeTerminalMenu();
+  }
+
+  private confirmPendingMpLoadout(armorClass: ArmorClassId, pack: PackId): void {
+    const pending = this.pendingMpLoadout;
+    if (!pending) return;
+    if (pending.armorClass !== armorClass || pending.pack !== pack) return;
+    this.pendingMpLoadout = null;
+    if (pending.prevClass !== armorClass) {
       this.telemetry.recordClassSwitch();
     }
     this.sound.playPackCue('terminal');
@@ -377,7 +414,6 @@ export class GameEngine {
       `Loadout Equipped: ${ARMOR_CLASSES[armorClass].name} + ${PACKS[pack].name}`,
       'alert'
     );
-    this.closeTerminalMenu();
   }
 
   private closeTerminalMenu(): void {
@@ -406,6 +442,7 @@ export class GameEngine {
     this.zoomLevel = 1;
     this.world.setZoomLevel(1);
     this.terminalMenuOpen = false;
+    this.pendingMpLoadout = null;
     this.speedDemonAwarded = false;
     this.baseAttackCheckAccum = 0;
     this.accumulator = 0;
@@ -542,6 +579,10 @@ export class GameEngine {
     if (local) {
       this.player = local;
       this.voice.setLocalTeam(this.player.team);
+      const localRoster = roster.find((r) => r.actorId === this.localPlayerId);
+      if (localRoster?.armorClass && localRoster?.pack) {
+        this.confirmPendingMpLoadout(localRoster.armorClass, localRoster.pack);
+      }
     }
     this.actors = Array.from(this.actorPool.values());
   }
@@ -630,7 +671,14 @@ export class GameEngine {
         this.applyRoster(payload.roster, payload.room);
         this.pushFeed(`Reconnected to ${payload.room.name} [${payload.room.code}]`, 'alert');
       },
-      onError: (_code, message) => {
+      onError: (code, message) => {
+        if (code === 'LOADOUT_DENIED') {
+          this.pendingMpLoadout = null;
+          this.closeTerminalMenu();
+          this.bannerText = message.toUpperCase();
+          this.bannerTimer = 2.4;
+          this.sound.playDryFire();
+        }
         this.pushFeed(`[SERVER] ${message}`, 'alert');
         this.callbacks.onNetError?.(message);
       },
@@ -667,6 +715,7 @@ export class GameEngine {
   }
 
   private detachNetClient(leaveAndDisconnect: boolean): void {
+    this.pendingMpLoadout = null;
     if (!this.netClient) return;
     const client = this.netClient;
     this.netClient = null;
@@ -699,8 +748,27 @@ export class GameEngine {
       if (this.predictor.lastReconcileErrorM > 0.05) {
         this.telemetry.recordReconcile(this.predictor.lastReconcileErrorM >= 3.0);
       }
+      if (this.pendingMpLoadout) {
+        if (performance.now() - this.pendingMpLoadout.sentAtMs > 2500) {
+          this.pendingMpLoadout = null;
+        } else if (
+          authLocal.armorClass === this.pendingMpLoadout.armorClass &&
+          authLocal.pack === this.pendingMpLoadout.pack &&
+          (this.pendingMpLoadout.prevClass !== authLocal.armorClass ||
+            this.pendingMpLoadout.prevPack !== authLocal.pack)
+        ) {
+          this.confirmPendingMpLoadout(authLocal.armorClass, authLocal.pack);
+        }
+      }
+      if (prevAlive && !this.player.alive && this.zoomLevel !== 1) {
+        this.zoomLevel = 1;
+        this.world.setZoomLevel(1);
+      }
       if (!prevAlive && this.player.alive) {
         this.damageIndicatorTimer = 0;
+        if (this.terminalMenuOpen) {
+          this.closeTerminalMenu();
+        }
         this.sound.playRespawn();
       }
     }
@@ -1023,11 +1091,8 @@ export class GameEngine {
       }
       if (e.code === 'KeyG' && !this.terminalMenuOpen) {
         this.throwGrenadeQueued = true;
-        if (this.player.beltGrenades > 0 && this.player.beltGrenadeCooldown <= 0) {
-          this.telemetry.recordBeltGrenadeThrown();
-        }
       }
-      if (e.code === 'KeyZ' && !this.terminalMenuOpen) {
+      if (e.code === 'KeyZ' && !this.terminalMenuOpen && this.player.alive) {
         this.zoomLevel = this.zoomLevel === 1 ? 2.5 : this.zoomLevel === 2.5 ? 5 : 1;
         this.world.setZoomLevel(this.zoomLevel);
       }
@@ -1036,7 +1101,7 @@ export class GameEngine {
       }
       if (e.code === 'KeyC' && !this.terminalMenuOpen) {
         this.cameraMode = this.cameraMode === '1p' ? '3p' : '1p';
-        if (this.cameraMode === '3p' && this.zoomLevel !== 1) {
+        if (this.zoomLevel !== 1) {
           this.zoomLevel = 1;
           this.world.setZoomLevel(1);
         }
@@ -1474,7 +1539,11 @@ export class GameEngine {
       if (ev.type === 'fire') {
         const isLocal = ev.shooterId === this.localPlayerId;
         if (isLocal) {
-          this.telemetry.recordShot(ev.weapon);
+          if (ev.isBeltGrenade) {
+            this.telemetry.recordBeltGrenadeThrown();
+          } else {
+            this.telemetry.recordShot(ev.weapon);
+          }
           // In multiplayer, local fire VFX/SFX already played instantaneously on cosmetic prediction
           if (!fromNetwork) {
             this.triggerLocalFireFeedback(ev.weapon, ev.pos);
@@ -1774,8 +1843,15 @@ export class GameEngine {
     playerPrevDiscusCd: number,
     playerPrevHealth: number
   ): void {
+    if (playerWasAlive && !this.player.alive && this.zoomLevel !== 1) {
+      this.zoomLevel = 1;
+      this.world.setZoomLevel(1);
+    }
     if (!playerWasAlive && this.player.alive) {
       this.damageIndicatorTimer = 0;
+      if (this.terminalMenuOpen) {
+        this.closeTerminalMenu();
+      }
       this.sound.playRespawn();
     }
 
@@ -2114,12 +2190,13 @@ export class GameEngine {
       }
     }
 
+    const effectiveThirdPerson = this.cameraMode === '3p' && this.zoomLevel === 1;
     this.world.syncActors(
       this.actors,
       dt,
       this.localPlayerId,
       (actorId) => this.voice.getActorVoicePulse(actorId),
-      this.cameraMode === '3p'
+      effectiveThirdPerson
     );
     this.world.syncFlags(this.ctf.flags, dt);
     this.world.syncBaseSystems(this.baseSystems, dt);
@@ -2131,7 +2208,7 @@ export class GameEngine {
       speedMs,
       this.player.alive,
       this.player.chaingunSpin,
-      this.cameraMode === '3p' || this.zoomLevel > 1
+      effectiveThirdPerson || this.zoomLevel > 1
     );
 
     const renT0 = performance.now();
@@ -2161,7 +2238,7 @@ export class GameEngine {
     const eyeY = this.player.pos.y + oy + PHYSICS.PLAYER_EYE_HEIGHT + fx.dipY;
     const eyeZ = this.player.pos.z + oz;
 
-    if (this.cameraMode === '3p') {
+    if (this.cameraMode === '3p' && this.zoomLevel === 1) {
       const look = getLookDirection(this.player.yaw, this.player.pitch);
       const rightX = Math.cos(this.player.yaw);
       const rightZ = -Math.sin(this.player.yaw);
@@ -2416,7 +2493,7 @@ export class GameEngine {
       zoomLevel: this.zoomLevel,
       zoomTargetDist: this.zoomLevel > 1 ? this.computeScopeRangefinder().dist : null,
       zoomTargetSpeed: this.zoomLevel > 1 ? this.computeScopeRangefinder().speed : null,
-      cameraMode: this.cameraMode,
+      cameraMode: this.cameraMode === '3p' && this.zoomLevel === 1 ? '3p' : '1p',
       terminalPrompt: this.buildTerminalPrompt(),
       basePower: {
         crimsonGeneratorOnline: this.baseSystems.teams.crimson_talon.generator.online,

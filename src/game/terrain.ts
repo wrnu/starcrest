@@ -21,11 +21,17 @@ export function getHeight(x: number, z: number): number {
   const absX = Math.abs(x);
   const absZ = Math.abs(z);
 
-  // Twin-shoulder central ridge flanking x = ±95, z = 0 (framing the midfield relay saddle)
+  // Twin-shoulder central ridge flanking x = ±115, z = 0 (framing the midfield relay saddle)
   const midRidge =
     26.0 *
-    Math.exp(-(z * z) / 9600) *
-    Math.exp(-((absX - 95) * (absX - 95)) / 5200);
+    Math.exp(-(z * z) / 10500) *
+    Math.exp(-((absX - 115) * (absX - 115)) / 5600);
+
+  // Broad skiable Gaussian saddle dip around (0, 0) so the midfield relay sits smoothly in a valley pass
+  const midSaddleDip =
+    -30.0 *
+    Math.exp(-(x * x) / 7600) *
+    Math.exp(-(z * z) / 10500);
 
   // Wide high-speed flanking ski bowls around |x| = 240, z = 0 (-22m sweeping half-pipes)
   const flankBowl =
@@ -43,7 +49,7 @@ export function getHeight(x: number, z: number): number {
   const distEdge = Math.max(absX, absZ);
   const outerRim = 42.0 * smoothstep(560, MAP.HALF_SIZE, distEdge);
 
-  let height = 12.0 + h1 + h2 + h3 + midRidge + flankBowl + baseLeadValley + outerRim;
+  let height = 12.0 + h1 + h2 + h3 + midRidge + midSaddleDip + flankBowl + baseLeadValley + outerRim;
 
   // Smoothstep-flatten neutral Midfield Relay Saddle at (0, 0)
   const distMid = Math.hypot(x, z);

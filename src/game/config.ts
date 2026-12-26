@@ -55,7 +55,7 @@ export const MAP = {
   BASE_BLEND_RADIUS: 115,
   MIDFIELD_SADDLE_HEIGHT: 16,
   MIDFIELD_FLAT_RADIUS: 14,
-  MIDFIELD_BLEND_RADIUS: 34,
+  MIDFIELD_BLEND_RADIUS: 82,
 } as const;
 
 export const BASE_GEOMETRY = {
@@ -625,9 +625,13 @@ export function applyArmorClassToActor(
   actor.packActive = false;
   actor.packCooldown = 0;
   actor.maxHealth = cls.maxHealth;
-  actor.health = cls.maxHealth;
+  if (actor.alive) {
+    actor.health = cls.maxHealth;
+  }
   actor.maxEnergy = getActorMaxEnergy(cls.id, resolvedPack);
-  actor.energy = actor.maxEnergy;
+  if (actor.alive) {
+    actor.energy = actor.maxEnergy;
+  }
   actor.loadoutSlots = [...cls.defaultWeapons] as [WeaponId, WeaponId, WeaponId];
   if (!actor.loadoutSlots.includes(actor.weapon)) {
     actor.weapon = actor.loadoutSlots[0];

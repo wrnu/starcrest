@@ -95,13 +95,29 @@ function findDownhillPoint(): { x: number; z: number; yaw: number } {
 }
 
 describe('terrain & alpine ski-jet movement physics', () => {
-  it('generates symmetrical base plateaus at (0, +220) and (0, -220)', () => {
+  it('generates symmetrical base plateaus at (0, +460) and (0, -460)', () => {
     expect(getHeight(0, MAP.BASE_Z)).toBeCloseTo(MAP.BASE_PLATEAU_HEIGHT, 3);
     expect(getHeight(0, -MAP.BASE_Z)).toBeCloseTo(MAP.BASE_PLATEAU_HEIGHT, 3);
     const nSouth = getNormal(0, MAP.BASE_Z);
     const nNorth = getNormal(0, -MAP.BASE_Z);
     expect(nSouth.y).toBeCloseTo(1, 3);
     expect(nNorth.y).toBeCloseTo(1, 3);
+  });
+
+  it('carves a smooth, skiable midfield relay saddle at (0, 0) with <= 22 deg max slope within 80m', () => {
+    expect(getHeight(0, 0)).toBeCloseTo(MAP.MIDFIELD_SADDLE_HEIGHT, 3);
+    expect(getNormal(0, 0).y).toBeCloseTo(1, 3);
+
+    let maxSlopeDeg = 0;
+    for (let r = 2; r <= 80; r += 2) {
+      for (let a = 0; a < 32; a++) {
+        const ang = (a * Math.PI * 2) / 32;
+        const n = getNormal(r * Math.cos(ang), r * Math.sin(ang));
+        const slopeDeg = (Math.acos(Math.max(-1, Math.min(1, n.y))) * 180) / Math.PI;
+        if (slopeDeg > maxSlopeDeg) maxSlopeDeg = slopeDeg;
+      }
+    }
+    expect(maxSlopeDeg).toBeLessThanOrEqual(22.0);
   });
 
   it('clamps frame delta to <= 0.05s to prevent tunneling on tab resume', () => {

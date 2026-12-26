@@ -2,6 +2,7 @@ import {
   canActorSwapLoadout,
   createBaseSystemsState,
   createStructureDamageHooks,
+  findActorTerminal,
   stepBaseSystems,
   type BaseSystemEvent,
   type BaseSystemsState,
@@ -466,9 +467,13 @@ export class MatchSimulation {
     const actor = this.getActorById(actorId);
     if (!actor) return { ok: false, reason: 'Player not found' };
     if (!canActorSwapLoadout(this.baseSystems, actor)) {
+      const hit = findActorTerminal(this.baseSystems, actor);
       return {
         ok: false,
-        reason: 'Must be at a powered Inventory Terminal (or respawning) to switch loadout.',
+        reason:
+          hit && !hit.powered
+            ? 'Terminal offline — repair Base Generator.'
+            : 'Must be at a powered Inventory Terminal (or respawning) to switch loadout.',
       };
     }
     applyArmorClassToActor(actor, armorClass, pack);

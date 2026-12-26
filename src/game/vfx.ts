@@ -14,8 +14,9 @@ import {
 
 const MAX_ADDITIVE_PARTICLES = 900;
 const MAX_ALPHA_PARTICLES = 760;
-const MAX_EXPLOSION_SLOTS = 6;
-const LOBES_PER_EXPLOSION = 3;
+const MAX_EXPLOSION_SLOTS = 5;
+const LOBES_PER_EXPLOSION = 2;
+const MAX_BEAMS = 12;
 const MAX_EXPLOSION_LIGHTS = 2;
 const MAX_SCORCH_DECALS = 32;
 const MAX_SHELL_CASINGS = 24;
@@ -285,14 +286,19 @@ export class VfxSystem {
   private readonly ringGeo: THREE.PlaneGeometry;
   private readonly pillarGeo: THREE.CylinderGeometry;
   private readonly beamGeo: THREE.CylinderGeometry;
+  private readonly beamMat: THREE.MeshBasicMaterial;
+  private readonly beamInst: THREE.InstancedMesh;
   private readonly beams: Array<{
     active: boolean;
     age: number;
     maxAge: number;
     baseRadius: number;
-    mesh: THREE.Mesh;
-    mat: THREE.MeshBasicMaterial;
+    length: number;
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    color: THREE.Color;
   }> = [];
+  private readonly tmpBeamColor = new THREE.Color();
   private readonly tmpBeamStart = new THREE.Vector3();
   private readonly tmpBeamEnd = new THREE.Vector3();
   private readonly tmpBeamDir = new THREE.Vector3();
@@ -361,9 +367,8 @@ export class VfxSystem {
     this.ringGeo.rotateX(-Math.PI / 2);
 
     const lobeConfigs = [
-      { ox: 0.0, oy: 0.25, oz: 0.0, rise: 1.65, delay: 0.0, scaleMul: 1.0 },
-      { ox: 0.42, oy: 0.85, oz: -0.28, rise: 3.10, delay: 0.04, scaleMul: 0.84 },
-      { ox: -0.44, oy: 0.45, oz: 0.34, rise: 2.25, delay: 0.07, scaleMul: 0.78 },
+      { ox: 0.0, oy: 0.28, oz: 0.0, rise: 1.75, delay: 0.0, scaleMul: 1.06 },
+      { ox: 0.34, oy: 0.82, oz: -0.24, rise: 3.05, delay: 0.04, scaleMul: 0.86 },
     ];
 
     for (let i = 0; i < MAX_EXPLOSION_SLOTS; i++) {
@@ -374,7 +379,7 @@ export class VfxSystem {
         mat.uniforms.uSeed.value = i * 5.7 + l * 2.3;
         const mesh = new THREE.Mesh(this.fireballGeo, mat);
         mesh.visible = false;
-        mesh.frustumCulled = false;
+        mesh.frustumCulled = true;
         this.scene.add(mesh);
         lobes.push({
           mesh,
@@ -391,7 +396,7 @@ export class VfxSystem {
       const ringMat = createShockwaveRingMaterial();
       const ringMesh = new THREE.Mesh(this.ringGeo, ringMat);
       ringMesh.visible = false;
-      ringMesh.frustumCulled = false;
+      ringMesh.frustumCulled = true;
       this.scene.add(ringMesh);
 
       this.explosions.push({
@@ -524,22 +529,36 @@ export class VfxSystem {
     this.snowMesh.name = 'VfxAlpineSnowfall';
     this.scene.add(this.snowMesh);
 
-    // Objective vertical flag pillar pulses
+    // GPU-instanced Rail Laser & Repair beams (<= 1 draw call for all simultaneous beams)
     this.beamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
-    for (let i = 0; i < 12; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x52f2ff,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
+    this.beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.beamInst = new THREE.InstancedMesh(this.beamGeo, this.beamMat, MAX_BEAMS);
+    this.beamInst.count = 0;
+    this.beamInst.visible = false;
+    this.beamInst.frustumCulled = false;
+    this.beamInst.castShadow = false;
+    this.beamInst.receiveShadow = false;
+    this.beamInst.name = 'VfxInstancedBeams';
+    this.scene.add(this.beamInst);
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      this.beams.push({
+        active: false,
+        age: 0,
+        maxAge: 0.22,
+        baseRadius: 0.08,
+        length: 1,
+        pos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        color: new THREE.Color(0x52f2ff),
       });
-      const mesh = new THREE.Mesh(this.beamGeo, mat);
-      mesh.visible = false;
-      mesh.frustumCulled = false;
-      this.scene.add(mesh);
-      this.beams.push({ active: false, age: 0, maxAge: 0.22, baseRadius: 0.08, mesh, mat });
     }
     this.pillarGeo = new THREE.CylinderGeometry(1.1, 2.2, 75, 16, 1, true);
     this.pillarGeo.translate(0, 37.5, 0);
@@ -1146,13 +1165,11 @@ export class VfxSystem {
     slot.age = 0;
     slot.maxAge = duration;
     slot.baseRadius = radius;
-    slot.mat.color.setHex(colorHex);
-    slot.mat.opacity = 0.92;
-    slot.mesh.position.addVectors(this.tmpBeamStart, this.tmpBeamEnd).multiplyScalar(0.5);
+    slot.length = len;
+    slot.color.setHex(colorHex);
+    slot.pos.addVectors(this.tmpBeamStart, this.tmpBeamEnd).multiplyScalar(0.5);
     this.tmpBeamDir.divideScalar(len);
-    slot.mesh.quaternion.setFromUnitVectors(this.tmpBeamUp, this.tmpBeamDir);
-    slot.mesh.scale.set(radius, len, radius);
-    slot.mesh.visible = true;
+    slot.quat.setFromUnitVectors(this.tmpBeamUp, this.tmpBeamDir);
   }
 
   spawnLaserBeam(from: Vec3, to: Vec3, team: Team): void {
@@ -1720,6 +1737,32 @@ export class VfxSystem {
       this.shellMesh.instanceMatrix.needsUpdate = true;
     }
 
+    // Decay & pack active Rail Laser / Repair beams into 1 InstancedMesh draw call
+    let activeBeams = 0;
+    for (let i = 0; i < this.beams.length; i++) {
+      const b = this.beams[i];
+      if (!b.active) continue;
+      b.age += dt;
+      if (b.age >= b.maxAge) {
+        b.active = false;
+        continue;
+      }
+      const fade = Math.max(0, 1 - b.age / b.maxAge);
+      const r = b.baseRadius * (0.45 + 0.55 * fade);
+      this.tmpScale.set(r, b.length, r);
+      this.tmpMat4.compose(b.pos, b.quat, this.tmpScale);
+      this.beamInst.setMatrixAt(activeBeams, this.tmpMat4);
+      this.tmpBeamColor.copy(b.color).multiplyScalar(fade * 1.45);
+      this.beamInst.setColorAt(activeBeams, this.tmpBeamColor);
+      activeBeams++;
+    }
+    this.beamInst.count = activeBeams;
+    this.beamInst.visible = activeBeams > 0;
+    if (activeBeams > 0) {
+      this.beamInst.instanceMatrix.needsUpdate = true;
+      if (this.beamInst.instanceColor) this.beamInst.instanceColor.needsUpdate = true;
+    }
+
     // Objective vertical flag pillar pulses
     for (let i = 0; i < this.pillarPulses.length; i++) {
       const p = this.pillarPulses[i];
@@ -1801,8 +1844,9 @@ export class VfxSystem {
     }
     for (const b of this.beams) {
       b.active = false;
-      b.mesh.visible = false;
     }
+    this.beamInst.count = 0;
+    this.beamInst.visible = false;
     this.projTrails.clear();
     this.activeRibbonTrails = 0;
     this.discusRibbon.mesh.visible = false;
@@ -1822,7 +1866,7 @@ export class VfxSystem {
     this.ringGeo.dispose();
     this.pillarGeo.dispose();
     this.beamGeo.dispose();
-    for (const b of this.beams) b.mat.dispose();
+    this.beamMat.dispose();
     for (const s of this.explosions) {
       for (const l of s.lobes) l.mat.dispose();
       s.ringMat.dispose();

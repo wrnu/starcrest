@@ -148,4 +148,37 @@ describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
     // 165 * 2.2 = 363 structure damage from a single direct/close mortar shell!
     expect(state.teams.azure_spire.generator.health).toBeLessThan(200);
   });
+
+  it('keeps dead player health at 0 when selecting loadout during respawn and returns accurate denial reasons', () => {
+    const sim = new MatchSimulation({ seed: 109, teamSize: 2, botBackfill: false });
+    const player = sim.addHumanPlayer('player', 'You', 'crimson_talon');
+    // Move away from any terminal while alive -> denial mentions powered terminal (not offline generator)
+    player.pos = { x: 140, y: 20, z: 140 };
+    const awayRes = sim.selectLoadout(player.id, 'heavy', 'energy');
+    expect(awayRes.ok).toBe(false);
+    expect(awayRes.reason).toContain('powered Inventory Terminal');
+
+    // Destroy own generator while standing at own terminal -> denial specifically mentions offline generator
+    const termPos = BASES.crimson_talon.inventoryStations[0];
+    player.pos = { x: termPos.x, y: termPos.y, z: termPos.z };
+    damageGenerator(sim.baseSystems, 'crimson_talon', GENERATOR_MAX_HP, 'enemy', []);
+    const offlineRes = sim.selectLoadout(player.id, 'heavy', 'energy');
+    expect(offlineRes.ok).toBe(false);
+    expect(offlineRes.reason?.toLowerCase()).toContain('offline');
+
+    // K-out while dead -> loadout swap succeeds without setting health = maxHealth while dead
+    expect(sim.kOutActor(player.id)).toBe(true);
+    expect(player.alive).toBe(false);
+    expect(player.health).toBe(0);
+    const deadRes = sim.selectLoadout(player.id, 'heavy', 'energy');
+    expect(deadRes.ok).toBe(true);
+    expect(player.armorClass).toBe('heavy');
+    expect(player.maxHealth).toBe(195);
+    expect(player.health).toBe(0);
+
+    // Respawning restores full Heavy maxHealth
+    sim.respawnActor(player);
+    expect(player.alive).toBe(true);
+    expect(player.health).toBe(195);
+  });
 });
