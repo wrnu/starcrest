@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { BASES, createBaseColliders, CTF, MAP, PHYSICS, WEAPONS } from '../config';
+import { ARMOR_CLASSES, BASES, createBaseColliders, CTF, MAP, PHYSICS, WEAPONS } from '../config';
 import {
+  applyAerodynamicDrag,
   applyRadialImpulse,
   clampDelta,
   EMPTY_COLLIDERS,
@@ -70,13 +71,22 @@ function makeActor(x = 0, z = 0): ActorState {
 }
 
 function findDownhillPoint(): { x: number; z: number; yaw: number } {
-  let best = { x: 25, z: 10, slope: 0, nx: 0, nz: 1 };
-  for (let x = -180; x <= 180; x += 10) {
-    for (let z = -140; z <= 140; z += 10) {
+  // Find a sustained skiable alpine bowl slope (avoiding steep cliff lips with short run-out)
+  let best = { x: 180, z: -240, score: -Infinity, nx: 0, nz: 1 };
+  for (let x = -320; x <= 320; x += 20) {
+    for (let z = -320; z <= 320; z += 20) {
       const n = getNormal(x, z);
       const horiz = Math.hypot(n.x, n.z);
-      if (horiz > best.slope) {
-        best = { x, z, slope: horiz, nx: n.x, nz: n.z };
+      if (horiz < 0.22 || horiz > 0.55) continue;
+      const dirX = n.x / horiz;
+      const dirZ = n.z / horiz;
+      const h0 = getHeight(x, z);
+      const hMid = getHeight(x + dirX * 45, z + dirZ * 45);
+      const hFar = getHeight(x + dirX * 95, z + dirZ * 95);
+      if (hMid >= h0 || hFar >= hMid) continue;
+      const drop = h0 - hFar;
+      if (drop > best.score) {
+        best = { x, z, score: drop, nx: n.x, nz: n.z };
       }
     }
   }
@@ -292,6 +302,86 @@ describe('terrain & alpine ski-jet movement physics', () => {
     expect(boostSpeed).toBeGreaterThan(15);
     expect(actor.vel.z).toBeLessThan(-10);
     expect(actor.vel.y).toBeGreaterThan(5);
+  });
+
+  it('STARCREST-054: applies quadratic 3D air drag (>= 3.5x stronger at 60 m/s than 30 m/s on horizontal & vertical axes)', () => {
+    const med = ARMOR_CLASSES.medium;
+    const v30 = { x: 24, y: -18, z: 0 }; // |v| = 30 m/s
+    const v60 = { x: 48, y: -36, z: 0 }; // |v| = 60 m/s
+
+    const decel30 = applyAerodynamicDrag(v30, med.airDragCoeff, PHYSICS.AIR_DRAG_UPRIGHT_MULT, med.maxSkiSpeed, PHYSICS.FIXED_DT);
+    const decel60 = applyAerodynamicDrag(v60, med.airDragCoeff, PHYSICS.AIR_DRAG_UPRIGHT_MULT, med.maxSkiSpeed, PHYSICS.FIXED_DT);
+
+    expect(decel30).toBeGreaterThan(0);
+    expect(decel60 / decel30).toBeGreaterThanOrEqual(3.5);
+    // Both horizontal and vertical components experience positive aerodynamic drag
+    expect(v60.x).toBeLessThan(48);
+    expect(v60.y).toBeGreaterThan(-36);
+  });
+
+  it('STARCREST-054: retains measurably higher velocity in ski tuck than upright flight from 65 m/s', () => {
+    const tucked = makeActor(0, 0);
+    const upright = makeActor(0, 0);
+    tucked.pos.y = 300;
+    upright.pos.y = 300;
+    tucked.grounded = false;
+    upright.grounded = false;
+    tucked.vel = { x: 0, y: 0, z: -65 };
+    upright.vel = { x: 0, y: 0, z: -65 };
+
+    const idleInput: MoveInput = {
+      forward: 0,
+      right: 0,
+      jumpPressed: false,
+      jet: false,
+      yaw: 0,
+      pitch: 0,
+      fire: false,
+    };
+
+    for (let i = 0; i < 90; i++) {
+      // Keep tucked actor in active ski posture while upright stays untucked
+      tucked.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
+      upright.skiPulseTimer = 0;
+      stepActorPhysics(tucked, idleInput, PHYSICS.FIXED_DT);
+      stepActorPhysics(upright, idleInput, PHYSICS.FIXED_DT);
+    }
+
+    const tuckedHoriz = Math.hypot(tucked.vel.x, tucked.vel.z);
+    const uprightHoriz = Math.hypot(upright.vel.x, upright.vel.z);
+    expect(tuckedHoriz).toBeGreaterThan(uprightHoriz + 3.0);
+    expect(uprightHoriz).toBeLessThan(60);
+  });
+
+  it('STARCREST-054: converges smoothly to a finite vertical terminal velocity in high-altitude freefall', () => {
+    const actor = makeActor(0, 0);
+    actor.pos.y = 2000;
+    actor.grounded = false;
+    actor.vel = { x: 0, y: 0, z: 0 };
+
+    const idleInput: MoveInput = {
+      forward: 0,
+      right: 0,
+      jumpPressed: false,
+      jet: false,
+      yaw: 0,
+      pitch: 0,
+      fire: false,
+    };
+
+    let speedAt10s = 0;
+    let speedAt12s = 0;
+    for (let i = 0; i < 720; i++) {
+      stepActorPhysics(actor, idleInput, PHYSICS.FIXED_DT);
+      if (i === 599) speedAt10s = Math.abs(actor.vel.y);
+      if (i === 719) speedAt12s = Math.abs(actor.vel.y);
+    }
+
+    // Without air resistance, 12s freefall at g=19.6 would exceed 235 m/s;
+    // with quadratic vertical drag it stabilizes cleanly around ~74 m/s.
+    expect(speedAt12s).toBeGreaterThan(55);
+    expect(speedAt12s).toBeLessThan(95);
+    expect(Math.abs(speedAt12s - speedAt10s)).toBeLessThan(1.5);
   });
 });
 

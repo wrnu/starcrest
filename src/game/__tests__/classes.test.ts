@@ -250,4 +250,39 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     expect(ctf.flags.azure_spire.status).toBe('CARRIED');
     expect(ctf.flags.azure_spire.carrierId).toBe('t2');
   });
+
+  it('STARCREST-054: Light retains more velocity than Medium, and Medium more than Heavy from an identical 70 m/s launch', () => {
+    const light = makeActor('aero-l', 'crimson_talon', 'light', 'energy', { x: 0, y: 300, z: 0 });
+    const medium = makeActor('aero-m', 'crimson_talon', 'medium', 'shield', { x: 0, y: 300, z: 0 });
+    const heavy = makeActor('aero-h', 'crimson_talon', 'heavy', 'repair', { x: 0, y: 300, z: 0 });
+
+    for (const a of [light, medium, heavy]) {
+      a.grounded = false;
+      a.vel = { x: 0, y: 0, z: -70 };
+    }
+
+    const input = {
+      forward: 0,
+      right: 0,
+      jumpPressed: false,
+      jet: false,
+      yaw: 0,
+      pitch: 0,
+      fire: false,
+    };
+
+    for (let i = 0; i < 90; i++) {
+      stepActorPhysics(light, input, PHYSICS.FIXED_DT);
+      stepActorPhysics(medium, input, PHYSICS.FIXED_DT);
+      stepActorPhysics(heavy, input, PHYSICS.FIXED_DT);
+    }
+
+    const vLight = Math.hypot(light.vel.x, light.vel.z);
+    const vMed = Math.hypot(medium.vel.x, medium.vel.z);
+    const vHeavy = Math.hypot(heavy.vel.x, heavy.vel.z);
+
+    expect(vLight).toBeGreaterThan(vMed + 1.5);
+    expect(vMed).toBeGreaterThan(vHeavy + 3.0);
+    expect(vLight).toBeLessThan(68);
+  });
 });

@@ -28,7 +28,7 @@ import {
   type CtfEvent,
   type CtfState,
 } from './ctf';
-import { clampDelta, getLookDirection } from './physics';
+import { clampDelta, estimateAerodynamicDragDecel, getAerodynamicPostureMult, getLookDirection } from './physics';
 import { MatchSimulation, QUICK_COMMS, type SimEvent } from './sim';
 import { getSurfaceType } from './surface';
 import { getHeight } from './terrain';
@@ -226,6 +226,7 @@ export class GameEngine {
       getNetTelemetry: () => this.getNetDebugTelemetry(),
       triggerTestFx: (kind) => this.handleDebugTriggerTestFx(kind),
       getTelemetry: () => this.getTelemetryReport(),
+      getVoiceStats: () => this.voice.getLoadedStats(),
     });
 
     this.resetOfflineMatchState();
@@ -961,6 +962,10 @@ export class GameEngine {
     }
 
     if (e.code === 'Escape') {
+      if (this.commsOpen) {
+        this.commsOpen = false;
+        return;
+      }
       if (this.terminalMenuOpen) {
         this.closeTerminalMenu();
         return;
@@ -978,6 +983,8 @@ export class GameEngine {
       const commKey = KEY_CODE_TO_COMM[e.code];
       if (this.commsOpen && commKey) {
         this.commsOpen = false;
+        this.sound.unlock();
+        this.voice.ensureLoaded();
         if (this.mode === 'multiplayer' && this.netClient) {
           this.netClient.sendQuickComm(commKey);
         } else {
@@ -997,6 +1004,8 @@ export class GameEngine {
         return;
       }
       if (e.code === 'KeyV') {
+        this.sound.unlock();
+        this.voice.ensureLoaded();
         this.commsOpen = !this.commsOpen;
         return;
       }
@@ -2024,6 +2033,13 @@ export class GameEngine {
     );
 
     const surface = getSurfaceType(this.player.pos, this.world.colliders);
+    const playerCls = ARMOR_CLASSES[this.player.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
+    const playerDragDecel = estimateAerodynamicDragDecel(
+      this.player.vel,
+      playerCls.airDragCoeff,
+      getAerodynamicPostureMult(this.player.skiing, this.player.jetting),
+      playerCls.maxSkiSpeed
+    );
     this.sound.updateLocalLoops({
       skiing: this.player.skiing,
       grounded: this.player.grounded,
@@ -2033,6 +2049,7 @@ export class GameEngine {
       speedMs,
       altitudeY: this.player.pos.y,
       carveRate: yawRate,
+      dragIntensity: clamp(playerDragDecel / 12, 0, 1),
       surface,
       chaingunSpinNorm:
         this.player.weapon === 'chaingun'

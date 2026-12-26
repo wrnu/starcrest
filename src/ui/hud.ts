@@ -197,6 +197,7 @@ export class HudRenderer {
         <div class="comms-row"><kbd>A</kbd> Attack their base!</div>
         <div class="comms-row"><kbd>F</kbd> Flag is loose—grab it!</div>
         <div class="comms-row"><kbd>T</kbd> Thanks—owe you one!</div>
+        <div class="comms-row"><kbd>H</kbd> Need cover, coming in hot!</div>
       </div>
 
       <div class="hud-panel hud-vitals">

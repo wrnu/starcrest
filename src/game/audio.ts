@@ -1176,6 +1176,7 @@ export class SoundEngine {
     speedMs: number;
     altitudeY: number;
     carveRate: number;
+    dragIntensity?: number;
     surface: SurfaceType;
     chaingunSpinNorm: number;
     healing: boolean;
@@ -1229,14 +1230,17 @@ export class SoundEngine {
       0.05
     );
 
-    // 2. Stereo alpine altitude & airspeed wind bed
+    // 2. Stereo alpine altitude, airspeed & aerodynamic drag wind bed
     const altNorm = clamp((params.altitudeY - 6) / 55, 0, 1);
     const airSpeedBoost = clamp((params.speedMs - 16) / 48, 0, 1);
-    const windLevel = (0.055 + altNorm * 0.09 + airSpeedBoost * 0.24) * this.getSfxGainScale('wind_alpine_loop');
+    const dragNorm = clamp(params.dragIntensity ?? 0, 0, 1);
+    const windLevel =
+      (0.055 + altNorm * 0.09 + airSpeedBoost * 0.21 + dragNorm * 0.08) *
+      this.getSfxGainScale('wind_alpine_loop');
     setAudioParamSmooth(this.windGain?.gain, windLevel, now, 0.08);
     setAudioParamSmooth(
       this.windFilter?.frequency,
-      460 + altNorm * 580 + airSpeedBoost * 1950,
+      460 + altNorm * 580 + airSpeedBoost * 1700 + dragNorm * 650,
       now,
       0.08
     );

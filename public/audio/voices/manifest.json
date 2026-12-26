@@ -1,7 +1,7 @@
 {
   "version": 3,
   "engine": "qwen3-tts-12hz-1.7b-voicedesign",
-  "count": 37,
+  "count": 38,
   "lines": [
     {
       "id": "deploy_01",
@@ -298,6 +298,14 @@
       "text": "Repair our generator!",
       "file": "audio/voices/quick_comms_07.mp3",
       "durationSec": 1.42
+    },
+    {
+      "id": "quick_comms_08",
+      "persona": "vanguard_f",
+      "category": "quick_comms",
+      "text": "Flag is loose\u2014grab it!",
+      "file": "audio/voices/quick_comms_08.mp3",
+      "durationSec": 1.415
     }
   ]
 }

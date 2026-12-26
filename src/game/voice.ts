@@ -57,6 +57,12 @@ export interface ActiveVoicePlayback {
   seed: number;
 }
 
+export interface VoiceLoadedStats {
+  decodedCount: number;
+  quickCommsDecoded: number;
+  quickCommsTotal: number;
+}
+
 export const GLOBAL_VOICE_COOLDOWN_SEC = 9.0;
 export const CRITICAL_VOICE_COOLDOWN_SEC = 2.5;
 export const ACTOR_VOICE_COOLDOWN_SEC = 22.0;
@@ -137,6 +143,7 @@ const FALLBACK_LINES: VoiceManifestEntry[] = [
   { id: 'quick_comms_05', persona: 'vanguard_f', category: 'quick_comms', text: 'Attack their base!', file: 'audio/voices/quick_comms_05.mp3', durationSec: 1.3 },
   { id: 'quick_comms_06', persona: 'vanguard_f', category: 'quick_comms', text: 'Need cover, coming in hot!', file: 'audio/voices/quick_comms_06.mp3', durationSec: 1.7 },
   { id: 'quick_comms_07', persona: 'vanguard_f', category: 'quick_comms', text: 'Repair our generator!', file: 'audio/voices/quick_comms_07.mp3', durationSec: 1.5 },
+  { id: 'quick_comms_08', persona: 'vanguard_f', category: 'quick_comms', text: 'Flag is loose—grab it!', file: 'audio/voices/quick_comms_08.mp3', durationSec: 1.415 },
 ];
 
 export function resolveVoicePersona(actorName: string): VoicePersona {
@@ -250,7 +257,7 @@ export class VoiceDirector {
     }
 
     const priority = CATEGORY_PRIORITY[req.category] ?? 2;
-    const isPlayerQuickComm = Boolean(req.isPlayer) && req.category === 'quick_comms';
+    const isPlayerQuickComm = (Boolean(req.isPlayer) || req.role === 'player') && req.category === 'quick_comms';
     const isCritical = priority === 0;
 
     if (!isPlayerQuickComm) {
@@ -329,8 +336,10 @@ export class VoiceCommsEngine {
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly rawBuffers = new Map<string, ArrayBuffer>();
   private readonly pendingLoads = new Set<string>();
+  private readonly pendingDecodePromises = new Map<string, Promise<AudioBuffer | null>>();
   private manifestLoaded = false;
   private manifestLoading = false;
+  private decodeRequested = false;
 
   constructor(sound: SoundEngine) {
     this.sound = sound;
@@ -353,9 +362,17 @@ export class VoiceCommsEngine {
           this.director.setLines(data.lines);
           this.manifestLoaded = true;
           for (const line of data.lines) {
-            if (line.category === 'deploy' || line.category === 'flag_grab' || line.category === 'gen_down') {
+            if (
+              line.category === 'quick_comms' ||
+              line.category === 'deploy' ||
+              line.category === 'flag_grab' ||
+              line.category === 'gen_down'
+            ) {
               this.fetchRawEntry(line);
             }
+          }
+          if (this.decodeRequested) {
+            this.ensureLoaded();
           }
         }
       })
@@ -366,12 +383,24 @@ export class VoiceCommsEngine {
   }
 
   private fetchRawEntry(entry: VoiceManifestEntry): void {
-    if (this.buffers.has(entry.id) || this.rawBuffers.has(entry.id) || this.pendingLoads.has(entry.id)) return;
+    if (
+      this.buffers.has(entry.id) ||
+      this.rawBuffers.has(entry.id) ||
+      this.pendingLoads.has(entry.id) ||
+      typeof fetch !== 'function'
+    ) {
+      return;
+    }
     this.pendingLoads.add(entry.id);
     fetch(`${this.baseUrl}${entry.file}`)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .then((arr) => {
-        if (arr) this.rawBuffers.set(entry.id, arr);
+        if (arr) {
+          this.rawBuffers.set(entry.id, arr);
+          if (this.decodeRequested) {
+            void this.loadAndDecodeEntry(entry);
+          }
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -380,51 +409,76 @@ export class VoiceCommsEngine {
   }
 
   ensureLoaded(): void {
+    this.decodeRequested = true;
     if (!this.manifestLoaded) {
       this.prefetch();
     }
     const lines = this.director.getLines();
-    for (let i = 0; i < Math.min(16, lines.length); i++) {
-      this.preloadEntry(lines[i]);
+    // Prioritize decoding all quick_comms lines first so [V] commands speak immediately
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].category === 'quick_comms') {
+        void this.loadAndDecodeEntry(lines[i]);
+      }
     }
-    for (const [id, raw] of this.rawBuffers) {
-      if (!this.buffers.has(id) && !this.pendingLoads.has(id)) {
-        this.pendingLoads.add(id);
-        this.sound
-          .decodeVoiceArrayBuffer(raw.slice(0))
-          .then((buf) => {
-            if (buf) {
-              this.buffers.set(id, buf);
-              this.rawBuffers.delete(id);
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            this.pendingLoads.delete(id);
-          });
+    // Decode any prefetched rawBuffers (e.g. deploy, flag_grab, gen_down) and the rest of the manifest
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].category !== 'quick_comms') {
+        void this.loadAndDecodeEntry(lines[i]);
       }
     }
   }
 
-  private preloadEntry(entry: VoiceManifestEntry): void {
-    if (this.buffers.has(entry.id) || this.pendingLoads.has(entry.id)) return;
-    this.pendingLoads.add(entry.id);
+  private loadAndDecodeEntry(entry: VoiceManifestEntry): Promise<AudioBuffer | null> {
+    const existingBuf = this.buffers.get(entry.id);
+    if (existingBuf) return Promise.resolve(existingBuf);
+
+    const existingPromise = this.pendingDecodePromises.get(entry.id);
+    if (existingPromise) return existingPromise;
+
     const raw = this.rawBuffers.get(entry.id);
-    const arrPromise = raw
-      ? Promise.resolve(raw.slice(0))
-      : fetch(`${this.baseUrl}${entry.file}`).then((res) => (res.ok ? res.arrayBuffer() : null));
-    arrPromise
-      .then((arr) => (arr ? this.sound.decodeVoiceArrayBuffer(arr) : null))
-      .then((buf) => {
-        if (buf) {
-          this.buffers.set(entry.id, buf);
-          this.rawBuffers.delete(entry.id);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.pendingLoads.delete(entry.id);
-      });
+    let promise: Promise<AudioBuffer | null>;
+    if (raw) {
+      promise = this.sound.decodeVoiceArrayBuffer(raw.slice(0)).then(
+        (buf) => {
+          if (buf) {
+            this.buffers.set(entry.id, buf);
+            this.rawBuffers.delete(entry.id);
+          }
+          return buf;
+        },
+        () => null
+      );
+    } else if (typeof fetch === 'function') {
+      promise = fetch(`${this.baseUrl}${entry.file}`)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .then((arr) => {
+          if (!arr) return null;
+          this.rawBuffers.set(entry.id, arr);
+          return this.sound.decodeVoiceArrayBuffer(arr.slice(0));
+        })
+        .then(
+          (buf) => {
+            if (buf) {
+              this.buffers.set(entry.id, buf);
+              this.rawBuffers.delete(entry.id);
+            }
+            return buf;
+          },
+          () => null
+        );
+    } else {
+      return Promise.resolve(null);
+    }
+
+    this.pendingLoads.add(entry.id);
+    this.pendingDecodePromises.set(entry.id, promise);
+    void promise.finally(() => {
+      if (this.pendingDecodePromises.get(entry.id) === promise) {
+        this.pendingDecodePromises.delete(entry.id);
+      }
+      this.pendingLoads.delete(entry.id);
+    });
+    return promise;
   }
 
   trigger(req: VoiceRequest, listenerPos: Vec3): ActiveVoicePlayback | null {
@@ -442,39 +496,56 @@ export class VoiceCommsEngine {
     const playOpts = {
       pos: req.pos,
       spatial: isSpatial,
-      radioMix: req.isPlayer || playback.priority <= 1 || dist >= SPATIAL_VOICE_RANGE_M ? 1.0 : 0.45,
+      radioMix:
+        req.isPlayer || req.role === 'player' || playback.priority <= 1 || dist >= SPATIAL_VOICE_RANGE_M
+          ? 1.0
+          : 0.45,
       durationSec: playback.duration,
     };
 
     if (buf) {
       this.sound.playVoiceBuffer(buf, playOpts);
     } else {
-      const raw = this.rawBuffers.get(playback.entry.id);
-      if (raw) {
-        const entryId = playback.entry.id;
-        this.sound
-          .decodeVoiceArrayBuffer(raw.slice(0))
-          .then((decoded) => {
-            if (!decoded) {
-              this.sound.playFlagCue('comms');
-              return;
-            }
-            this.buffers.set(entryId, decoded);
-            this.rawBuffers.delete(entryId);
+      this.loadAndDecodeEntry(playback.entry).then(
+        (decoded) => {
+          if (!decoded) {
             if (this.director.getActivePlayback() === playback) {
-              this.sound.playVoiceBuffer(decoded, playOpts);
+              this.sound.playFlagCue('comms');
             }
-          })
-          .catch(() => {
+            return;
+          }
+          if (this.director.getActivePlayback() === playback) {
+            this.sound.playVoiceBuffer(decoded, playOpts);
+          }
+        },
+        () => {
+          if (this.director.getActivePlayback() === playback) {
             this.sound.playFlagCue('comms');
-          });
-      } else {
-        this.preloadEntry(playback.entry);
-        this.sound.playFlagCue('comms');
-      }
+          }
+        }
+      );
     }
 
     return playback;
+  }
+
+  getLoadedStats(): VoiceLoadedStats {
+    const lines = this.director.getLines();
+    let quickCommsTotal = 0;
+    let quickCommsDecoded = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].category === 'quick_comms') {
+        quickCommsTotal++;
+        if (this.buffers.has(lines[i].id)) {
+          quickCommsDecoded++;
+        }
+      }
+    }
+    return {
+      decodedCount: this.buffers.size,
+      quickCommsDecoded,
+      quickCommsTotal,
+    };
   }
 
   step(dt: number): void {
@@ -499,5 +570,6 @@ export class VoiceCommsEngine {
     this.buffers.clear();
     this.rawBuffers.clear();
     this.pendingLoads.clear();
+    this.pendingDecodePromises.clear();
   }
 }

@@ -33,6 +33,12 @@ export const PHYSICS = {
   JET_AIR_ACCEL: 16,
   AIR_PASSIVE_ACCEL: 4.5,
   AIR_DRAG: 0.008,
+  AIR_DRAG_SKI_TUCK_MULT: 0.62,
+  AIR_DRAG_JET_MULT: 0.90,
+  AIR_DRAG_UPRIGHT_MULT: 1.00,
+  AIR_DRAG_VERTICAL_MULT: 1.60,
+  AIR_DRAG_ENVELOPE_RATIO: 0.78,
+  AIR_DRAG_ENVELOPE_GAIN: 1.50,
   MAX_HORIZ_SPEED: 95,
 } as const;
 
@@ -258,6 +264,7 @@ export interface ArmorClassConfig {
   maxSkiSpeed: number;
   mass: number;
   impulseScale: number;
+  airDragCoeff: number;
   visualScale: [number, number, number];
   defaultWeapons: [WeaponId, WeaponId, WeaponId];
   defaultPack: PackId;
@@ -278,6 +285,7 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     maxSkiSpeed: 108,
     mass: 0.82,
     impulseScale: 1.22,
+    airDragCoeff: 0.0016,
     visualScale: [0.90, 0.96, 0.90],
     defaultWeapons: ['discus', 'chaingun', 'laser'],
     defaultPack: 'energy',
@@ -296,6 +304,7 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     maxSkiSpeed: 95,
     mass: 1.0,
     impulseScale: 1.0,
+    airDragCoeff: 0.0021,
     visualScale: [1.0, 1.0, 1.0],
     defaultWeapons: ['discus', 'chaingun', 'grenade'],
     defaultPack: 'shield',
@@ -314,6 +323,7 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     maxSkiSpeed: 76,
     mass: 1.55,
     impulseScale: 0.65,
+    airDragCoeff: 0.0031,
     visualScale: [1.18, 1.08, 1.16],
     defaultWeapons: ['discus', 'plasma', 'mortar'],
     defaultPack: 'repair',

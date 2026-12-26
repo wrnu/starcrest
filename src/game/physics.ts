@@ -184,6 +184,74 @@ function redirectVelocityAlongSlope(vel: Vec3, normal: Vec3, retainFactor: numbe
   }
 }
 
+export function getAerodynamicPostureMult(skiing: boolean, jetting: boolean): number {
+  if (skiing && !jetting) return PHYSICS.AIR_DRAG_SKI_TUCK_MULT;
+  if (jetting) return PHYSICS.AIR_DRAG_JET_MULT;
+  return PHYSICS.AIR_DRAG_UPRIGHT_MULT;
+}
+
+/**
+ * Pure quadratic 3D aerodynamic air resistance (a_d = -k_eff * |v| * v) with
+ * smooth high-speed envelope ramp and unconditionally stable semi-implicit update.
+ * Returns instantaneous drag deceleration magnitude (m/s^2).
+ */
+export function applyAerodynamicDrag(
+  vel: Vec3,
+  airDragCoeff: number,
+  postureMult: number,
+  maxSkiSpeed: number,
+  dt: number
+): number {
+  if (dt <= 0 || airDragCoeff <= 0 || postureMult <= 0) return 0;
+  const speed = Math.hypot(vel.x, vel.y, vel.z);
+  if (speed <= 1e-4) return 0;
+
+  const softSpeed = Math.max(1, maxSkiSpeed * PHYSICS.AIR_DRAG_ENVELOPE_RATIO);
+  const env =
+    speed > softSpeed
+      ? 1 + PHYSICS.AIR_DRAG_ENVELOPE_GAIN * ((speed - softSpeed) / softSpeed)
+      : 1;
+
+  const kh = airDragCoeff * postureMult * env;
+  const kv = kh * PHYSICS.AIR_DRAG_VERTICAL_MULT;
+
+  const fh = 1 / (1 + kh * speed * dt);
+  const fv = 1 / (1 + kv * speed * dt);
+
+  const prevVx = vel.x;
+  const prevVy = vel.y;
+  const prevVz = vel.z;
+
+  vel.x *= fh;
+  vel.y *= fv;
+  vel.z *= fh;
+
+  return Math.hypot(prevVx - vel.x, prevVy - vel.y, prevVz - vel.z) / dt;
+}
+
+/**
+ * Non-mutating estimate of instantaneous aerodynamic drag deceleration (m/s^2)
+ * for wind audio / HUD feedback.
+ */
+export function estimateAerodynamicDragDecel(
+  vel: Vec3,
+  airDragCoeff: number,
+  postureMult: number,
+  maxSkiSpeed: number
+): number {
+  if (airDragCoeff <= 0 || postureMult <= 0) return 0;
+  const speed = Math.hypot(vel.x, vel.y, vel.z);
+  if (speed <= 1e-4) return 0;
+  const softSpeed = Math.max(1, maxSkiSpeed * PHYSICS.AIR_DRAG_ENVELOPE_RATIO);
+  const env =
+    speed > softSpeed
+      ? 1 + PHYSICS.AIR_DRAG_ENVELOPE_GAIN * ((speed - softSpeed) / softSpeed)
+      : 1;
+  const kh = airDragCoeff * postureMult * env;
+  const kv = kh * PHYSICS.AIR_DRAG_VERTICAL_MULT;
+  return Math.hypot(kh * speed * vel.x, kv * speed * vel.y, kh * speed * vel.z);
+}
+
 function clampHorizontalSpeed(vel: Vec3, maxSpeed: number): void {
   const horiz = Math.hypot(vel.x, vel.z);
   if (horiz > maxSpeed) {
@@ -286,9 +354,6 @@ export function stepActorPhysics(
     actor.vel.y += (jetUpThrust - PHYSICS.GRAVITY) * dt;
     actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * dt;
     actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * dt;
-    const drag = Math.max(0, 1 - PHYSICS.AIR_DRAG * dt);
-    actor.vel.x *= drag;
-    actor.vel.z *= drag;
   } else if (actor.jumpBufferTimer > 0 && (wasGrounded || actor.coyoteTimer > 0)) {
     // Case A: Edge-triggered Space press on ground or within coyote window
     actor.jumpBufferTimer = 0;
@@ -400,12 +465,13 @@ export function stepActorPhysics(
       actor.vel.x += wishX * PHYSICS.AIR_PASSIVE_ACCEL * dt;
       actor.vel.z += wishZ * PHYSICS.AIR_PASSIVE_ACCEL * dt;
     }
-    const drag = Math.max(0, 1 - PHYSICS.AIR_DRAG * dt);
-    actor.vel.x *= drag;
-    actor.vel.z *= drag;
   }
 
-  // Soft boundary pushback beyond ±330m
+  // Quadratic 3D character air resistance (class- and posture-dependent)
+  const dragPostureMult = getAerodynamicPostureMult(actor.skiing, wantsJet);
+  applyAerodynamicDrag(actor.vel, cls.airDragCoeff, dragPostureMult, maxSkiSpeed, dt);
+
+  // Soft boundary pushback beyond map soft boundary
   let oob = false;
   if (Math.abs(actor.pos.x) > MAP.SOFT_BOUNDARY) {
     oob = true;

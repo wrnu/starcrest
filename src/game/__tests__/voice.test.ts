@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { QUICK_COMM_KEYS, QUICK_COMMS } from '../sim';
 import {
   ACTOR_VOICE_COOLDOWN_SEC,
   computeVoiceEnvelope,
@@ -201,5 +202,139 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
     await Promise.resolve();
     expect(playVoiceBuffer).not.toHaveBeenCalled();
     expect(playFlagCue).toHaveBeenCalledWith('comms');
+  });
+
+  it('STARCREST-053: maps all 8 QUICK_COMMS keys to exact vanguard_f quick_comms MP3 entries', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+    const byId = new Map(manifest.lines.map((l) => [l.id, l]));
+
+    expect(QUICK_COMM_KEYS.length).toBe(8);
+    expect(manifest.count).toBe(38);
+
+    for (const key of QUICK_COMM_KEYS) {
+      const comm = QUICK_COMMS[key];
+      const entry = byId.get(comm.lineId);
+      expect(entry, `missing manifest entry for [V][${key}] -> ${comm.lineId}`).toBeDefined();
+      expect(entry!.category).toBe('quick_comms');
+      expect(entry!.persona).toBe('vanguard_f');
+      expect(entry!.text).toBe(comm.text);
+
+      const mp3Path = path.resolve(process.cwd(), 'public', entry!.file);
+      expect(fs.existsSync(mp3Path), `missing MP3 ${entry!.file}`).toBe(true);
+      expect(fs.statSync(mp3Path).size).toBeGreaterThan(1500);
+    }
+  });
+
+  it('STARCREST-053: cold cache miss on trigger() fetches, decodes, and plays voice buffer instead of beep-only fallback', async () => {
+    const fakeAudioBuffer = { duration: 1.42 } as unknown as AudioBuffer;
+    const playFlagCue = vi.fn();
+    const playVoiceBuffer = vi.fn();
+    const decodeVoiceArrayBuffer = vi.fn().mockResolvedValue(fakeAudioBuffer);
+    const fakeSound = {
+      decodeVoiceArrayBuffer,
+      playVoiceBuffer,
+      playFlagCue,
+      stopActiveVoice: vi.fn(),
+    } as unknown as import('../audio').SoundEngine;
+
+    const origFetch = globalThis.fetch;
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).endsWith('manifest.json')) {
+        return {
+          ok: false,
+          json: async () => null,
+        };
+      }
+      return {
+        ok: true,
+        arrayBuffer: async () => new ArrayBuffer(32),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const engine = new VoiceCommsEngine(fakeSound);
+      engine.setLocalTeam('crimson_talon');
+
+      const playback = engine.trigger(
+        {
+          actorId: 'player',
+          actorName: 'You',
+          team: 'crimson_talon',
+          role: 'player',
+          category: 'quick_comms',
+          preferredLineId: 'quick_comms_08',
+          pos: { x: 0, y: 0, z: 0 },
+          isPlayer: true,
+        },
+        { x: 0, y: 0, z: 0 }
+      );
+      expect(playback).not.toBeNull();
+      expect(playback?.entry.id).toBe('quick_comms_08');
+
+      // Wait for async fetch + decode microtasks
+      for (let i = 0; i < 8; i++) {
+        await Promise.resolve();
+      }
+
+      expect(playVoiceBuffer).toHaveBeenCalledTimes(1);
+      expect(playVoiceBuffer.mock.calls[0][0]).toBe(fakeAudioBuffer);
+      expect(playFlagCue).not.toHaveBeenCalled();
+
+      const stats = engine.getLoadedStats();
+      expect(stats.quickCommsTotal).toBe(8);
+      expect(stats.quickCommsDecoded).toBeGreaterThanOrEqual(1);
+      expect(stats.decodedCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      vi.stubGlobal('fetch', origFetch);
+    }
+  });
+
+  it('STARCREST-053: allows friendly MP human quick_comms to bypass bot cooldowns while blocking enemy comms', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+    const dir = new VoiceDirector(manifest.lines);
+    dir.setLocalTeam('crimson_talon');
+
+    // Friendly bot triggers global cooldown
+    const botLine = dir.request({
+      actorId: 'bot_1',
+      actorName: 'Corsair',
+      team: 'crimson_talon',
+      role: 'defender',
+      category: 'base_attack',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(botLine).not.toBeNull();
+
+    // Friendly remote human teammate [V] quick_comm bypasses bot cooldown immediately
+    const allyQuick = dir.request({
+      actorId: 'human_ally_2',
+      actorName: 'Nova',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_06',
+      pos: { x: 40, y: 0, z: 0 },
+      isPlayer: false,
+    });
+    expect(allyQuick).not.toBeNull();
+    expect(allyQuick?.entry.id).toBe('quick_comms_06');
+
+    // Enemy human [V] quick_comm remains strictly blocked
+    const enemyQuick = dir.request({
+      actorId: 'human_enemy_1',
+      actorName: 'Viper',
+      team: 'azure_spire',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_01',
+      pos: { x: 20, y: 0, z: 0 },
+      isPlayer: false,
+    });
+    expect(enemyQuick).toBeNull();
   });
 });

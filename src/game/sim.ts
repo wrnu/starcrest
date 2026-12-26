@@ -64,7 +64,7 @@ export const QUICK_COMMS: Record<QuickCommKey, { text: string; lineId: string }>
   D: { text: 'Defend our flag!', lineId: 'quick_comms_03' },
   G: { text: 'Repair our generator!', lineId: 'quick_comms_07' },
   A: { text: 'Attack their base!', lineId: 'quick_comms_05' },
-  F: { text: 'Flag is loose—grab it!', lineId: 'flag_drop_01' },
+  F: { text: 'Flag is loose—grab it!', lineId: 'quick_comms_08' },
   T: { text: 'Thanks—owe you one!', lineId: 'quick_comms_04' },
   H: { text: 'Need cover, coming in hot!', lineId: 'quick_comms_06' },
 };

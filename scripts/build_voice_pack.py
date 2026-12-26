@@ -92,7 +92,7 @@ VOICE_LINES: list[dict[str, str]] = [
     # repair_gen (2) — NEW v10
     {"id": "repair_gen_01", "persona": "command_m", "category": "repair_gen", "text": "Moving to repair our generator—cover me!"},
     {"id": "repair_gen_02", "persona": "vanguard_f", "category": "repair_gen", "text": "Patching up base power now!"},
-    # quick_comms (7) — expanded VGS
+    # quick_comms (8) — expanded VGS
     {"id": "quick_comms_01", "persona": "vanguard_f", "category": "quick_comms", "text": "Scrap!"},
     {"id": "quick_comms_02", "persona": "vanguard_f", "category": "quick_comms", "text": "I have the flag—cover me!"},
     {"id": "quick_comms_03", "persona": "vanguard_f", "category": "quick_comms", "text": "Defend our flag!"},
@@ -100,6 +100,7 @@ VOICE_LINES: list[dict[str, str]] = [
     {"id": "quick_comms_05", "persona": "vanguard_f", "category": "quick_comms", "text": "Attack their base!"},
     {"id": "quick_comms_06", "persona": "vanguard_f", "category": "quick_comms", "text": "Need cover, coming in hot!"},
     {"id": "quick_comms_07", "persona": "vanguard_f", "category": "quick_comms", "text": "Repair our generator!"},
+    {"id": "quick_comms_08", "persona": "vanguard_f", "category": "quick_comms", "text": "Flag is loose—grab it!"},
 ]
 
 

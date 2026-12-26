@@ -22,6 +22,7 @@ import { ARMOR_CLASSES, BASE_GEOMETRY, BASES, createBaseColliders, MAP, MIDFIELD
 import type { BaseSystemsState } from './baseSystems';
 import type { AudioTelemetry } from './audio';
 import type { TelemetrySessionReport } from './telemetry';
+import type { VoiceLoadedStats } from './voice';
 import {
   applyAerialPerspectiveFog,
   buildSeamlessAlpineVistaGeometry,
@@ -125,6 +126,7 @@ export interface StarcrestDebugApi {
   readonly reconcileErrorM: number;
   triggerTestFx: (kind: TestFxKind) => void;
   getTelemetry: () => TelemetrySessionReport | null;
+  getVoiceStats: () => VoiceLoadedStats | null;
 }
 
 declare global {
@@ -286,6 +288,7 @@ export class GameWorld {
   private debugNetGetter: (() => NetDebugTelemetry) | null = null;
   private debugTriggerFx: ((kind: TestFxKind) => void) | null = null;
   private debugTelemetryGetter: (() => TelemetrySessionReport) | null = null;
+  private debugVoiceGetter: (() => VoiceLoadedStats) | null = null;
   private readonly activeActorIds = new Set<string>();
 
   // First-person hero weapon viewmodels
@@ -704,11 +707,13 @@ export class GameWorld {
     getNetTelemetry?: () => NetDebugTelemetry;
     triggerTestFx?: (kind: TestFxKind) => void;
     getTelemetry?: () => TelemetrySessionReport;
+    getVoiceStats?: () => VoiceLoadedStats;
   }): void {
     if (hooks.getAudioTelemetry) this.debugAudioGetter = hooks.getAudioTelemetry;
     if (hooks.getNetTelemetry) this.debugNetGetter = hooks.getNetTelemetry;
     if (hooks.triggerTestFx) this.debugTriggerFx = hooks.triggerTestFx;
     if (hooks.getTelemetry) this.debugTelemetryGetter = hooks.getTelemetry;
+    if (hooks.getVoiceStats) this.debugVoiceGetter = hooks.getVoiceStats;
   }
 
   getLiveRenderStats(): { calls: number; triangles: number; geometries: number; textures: number; quality: GraphicsQuality } {
@@ -807,6 +812,8 @@ export class GameWorld {
       },
       getTelemetry: (): TelemetrySessionReport | null =>
         self.debugTelemetryGetter ? self.debugTelemetryGetter() : null,
+      getVoiceStats: (): VoiceLoadedStats | null =>
+        self.debugVoiceGetter ? self.debugVoiceGetter() : null,
     };
   }
 
