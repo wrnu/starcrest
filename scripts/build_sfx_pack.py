@@ -422,6 +422,129 @@ SFX_SPECS: list[SfxSpec] = [
         eq_filter="highpass=f=40,lowpass=f=7000",
         seed_base=1361, centroid_range=(180.0, 5500.0),
     ),
+
+    # --- Starcrest v11 Expansion SFX (11 keys, 23 clips: STARCREST-055) ---
+    SfxSpec(
+        key="fire_laser",
+        prompt=(
+            "Sci-fi high-voltage sniper rail-laser rifle firing, crisp electric plasma crack, "
+            "sharp capacitor discharge snap and tight high-energy beam whine, isolated weapon sound effect, no music"
+        ),
+        variants=3, loop=False, gen_dur=1.8, out_dur=0.55, min_dur=0.22,
+        bitrate="96k", target_lufs=-15.5,
+        eq_filter="highpass=f=90,equalizer=f=3200:t=q:w=1.3:g=2.5,equalizer=f=6800:t=q:w=1.2:g=1.5",
+        seed_base=1409, centroid_range=(900.0, 8800.0),
+    ),
+    SfxSpec(
+        key="fire_plasma",
+        prompt=(
+            "Sci-fi superheated plasma rifle bolt launch, punchy magnetic chamber thump with bright sizzling "
+            "thermal plasma arc hiss, tight energetic weapon shot, isolated sound effect, no music"
+        ),
+        variants=3, loop=False, gen_dur=1.6, out_dur=0.45, min_dur=0.18,
+        bitrate="96k", target_lufs=-15.5,
+        eq_filter="highpass=f=55,equalizer=f=220:t=q:w=1.1:g=2.0,equalizer=f=3600:t=q:w=1.3:g=2.0",
+        seed_base=1451, centroid_range=(650.0, 8200.0),
+    ),
+    SfxSpec(
+        key="fire_mortar",
+        prompt=(
+            "Heavy sci-fi artillery fusion mortar cannon firing, deep resonant hollow tube thoomp, "
+            "massive pneumatic breech recoil thud and metallic launcher ring, isolated weapon sound effect, no music"
+        ),
+        variants=3, loop=False, gen_dur=2.2, out_dur=0.80, min_dur=0.35,
+        bitrate="96k", target_lufs=-15.0,
+        eq_filter="highpass=f=32,equalizer=f=78:t=q:w=1.0:g=3.5,equalizer=f=1400:t=q:w=1.2:g=1.5",
+        seed_base=1511, centroid_range=(220.0, 4800.0),
+    ),
+    SfxSpec(
+        key="explode_mortar",
+        prompt=(
+            "Massive seismic sci-fi fusion mortar artillery detonation, thunderous sub-bass shockwave blast, "
+            "heavy plasma concussion boom with echoing metallic debris and canyon rumble, isolated explosion sound effect, no music"
+        ),
+        variants=3, loop=False, gen_dur=3.2, out_dur=1.65, min_dur=0.75,
+        bitrate="96k", target_lufs=-14.5,
+        eq_filter="highpass=f=28,equalizer=f=65:t=q:w=0.95:g=4.0,equalizer=f=1800:t=q:w=1.2:g=1.5",
+        seed_base=1571, centroid_range=(180.0, 4500.0),
+    ),
+    SfxSpec(
+        key="explode_plasma",
+        prompt=(
+            "Superheated sci-fi plasma splash detonation, crisp thermal burst crackle, hot energy flare pop "
+            "and short sizzle hiss, tight isolated impact explosion sound effect, no music"
+        ),
+        variants=3, loop=False, gen_dur=2.0, out_dur=0.70, min_dur=0.28,
+        bitrate="96k", target_lufs=-15.5,
+        eq_filter="highpass=f=50,equalizer=f=140:t=q:w=1.1:g=2.0,equalizer=f=3400:t=q:w=1.3:g=2.0",
+        seed_base=1619, centroid_range=(500.0, 8200.0),
+    ),
+    SfxSpec(
+        key="pack_energy_surge",
+        prompt=(
+            "Sci-fi exo-suit turbine power-cell energy boost surge, rapid rising electric capacitor whine "
+            "and clean magnetic pulse whoosh, crisp isolated tech sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.8, out_dur=0.65, min_dur=0.25,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=110,equalizer=f=2400:t=q:w=1.2:g=2.0",
+        seed_base=1667, centroid_range=(600.0, 8200.0),
+    ),
+    SfxSpec(
+        key="pack_shield_activate",
+        prompt=(
+            "Sci-fi personal energy forcefield shield activation, resonant harmonic plasma barrier power-up hum "
+            "and crisp crystalline lock-in chime, isolated tech sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.8, out_dur=0.65, min_dur=0.25,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=90,equalizer=f=1200:t=q:w=1.1:g=2.0,equalizer=f=3800:t=q:w=1.3:g=1.5",
+        seed_base=1721, centroid_range=(450.0, 8000.0),
+    ),
+    SfxSpec(
+        key="pack_shield_hit",
+        prompt=(
+            "Bright electric sci-fi energy barrier shield impact deflection crackle, sharp plasma spark zap "
+            "and brief metallic forcefield ricochet ping, tight isolated sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.3, out_dur=0.35, min_dur=0.12,
+        bitrate="80k", target_lufs=-16.0,
+        eq_filter="highpass=f=140,equalizer=f=3600:t=q:w=1.3:g=2.5",
+        seed_base=1777, centroid_range=(900.0, 8800.0),
+    ),
+    SfxSpec(
+        key="pack_repair_loop",
+        prompt=(
+            "Continuous steady focused sci-fi plasma welder nano-repair beam harmonic hum, smooth electric arc "
+            "buzz and steady warm resonant beam energy texture, uniform intensity, no music, no voices"
+        ),
+        variants=1, loop=True, gen_dur=5.5, out_dur=2.40, min_dur=2.0,
+        bitrate="80k", target_lufs=-17.5, fade_sec=0.50,
+        eq_filter="highpass=f=85,equalizer=f=950:t=q:w=1.2:g=2.0,lowpass=f=7500",
+        seed_base=1823, centroid_range=(350.0, 6800.0),
+    ),
+    SfxSpec(
+        key="weapon_switch_heavy",
+        prompt=(
+            "Heavy sci-fi ordnance cannon mechanical breech latch clack and solid steel lock snap "
+            "when equipping heavy weapon, tight dry foley sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.2, out_dur=0.32, min_dur=0.12,
+        bitrate="80k", target_lufs=-17.0,
+        eq_filter="highpass=f=85,equalizer=f=1500:t=q:w=1.2:g=2.0",
+        seed_base=1871, centroid_range=(450.0, 7200.0),
+    ),
+    SfxSpec(
+        key="blue_plate_chime",
+        prompt=(
+            "Iconic crystalline harmonic bell chime blended with bright metallic plasma disc ring resonance, "
+            "crisp triumphant high-register sci-fi midair accolade ding, short clean isolated UI sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.8, out_dur=0.75, min_dur=0.30,
+        bitrate="96k", target_lufs=-15.5,
+        eq_filter="highpass=f=220,equalizer=f=2800:t=q:w=1.3:g=2.5,equalizer=f=5400:t=q:w=1.4:g=2.0",
+        seed_base=1931, centroid_range=(1100.0, 9200.0),
+    ),
 ]
 
 
@@ -734,7 +857,7 @@ def main() -> int:
         if unknown:
             raise SystemExit(f"Unknown SFX keys: {', '.join(sorted(unknown))}")
 
-    print("=== Starcrest v8 — Building 32-Key Neural Combat, Foley & Loop SFX Pack (STARCREST-039) ===")
+    print("=== Starcrest v8 — Building 43-Key Neural Combat, Foley & Loop SFX Pack (STARCREST-039 + STARCREST-055) ===")
     print(f"  Model: {MODEL_ID}")
 
     from mlx_audio.music.utils import load_model

@@ -15,6 +15,26 @@ import { sanitizeCallsign, sanitizeRoomCode, sanitizeRoomName } from './net/prot
 
 const AUDIO_STORAGE_KEY = 'starcrest_audio_v1';
 const CALLSIGN_STORAGE_KEY = 'starcrest_callsign_v1';
+const LEAD_INDICATOR_STORAGE_KEY = 'starcrest_lead_indicator';
+
+function loadStoredLeadIndicator(): boolean {
+  try {
+    const raw = window.localStorage.getItem(LEAD_INDICATOR_STORAGE_KEY);
+    if (raw === 'false' || raw === '0') return false;
+    if (raw === 'true' || raw === '1') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+function saveLeadIndicator(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(LEAD_INDICATOR_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore
+  }
+}
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hudRoot = document.getElementById('hud-root') as HTMLElement;
@@ -81,6 +101,10 @@ const pauseFovVal = document.getElementById('pause-fov-val') as HTMLElement;
 
 const startQuality = document.getElementById('start-quality') as HTMLSelectElement;
 const pauseQuality = document.getElementById('pause-quality') as HTMLSelectElement;
+const startLeadCaret = document.getElementById('start-lead-caret') as HTMLInputElement;
+const pauseLeadCaret = document.getElementById('pause-lead-caret') as HTMLInputElement;
+const startLeadCaretVal = document.getElementById('start-lead-caret-val') as HTMLElement;
+const pauseLeadCaretVal = document.getElementById('pause-lead-caret-val') as HTMLElement;
 
 const startMaster = document.getElementById('start-master') as HTMLInputElement;
 const pauseMaster = document.getElementById('pause-master') as HTMLInputElement;
@@ -161,6 +185,7 @@ let currentSens = Number(startSens.value);
 let currentFov = Number(startFov.value);
 let currentQuality: GraphicsQuality = (startQuality.value as GraphicsQuality) || 'high';
 let currentAudio: AudioSettings = loadStoredAudioSettings();
+let currentLeadIndicator = loadStoredLeadIndicator();
 
 // Deep-link `?room=CODE` support
 const urlParams = new URLSearchParams(window.location.search);
@@ -423,8 +448,20 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
   engine?.setAudioSettings(currentAudio);
 }
 
-// Initialize audio sliders and tabs immediately
+function syncLeadIndicator(enabled: boolean, persist = true): void {
+  currentLeadIndicator = Boolean(enabled);
+  startLeadCaret.checked = currentLeadIndicator;
+  pauseLeadCaret.checked = currentLeadIndicator;
+  const label = currentLeadIndicator ? 'ON' : 'OFF';
+  startLeadCaretVal.textContent = label;
+  pauseLeadCaretVal.textContent = label;
+  if (persist) saveLeadIndicator(currentLeadIndicator);
+  engine?.setLeadIndicatorEnabled(currentLeadIndicator);
+}
+
+// Initialize audio sliders, lead caret toggle, and tabs immediately
 syncAudio(currentAudio, false);
+syncLeadIndicator(currentLeadIndicator, false);
 syncPrivacyUi();
 if (deepLinkRoomCode) {
   setActiveTab('mp');
@@ -494,6 +531,8 @@ startQuality.addEventListener('change', () =>
 pauseQuality.addEventListener('change', () =>
   syncQuality(pauseQuality.value as GraphicsQuality)
 );
+startLeadCaret.addEventListener('change', () => syncLeadIndicator(startLeadCaret.checked));
+pauseLeadCaret.addEventListener('change', () => syncLeadIndicator(pauseLeadCaret.checked));
 
 startMaster.addEventListener('input', () =>
   syncAudio({ masterVolume: Number(startMaster.value) / 100 })
@@ -645,6 +684,7 @@ void loadGameAssets(renderer, (pct) => {
   engine.setFov(currentFov);
   engine.setQuality(currentQuality);
   engine.setAudioSettings(currentAudio);
+  engine.setLeadIndicatorEnabled(currentLeadIndicator);
 
   assetsReady = true;
   playBtn.disabled = false;

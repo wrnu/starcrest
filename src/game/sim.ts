@@ -50,6 +50,7 @@ import {
   tryFireWeapon,
   tryThrowBeltGrenade,
   updateWeaponCooldowns,
+  type RewoundActorPose,
   type WeaponEvent,
 } from './weapons';
 
@@ -74,6 +75,15 @@ export const QUICK_COMM_KEYS: readonly QuickCommKey[] = ['S', 'C', 'D', 'G', 'A'
 
 export const QUICK_COMM_COOLDOWN_SEC = 2.0;
 export const MAX_SERVER_SPAWN_LEAD_SEC = 0.06;
+export const POSE_HISTORY_CAPACITY = 24;
+export const MAX_HITSCAN_REWIND_SEC = 0.20;
+export const HITSCAN_INTERP_BUFFER_SEC = 0.05;
+
+interface PoseHistorySlot {
+  tick: number;
+  timeSec: number;
+  poses: Map<string, RewoundActorPose>;
+}
 
 export type SimEvent =
   | { id: number; tick: number; kind: 'weapon'; event: WeaponEvent }
@@ -143,6 +153,13 @@ export class MatchSimulation {
   private spawnCounter = 0;
   private pendingEvents: SimEvent[] = [];
   private readonly lastCommTimeSec = new Map<string, number>();
+  private readonly poseHistory: PoseHistorySlot[] = Array.from(
+    { length: POSE_HISTORY_CAPACITY },
+    () => ({ tick: 0, timeSec: 0, poses: new Map<string, RewoundActorPose>() })
+  );
+  private poseHistoryHead = 0;
+  private poseHistoryCount = 0;
+  private readonly scratchRewoundPoses = new Map<string, RewoundActorPose>();
 
   constructor(config: MatchSimConfig = {}) {
     this.colliders = createBaseColliders();
@@ -182,6 +199,127 @@ export class MatchSimulation {
         }
       }
     }
+
+    this.poseHistoryHead = 0;
+    this.poseHistoryCount = 0;
+    for (let i = 0; i < POSE_HISTORY_CAPACITY; i++) {
+      this.poseHistory[i].tick = 0;
+      this.poseHistory[i].timeSec = 0;
+      this.poseHistory[i].poses.clear();
+    }
+    this.recordPoseHistory();
+  }
+
+  private recordPoseHistory(): void {
+    const slot = this.poseHistory[this.poseHistoryHead];
+    slot.tick = this.tick;
+    slot.timeSec = this.tick * PHYSICS.FIXED_DT;
+
+    // Mark/update active actors in-place to avoid per-tick GC churn
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      let entry = slot.poses.get(a.id);
+      if (!entry) {
+        entry = { x: a.pos.x, y: a.pos.y, z: a.pos.z, alive: a.alive, grounded: a.grounded };
+        slot.poses.set(a.id, entry);
+      } else {
+        entry.x = a.pos.x;
+        entry.y = a.pos.y;
+        entry.z = a.pos.z;
+        entry.alive = a.alive;
+        entry.grounded = a.grounded;
+      }
+    }
+    if (slot.poses.size > this.actors.length) {
+      for (const key of slot.poses.keys()) {
+        if (!this.getActorById(key)) {
+          slot.poses.delete(key);
+        }
+      }
+    }
+
+    this.poseHistoryHead = (this.poseHistoryHead + 1) % POSE_HISTORY_CAPACITY;
+    if (this.poseHistoryCount < POSE_HISTORY_CAPACITY) {
+      this.poseHistoryCount += 1;
+    }
+  }
+
+  /**
+   * Samples linearly-interpolated actor poses `rewindSec` in the past (strictly clamped to
+   * `[0, MAX_HITSCAN_REWIND_SEC]`) into a reusable caller-owned Map (zero per-shot GC).
+   */
+  sampleRewoundPoses(rewindSec: number, out: Map<string, RewoundActorPose>): boolean {
+    if (this.poseHistoryCount <= 0) return false;
+    const clampedRewind = Number.isFinite(rewindSec)
+      ? clamp(rewindSec, 0, MAX_HITSCAN_REWIND_SEC)
+      : 0;
+    const latestIdx = (this.poseHistoryHead - 1 + POSE_HISTORY_CAPACITY) % POSE_HISTORY_CAPACITY;
+    const latest = this.poseHistory[latestIdx];
+    const targetTime = latest.timeSec - clampedRewind;
+
+    // Locate bracketing history slots s0 (<= targetTime) and s1 (>= targetTime)
+    let s0 = latest;
+    let s1 = latest;
+    for (let stepBack = 1; stepBack < this.poseHistoryCount; stepBack++) {
+      const idx = (latestIdx - stepBack + POSE_HISTORY_CAPACITY) % POSE_HISTORY_CAPACITY;
+      const cand = this.poseHistory[idx];
+      s0 = cand;
+      if (cand.timeSec <= targetTime) {
+        break;
+      }
+      s1 = cand;
+    }
+
+    const span = s1.timeSec - s0.timeSec;
+    const alpha =
+      span > 1e-6 ? clamp((targetTime - s0.timeSec) / span, 0, 1) : 1;
+
+    // Remove stale IDs not present in either bracketing slot
+    for (const key of out.keys()) {
+      if (!s1.poses.has(key) && !s0.poses.has(key)) {
+        out.delete(key);
+      }
+    }
+
+    const writePose = (
+      id: string,
+      x: number,
+      y: number,
+      z: number,
+      alive: boolean,
+      grounded: boolean
+    ): void => {
+      let dst = out.get(id);
+      if (!dst) {
+        dst = { x, y, z, alive, grounded };
+        out.set(id, dst);
+      } else {
+        dst.x = x;
+        dst.y = y;
+        dst.z = z;
+        dst.alive = alive;
+        dst.grounded = grounded;
+      }
+    };
+
+    for (const [id, p1] of s1.poses) {
+      const p0 = s0.poses.get(id);
+      if (p0 && p0.alive && p1.alive) {
+        writePose(
+          id,
+          p0.x + (p1.x - p0.x) * alpha,
+          p0.y + (p1.y - p0.y) * alpha,
+          p0.z + (p1.z - p0.z) * alpha,
+          true,
+          alpha < 0.5 ? p0.grounded : p1.grounded
+        );
+      } else if (p0 && alpha < 0.5) {
+        writePose(id, p0.x, p0.y, p0.z, p0.alive, p0.grounded);
+      } else {
+        writePose(id, p1.x, p1.y, p1.z, p1.alive, p1.grounded);
+      }
+    }
+    return true;
   }
 
   resetForRematch(seed?: number): void {
@@ -648,7 +786,8 @@ export class MatchSimulation {
   step(
     dt: number,
     humanInputs: ReadonlyMap<string, PlayerCommand | readonly PlayerCommand[]>,
-    leadSecByActor?: ReadonlyMap<string, number>
+    leadSecByActor?: ReadonlyMap<string, number>,
+    hitscanRewindSecByActor?: ReadonlyMap<string, number>
   ): SimEvent[] {
     this.tick += 1;
     const outEvents: SimEvent[] = this.drainPendingEvents();
@@ -697,6 +836,13 @@ export class MatchSimulation {
           }
 
           if (input.fire) {
+            let rewoundForShot: ReadonlyMap<string, RewoundActorPose> | undefined;
+            if (actor.weapon === 'laser' && hitscanRewindSecByActor) {
+              const rewindSec = hitscanRewindSecByActor.get(actor.id) ?? 0;
+              if (rewindSec > 1e-4 && this.sampleRewoundPoses(rewindSec, this.scratchRewoundPoses)) {
+                rewoundForShot = this.scratchRewoundPoses;
+              }
+            }
             const proj = tryFireWeapon(
               actor,
               lookDir,
@@ -706,7 +852,8 @@ export class MatchSimulation {
               this.rng,
               this.actors,
               this.colliders,
-              structureHooks
+              structureHooks,
+              rewoundForShot
             );
 
             if (proj) {
@@ -830,6 +977,7 @@ export class MatchSimulation {
       });
     }
 
+    this.recordPoseHistory();
     return outEvents;
   }
 }

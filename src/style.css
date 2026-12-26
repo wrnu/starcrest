@@ -1389,49 +1389,225 @@ kbd {
   inset: 0;
   pointer-events: none;
   display: none;
-  background: radial-gradient(circle at center, transparent 36%, rgba(4, 10, 14, 0.76) 66%, rgba(2, 6, 9, 0.92) 100%);
+  background: radial-gradient(circle at center, transparent 34%, rgba(3, 9, 14, 0.68) 62%, rgba(2, 5, 9, 0.90) 100%);
 }
 .hud-scope-overlay.visible {
   display: block;
 }
-.scope-ring {
+.hud-scope-overlay.visible ~ .crosshair {
+  opacity: 0;
+}
+.scope-svg {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: min(56vh, 56vw);
-  height: min(56vh, 56vw);
+  width: min(68vh, 68vw);
+  height: min(68vh, 68vw);
   transform: translate(-50%, -50%);
-  border: 1.5px solid rgba(82, 229, 255, 0.55);
-  border-radius: 50%;
+  overflow: visible;
 }
-.scope-h-line {
+.hud-scope-overlay.zoom-25 .scope-stadia-50,
+.hud-scope-overlay.zoom-50 .scope-stadia-25 {
+  display: none;
+}
+.scope-bracket {
   position: absolute;
   top: 50%;
-  left: 20%;
-  right: 20%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(82, 229, 255, 0.55) 35%, transparent 48%, transparent 52%, rgba(82, 229, 255, 0.55) 65%, transparent);
-}
-.scope-v-line {
-  position: absolute;
-  left: 50%;
-  top: 20%;
-  bottom: 20%;
-  width: 1px;
-  background: linear-gradient(180deg, transparent, rgba(82, 229, 255, 0.55) 35%, transparent 48%, transparent 52%, rgba(82, 229, 255, 0.55) 65%, transparent);
-}
-.scope-readout {
-  position: absolute;
-  top: calc(50% + min(28vh, 28vw) + 12px);
-  left: 50%;
-  transform: translateX(-50%);
+  transform: translateY(-50%);
   display: flex;
-  gap: 18px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  background: rgba(5, 14, 22, 0.62);
+  border: 1px solid rgba(82, 229, 255, 0.34);
+  border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  letter-spacing: 0.09em;
+  color: #8bf4ff;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+.scope-bracket-left {
+  right: calc(50% + min(34vh, 34vw) + 12px);
+  text-align: right;
+  border-right: 2px solid rgba(82, 229, 255, 0.72);
+}
+.scope-bracket-right {
+  left: calc(50% + min(34vh, 34vw) + 12px);
+  text-align: left;
+  border-left: 2px solid rgba(82, 229, 255, 0.72);
+  min-width: 190px;
+}
+.scope-mag {
+  font-size: 13px;
+  font-weight: 800;
+  color: #c2fbff;
+}
+.scope-meta {
+  color: rgba(154, 236, 255, 0.85);
+}
+.scope-range {
   font-size: 12px;
-  letter-spacing: 0.1em;
-  color: #79f2ff;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+  font-weight: 700;
+  color: #93f6ff;
+  white-space: nowrap;
+}
+.scope-range.target-crimson {
+  color: #ff7e8d;
+}
+.scope-range.target-azure {
+  color: #7ee5ff;
+}
+.scope-range.muted {
+  color: rgba(162, 206, 224, 0.68);
+}
+.scope-charge-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+.scope-charge-label {
+  font-size: 10px;
+  color: rgba(180, 245, 255, 0.88);
+}
+.scope-charge-bar {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.scope-charge-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #3fdcff, #72ffbe);
+  transition: width 0.06s linear;
+}
+.scope-charge-fill.low {
+  background: linear-gradient(90deg, #ff6b6b, #ffae52);
+}
+
+/* Midair Accolade Medal Toast (STARCREST-056) — sits cleanly below #hud-banner, well above crosshair */
+.accolade-toast {
+  position: absolute;
+  top: calc(24% + 34px);
+  left: 50%;
+  transform: translateX(-50%) scale(0.95);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 16px;
+  border-radius: 8px;
+  background: rgba(6, 15, 24, 0.72);
+  border: 1px solid rgba(98, 236, 255, 0.45);
+  box-shadow: 0 0 22px rgba(72, 222, 255, 0.28);
+  opacity: 0;
+  transition: transform 0.16s ease;
+  text-align: center;
+}
+.accolade-toast.visible {
+  transform: translateX(-50%) scale(1);
+}
+.accolade-title {
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: 0.15em;
+  color: #ffd966;
+  text-shadow: 0 0 14px rgba(82, 229, 255, 0.75);
+}
+.accolade-sub {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: #bcefff;
+}
+.accolade-toast.tier-blue_plate {
+  border-color: rgba(255, 217, 102, 0.7);
+  box-shadow: 0 0 26px rgba(82, 229, 255, 0.42), inset 0 0 12px rgba(255, 217, 102, 0.18);
+}
+.accolade-toast.tier-blue_plate .accolade-title {
+  color: #ffe27a;
+  text-shadow: 0 0 16px rgba(82, 229, 255, 0.9);
+}
+.accolade-toast.tier-air_mail {
+  border-color: rgba(88, 255, 168, 0.7);
+  box-shadow: 0 0 24px rgba(88, 255, 168, 0.36);
+}
+.accolade-toast.tier-air_mail .accolade-title {
+  color: #82ffbd;
+  text-shadow: 0 0 14px rgba(255, 220, 102, 0.75);
+}
+.accolade-toast.tier-midair {
+  border-color: rgba(255, 196, 92, 0.65);
+}
+.accolade-toast.tier-midair .accolade-title {
+  color: #ffc96b;
+}
+.accolade-toast.tier-sky_sniper {
+  border-color: rgba(182, 140, 255, 0.72);
+  box-shadow: 0 0 24px rgba(154, 118, 255, 0.42);
+}
+.accolade-toast.tier-sky_sniper .accolade-title {
+  color: #d6b8ff;
+  text-shadow: 0 0 14px rgba(102, 224, 255, 0.85);
+}
+
+/* Ballistic Velocity Lead Caret (STARCREST-056) */
+.hud-lead-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 16px;
+  height: 16px;
+  display: none;
+  pointer-events: none;
+  border: 1.5px solid rgba(96, 232, 255, 0.78);
+  box-shadow: 0 0 8px rgba(96, 232, 255, 0.42), inset 0 0 4px rgba(96, 232, 255, 0.25);
+  will-change: transform;
+}
+.hud-lead-tick {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 1px;
+  display: none;
+  pointer-events: none;
+  transform-origin: 0 50%;
+  background: linear-gradient(90deg, rgba(96, 232, 255, 0.62), rgba(96, 232, 255, 0.08));
+  will-change: transform;
+}
+
+/* Compact Settings Toggle Row */
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(8, 22, 34, 0.55);
+  border: 1px solid rgba(82, 229, 255, 0.22);
+  font-size: 12px;
+  color: #cdeeff;
+}
+.settings-toggle-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.settings-toggle-row input[type='checkbox'] {
+  accent-color: #45ff9a;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
 }
 
 .hud-minimap {

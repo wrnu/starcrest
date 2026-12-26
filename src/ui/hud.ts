@@ -33,6 +33,52 @@ function formatTimer(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
+function buildScopeMilSvg(): string {
+  const buildTicks = (stepPx: number, id: string): string => {
+    const els: string[] = [];
+    const mils = [5, 10, 15, 20];
+    for (let i = 0; i < mils.length; i++) {
+      const m = mils[i];
+      const d = (i + 1) * stepPx;
+      const major = m === 10 || m === 20;
+      const len = major ? 7 : 4.5;
+      const dotR = major ? 1.8 : 1.3;
+      // Horizontal ticks & mil-dots
+      els.push(`<line x1="${300 - d}" y1="${300 - len}" x2="${300 - d}" y2="${300 + len}" stroke="rgba(110,238,255,0.75)" stroke-width="1"/>`);
+      els.push(`<line x1="${300 + d}" y1="${300 - len}" x2="${300 + d}" y2="${300 + len}" stroke="rgba(110,238,255,0.75)" stroke-width="1"/>`);
+      els.push(`<circle cx="${300 - d}" cy="300" r="${dotR}" fill="rgba(140,248,255,0.9)"/>`);
+      els.push(`<circle cx="${300 + d}" cy="300" r="${dotR}" fill="rgba(140,248,255,0.9)"/>`);
+      // Vertical ticks & mil-dots
+      els.push(`<line x1="${300 - len}" y1="${300 - d}" x2="${300 + len}" y2="${300 - d}" stroke="rgba(110,238,255,0.75)" stroke-width="1"/>`);
+      els.push(`<line x1="${300 - len}" y1="${300 + d}" x2="${300 + len}" y2="${300 + d}" stroke="rgba(110,238,255,0.75)" stroke-width="1"/>`);
+      els.push(`<circle cx="300" cy="${300 - d}" r="${dotR}" fill="rgba(140,248,255,0.9)"/>`);
+      els.push(`<circle cx="300" cy="${300 + d}" r="${dotR}" fill="rgba(140,248,255,0.9)"/>`);
+      if (major) {
+        els.push(`<text x="${300 + d}" y="${300 + 18}" fill="rgba(126,238,255,0.68)" font-size="9" text-anchor="middle" font-family="ui-monospace,monospace">${m}</text>`);
+        els.push(`<text x="${300 - d}" y="${300 + 18}" fill="rgba(126,238,255,0.68)" font-size="9" text-anchor="middle" font-family="ui-monospace,monospace">${m}</text>`);
+        els.push(`<text x="${300 + 14}" y="${300 + d + 3}" fill="rgba(126,238,255,0.68)" font-size="9" text-anchor="start" font-family="ui-monospace,monospace">${m}</text>`);
+      }
+    }
+    return `<g class="${id}">${els.join('')}</g>`;
+  };
+
+  return (
+    `<svg class="scope-svg" viewBox="0 0 600 600" aria-hidden="true">` +
+    `<circle cx="300" cy="300" r="268" fill="none" stroke="rgba(82,229,255,0.45)" stroke-width="1.4"/>` +
+    `<circle cx="300" cy="300" r="256" fill="none" stroke="rgba(82,229,255,0.18)" stroke-width="1" stroke-dasharray="6 10"/>` +
+    `<path d="M 86 218 A 232 232 0 0 0 86 382" fill="none" stroke="rgba(82,229,255,0.58)" stroke-width="1.6"/>` +
+    `<path d="M 514 218 A 232 232 0 0 1 514 382" fill="none" stroke="rgba(82,229,255,0.58)" stroke-width="1.6"/>` +
+    `<line x1="36" y1="300" x2="286" y2="300" stroke="rgba(82,229,255,0.48)" stroke-width="1"/>` +
+    `<line x1="314" y1="300" x2="564" y2="300" stroke="rgba(82,229,255,0.48)" stroke-width="1"/>` +
+    `<line x1="300" y1="36" x2="300" y2="286" stroke="rgba(82,229,255,0.48)" stroke-width="1"/>` +
+    `<line x1="300" y1="314" x2="300" y2="564" stroke="rgba(82,229,255,0.48)" stroke-width="1"/>` +
+    buildTicks(26, 'scope-stadia-25') +
+    buildTicks(44, 'scope-stadia-50') +
+    `<circle cx="300" cy="300" r="1.6" fill="#9ffaff"/>` +
+    `</svg>`
+  );
+}
+
 function buildSpeedLinesSvg(): string {
   const lines: string[] = [];
   for (let i = 0; i < 24; i++) {
@@ -59,7 +105,16 @@ export class HudRenderer {
   private readonly speedLinesEl: HTMLElement;
   private readonly scopeOverlayEl: HTMLElement;
   private readonly scopeMagEl: HTMLElement;
+  private readonly scopeHdgEl: HTMLElement;
+  private readonly scopeElvEl: HTMLElement;
   private readonly scopeRangeEl: HTMLElement;
+  private readonly scopeChargeLabelEl: HTMLElement;
+  private readonly scopeChargeFillEl: HTMLElement;
+  private readonly accoladeEl: HTMLElement;
+  private readonly accoladeTitleEl: HTMLElement;
+  private readonly accoladeSubEl: HTMLElement;
+  private readonly leadCaretEl: HTMLElement;
+  private readonly leadTickEl: HTMLElement;
   private readonly damageArcEl: HTMLElement;
   private readonly ctScoreEl: HTMLElement;
   private readonly asScoreEl: HTMLElement;
@@ -126,14 +181,23 @@ export class HudRenderer {
       <div class="iff-layer" id="hud-iff"></div>
 
       <div class="hud-scope-overlay" id="hud-scope">
-        <div class="scope-ring"></div>
-        <div class="scope-h-line"></div>
-        <div class="scope-v-line"></div>
-        <div class="scope-readout">
-          <span id="scope-mag">2.5x</span>
-          <span id="scope-range">RANGE ---m</span>
+        ${buildScopeMilSvg()}
+        <div class="scope-bracket scope-bracket-left">
+          <div class="scope-mag" id="scope-mag">2.5x OPTIC</div>
+          <div class="scope-meta" id="scope-hdg">HDG 000°</div>
+          <div class="scope-meta" id="scope-elv">ELV +0°</div>
+        </div>
+        <div class="scope-bracket scope-bracket-right">
+          <div class="scope-range" id="scope-range">RNG &gt;900m</div>
+          <div class="scope-charge-row">
+            <span class="scope-charge-label" id="scope-charge-label">CHG 100% • 62 DMG</span>
+            <div class="scope-charge-bar"><div class="scope-charge-fill" id="scope-charge-fill"></div></div>
+          </div>
         </div>
       </div>
+
+      <div class="hud-lead-tick" id="hud-lead-tick"></div>
+      <div class="hud-lead-caret" id="hud-lead-caret"></div>
 
       <div class="hud-panel hud-top-bar">
         <div class="team-score crimson">
@@ -161,6 +225,10 @@ export class HudRenderer {
       <div class="net-status-banner" id="hud-net-banner"></div>
       <div class="boundary-warning" id="hud-boundary">OUT OF BOUNDS &mdash; RETURNING TO VALLEY</div>
       <div class="banner-toast" id="hud-banner"></div>
+      <div class="accolade-toast" id="hud-accolade">
+        <div class="accolade-title" id="hud-accolade-title"></div>
+        <div class="accolade-sub" id="hud-accolade-sub"></div>
+      </div>
       <div class="terminal-prompt" id="hud-terminal-prompt"></div>
       <div class="respawn-banner" id="hud-respawn"></div>
 
@@ -272,7 +340,16 @@ export class HudRenderer {
     this.speedLinesEl = this.root.querySelector('#hud-speed-lines') as HTMLElement;
     this.scopeOverlayEl = this.root.querySelector('#hud-scope') as HTMLElement;
     this.scopeMagEl = this.root.querySelector('#scope-mag') as HTMLElement;
+    this.scopeHdgEl = this.root.querySelector('#scope-hdg') as HTMLElement;
+    this.scopeElvEl = this.root.querySelector('#scope-elv') as HTMLElement;
     this.scopeRangeEl = this.root.querySelector('#scope-range') as HTMLElement;
+    this.scopeChargeLabelEl = this.root.querySelector('#scope-charge-label') as HTMLElement;
+    this.scopeChargeFillEl = this.root.querySelector('#scope-charge-fill') as HTMLElement;
+    this.accoladeEl = this.root.querySelector('#hud-accolade') as HTMLElement;
+    this.accoladeTitleEl = this.root.querySelector('#hud-accolade-title') as HTMLElement;
+    this.accoladeSubEl = this.root.querySelector('#hud-accolade-sub') as HTMLElement;
+    this.leadCaretEl = this.root.querySelector('#hud-lead-caret') as HTMLElement;
+    this.leadTickEl = this.root.querySelector('#hud-lead-tick') as HTMLElement;
     this.damageArcEl = this.root.querySelector('#hud-damage-arc') as HTMLElement;
     this.iffLayerEl = this.root.querySelector('#hud-iff') as HTMLElement;
     this.ctScoreEl = this.root.querySelector('#hud-ct-score') as HTMLElement;
@@ -564,16 +641,83 @@ export class HudRenderer {
     this.speedLinesEl.style.opacity =
       snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0';
 
-    // Optical Scope Zoom overlay ([Z])
+    // Tactical Mil-Dot Optical Scope Zoom overlay ([Z])
     if (snap.zoomLevel > 1) {
-      this.scopeOverlayEl.className = 'hud-scope-overlay visible';
-      this.scopeMagEl.textContent = `${snap.zoomLevel}x OPTIC`;
-      this.scopeRangeEl.textContent =
-        snap.zoomTargetDist != null
-          ? `TGT ${Math.round(snap.zoomTargetDist)}m • ${Math.round(snap.zoomTargetSpeed ?? 0)} m/s`
-          : 'RANGE ---m';
+      const tel = snap.scopeTelemetry;
+      const zoomCls = snap.zoomLevel >= 5 ? 'zoom-50' : 'zoom-25';
+      this.scopeOverlayEl.className = `hud-scope-overlay visible ${zoomCls}`;
+      this.scopeMagEl.textContent = `${snap.zoomLevel.toFixed(1)}x OPTIC`;
+      const hdgStr = String(tel ? tel.headingDeg : 0).padStart(3, '0');
+      const pitchVal = tel ? tel.pitchDeg : 0;
+      const elvStr = `${pitchVal >= 0 ? '+' : ''}${pitchVal}°`;
+      this.scopeHdgEl.textContent = `HDG ${hdgStr}°`;
+      this.scopeElvEl.textContent = `ELV ${elvStr}`;
+
+      if (tel && tel.targetKind === 'actor' && tel.distance != null) {
+        const teamCls = tel.targetTeam === 'crimson_talon' ? 'crimson' : 'azure';
+        const nm = (tel.targetName ?? 'TARGET').toUpperCase();
+        this.scopeRangeEl.className = `scope-range target-${teamCls}`;
+        this.scopeRangeEl.textContent = `TGT ${Math.round(tel.distance)}m • ${Math.round(tel.targetSpeed ?? 0)} m/s • ${nm}`;
+      } else if (tel && tel.targetKind === 'structure' && tel.distance != null) {
+        const teamCls = tel.targetTeam === 'crimson_talon' ? 'crimson' : 'azure';
+        const hpTxt = tel.targetHealthPct != null ? ` ${tel.targetHealthPct}%` : '';
+        this.scopeRangeEl.className = `scope-range target-${teamCls}`;
+        this.scopeRangeEl.textContent = `STR ${Math.round(tel.distance)}m • ${tel.targetName ?? 'BASE'}${hpTxt}`;
+      } else if (tel && tel.targetKind === 'terrain' && tel.distance != null) {
+        const dy = Math.round(tel.elevationDelta ?? 0);
+        const dyStr = `${dy >= 0 ? '+' : ''}${dy}m`;
+        this.scopeRangeEl.className = 'scope-range';
+        this.scopeRangeEl.textContent = `TER ${Math.round(tel.distance)}m • ΔY ${dyStr}`;
+      } else {
+        this.scopeRangeEl.className = 'scope-range muted';
+        this.scopeRangeEl.textContent = 'RNG >900m';
+      }
+
+      if (snap.weapon === 'laser' && tel) {
+        this.scopeChargeLabelEl.textContent =
+          tel.laserEstDamage > 0
+            ? `CHG ${tel.laserChargePct}% • ${tel.laserEstDamage} DMG`
+            : `LOW EN ${tel.laserChargePct}% • 0 DMG`;
+        this.scopeChargeFillEl.style.width = `${tel.laserChargePct}%`;
+        this.scopeChargeFillEl.className =
+          tel.laserEstDamage > 0 ? 'scope-charge-fill ready' : 'scope-charge-fill low';
+      } else {
+        const wCfg = WEAPONS[snap.weapon];
+        const ammoCount = snap.ammo[snap.weapon] ?? 0;
+        this.scopeChargeLabelEl.textContent = `${(wCfg?.name ?? snap.weapon).toUpperCase()} • ${ammoCount}`;
+        this.scopeChargeFillEl.style.width = `${Math.min(100, Math.round((ammoCount / Math.max(1, wCfg?.maxAmmo ?? 24)) * 100))}%`;
+        this.scopeChargeFillEl.className = 'scope-charge-fill';
+      }
     } else {
       this.scopeOverlayEl.className = 'hud-scope-overlay';
+    }
+
+    // Ballistic Velocity Lead Caret (STARCREST-056)
+    const lead = snap.leadCaret;
+    if (lead && lead.visible) {
+      this.leadCaretEl.style.display = 'block';
+      this.leadCaretEl.style.transform = `translate3d(${lead.screenX.toFixed(1)}px, ${lead.screenY.toFixed(1)}px, 0) translate(-50%, -50%) rotate(45deg)`;
+      this.leadCaretEl.style.opacity = (0.45 + lead.confidence * 0.45).toFixed(2);
+
+      const cx = window.innerWidth * 0.5;
+      const cy = window.innerHeight * 0.5;
+      const dx = cx - lead.screenX;
+      const dy = cy - lead.screenY;
+      const sep = Math.hypot(dx, dy);
+      if (sep > 28) {
+        const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+        const tickLen = Math.min(18, sep - 20);
+        const startX = lead.screenX + (dx / sep) * 11;
+        const startY = lead.screenY + (dy / sep) * 11;
+        this.leadTickEl.style.display = 'block';
+        this.leadTickEl.style.width = `${tickLen.toFixed(1)}px`;
+        this.leadTickEl.style.transform = `translate3d(${startX.toFixed(1)}px, ${startY.toFixed(1)}px, 0) rotate(${ang.toFixed(1)}deg)`;
+      } else {
+        this.leadTickEl.style.display = 'none';
+      }
+    } else {
+      this.leadCaretEl.style.display = 'none';
+      this.leadTickEl.style.display = 'none';
     }
 
     if (snap.damageIndicatorTimer > 0) {
@@ -709,6 +853,17 @@ export class HudRenderer {
       this.bannerEl.className = 'banner-toast visible';
     } else {
       this.bannerEl.className = 'banner-toast';
+    }
+
+    if (snap.accolade && snap.accolade.timeLeft > 0) {
+      this.accoladeTitleEl.textContent = snap.accolade.label;
+      this.accoladeSubEl.textContent = snap.accolade.subtext;
+      const fadeAlpha = snap.accolade.timeLeft < 0.45 ? snap.accolade.timeLeft / 0.45 : 1;
+      this.accoladeEl.style.opacity = fadeAlpha.toFixed(3);
+      this.accoladeEl.className = `accolade-toast visible tier-${snap.accolade.tier}`;
+    } else {
+      this.accoladeEl.style.opacity = '0';
+      this.accoladeEl.className = 'accolade-toast';
     }
 
     if (!snap.alive) {

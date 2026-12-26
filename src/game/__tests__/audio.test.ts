@@ -519,17 +519,17 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
     return { ctx, createdSources };
   }
 
-  it('ships a valid 32-key neural SFX manifest with all MP3 clips present and <= 2.20 MiB', () => {
+  it('ships a valid 43-key neural SFX manifest (v8 + v11) with all MP3 clips present and <= 1.45 MiB', () => {
     const manifestPath = path.join(SFX_DIR, 'manifest.json');
     expect(fs.existsSync(manifestPath), 'missing public/audio/sfx/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as SfxManifest;
     expect(manifest.version).toBeGreaterThanOrEqual(1);
     expect(manifest.engine).toBe('stable-audio-3-small-sfx');
-    expect(manifest.keyCount).toBe(32);
+    expect(manifest.keyCount).toBe(43);
 
     const entries = Object.entries(manifest.entries);
-    expect(entries.length).toBe(32);
+    expect(entries.length).toBe(43);
 
     let fileCount = 0;
     let totalBytes = fs.statSync(manifestPath).size;
@@ -547,7 +547,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
     }
 
     expect(manifest.fileCount).toBe(fileCount);
-    expect(totalBytes).toBeLessThanOrEqual(2.2 * 1024 * 1024);
+    expect(totalBytes).toBeLessThanOrEqual(1.45 * 1024 * 1024);
 
     for (const loopKey of [
       'ski_snow_loop',
@@ -556,6 +556,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
       'jet_loop',
       'chaingun_spin_loop',
       'wind_alpine_loop',
+      'pack_repair_loop',
     ] as const) {
       expect(manifest.entries[loopKey]?.loop, `${loopKey} must be flagged loop=true`).toBe(true);
     }
@@ -710,7 +711,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
       await new Promise((r) => setTimeout(r, 15));
 
       const telOffline = offlineEngine.getTelemetry();
-      expect(telOffline.bankCount).toBe(52);
+      expect(telOffline.bankCount).toBe(63);
       expect(telOffline.sfxPackReady).toBe(false);
       expect(telOffline.sfxSamplesLoaded).toBe(0);
       offlineEngine.setPaused(false);
@@ -756,6 +757,89 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
     } finally {
       g.window = prevWindow;
       g.fetch = prevFetch;
+    }
+  });
+
+  it('routes all 6 weapons to dedicated SoundKeys at natural 1.0 pitch and verifies all 11 v11 SFX keys exist', async () => {
+    const manifestPath = path.join(SFX_DIR, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as SfxManifest;
+
+    const v11Keys = [
+      'fire_laser',
+      'fire_plasma',
+      'fire_mortar',
+      'explode_mortar',
+      'explode_plasma',
+      'pack_energy_surge',
+      'pack_shield_activate',
+      'pack_shield_hit',
+      'pack_repair_loop',
+      'weapon_switch_heavy',
+      'blue_plate_chime',
+    ] as const;
+
+    for (const k of v11Keys) {
+      const entry = manifest.entries[k];
+      expect(entry, `missing v11 manifest entry ${k}`).toBeDefined();
+      for (const rel of entry!.files) {
+        expect(fs.existsSync(path.resolve(process.cwd(), 'public', rel)), `missing ${rel}`).toBe(true);
+      }
+    }
+
+    const { ctx } = createMockDecodeAudioContext();
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+    try {
+      const engine = new SoundEngine();
+      await engine.unlock();
+      engine.setPaused(false);
+
+      const intern = engine as unknown as {
+        bank: { buffers: Map<string, AudioBuffer[]> };
+        repairBeamGain: { gain: { value: number } };
+        playLocalBuffer: (key: string, gain: number, rate?: number, bus?: string, jitter?: number, wet?: number) => void;
+      };
+      for (const k of v11Keys) {
+        expect(intern.bank.buffers.has(k), `missing procedural fallback for ${k}`).toBe(true);
+      }
+
+      const played: Array<{ key: string; rate: number }> = [];
+      const origPlayLocal = intern.playLocalBuffer.bind(engine);
+      intern.playLocalBuffer = (key, gain, rate = 1.0, bus, jitter, wet) => {
+        played.push({ key, rate });
+        origPlayLocal(key, gain, rate, bus, jitter, wet);
+      };
+
+      const weapons = ['discus', 'chaingun', 'grenade', 'laser', 'plasma', 'mortar'] as const;
+      for (const w of weapons) {
+        engine.playWeaponFire(w, { x: 0, y: 20, z: 0 }, { x: 0, y: 20, z: 0 }, true);
+      }
+      expect(played.map((p) => p.key)).toEqual([
+        'fire_discus',
+        'fire_chaingun',
+        'fire_grenade',
+        'fire_laser',
+        'fire_plasma',
+        'fire_mortar',
+      ]);
+      for (const p of played) {
+        expect(p.rate).toBe(1.0);
+      }
+
+      // Repair beam loop activates cleanly and mutes on release & pause
+      engine.updateRepairBeamAudio(true);
+      expect(intern.repairBeamGain.gain.value).toBeGreaterThan(0);
+      engine.updateRepairBeamAudio(false);
+      expect(intern.repairBeamGain.gain.value).toBe(0);
+
+      engine.updateRepairBeamAudio(true);
+      engine.setPaused(true);
+      expect(intern.repairBeamGain.gain.value).toBe(0);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
     }
   });
 });

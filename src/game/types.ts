@@ -150,6 +150,7 @@ export interface ProjectileState {
   active: boolean;
   beltKind?: BeltGrenadeKind;
   fromTurret?: boolean;
+  originPos?: Vec3;
 }
 
 export interface FlagState {
@@ -260,6 +261,37 @@ export interface BasePowerHudState {
   azureGeneratorHpPct: number;
 }
 
+export interface AccoladeState {
+  label: string;
+  subtext: string;
+  tier: 'blue_plate' | 'air_mail' | 'midair' | 'sky_sniper';
+  timeLeft: number;
+}
+
+export interface LeadCaretState {
+  visible: boolean;
+  screenX: number;
+  screenY: number;
+  distance: number;
+  timeOfFlight: number;
+  confidence: number;
+}
+
+export interface ScopeTelemetry {
+  zoomLevel: 2.5 | 5;
+  targetKind: 'actor' | 'structure' | 'terrain' | 'sky';
+  distance: number | null;
+  elevationDelta: number | null;
+  targetSpeed: number | null;
+  targetName: string | null;
+  targetTeam: Team | null;
+  targetHealthPct: number | null;
+  headingDeg: number;
+  pitchDeg: number;
+  laserChargePct: number;
+  laserEstDamage: number;
+}
+
 export interface HudSnapshot {
   speedMs: number;
   speedKmh: number;
@@ -282,6 +314,9 @@ export interface HudSnapshot {
   zoomLevel: 1 | 2.5 | 5;
   zoomTargetDist?: number | null;
   zoomTargetSpeed?: number | null;
+  scopeTelemetry?: ScopeTelemetry | null;
+  accolade?: AccoladeState | null;
+  leadCaret?: LeadCaretState | null;
   cameraMode: '1p' | '3p';
   terminalPrompt?: { visible: boolean; powered: boolean; menuOpen: boolean };
   basePower?: BasePowerHudState;

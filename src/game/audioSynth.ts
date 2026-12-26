@@ -58,7 +58,18 @@ export type SoundKey =
   | 'proj_discus_loop'
   | 'proj_grenade_loop'
   | 'beacon_repair_loop'
-  | 'beacon_flag_loop';
+  | 'beacon_flag_loop'
+  | 'fire_laser'
+  | 'fire_plasma'
+  | 'fire_mortar'
+  | 'explode_mortar'
+  | 'explode_plasma'
+  | 'pack_energy_surge'
+  | 'pack_shield_activate'
+  | 'pack_shield_hit'
+  | 'pack_repair_loop'
+  | 'weapon_switch_heavy'
+  | 'blue_plate_chime';
 
 export interface SoundBank {
   buffers: Map<SoundKey, AudioBuffer[]>;
@@ -1056,6 +1067,226 @@ export function buildSoundBank(ctx: BaseAudioContext): SoundBank {
       normalizePeak(out, 0.68);
     }),
   ]);
+
+  // --- Starcrest v11 Weapon, Pack & Blue Plate Procedural Fallbacks (STARCREST-055) ---
+  buffers.set(
+    'fire_laser',
+    [0, 1, 2].map((v) =>
+      createMono(ctx, 0.52, (out, sr) => {
+        const rng = mulberry32(6101 + v * 37);
+        const bp = makeBP(3200 + v * 140, 2.2, sr);
+        let phase = 0;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const crack = Math.exp(-t * 42) * bp(rng() * 2 - 1) * 1.4;
+          const freq = 3400 * Math.exp(-t * 6.5) + 620 + v * 35;
+          phase += (2 * Math.PI * freq) / sr;
+          const beam = Math.sin(phase) * Math.exp(-t * 9.5) * 0.55;
+          const punch = Math.sin(2 * Math.PI * 185 * t) * Math.exp(-t * 28) * 0.35;
+          out[i] = softClip(crack + beam + punch, 1.55);
+        }
+        normalizePeak(out, 0.9);
+      })
+    )
+  );
+
+  buffers.set(
+    'fire_plasma',
+    [0, 1, 2].map((v) =>
+      createMono(ctx, 0.42, (out, sr) => {
+        const rng = mulberry32(6201 + v * 41);
+        const bp = makeBP(2600 + v * 120, 1.8, sr);
+        let phase = 0;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const freq = 260 * Math.exp(-t * 14) + 92 + v * 8;
+          phase += (2 * Math.PI * freq) / sr;
+          const thump = Math.sin(phase) * Math.exp(-t * 13) * 0.72;
+          const sizzle = bp(rng() * 2 - 1) * Math.exp(-t * 9.5) * 0.85;
+          out[i] = softClip(thump + sizzle, 1.5);
+        }
+        normalizePeak(out, 0.88);
+      })
+    )
+  );
+
+  buffers.set(
+    'fire_mortar',
+    [0, 1, 2].map((v) =>
+      createMono(ctx, 0.78, (out, sr) => {
+        const rng = mulberry32(6301 + v * 43);
+        const lp = makeLP(420, sr);
+        let phase = 0;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const freq = 148 * Math.exp(-t * 8.5) + 42 + v * 3;
+          phase += (2 * Math.PI * freq) / sr;
+          const thoomp = Math.sin(phase) * Math.exp(-t * 5.2) * 0.95;
+          const breach = lp(rng() * 2 - 1) * Math.exp(-t * 9.0) * 0.7;
+          const tubeRing = Math.sin(2 * Math.PI * (310 + v * 12) * t) * Math.exp(-t * 11) * 0.22;
+          out[i] = softClip(thoomp + breach + tubeRing, 1.7);
+        }
+        normalizePeak(out, 0.94);
+      })
+    )
+  );
+
+  buffers.set(
+    'explode_mortar',
+    [0, 1, 2].map((v) =>
+      createMono(ctx, 1.6, (out, sr) => {
+        const rng = mulberry32(6401 + v * 53);
+        const lp = makeLP(280, sr);
+        const mid = makeBP(1150, 1.1, sr);
+        let phase = 0;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const n = rng() * 2 - 1;
+          const freq = 86 * Math.exp(-t * 3.8) + 24;
+          phase += (2 * Math.PI * freq) / sr;
+          const sub = Math.sin(phase) * Math.exp(-t * 2.1) * 0.95;
+          const rumble = lp(n) * Math.exp(-t * 2.3) * 1.15;
+          const debris = mid(n) * Math.exp(-t * 4.8) * 0.55;
+          out[i] = softClip(sub + rumble + debris, 1.75);
+        }
+        normalizePeak(out, 0.96);
+      })
+    )
+  );
+
+  buffers.set(
+    'explode_plasma',
+    [0, 1, 2].map((v) =>
+      createMono(ctx, 0.66, (out, sr) => {
+        const rng = mulberry32(6501 + v * 47);
+        const lp = makeLP(520, sr);
+        const bp = makeBP(3100 + v * 160, 1.5, sr);
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const n = rng() * 2 - 1;
+          const pop = Math.sin(2 * Math.PI * (165 * Math.exp(-t * 10) + 55) * t) * Math.exp(-t * 7.5) * 0.72;
+          const sizzle = bp(n) * Math.exp(-t * 5.8) * 0.9 + lp(n) * Math.exp(-t * 8.0) * 0.55;
+          out[i] = softClip(pop + sizzle, 1.55);
+        }
+        normalizePeak(out, 0.9);
+      })
+    )
+  );
+
+  buffers.set(
+    'pack_energy_surge',
+    [0, 1].map((v) =>
+      createMono(ctx, 0.6, (out, sr) => {
+        let phase = 0;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const env = Math.min(1, t / 0.04) * Math.exp(-t * 4.2);
+          const freq = 260 + 1180 * Math.min(1, t / 0.35) + v * 35;
+          phase += (2 * Math.PI * freq) / sr;
+          out[i] = softClip((Math.sin(phase) * 0.65 + Math.sin(phase * 2) * 0.28) * env, 1.35);
+        }
+        normalizePeak(out, 0.84);
+      })
+    )
+  );
+
+  buffers.set(
+    'pack_shield_activate',
+    [0, 1].map((v) =>
+      createMono(ctx, 0.6, (out, sr) => {
+        const base = 330 + v * 18;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const env = Math.min(1, t / 0.05) * Math.exp(-t * 4.4);
+          const chord =
+            Math.sin(2 * Math.PI * base * t) * 0.45 +
+            Math.sin(2 * Math.PI * base * 1.5 * t) * 0.35 +
+            Math.sin(2 * Math.PI * base * 2.0 * t) * 0.25 +
+            Math.sin(2 * Math.PI * base * 3.0 * t) * 0.14;
+          out[i] = softClip(chord * env, 1.3);
+        }
+        normalizePeak(out, 0.82);
+      })
+    )
+  );
+
+  buffers.set(
+    'pack_shield_hit',
+    [0, 1].map((v) =>
+      createMono(ctx, 0.32, (out, sr) => {
+        const rng = mulberry32(6601 + v * 31);
+        const bp = makeBP(3600 + v * 200, 2.4, sr);
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const zap = bp(rng() * 2 - 1) * Math.exp(-t * 16) * 1.1;
+          const ping =
+            (Math.sin(2 * Math.PI * (1920 + v * 90) * t) * 0.5 +
+              Math.sin(2 * Math.PI * (2880 + v * 120) * t) * 0.3) *
+            Math.exp(-t * 14);
+          out[i] = softClip(zap + ping, 1.45);
+        }
+        normalizePeak(out, 0.86);
+      })
+    )
+  );
+
+  buffers.set('pack_repair_loop', [
+    createMono(ctx, 2.2, (out, sr) => {
+      const rng = mulberry32(6701);
+      const bp = makeBP(1450, 2.8, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const pulse = 0.78 + 0.22 * Math.sin(2 * Math.PI * 5.0 * t);
+        const hum =
+          Math.sin(2 * Math.PI * 220 * t) * 0.42 +
+          Math.sin(2 * Math.PI * 440 * t) * 0.30 +
+          Math.sin(2 * Math.PI * 660 * t) * 0.18;
+        const arc = bp(rng() * 2 - 1) * 0.26;
+        out[i] = softClip((hum + arc) * pulse, 1.3);
+      }
+      crossfadeLoop(out, Math.floor(sr * 0.12));
+      normalizePeak(out, 0.72);
+    }),
+  ]);
+
+  buffers.set('weapon_switch_heavy', [
+    createMono(ctx, 0.3, (out, sr) => {
+      const rng = mulberry32(6801);
+      const bp = makeBP(1350, 2.0, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const clack1 = Math.exp(-t * 48) * (bp(rng() * 2 - 1) * 0.9 + Math.sin(2 * Math.PI * 320 * t) * 0.5);
+        const dt2 = Math.max(0, t - 0.11);
+        const clack2 =
+          t >= 0.11
+            ? Math.exp(-dt2 * 52) * (bp(rng() * 2 - 1) * 0.8 + Math.sin(2 * Math.PI * 520 * dt2) * 0.55)
+            : 0;
+        out[i] = softClip(clack1 + clack2, 1.45);
+      }
+      normalizePeak(out, 0.82);
+    }),
+  ]);
+
+  buffers.set(
+    'blue_plate_chime',
+    [0, 1].map((v) =>
+      createMono(ctx, 0.72, (out, sr) => {
+        const shift = v === 0 ? 1.0 : 1.03;
+        for (let i = 0; i < out.length; i++) {
+          const t = i / sr;
+          const strike = Math.min(1, t / 0.004);
+          const bell =
+            Math.sin(2 * Math.PI * 1046.5 * shift * t) * Math.exp(-t * 5.2) * 0.45 +
+            Math.sin(2 * Math.PI * 1567.98 * shift * t) * Math.exp(-t * 6.0) * 0.36 +
+            Math.sin(2 * Math.PI * 2093.0 * shift * t) * Math.exp(-t * 7.2) * 0.28 +
+            Math.sin(2 * Math.PI * 3135.96 * shift * t) * Math.exp(-t * 9.5) * 0.18;
+          const shimmer = 0.88 + 0.12 * Math.sin(2 * Math.PI * 14 * t);
+          out[i] = softClip(bell * strike * shimmer, 1.25);
+        }
+        normalizePeak(out, 0.92);
+      })
+    )
+  );
 
   const impulseResponse = buildAlpineImpulseResponse(ctx);
   const buildTimeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;

@@ -767,3 +767,135 @@ export function stepBaseSystems(
 
   return baseEvents;
 }
+
+export interface ScopeStructureHit {
+  t: number;
+  distance: number;
+  point: Vec3;
+  targetKind: 'generator' | 'turret' | 'radar';
+  team: Team;
+  healthPct: number;
+}
+
+/**
+ * Pure segment raycast against BOTH teams' base structures (generators, turrets, radar sensors)
+ * for tactical optical scope rangefinding. Writes into an optional caller-owned output object
+ * to avoid per-frame allocations.
+ */
+export function raycastAllBaseStructures(
+  state: BaseSystemsState,
+  from: Vec3,
+  to: Vec3,
+  out?: ScopeStructureHit
+): ScopeStructureHit | null {
+  const abx = to.x - from.x;
+  const aby = to.y - from.y;
+  const abz = to.z - from.z;
+  const abLenSq = abx * abx + aby * aby + abz * abz;
+  if (abLenSq < 1e-8) return null;
+  const segLen = Math.sqrt(abLenSq);
+
+  let bestT = Infinity;
+  let bestKind: 'generator' | 'turret' | 'radar' = 'generator';
+  let bestTeam: Team = 'crimson_talon';
+  let bestHpPct = 0;
+
+  const testSphere = (
+    cx: number,
+    cy: number,
+    cz: number,
+    rad: number,
+    kind: 'generator' | 'turret' | 'radar',
+    team: Team,
+    hp: number,
+    maxHp: number
+  ): void => {
+    const ox = from.x - cx;
+    const oy = from.y - cy;
+    const oz = from.z - cz;
+    const b = 2 * (ox * abx + oy * aby + oz * abz);
+    const c = ox * ox + oy * oy + oz * oz - rad * rad;
+    let t: number;
+    if (c <= 0) {
+      t = 0;
+    } else {
+      const disc = b * b - 4 * abLenSq * c;
+      if (disc < 0) return;
+      const sqrtD = Math.sqrt(disc);
+      const t0 = (-b - sqrtD) / (2 * abLenSq);
+      const t1 = (-b + sqrtD) / (2 * abLenSq);
+      if (t0 >= 0 && t0 <= 1) t = t0;
+      else if (t1 >= 0 && t1 <= 1) t = t1;
+      else return;
+    }
+    if (t < bestT) {
+      bestT = t;
+      bestKind = kind;
+      bestTeam = team;
+      bestHpPct = Math.round(Math.max(0, Math.min(100, (hp / Math.max(1, maxHp)) * 100)));
+    }
+  };
+
+  const teams: Team[] = ['crimson_talon', 'azure_spire'];
+  for (let tIdx = 0; tIdx < teams.length; tIdx++) {
+    const team = teams[tIdx];
+    const sys = state.teams[team];
+    testSphere(
+      sys.generator.pos.x,
+      sys.generator.pos.y + 2.2,
+      sys.generator.pos.z,
+      2.5,
+      'generator',
+      team,
+      sys.generator.health,
+      sys.generator.maxHealth
+    );
+    for (let i = 0; i < sys.turrets.length; i++) {
+      const tur = sys.turrets[i];
+      testSphere(
+        tur.pos.x,
+        tur.pos.y + 1.0,
+        tur.pos.z,
+        1.8,
+        'turret',
+        team,
+        tur.health,
+        tur.maxHealth
+      );
+    }
+    testSphere(
+      sys.radar.pos.x,
+      sys.radar.pos.y + 1.6,
+      sys.radar.pos.z,
+      1.8,
+      'radar',
+      team,
+      sys.radar.health,
+      sys.radar.maxHealth
+    );
+  }
+
+  if (bestT > 1) return null;
+  const px = from.x + abx * bestT;
+  const py = from.y + aby * bestT;
+  const pz = from.z + abz * bestT;
+  if (out) {
+    out.t = bestT;
+    out.distance = segLen * bestT;
+    out.point.x = px;
+    out.point.y = py;
+    out.point.z = pz;
+    out.targetKind = bestKind;
+    out.team = bestTeam;
+    out.healthPct = bestHpPct;
+    return out;
+  }
+  return {
+    t: bestT,
+    distance: segLen * bestT,
+    point: { x: px, y: py, z: pz },
+    targetKind: bestKind,
+    team: bestTeam,
+    healthPct: bestHpPct,
+  };
+}

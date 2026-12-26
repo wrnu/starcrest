@@ -606,4 +606,41 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
     expect(grenade.vel.y).toBeGreaterThan(0);
     expect(grenade.vel.z).toBeLessThan(0); // Reflected down the north-facing ramp slope
   });
+
+  it('enforces Starsiege: Tribes Tap-to-Ski canon: jumpPressed=false never activates skiing downhill while rhythmic taps build skiChain', () => {
+    const start = findDownhillPoint();
+
+    // 1. Holding forward with jumpPressed=false MUST NEVER activate skiing (no Hold-to-Ski!)
+    const noTapActor = makeActor(start.x, start.z);
+    noTapActor.yaw = start.yaw;
+    noTapActor.vel = { x: -Math.sin(start.yaw) * 14, y: 0, z: -Math.cos(start.yaw) * 14 };
+    for (let i = 0; i < 90; i++) {
+      stepActorPhysics(
+        noTapActor,
+        { forward: 1, right: 0, jumpPressed: false, jet: false, yaw: start.yaw, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT
+      );
+      expect(noTapActor.skiing).toBe(false);
+    }
+    expect(noTapActor.skiChain).toBe(0);
+
+    // 2. Rhythmic jumpPressed=true taps activate skiing=true and build skiChain
+    const tapActor = makeActor(start.x, start.z);
+    tapActor.yaw = start.yaw;
+    tapActor.vel = { x: -Math.sin(start.yaw) * 14, y: 0, z: -Math.cos(start.yaw) * 14 };
+    let sawSkiing = false;
+    let maxChain = 0;
+    for (let i = 0; i < 150; i++) {
+      const tap = i % 13 === 0;
+      stepActorPhysics(
+        tapActor,
+        { forward: 1, right: 0, jumpPressed: tap, jet: false, yaw: start.yaw, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT
+      );
+      if (tapActor.skiing) sawSkiing = true;
+      if (tapActor.skiChain > maxChain) maxChain = tapActor.skiChain;
+    }
+    expect(sawSkiing).toBe(true);
+    expect(maxChain).toBeGreaterThanOrEqual(2);
+  });
 });

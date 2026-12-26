@@ -5,9 +5,11 @@ import {
   createBaseSystemsState,
   findActorTerminal,
   getTeamRadarRange,
+  raycastAllBaseStructures,
   syncBasePowerFlags,
   type BaseSystemEvent,
   type BaseSystemsState,
+  type ScopeStructureHit,
 } from './baseSystems';
 import {
   ARMOR_CLASSES,
@@ -33,6 +35,7 @@ import { MatchSimulation, QUICK_COMMS, type SimEvent } from './sim';
 import { getSurfaceType } from './surface';
 import { getHeight } from './terrain';
 import type {
+  AccoladeState,
   ActorState,
   ArmorClassId,
   AudioSettings,
@@ -40,6 +43,7 @@ import type {
   GraphicsQuality,
   HudSnapshot,
   IffMarker,
+  LeadCaretState,
   MoveInput,
   NetConnectionState,
   MinimapBlip,
@@ -50,6 +54,7 @@ import type {
   QuickCommKey,
   RoomSummary,
   RosterEntry,
+  ScopeTelemetry,
   Team,
   Vec3,
   WeaponId,
@@ -63,7 +68,15 @@ import {
   type TelemetrySessionReport,
 } from './telemetry';
 import { resolveVoicePersona, VoiceCommsEngine, type VoiceRequest } from './voice';
-import { segmentBoxHit, type WeaponEvent } from './weapons';
+import {
+  classifyMidairAccolade,
+  raycastTerrain,
+  segmentBoxHit,
+  segmentRampHit,
+  segmentSphereHit,
+  solveBallisticIntercept,
+  type WeaponEvent,
+} from './weapons';
 import {
   GameWorld,
   type CameraFxOffsets,
@@ -122,6 +135,47 @@ export class GameEngine {
   private passFlagQueued = false;
   private zoomLevel: 1 | 2.5 | 5 = 1;
   private cameraMode: '1p' | '3p' = '1p';
+  private leadIndicatorEnabled = true;
+  private accolade: AccoladeState | null = null;
+  private repairBeamActiveTimer = 0;
+  private repairBeamIsLocal = false;
+  private readonly repairBeamPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpScopeEye: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpScopeEnd: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpScopeStructHit: ScopeStructureHit = {
+    t: 1,
+    distance: 0,
+    point: { x: 0, y: 0, z: 0 },
+    targetKind: 'generator',
+    team: 'crimson_talon',
+    healthPct: 100,
+  };
+  private readonly tmpScopeActorCenter: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpScopeTelemetry: ScopeTelemetry = {
+    zoomLevel: 2.5,
+    targetKind: 'sky',
+    distance: null,
+    elevationDelta: null,
+    targetSpeed: null,
+    targetName: null,
+    targetTeam: null,
+    targetHealthPct: null,
+    headingDeg: 0,
+    pitchDeg: 0,
+    laserChargePct: 100,
+    laserEstDamage: 62,
+  };
+  private readonly tmpLeadEye: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpLeadTarget: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpLeadDir: Vec3 = { x: 0, y: 0, z: -1 };
+  private readonly tmpLeadCaret: LeadCaretState = {
+    visible: false,
+    screenX: 0,
+    screenY: 0,
+    distance: 0,
+    timeOfFlight: 0,
+    confidence: 0,
+  };
   private terminalMenuOpen = false;
   private pendingMpLoadout: {
     armorClass: ArmorClassId;
@@ -318,7 +372,7 @@ export class GameEngine {
         surface
       );
       this.world.vfx.addTrauma(weapon === 'grenade' ? 0.55 : 0.38);
-      this.sound.playExplosion(pos, this.player.pos, weapon === 'grenade');
+      this.sound.playExplosion(pos, this.player.pos, weapon === 'grenade' ? 'grenade' : 'discus');
     } else if (kind === 'voice_comm') {
       const speaker =
         this.actors.find((a) => a.id !== this.localPlayerId && a.alive) ?? this.player;
@@ -343,9 +397,13 @@ export class GameEngine {
       this.hitmarkerTimer = 0.45;
       this.hitmarkerAirshot = true;
       this.killConfirmTimer = 0.45;
-      this.bannerText = 'SKYSHOT!';
-      this.bannerTimer = 2.2;
-      this.sound.playAirshotChime();
+      this.accolade = {
+        label: 'BLUE PLATE SPECIAL!',
+        subtext: '92m • 61 m/s',
+        tier: 'blue_plate',
+        timeLeft: 2.4,
+      };
+      this.sound.playAirshotChime(true);
       this.sound.playKillConfirm();
     } else if (kind === 'damage_left') {
       this.damageIndicatorAngle = -Math.PI / 2;
@@ -433,6 +491,10 @@ export class GameEngine {
     this.damageIndicatorAngle = 0;
     this.bannerTimer = 0;
     this.bannerText = '';
+    this.accolade = null;
+    this.repairBeamActiveTimer = 0;
+    this.repairBeamIsLocal = false;
+    this.sound.updateRepairBeamAudio(false);
     this.commsOpen = false;
     this.scoreboardVisible = false;
     this.jumpTapQueued = false;
@@ -1017,6 +1079,10 @@ export class GameEngine {
   private switchPlayerWeapon(nextWeapon: WeaponId): void {
     if (this.player.weapon === nextWeapon) return;
     this.player.weapon = nextWeapon;
+    if (this.repairBeamIsLocal) {
+      this.repairBeamActiveTimer = 0;
+      this.sound.updateRepairBeamAudio(false);
+    }
     this.sound.playWeaponSwitch(nextWeapon);
   }
 
@@ -1192,6 +1258,14 @@ export class GameEngine {
     this.sensitivity = value;
   }
 
+  setLeadIndicatorEnabled(enabled: boolean): void {
+    this.leadIndicatorEnabled = Boolean(enabled);
+  }
+
+  getLeadIndicatorEnabled(): boolean {
+    return this.leadIndicatorEnabled;
+  }
+
   setFov(fov: number): void {
     this.world.setFov(fov);
   }
@@ -1260,6 +1334,8 @@ export class GameEngine {
     this.commsOpen = false;
     this.scoreboardVisible = false;
     // In multiplayer, Esc opens a non-blocking menu — keep match audio alive at lower focus or unpaused
+    this.repairBeamActiveTimer = 0;
+    this.sound.updateRepairBeamAudio(false);
     if (this.mode === 'offline') {
       this.sound.setPaused(true);
     } else {
@@ -1481,7 +1557,7 @@ export class GameEngine {
           this.bannerText = 'GENERATOR DOWN!';
           this.bannerTimer = 2.3;
         }
-        this.sound.playExplosion(BASES[ev.team].generator, this.player.pos, true);
+        this.sound.playExplosion(BASES[ev.team].generator, this.player.pos, 'mortar');
         this.world.spawnExplosion(BASES[ev.team].generator, 12, 'mortar', { x: 0, y: 1, z: 0 }, 'metal');
         const speaker = this.pickFriendlySpeaker(isOwn ? 'defender' : 'raider');
         if (speaker) {
@@ -1578,6 +1654,22 @@ export class GameEngine {
         this.world.vfx.spawnLaserBeam(ev.from, ev.to, ev.team);
       } else if (ev.type === 'repair_beam') {
         this.world.vfx.spawnRepairBeam(ev.from, ev.to);
+        if (ev.actorId === this.localPlayerId) {
+          this.repairBeamActiveTimer = 0.14;
+          this.repairBeamIsLocal = true;
+        } else {
+          const dBeam = Math.hypot(
+            ev.to.x - this.player.pos.x,
+            ev.to.y - this.player.pos.y,
+            ev.to.z - this.player.pos.z
+          );
+          if (dBeam < 42 && !this.repairBeamIsLocal) {
+            this.repairBeamActiveTimer = 0.14;
+            this.repairBeamPos.x = ev.to.x;
+            this.repairBeamPos.y = ev.to.y;
+            this.repairBeamPos.z = ev.to.z;
+          }
+        }
         const repairer = this.findActorById(ev.actorId);
         if (repairer && repairer.controller === 'bot' && repairer.team === this.player.team) {
           const ownGen = this.baseSystems.teams[this.player.team].generator;
@@ -1605,7 +1697,15 @@ export class GameEngine {
         this.world.spawnExplosion(ev.pos, ev.radius, ev.weapon, normal, surface);
         if (ev.radius > 0) {
           const heavy = ev.weapon === 'grenade' || ev.weapon === 'mortar';
-          this.sound.playExplosion(ev.pos, this.player.pos, heavy);
+          const expKind: 'discus' | 'grenade' | 'mortar' | 'plasma' =
+            ev.weapon === 'mortar'
+              ? 'mortar'
+              : ev.weapon === 'plasma'
+                ? 'plasma'
+                : ev.weapon === 'grenade'
+                  ? 'grenade'
+                  : 'discus';
+          this.sound.playExplosion(ev.pos, this.player.pos, expKind);
           const dist = Math.hypot(
             ev.pos.x - this.player.pos.x,
             ev.pos.y - this.player.pos.y,
@@ -1627,16 +1727,49 @@ export class GameEngine {
             this.bannerTimer = 1.6;
           }
         }
+        const hitVictimActor = this.findActorById(ev.victimId);
+        if (
+          ev.attackerId !== ev.victimId &&
+          (ev.shieldAbsorbed ||
+            (hitVictimActor && hitVictimActor.pack === 'shield' && hitVictimActor.packActive))
+        ) {
+          this.sound.playPackCue(
+            'shield_hit',
+            ev.victimId === this.localPlayerId ? undefined : hitVictimActor?.pos
+          );
+        }
         if (ev.attackerId === this.localPlayerId && ev.victimId !== this.localPlayerId) {
           this.hitmarkerTimer = 0.24;
           this.hitmarkerAirshot = ev.airshot;
           if (ev.airshot) {
-            this.bannerText = 'SKYSHOT!';
-            this.bannerTimer = 2.2;
-            this.sound.playAirshotChime();
-            const victim = this.findActorById(ev.victimId);
+            const info = classifyMidairAccolade(ev.weapon);
+            const distM =
+              ev.hitDistance !== undefined
+                ? ev.hitDistance
+                : hitVictimActor
+                  ? Math.hypot(
+                      hitVictimActor.pos.x - this.player.pos.x,
+                      hitVictimActor.pos.y - this.player.pos.y,
+                      hitVictimActor.pos.z - this.player.pos.z
+                    )
+                  : 0;
+            const victimSpeedMs =
+              ev.victimSpeed !== undefined
+                ? ev.victimSpeed
+                : hitVictimActor
+                  ? Math.hypot(hitVictimActor.vel.x, hitVictimActor.vel.y, hitVictimActor.vel.z)
+                  : 0;
+            const roundedDist = Math.round(distM);
+            const roundedSpeed = Math.round(victimSpeedMs);
+            this.accolade = {
+              label: info.label,
+              subtext: `${roundedDist}m • ${roundedSpeed} m/s`,
+              tier: info.tier,
+              timeLeft: 2.4,
+            };
+            this.sound.playAirshotChime(info.isBluePlateChime);
             this.pushFeed(
-              `SKYSHOT! You mid-aired ${victim?.name ?? 'enemy'}!`,
+              `${info.label} Mid-aired ${hitVictimActor?.name ?? 'enemy'} (${roundedDist}m @ ${roundedSpeed} m/s)`,
               'airshot'
             );
           } else {
@@ -1968,6 +2101,12 @@ export class GameEngine {
       this.damageIndicatorTimer = Math.max(0, this.damageIndicatorTimer - dt);
     }
     if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+    if (this.accolade) {
+      this.accolade.timeLeft = Math.max(0, this.accolade.timeLeft - dt);
+      if (this.accolade.timeLeft <= 0) {
+        this.accolade = null;
+      }
+    }
     for (let i = this.feed.length - 1; i >= 0; i--) {
       this.feed[i].timeLeft -= dt;
       if (this.feed[i].timeLeft <= 0) {
@@ -2169,6 +2308,27 @@ export class GameEngine {
       paused: this.mode === 'offline' ? this.paused : false,
       dt,
     });
+
+    if (this.repairBeamActiveTimer > 0) {
+      this.repairBeamActiveTimer = Math.max(0, this.repairBeamActiveTimer - dt);
+      if (this.repairBeamActiveTimer <= 0) {
+        this.repairBeamIsLocal = false;
+      }
+    }
+    const localRepairDeadOrOff =
+      this.repairBeamIsLocal &&
+      (!this.player.alive ||
+        this.player.pack !== 'repair' ||
+        !this.player.packActive ||
+        this.player.energy <= 0.2);
+    if (localRepairDeadOrOff || (this.mode === 'offline' && this.paused)) {
+      this.repairBeamActiveTimer = 0;
+      this.repairBeamIsLocal = false;
+    }
+    this.sound.updateRepairBeamAudio(
+      this.repairBeamActiveTimer > 0 && this.player.alive,
+      this.repairBeamIsLocal ? undefined : this.repairBeamPos
+    );
 
     this.sound.updateWorldEmitters(
       this.projectiles,
@@ -2406,28 +2566,210 @@ export class GameEngine {
     };
   }
 
-  private computeScopeRangefinder(): { dist: number | null; speed: number | null } {
+  private computeScopeTelemetry(): ScopeTelemetry | null {
+    if (this.zoomLevel === 1) return null;
+    const MAX_RANGE = 900;
     const look = getLookDirection(this.player.yaw, this.player.pitch);
-    const eyeY = this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT;
-    let bestDist: number | null = null;
-    let bestSpeed: number | null = null;
-    let bestScore = Infinity;
+    const eye = this.tmpScopeEye;
+    eye.x = this.player.pos.x;
+    eye.y = this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT;
+    eye.z = this.player.pos.z;
+
+    const end = this.tmpScopeEnd;
+    end.x = eye.x + look.x * MAX_RANGE;
+    end.y = eye.y + look.y * MAX_RANGE;
+    end.z = eye.z + look.z * MAX_RANGE;
+
+    let maxDist = MAX_RANGE;
+    let hitY = 0;
+    let targetKind: ScopeTelemetry['targetKind'] = 'sky';
+    let targetName: string | null = null;
+    let targetTeam: Team | null = null;
+    let targetSpeed: number | null = null;
+    let targetHealthPct: number | null = null;
+
+    // Layer 1: Static colliders & terrain establish occlusion ceiling
+    const boxHit = segmentBoxHit(eye, end, this.world.colliders);
+    if (boxHit) {
+      const d = boxHit.t * MAX_RANGE;
+      if (d < maxDist) {
+        maxDist = d;
+        hitY = boxHit.point.y;
+        targetKind = 'terrain';
+      }
+    }
+    const rampHit = segmentRampHit(eye, end, this.world.colliders);
+    if (rampHit) {
+      const d = rampHit.t * MAX_RANGE;
+      if (d < maxDist) {
+        maxDist = d;
+        hitY = rampHit.point.y;
+        targetKind = 'terrain';
+      }
+    }
+    const terHit = raycastTerrain(eye, look, maxDist);
+    if (terHit && terHit.dist < maxDist) {
+      maxDist = terHit.dist;
+      hitY = terHit.point.y;
+      targetKind = 'terrain';
+    }
+
+    // Layer 2: Base structures (both teams) closer than terrain/world occlusion
+    const structHit = raycastAllBaseStructures(
+      this.baseSystems,
+      eye,
+      end,
+      this.tmpScopeStructHit
+    );
+    if (structHit && structHit.distance < maxDist) {
+      maxDist = structHit.distance;
+      hitY = structHit.point.y;
+      targetKind = 'structure';
+      targetName =
+        structHit.targetKind === 'generator'
+          ? 'GENERATOR'
+          : structHit.targetKind === 'turret'
+            ? 'TURRET'
+            : 'SENSOR';
+      targetTeam = structHit.team;
+      targetHealthPct = structHit.healthPct;
+    }
+
+    // Layer 3: Unoccluded alive actors within reticle lock cone (dot > 0.9965 or 1.6m ray-sphere)
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
       if (!a.alive || a.id === this.localPlayerId) continue;
-      const dx = a.pos.x - this.player.pos.x;
-      const dy = a.pos.y + 1.0 - eyeY;
-      const dz = a.pos.z - this.player.pos.z;
+      const cx = a.pos.x;
+      const cy = a.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55;
+      const cz = a.pos.z;
+      const dx = cx - eye.x;
+      const dy = cy - eye.y;
+      const dz = cz - eye.z;
       const d = Math.hypot(dx, dy, dz);
-      if (d < 2 || d > 520) continue;
+      if (d < 2 || d >= maxDist) continue;
       const dot = (dx * look.x + dy * look.y + dz * look.z) / d;
-      if (dot > 0.994 && d < bestScore) {
-        bestScore = d;
-        bestDist = d;
-        bestSpeed = Math.hypot(a.vel.x, a.vel.y, a.vel.z);
+      let locked = dot > 0.9965;
+      if (!locked) {
+        this.tmpScopeActorCenter.x = cx;
+        this.tmpScopeActorCenter.y = cy;
+        this.tmpScopeActorCenter.z = cz;
+        const sh = segmentSphereHit(eye, end, this.tmpScopeActorCenter, 1.6);
+        locked = sh.hit && sh.t * MAX_RANGE < maxDist;
+      }
+      if (locked) {
+        maxDist = d;
+        hitY = cy;
+        targetKind = 'actor';
+        targetName = a.name;
+        targetTeam = a.team;
+        targetSpeed = Math.hypot(a.vel.x, a.vel.y, a.vel.z);
+        targetHealthPct = Math.round(clamp((a.health / Math.max(1, a.maxHealth)) * 100, 0, 100));
       }
     }
-    return { dist: bestDist, speed: bestSpeed };
+
+    const headingDeg = ((Math.round((-this.player.yaw * 180) / Math.PI) % 360) + 360) % 360;
+    const pitchDeg = Math.round(clamp((this.player.pitch * 180) / Math.PI, -89, 89));
+
+    const laserCfg = WEAPONS.laser;
+    const fullEn = laserCfg.energyCost ?? 26;
+    const minEn = laserCfg.minEnergy ?? 12;
+    const energyFrac = clamp(this.player.energy / fullEn, 0, 1);
+    const laserChargePct = Math.round(energyFrac * 100);
+    const laserEstDamage =
+      this.player.energy < minEn ? 0 : Math.round(laserCfg.directDamage * energyFrac);
+
+    const out = this.tmpScopeTelemetry;
+    out.zoomLevel = this.zoomLevel;
+    out.targetKind = targetKind;
+    out.distance = targetKind === 'sky' ? null : maxDist;
+    out.elevationDelta = targetKind === 'sky' ? null : hitY - eye.y;
+    out.targetSpeed = targetSpeed;
+    out.targetName = targetName;
+    out.targetTeam = targetTeam;
+    out.targetHealthPct = targetHealthPct;
+    out.headingDeg = headingDeg;
+    out.pitchDeg = pitchDeg;
+    out.laserChargePct = laserChargePct;
+    out.laserEstDamage = laserEstDamage;
+    return out;
+  }
+
+  private computeLeadCaret(): LeadCaretState | null {
+    if (!this.leadIndicatorEnabled || !this.player.alive || this.player.weapon === 'laser') {
+      return null;
+    }
+    const cfg = WEAPONS[this.player.weapon];
+    if (!cfg || cfg.isHitscan) return null;
+
+    const maxRange = Math.min(260, getTeamRadarRange(this.baseSystems, this.player.team));
+    const look = getLookDirection(this.player.yaw, this.player.pitch);
+    const eye = this.tmpLeadEye;
+    eye.x = this.player.pos.x;
+    eye.y = this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT;
+    eye.z = this.player.pos.z;
+
+    let bestActor: ActorState | null = null;
+    let bestScore = -Infinity;
+    let bestDot = 0;
+
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      if (!a.alive || a.team === this.player.team || a.id === this.localPlayerId) continue;
+      const tx = a.pos.x - eye.x;
+      const ty = a.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55 - eye.y;
+      const tz = a.pos.z - eye.z;
+      const dist = Math.hypot(tx, ty, tz);
+      if (dist < 4 || dist > maxRange) continue;
+      const invD = 1 / dist;
+      const dot = (tx * look.x + ty * look.y + tz * look.z) * invD;
+      if (dot <= 0.961) continue; // > 16 deg cone
+
+      // Quick terrain LOS check so occluded enemies behind ridges don't steal lock
+      const dir = this.tmpLeadDir;
+      dir.x = tx * invD;
+      dir.y = ty * invD;
+      dir.z = tz * invD;
+      const terBlock = raycastTerrain(eye, dir, Math.max(0, dist - 3));
+      if (terBlock) continue;
+
+      const score = dot - dist * 0.00018;
+      if (score > bestScore) {
+        bestScore = score;
+        bestDot = dot;
+        bestActor = a;
+      }
+    }
+
+    if (!bestActor) return null;
+
+    const target = this.tmpLeadTarget;
+    target.x = bestActor.pos.x;
+    target.y = bestActor.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55;
+    target.z = bestActor.pos.z;
+
+    const solved = solveBallisticIntercept(
+      eye,
+      this.player.vel,
+      target,
+      bestActor.vel,
+      cfg.muzzleSpeed,
+      cfg.gravity,
+      cfg.inheritance,
+      3.5
+    );
+    if (!solved) return null;
+
+    const proj = this.world.projectToScreen(solved.aimPoint);
+    if (!proj.visible) return null;
+
+    const out = this.tmpLeadCaret;
+    out.visible = true;
+    out.screenX = proj.x;
+    out.screenY = proj.y;
+    out.distance = solved.distance;
+    out.timeOfFlight = solved.timeOfFlight;
+    out.confidence = clamp((bestDot - 0.961) / (1 - 0.961), 0.25, 1);
+    return out;
   }
 
   private buildTerminalPrompt(): { visible: boolean; powered: boolean; menuOpen: boolean } {
@@ -2516,6 +2858,8 @@ export class GameEngine {
         : 0;
 
     const localPing = this.netClient ? this.netClient.getPingMs() : 0;
+    const scopeTelemetry = this.zoomLevel > 1 ? this.computeScopeTelemetry() : null;
+    const leadCaret = this.computeLeadCaret();
 
     return {
       speedMs,
@@ -2537,8 +2881,11 @@ export class GameEngine {
       weapon: this.player.weapon,
       ammo: { ...this.player.ammo },
       zoomLevel: this.zoomLevel,
-      zoomTargetDist: this.zoomLevel > 1 ? this.computeScopeRangefinder().dist : null,
-      zoomTargetSpeed: this.zoomLevel > 1 ? this.computeScopeRangefinder().speed : null,
+      zoomTargetDist: scopeTelemetry?.distance ?? null,
+      zoomTargetSpeed: scopeTelemetry?.targetSpeed ?? null,
+      scopeTelemetry,
+      accolade: this.accolade,
+      leadCaret,
       cameraMode: this.cameraMode === '3p' && this.zoomLevel === 1 ? '3p' : '1p',
       terminalPrompt: this.buildTerminalPrompt(),
       basePower: {

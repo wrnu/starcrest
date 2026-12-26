@@ -67,8 +67,14 @@ const SFX_TIER1_KEYS: readonly SoundKey[] = [
   'fire_discus',
   'fire_chaingun',
   'fire_grenade',
+  'fire_laser',
+  'fire_plasma',
+  'fire_mortar',
   'explode_discus',
   'explode_grenade',
+  'explode_mortar',
+  'explode_plasma',
+  'blue_plate_chime',
   'ski_snow_loop',
   'jet_loop',
   'wind_alpine_loop',
@@ -328,6 +334,7 @@ export class SoundEngine {
   private spinGain: GainNode | null = null;
   private spinSource: AudioBufferSourceNode | null = null;
   private healGain: GainNode | null = null;
+  private repairBeamGain: GainNode | null = null;
 
   private readonly rrCounters = new Map<SoundKey, number>();
   private readonly whizzedProjIds = new Set<number>();
@@ -870,6 +877,12 @@ export class SoundEngine {
     this.healGain.gain.value = 0;
     this.healGain.connect(this.sfxBus);
     this.startLoopBuffer(ctx, 'repair_heal_loop', this.healGain);
+
+    // Repair Pack focused plasma-welder beam loop (STARCREST-055)
+    this.repairBeamGain = ctx.createGain();
+    this.repairBeamGain.gain.value = 0;
+    this.repairBeamGain.connect(this.sfxBus);
+    this.startLoopBuffer(ctx, 'pack_repair_loop', this.repairBeamGain);
   }
 
   private applyBusVolumes(): void {
@@ -950,6 +963,7 @@ export class SoundEngine {
     setAudioParamSmooth(this.jetGain?.gain, 0, now, 0.03);
     setAudioParamSmooth(this.spinGain?.gain, 0, now, 0.03);
     setAudioParamSmooth(this.healGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.repairBeamGain?.gain, 0, now, 0.03);
   }
 
   private silenceWorldLoops(): void {
@@ -1513,46 +1527,122 @@ export class SoundEngine {
 
   playWeaponFire(weapon: WeaponId, pos: Vec3, _listenerPos: Vec3, isLocal: boolean): void {
     const key: SoundKey =
-      weapon === 'discus' || weapon === 'laser' || weapon === 'plasma'
+      weapon === 'discus'
         ? 'fire_discus'
         : weapon === 'chaingun'
           ? 'fire_chaingun'
-          : 'fire_grenade';
-    const rate =
-      weapon === 'laser'
-        ? 1.55
-        : weapon === 'plasma'
-          ? 1.24
-          : weapon === 'mortar'
-            ? 0.72
-            : 1.0;
+          : weapon === 'grenade'
+            ? 'fire_grenade'
+            : weapon === 'laser'
+              ? 'fire_laser'
+              : weapon === 'plasma'
+                ? 'fire_plasma'
+                : 'fire_mortar';
     if (isLocal) {
-      const gain = weapon === 'chaingun' ? 0.44 : weapon === 'mortar' ? 0.85 : weapon === 'laser' ? 0.68 : 0.72;
-      const wetSend = weapon === 'chaingun' ? 0.07 : 0.14;
-      this.playLocalBuffer(key, gain, rate, 'sfx', 0.035, wetSend);
+      const gain =
+        weapon === 'chaingun'
+          ? 0.44
+          : weapon === 'mortar'
+            ? 0.86
+            : weapon === 'laser'
+              ? 0.74
+              : weapon === 'plasma'
+                ? 0.70
+                : 0.72;
+      const wetSend =
+        weapon === 'chaingun'
+          ? 0.07
+          : weapon === 'mortar'
+            ? 0.18
+            : weapon === 'laser'
+              ? 0.15
+              : 0.14;
+      this.playLocalBuffer(key, gain, 1.0, 'sfx', 0.03, wetSend);
       return;
     }
     this.playSpatialOneShot({
       key,
       pos,
-      gain: weapon === 'chaingun' ? 0.48 : weapon === 'mortar' ? 0.88 : 0.75,
-      playbackRate: rate,
-      maxDist: weapon === 'chaingun' ? 145 : weapon === 'mortar' ? 240 : 195,
+      gain:
+        weapon === 'chaingun'
+          ? 0.48
+          : weapon === 'mortar'
+            ? 0.90
+            : weapon === 'laser'
+              ? 0.78
+              : 0.74,
+      playbackRate: 1.0,
+      jitter: 0.03,
+      maxDist:
+        weapon === 'chaingun'
+          ? 145
+          : weapon === 'mortar'
+            ? 260
+            : weapon === 'laser'
+              ? 230
+              : 195,
       priority: 1,
       applyDelay: weapon !== 'chaingun',
       refDistance: 10,
     });
   }
 
-  playPackCue(kind: 'energy' | 'shield' | 'repair' | 'terminal'): void {
-    const key: SoundKey =
-      kind === 'energy'
-        ? 'jet_ignite'
-        : kind === 'terminal'
-          ? 'discus_ready'
-          : 'weapon_switch_discus';
-    const rate = kind === 'energy' ? 1.35 : kind === 'shield' ? 0.85 : kind === 'repair' ? 1.2 : 1.3;
-    this.playLocalBuffer(key, 0.36, rate, 'ui', 0.02);
+  playPackCue(kind: 'energy' | 'shield' | 'shield_hit' | 'repair' | 'terminal', pos?: Vec3): void {
+    if (kind === 'shield_hit') {
+      if (pos) {
+        const d = Math.hypot(
+          pos.x - this.listenerPos.x,
+          pos.y - this.listenerPos.y,
+          pos.z - this.listenerPos.z
+        );
+        if (d > 3.5) {
+          this.playSpatialOneShot({
+            key: 'pack_shield_hit',
+            pos,
+            gain: 0.54,
+            maxDist: 90,
+            priority: 2,
+            refDistance: 8,
+          });
+          return;
+        }
+      }
+      this.playLocalBuffer('pack_shield_hit', 0.44, 1.0, 'sfx', 0.03);
+      return;
+    }
+    if (kind === 'energy') {
+      this.playLocalBuffer('pack_energy_surge', 0.44, 1.0, 'ui', 0.02);
+      return;
+    }
+    if (kind === 'shield') {
+      this.playLocalBuffer('pack_shield_activate', 0.42, 1.0, 'ui', 0.02);
+      return;
+    }
+    if (kind === 'terminal') {
+      this.playLocalBuffer('discus_ready', 0.36, 1.25, 'ui', 0.015);
+      return;
+    }
+    this.playLocalBuffer('weapon_switch_discus', 0.30, 1.15, 'ui', 0.02);
+  }
+
+  updateRepairBeamAudio(active: boolean, pos?: Vec3): void {
+    if (!this.ctx || !this.repairBeamGain) return;
+    const now = this.ctx.currentTime;
+    if (!active || this.paused || this.hidden) {
+      setAudioParamSmooth(this.repairBeamGain.gain, 0, now, 0.03);
+      return;
+    }
+    let atten = 1.0;
+    if (pos && isFiniteVec3(pos)) {
+      const dist = Math.hypot(
+        pos.x - this.listenerPos.x,
+        pos.y - this.listenerPos.y,
+        pos.z - this.listenerPos.z
+      );
+      atten = clamp(1 - dist / 45, 0, 1);
+    }
+    const targetGain = 0.28 * atten * this.getSfxGainScale('pack_repair_loop');
+    setAudioParamSmooth(this.repairBeamGain.gain, targetGain, now, 0.04);
   }
 
   playDiscusReady(): void {
@@ -1561,11 +1651,13 @@ export class SoundEngine {
 
   playWeaponSwitch(weapon: WeaponId): void {
     const key: SoundKey =
-      weapon === 'discus' || weapon === 'laser' || weapon === 'plasma'
-        ? 'weapon_switch_discus'
-        : weapon === 'chaingun'
-          ? 'weapon_switch_chaingun'
-          : 'weapon_switch_grenade';
+      weapon === 'mortar' || weapon === 'laser' || weapon === 'plasma'
+        ? 'weapon_switch_heavy'
+        : weapon === 'discus'
+          ? 'weapon_switch_discus'
+          : weapon === 'chaingun'
+            ? 'weapon_switch_chaingun'
+            : 'weapon_switch_grenade';
     this.playLocalBuffer(key, 0.34, 1.0, 'ui', 0.02);
   }
 
@@ -1573,7 +1665,38 @@ export class SoundEngine {
     this.playLocalBuffer('dry_fire', 0.32, 1.0, 'ui', 0.02);
   }
 
-  playExplosion(pos: Vec3, _listenerPos: Vec3, heavy = false): void {
+  playExplosion(
+    pos: Vec3,
+    _listenerPos: Vec3,
+    kind: 'discus' | 'grenade' | 'mortar' | 'plasma' | boolean = false
+  ): void {
+    if (kind === 'mortar') {
+      this.playSpatialOneShot({
+        key: 'explode_mortar',
+        pos,
+        gain: 1.22,
+        maxDist: 310,
+        priority: 0,
+        isExplosion: true,
+        applyDelay: true,
+        refDistance: 18,
+      });
+      return;
+    }
+    if (kind === 'plasma') {
+      this.playSpatialOneShot({
+        key: 'explode_plasma',
+        pos,
+        gain: 0.85,
+        maxDist: 175,
+        priority: 1,
+        isExplosion: true,
+        applyDelay: true,
+        refDistance: 11,
+      });
+      return;
+    }
+    const heavy = kind === true || kind === 'grenade';
     this.playSpatialOneShot({
       key: heavy ? 'explode_grenade' : 'explode_discus',
       pos,
@@ -1667,8 +1790,14 @@ export class SoundEngine {
     this.playLocalBuffer('kill_confirm', 0.52, 1.0, 'ui', 0.01);
   }
 
-  playAirshotChime(): void {
-    this.playLocalBuffer('skyshot_chime', 0.62, 1.0, 'ui', 0.0);
+  playAirshotChime(isBluePlate = false): void {
+    this.playLocalBuffer(
+      isBluePlate ? 'blue_plate_chime' : 'skyshot_chime',
+      isBluePlate ? 0.70 : 0.62,
+      1.0,
+      'ui',
+      0.0
+    );
   }
 
   playFlagCue(
@@ -1899,6 +2028,7 @@ export class SoundEngine {
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.repairBeamGain = null;
     this.bank = null;
     this.oneShotPool.length = 0;
     this.projLoops.length = 0;

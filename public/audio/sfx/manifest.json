@@ -1,8 +1,8 @@
 {
   "version": 1,
   "engine": "stable-audio-3-small-sfx",
-  "keyCount": 32,
-  "fileCount": 67,
+  "keyCount": 43,
+  "fileCount": 92,
   "entries": {
     "fire_discus": {
       "loop": false,
@@ -261,6 +261,97 @@
       "gainScale": 1.0,
       "files": [
         "audio/sfx/wind_alpine_loop.mp3"
+      ]
+    },
+    "fire_laser": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/fire_laser_01.mp3",
+        "audio/sfx/fire_laser_02.mp3",
+        "audio/sfx/fire_laser_03.mp3"
+      ]
+    },
+    "fire_plasma": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/fire_plasma_01.mp3",
+        "audio/sfx/fire_plasma_02.mp3",
+        "audio/sfx/fire_plasma_03.mp3"
+      ]
+    },
+    "fire_mortar": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/fire_mortar_01.mp3",
+        "audio/sfx/fire_mortar_02.mp3",
+        "audio/sfx/fire_mortar_03.mp3"
+      ]
+    },
+    "explode_mortar": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/explode_mortar_01.mp3",
+        "audio/sfx/explode_mortar_02.mp3",
+        "audio/sfx/explode_mortar_03.mp3"
+      ]
+    },
+    "explode_plasma": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/explode_plasma_01.mp3",
+        "audio/sfx/explode_plasma_02.mp3",
+        "audio/sfx/explode_plasma_03.mp3"
+      ]
+    },
+    "pack_energy_surge": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/pack_energy_surge_01.mp3",
+        "audio/sfx/pack_energy_surge_02.mp3"
+      ]
+    },
+    "pack_shield_activate": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/pack_shield_activate_01.mp3",
+        "audio/sfx/pack_shield_activate_02.mp3"
+      ]
+    },
+    "pack_shield_hit": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/pack_shield_hit_01.mp3",
+        "audio/sfx/pack_shield_hit_02.mp3"
+      ]
+    },
+    "pack_repair_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/pack_repair_loop.mp3"
+      ]
+    },
+    "weapon_switch_heavy": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/weapon_switch_heavy.mp3"
+      ]
+    },
+    "blue_plate_chime": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/blue_plate_chime_01.mp3",
+        "audio/sfx/blue_plate_chime_02.mp3"
       ]
     }
   }

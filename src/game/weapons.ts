@@ -44,6 +44,9 @@ export type WeaponEvent =
       airshot: boolean;
       shooterPos?: Vec3;
       victimPos?: Vec3;
+      hitDistance?: number;
+      victimSpeed?: number;
+      shieldAbsorbed?: boolean;
     }
   | {
       type: 'kill';
@@ -128,6 +131,127 @@ export interface StructureDamageHooks {
     range: number,
     healAmount: number
   ) => Vec3 | null;
+}
+
+export interface RewoundActorPose {
+  x: number;
+  y: number;
+  z: number;
+  alive: boolean;
+  grounded: boolean;
+}
+
+export interface BallisticLeadResult {
+  aimPoint: Vec3;
+  timeOfFlight: number;
+  distance: number;
+}
+
+export interface MidairAccoladeInfo {
+  label: string;
+  tier: 'blue_plate' | 'air_mail' | 'midair' | 'sky_sniper';
+  isBluePlateChime: boolean;
+}
+
+export function classifyMidairAccolade(weapon: WeaponId): MidairAccoladeInfo {
+  if (weapon === 'discus') {
+    return { label: 'BLUE PLATE SPECIAL!', tier: 'blue_plate', isBluePlateChime: true };
+  }
+  if (weapon === 'mortar') {
+    return { label: 'AIR MAIL!', tier: 'air_mail', isBluePlateChime: true };
+  }
+  if (weapon === 'laser') {
+    return { label: 'SKY SNIPER!', tier: 'sky_sniper', isBluePlateChime: false };
+  }
+  return { label: 'MIDAIR!', tier: 'midair', isBluePlateChime: true };
+}
+
+/**
+ * Pure quadratic relative-velocity ballistic intercept solver with optional gravity-arc
+ * Newton refinement for grenade & mortar projectiles.
+ */
+export function solveBallisticIntercept(
+  shooterPos: Vec3,
+  shooterVel: Vec3,
+  targetPos: Vec3,
+  targetVel: Vec3,
+  projectileSpeed: number,
+  gravity: number,
+  inheritFactor: number,
+  maxTimeSec = 3.5
+): BallisticLeadResult | null {
+  if (!Number.isFinite(projectileSpeed) || projectileSpeed <= 1) return null;
+  const dx = targetPos.x - shooterPos.x;
+  const dy = targetPos.y - shooterPos.y;
+  const dz = targetPos.z - shooterPos.z;
+  const distSq = dx * dx + dy * dy + dz * dz;
+  if (distSq < 1e-4) return null;
+  const distance = Math.sqrt(distSq);
+
+  const vx = targetVel.x - shooterVel.x * inheritFactor;
+  const vy = targetVel.y - shooterVel.y * inheritFactor;
+  const vz = targetVel.z - shooterVel.z * inheritFactor;
+
+  const s2 = projectileSpeed * projectileSpeed;
+  const a = vx * vx + vy * vy + vz * vz - s2;
+  const b = 2 * (dx * vx + dy * vy + dz * vz);
+  const c = distSq;
+
+  let t = -1;
+  if (Math.abs(a) < 1e-6) {
+    if (b < -1e-6) {
+      t = -c / b;
+    }
+  } else {
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return null;
+    const sqrtD = Math.sqrt(disc);
+    const t0 = (-b - sqrtD) / (2 * a);
+    const t1 = (-b + sqrtD) / (2 * a);
+    if (t0 >= 0.02 && t0 <= maxTimeSec && t1 >= 0.02 && t1 <= maxTimeSec) {
+      t = Math.min(t0, t1);
+    } else if (t0 >= 0.02 && t0 <= maxTimeSec) {
+      t = t0;
+    } else if (t1 >= 0.02 && t1 <= maxTimeSec) {
+      t = t1;
+    }
+  }
+
+  if (!Number.isFinite(t) || t < 0.02 || t > maxTimeSec) {
+    return null;
+  }
+
+  // Gravity-arc refinement (2 damped Newton iterations on |D + V*t + 0.5*g*t^2*up|^2 - (s*t)^2 = 0)
+  if (gravity > 1e-4) {
+    for (let iter = 0; iter < 2; iter++) {
+      const rx = dx + vx * t;
+      const ry = dy + vy * t + 0.5 * gravity * t * t;
+      const rz = dz + vz * t;
+      const f = rx * rx + ry * ry + rz * rz - s2 * t * t;
+      const df = 2 * (rx * vx + ry * (vy + gravity * t) + rz * vz - s2 * t);
+      if (Math.abs(df) < 1e-5) break;
+      const tNext = t - f / df;
+      if (!Number.isFinite(tNext) || tNext < 0.02 || tNext > maxTimeSec) {
+        return null;
+      }
+      t = tNext;
+    }
+    // Verify the refined trajectory is physically reachable within speed tolerance
+    const rx = dx + vx * t;
+    const ry = dy + vy * t + 0.5 * gravity * t * t;
+    const rz = dz + vz * t;
+    const reqDist = Math.hypot(rx, ry, rz);
+    if (Math.abs(reqDist - projectileSpeed * t) > Math.max(2.5, projectileSpeed * 0.06)) {
+      return null;
+    }
+  }
+
+  const aimPoint: Vec3 = {
+    x: shooterPos.x + dx + vx * t,
+    y: shooterPos.y + dy + vy * t + 0.5 * gravity * t * t,
+    z: shooterPos.z + dz + vz * t,
+  };
+  return { aimPoint, timeOfFlight: t, distance };
 }
 
 export function computeInheritedVelocity(
@@ -294,7 +418,7 @@ export function segmentBoxHit(
   };
 }
 
-function segmentRampHit(
+export function segmentRampHit(
   a: Vec3,
   b: Vec3,
   colliders: WorldColliders
@@ -576,7 +700,7 @@ export function stepActorPack(
   }
 }
 
-function raycastTerrain(from: Vec3, dir: Vec3, maxDist: number): { dist: number; point: Vec3; normal: Vec3 } | null {
+export function raycastTerrain(from: Vec3, dir: Vec3, maxDist: number): { dist: number; point: Vec3; normal: Vec3 } | null {
   const step = 4.0;
   let prevD = 0;
   let prevClear = from.y - getHeight(from.x, from.z);
@@ -608,7 +732,8 @@ export function tryFireWeapon(
   rng: () => number = Math.random,
   actors: ActorState[] = [],
   colliders?: WorldColliders,
-  structureHooks?: StructureDamageHooks
+  structureHooks?: StructureDamageHooks,
+  rewoundPoses?: ReadonlyMap<string, RewoundActorPose>
 ): ProjectileState | null {
   if (!actor.alive) return null;
   const cfg = WEAPONS[actor.weapon];
@@ -686,21 +811,30 @@ export function tryFireWeapon(
       }
     }
 
-    // Check enemy actors along the beam
+    // Check enemy actors along the beam (supports authoritative server hitscan lag rewind)
     let hitVictim: ActorState | null = null;
+    let hitVictimPose: RewoundActorPose | null = null;
     for (let i = 0; i < actors.length; i++) {
       const other = actors[i];
       if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+      const rewound = rewoundPoses?.get(other.id);
+      const useRewound = Boolean(rewound && rewound.alive);
+      const px = useRewound ? rewound!.x : other.pos.x;
+      const py = useRewound ? rewound!.y : other.pos.y;
+      const pz = useRewound ? rewound!.z : other.pos.z;
       const center: Vec3 = {
-        x: other.pos.x,
-        y: other.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55,
-        z: other.pos.z,
+        x: px,
+        y: py + PHYSICS.PLAYER_HEIGHT * 0.55,
+        z: pz,
       };
       const hit = segmentSphereHit(muzzlePos, endPos, center, cfg.hitRadius);
       if (hit.hit && hit.t < bestT) {
         bestT = hit.t;
         bestHitPos = hit.point;
         hitVictim = other;
+        hitVictimPose = useRewound
+          ? rewound!
+          : { x: other.pos.x, y: other.pos.y, z: other.pos.z, alive: other.alive, grounded: other.grounded };
         hitStructure = null;
       }
     }
@@ -712,8 +846,15 @@ export function tryFireWeapon(
     };
 
     if (hitVictim) {
-      const alt = getAltitudeAboveSupport(hitVictim.pos, colliders);
-      const airshot = !hitVictim.grounded && alt > CTF.AIRSHOT_MIN_ALTITUDE;
+      const evalPose = hitVictimPose ?? {
+        x: hitVictim.pos.x,
+        y: hitVictim.pos.y,
+        z: hitVictim.pos.z,
+        alive: hitVictim.alive,
+        grounded: hitVictim.grounded,
+      };
+      const alt = getAltitudeAboveSupport(evalPose, colliders);
+      const airshot = !evalPose.grounded && alt > CTF.AIRSHOT_MIN_ALTITUDE;
       const baseDmg = airshot && cfg.airshotDamage ? cfg.airshotDamage : cfg.directDamage;
       applyDamageToActor(
         hitVictim,
@@ -724,6 +865,7 @@ export function tryFireWeapon(
         true,
         airshot,
         events,
+        actor.pos,
         actor.pos
       );
     } else if (hitStructure && structureHooks?.applyStructureHit) {
@@ -789,6 +931,7 @@ export function tryFireWeapon(
     maxAge: cfg.maxAge,
     bouncesLeft: cfg.bounces,
     active: true,
+    originPos: { ...actor.pos },
   };
 
   projectiles.push(proj);
@@ -834,6 +977,7 @@ export function tryThrowBeltGrenade(
     maxAge: cfg.fuseSec,
     bouncesLeft: cfg.bounces,
     active: true,
+    originPos: { ...actor.pos },
   };
   projectiles.push(proj);
   actor.beltGrenades = Math.max(0, actor.beltGrenades - 1);
@@ -859,7 +1003,8 @@ function applyDamageToActor(
   direct: boolean,
   airshot: boolean,
   events: WeaponEvent[],
-  sourcePos?: Vec3
+  sourcePos?: Vec3,
+  distanceOriginPos?: Vec3
 ): void {
   if (!victim.alive || damage <= 0) return;
 
@@ -868,16 +1013,26 @@ function applyDamageToActor(
   if (!isSelf && victim.team === attackerTeam) return;
 
   let finalDamage = damage;
+  let shieldAbsorbed = false;
   if (!isSelf && victim.pack === 'shield' && victim.packActive && victim.energy > 0) {
     const desiredAbsorb = finalDamage * PACKS.shield.absorbFraction;
     const maxAbsorbable = victim.energy / PACKS.shield.energyPerHpAbsorbed;
     const absorbed = Math.min(desiredAbsorb, maxAbsorbable);
+    if (absorbed > 0.01) {
+      shieldAbsorbed = true;
+    }
     victim.energy = Math.max(0, victim.energy - absorbed * PACKS.shield.energyPerHpAbsorbed);
     finalDamage = Math.max(0, finalDamage - absorbed);
     if (victim.energy <= 0.05) {
       victim.packActive = false;
     }
   }
+  const refOrigin = distanceOriginPos ?? sourcePos;
+  const hitDistance = refOrigin
+    ? Math.hypot(victim.pos.x - refOrigin.x, victim.pos.y - refOrigin.y, victim.pos.z - refOrigin.z)
+    : undefined;
+  const victimSpeed = Math.hypot(victim.vel.x, victim.vel.y, victim.vel.z);
+
   victim.health = Math.max(0, victim.health - finalDamage);
   events.push({
     type: 'hit',
@@ -889,6 +1044,9 @@ function applyDamageToActor(
     airshot,
     shooterPos: sourcePos ? { ...sourcePos } : undefined,
     victimPos: { ...victim.pos },
+    hitDistance,
+    victimSpeed,
+    shieldAbsorbed: shieldAbsorbed || undefined,
   });
 
   if (victim.health <= 0) {
@@ -959,11 +1117,15 @@ function detonateProjectile(
     const isEnemy = directVictim.team !== proj.team;
     const altitude = getAltitudeAboveSupport(directVictim.pos, colliders);
     const airshot =
-      (proj.weapon === 'discus' || proj.weapon === 'plasma' || proj.weapon === 'mortar') &&
+      (proj.weapon === 'discus' ||
+        proj.weapon === 'plasma' ||
+        proj.weapon === 'mortar' ||
+        proj.weapon === 'grenade') &&
       isEnemy &&
       !directVictim.grounded &&
       altitude > CTF.AIRSHOT_MIN_ALTITUDE;
 
+    const shooterActor = actors.find((a) => a.id === proj.ownerId);
     const dmg = isSelf ? Math.min(cfg.directDamage, cfg.selfDamageCap) : cfg.directDamage;
     applyDamageToActor(
       directVictim,
@@ -974,7 +1136,8 @@ function detonateProjectile(
       true,
       airshot,
       events,
-      proj.prevPos
+      proj.prevPos,
+      proj.originPos ?? shooterActor?.pos ?? proj.prevPos
     );
 
     if (cfg.knockback > 0 && (isSelf || isEnemy)) {

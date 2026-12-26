@@ -1,6 +1,6 @@
 import { PHYSICS } from '../../src/game/config';
 import type { TelemetryStore } from './telemetryStore';
-import { MatchSimulation, type SimEvent } from '../../src/game/sim';
+import { HITSCAN_INTERP_BUFFER_SEC, MAX_HITSCAN_REWIND_SEC, MatchSimulation, type SimEvent } from '../../src/game/sim';
 import type {
   ArmorClassId,
   PackId,
@@ -441,6 +441,7 @@ export class MatchRoom {
 
     const humanInputs = new Map<string, PlayerCommand[]>();
     const leadSecByActor = new Map<string, number>();
+    const hitscanRewindSecByActor = new Map<string, number>();
 
     for (const player of this.clients.values()) {
       // Execute 1 command per tick in steady state (keeping a 1-2 tick jitter cushion) or up to
@@ -461,14 +462,23 @@ export class MatchRoom {
         }
         humanInputs.set(player.actorId, batch);
       }
-      // Bounded spawn lead (half RTT, capped inside MatchSimulation at <= 60ms)
+      // Bounded spawn lead (half RTT, capped at <= 60ms) + hitscan lag rewind (half RTT + 50ms interp, capped at <= 200ms)
       if (player.socket.pingMs > 0) {
         leadSecByActor.set(player.actorId, player.socket.pingMs / 2000);
+        hitscanRewindSecByActor.set(
+          player.actorId,
+          Math.min(MAX_HITSCAN_REWIND_SEC, player.socket.pingMs / 2000 + HITSCAN_INTERP_BUFFER_SEC)
+        );
       }
     }
 
     const t0 = process.hrtime.bigint();
-    const tickEvents = this.sim.step(PHYSICS.FIXED_DT, humanInputs, leadSecByActor);
+    const tickEvents = this.sim.step(
+      PHYSICS.FIXED_DT,
+      humanInputs,
+      leadSecByActor,
+      hitscanRewindSecByActor
+    );
     this.genTotalTicks += 2;
     if (this.sim.baseSystems.teams.crimson_talon.generator.online) this.genOnlineTicks += 1;
     if (this.sim.baseSystems.teams.azure_spire.generator.online) this.genOnlineTicks += 1;
