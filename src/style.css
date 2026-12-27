@@ -37,6 +37,7 @@ body,
 #hud-root {
   position: fixed;
   inset: 0;
+  z-index: 32;
   pointer-events: none;
   font-family: var(--font-mono);
   overflow: hidden;
@@ -2204,11 +2205,11 @@ body,
   color: #8cffc7;
 }
 
-/* Touch Controls Root & Overlay (z-index 32: above passive HUD 16-25, below Terminal 40 / Cmd 42 / Overlays 50) */
+/* Touch Controls Root & Overlay (z-index 20: below #hud-root 32 so interactive weapon slots, comms, Terminal & Cmd sit cleanly above .tc-look-zone while passive HUD passes touches through) */
 #touch-controls-root {
   position: fixed;
   inset: 0;
-  z-index: 32;
+  z-index: 20;
   pointer-events: none;
   overflow: hidden;
 }
@@ -2710,7 +2711,7 @@ body.touch-controls-active .hud-weapons {
   right: auto;
   transform: translateX(-50%);
   width: auto;
-  max-width: min(376px, calc(100vw - 456px));
+  max-width: min(380px, calc(100vw - 448px));
   flex-direction: row;
   align-items: center;
   gap: 3px;
@@ -2719,31 +2720,71 @@ body.touch-controls-active .hud-weapons {
 }
 
 body.touch-controls-active .hud-weapons .weapon-slot {
-  font-size: 9px;
-  padding: 3px 5px;
-  gap: 3px;
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  padding: 4px 6px;
+  gap: 4px;
   white-space: nowrap;
 }
 
-/* Keep feed below top-right utility strip & comms centered-top */
+/* Keep feed below top-right utility strip, tactical comm & comms cleanly centered below utility strip */
 body.touch-controls-active .hud-feed {
   top: calc(86px + env(safe-area-inset-top, 0px));
   right: calc(8px + env(safe-area-inset-right, 0px));
   max-width: 220px;
 }
 
+body.touch-controls-active .hud-tactical-comm {
+  top: calc(84px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  width: min(260px, 64vw);
+  padding: 6px 10px;
+  transform: translate(-50%, -8px);
+}
+
+body.touch-controls-active .hud-tactical-comm.visible {
+  transform: translate(-50%, 0);
+}
+
+body.touch-controls-active .turret-link-banner {
+  top: calc(84px + env(safe-area-inset-top, 0px));
+  font-size: 10px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  max-width: 92vw;
+}
+
 body.touch-controls-active .hud-comms {
-  top: calc(54px + env(safe-area-inset-top, 0px));
+  top: calc(84px + env(safe-area-inset-top, 0px));
   left: 50%;
   bottom: auto;
   transform: translateX(-50%);
-  width: min(260px, 88vw);
+  width: min(340px, 92vw);
+  max-height: calc(100dvh - 180px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  touch-action: pan-y;
+  padding: 7px 9px;
   z-index: 36;
 }
 
+body.touch-controls-active #hud-comms-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 6px;
+}
+
+body.touch-controls-active .hud-comms .comms-title {
+  font-size: 10px;
+  margin-bottom: 5px;
+}
+
 body.touch-controls-active .hud-comms .comms-row {
-  padding: 5px 7px;
-  font-size: 11px;
+  padding: 4px 5px;
+  font-size: 9.5px;
+  margin-bottom: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 body.touch-controls-active .terminal-prompt {
@@ -2802,23 +2843,32 @@ body.touch-controls-active .terminal-prompt {
   body.touch-controls-active .tc-actions-right {
     right: calc(6px + env(safe-area-inset-right, 0px));
     bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-    transform-origin: bottom right;
-    transform: scale(0.92);
   }
 
   body.touch-controls-active .hud-speed {
-    bottom: calc(198px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(204px + env(safe-area-inset-bottom, 0px));
   }
 
   body.touch-controls-active .hud-weapons {
-    bottom: calc(248px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(254px + env(safe-area-inset-bottom, 0px));
     max-width: 94vw;
     flex-wrap: wrap;
     justify-content: center;
   }
 
   body.touch-controls-active .tc-context-pills {
-    bottom: calc(294px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(304px + env(safe-area-inset-bottom, 0px));
+  }
+
+  body.touch-controls-active .hud-comms {
+    top: calc(262px + env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 520px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  body.touch-controls-active .hud-tactical-comm,
+  body.touch-controls-active .turret-link-banner {
+    top: calc(262px + env(safe-area-inset-top, 0px));
+    width: min(300px, 84vw);
   }
 
   body.touch-controls-active .hud-feed {

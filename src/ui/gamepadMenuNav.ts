@@ -137,6 +137,12 @@ export class GamepadMenuNavigator {
       if (target instanceof HTMLInputElement && target.type === 'checkbox') {
         target.checked = !target.checked;
         target.dispatchEvent(new Event('change', { bubbles: true }));
+      } else if (
+        target instanceof HTMLInputElement &&
+        (target.type === 'text' || target.type === 'search' || !target.type)
+      ) {
+        target.focus();
+        target.click();
       } else if (target instanceof HTMLSelectElement && target.options.length > 0) {
         target.selectedIndex = (target.selectedIndex + 1) % target.options.length;
         target.dispatchEvent(new Event('change', { bubbles: true }));

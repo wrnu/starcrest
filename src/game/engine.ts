@@ -360,8 +360,12 @@ export class GameEngine {
       onControlTurret: (turretId) => this.controlTurret(turretId),
       onIssueTeamOrder: (kind, waypoint) => this.issueTeamOrder(kind, waypoint),
       onSelectWeapon: (weapon) => this.switchPlayerWeapon(weapon),
-      onSelectComm: (commKey) => this.fireQuickComm(commKey),
+      onSelectComm: (commKey) => {
+        if (this.paused || this.matchOver || this.terminalMenuOpen || this.commandCircuitOpen) return;
+        this.fireQuickComm(commKey);
+      },
       onSelectVgsBranch: (branch) => {
+        if (this.paused || this.matchOver || this.terminalMenuOpen || this.commandCircuitOpen) return;
         this.vgsBranch = branch;
         this.commsOpen = true;
       },
@@ -369,7 +373,10 @@ export class GameEngine {
         this.commsOpen = false;
         this.vgsBranch = '';
       },
-      onOpenTerminal: () => this.toggleTerminal(),
+      onOpenTerminal: () => {
+        if (this.paused || this.matchOver || this.commandCircuitOpen) return;
+        this.toggleTerminal();
+      },
     });
     const touchRoot =
       typeof document !== 'undefined' ? document.getElementById('touch-controls-root') : null;
@@ -1412,6 +1419,10 @@ export class GameEngine {
       this.refreshTouchControlsMode();
     } else if (e.pointerType === 'mouse') {
       this.menuNav.clearFocus();
+      if (this.controllerSettings.touchControlsMode === 'auto' && this.sawTouchInput) {
+        this.sawTouchInput = false;
+        this.refreshTouchControlsMode();
+      }
       if (!this.touchControlsActive) {
         this.activeInputMethod = 'kbm';
       }
@@ -1444,6 +1455,10 @@ export class GameEngine {
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(pointer: coarse)').matches;
+    const finePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: fine)').matches;
     const maxTouchPoints =
       typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number'
         ? navigator.maxTouchPoints
@@ -1452,6 +1467,7 @@ export class GameEngine {
     const active = resolveTouchControlsEnabled(this.controllerSettings.touchControlsMode, {
       maxTouchPoints,
       coarsePointer,
+      finePointer,
       gamepadConnected: gpConnected,
       sawTouch: this.sawTouchInput,
     });
@@ -1475,7 +1491,7 @@ export class GameEngine {
   }
 
   private rumbleIfGamepad(weak: number, strong: number, durationMs: number): void {
-    if (this.activeInputMethod !== 'gamepad' && !this.gamepad.getStatus().connected) return;
+    if (this.activeInputMethod !== 'gamepad') return;
     this.gamepad.rumble(weak, strong, durationMs, this.controllerSettings.rumbleEnabled);
   }
 
@@ -1645,14 +1661,18 @@ export class GameEngine {
       this.terminalMenuOpen ||
       this.commandCircuitOpen;
 
-    // Start / Menu button toggles Pause <-> Resume (or deploys from Start Overlay)
+    // Start / Menu button toggles Pause <-> Resume (or deploys from Solo Start Overlay)
     if (gp.pausePressed) {
       const startEl =
         typeof document !== 'undefined' ? document.getElementById('start-overlay') : null;
       if (startEl && startEl.classList.contains('visible')) {
-        const playBtn = document.getElementById('play-btn') as HTMLButtonElement | null;
-        if (playBtn && !playBtn.disabled) {
-          playBtn.click();
+        const soloPanel = document.getElementById('panel-solo');
+        const soloVisible = !soloPanel || soloPanel.classList.contains('visible');
+        if (soloVisible) {
+          const playBtn = document.getElementById('play-btn') as HTMLButtonElement | null;
+          if (playBtn && !playBtn.disabled) {
+            playBtn.click();
+          }
         }
         return;
       }
@@ -1661,6 +1681,22 @@ export class GameEngine {
         if (rematchBtn && !rematchBtn.classList.contains('hidden')) {
           rematchBtn.click();
         }
+        return;
+      }
+      if (this.commsOpen) {
+        this.commsOpen = false;
+        this.vgsBranch = '';
+        this.menuNav.clearFocus();
+        return;
+      }
+      if (this.commandCircuitOpen) {
+        this.closeCommandCircuit();
+        this.menuNav.clearFocus();
+        return;
+      }
+      if (this.terminalMenuOpen) {
+        this.closeTerminalMenu();
+        this.menuNav.clearFocus();
         return;
       }
       if (this.paused) {
@@ -1817,6 +1853,8 @@ export class GameEngine {
   };
 
   private switchPlayerWeapon(nextWeapon: WeaponId): void {
+    if (this.paused || this.matchOver || this.terminalMenuOpen || this.commandCircuitOpen) return;
+    if (!this.player.loadoutSlots.includes(nextWeapon)) return;
     if (this.player.weapon === nextWeapon) return;
     this.player.weapon = nextWeapon;
     if (this.repairBeamIsLocal) {
@@ -2122,15 +2160,15 @@ export class GameEngine {
     this.mouseLeft = false;
     this.mouseRight = false;
     this.commsOpen = false;
+    this.vgsBranch = '';
     this.scoreboardVisible = false;
     // In multiplayer, Esc opens a non-blocking menu — keep match audio alive at lower focus or unpaused
     this.repairBeamActiveTimer = 0;
     this.sound.updateRepairBeamAudio(false);
     if (this.mode === 'offline') {
       this.sound.setPaused(true);
-    } else {
-      this.exitPointerLockSafe();
     }
+    this.exitPointerLockSafe();
     this.refreshTouchControlsMode();
     this.callbacks.onPauseChange(true);
   }

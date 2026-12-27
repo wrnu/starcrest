@@ -3,6 +3,7 @@ import type { ControllerSettings, PackId, TouchControlsMode } from '../game/type
 export interface TouchEnvironmentInfo {
   maxTouchPoints: number;
   coarsePointer: boolean;
+  finePointer?: boolean;
   gamepadConnected: boolean;
   sawTouch: boolean;
 }
@@ -74,7 +75,9 @@ export function resolveTouchControlsEnabled(
 ): boolean {
   if (mode === 'on') return true;
   if (mode === 'off') return false;
-  return (env.maxTouchPoints > 0 || env.coarsePointer || env.sawTouch) && !env.gamepadConnected;
+  const isTouchPrimary =
+    env.coarsePointer || env.sawTouch || (env.maxTouchPoints > 0 && !env.finePointer);
+  return isTouchPrimary && !env.gamepadConnected;
 }
 
 export function computeVirtualStickAxes(
@@ -189,6 +192,7 @@ export class TouchControlsOverlay {
 
   private visible = false;
   private portraitDismissed = false;
+  private lastPortraitHintVisible: boolean | null = null;
   private stickPointerId: number | null = null;
   private stickOriginX = 0;
   private stickOriginY = 0;
@@ -685,10 +689,10 @@ export class TouchControlsOverlay {
       typeof window !== 'undefined' &&
       window.innerHeight > window.innerWidth &&
       window.innerWidth <= 600;
-    this.portraitHintEl.classList.toggle(
-      'visible',
-      this.visible && !this.portraitDismissed && isPortraitPhone
-    );
+    const show = this.visible && !this.portraitDismissed && isPortraitPhone;
+    if (show === this.lastPortraitHintVisible) return;
+    this.lastPortraitHintVisible = show;
+    this.portraitHintEl.classList.toggle('visible', show);
   }
 
   updateState(state: TouchHudState): void {

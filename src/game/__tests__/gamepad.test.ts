@@ -226,6 +226,33 @@ describe('hardware gamepad controller (STARCREST-069)', () => {
     expect(disc.moveRight).toBe(0);
   });
 
+  it('upgrades from a non-standard HID device in slot 0 when a standard gamepad connects in slot 1', () => {
+    const hidPad = makePad({
+      index: 0,
+      id: '3Dconnexion SpaceMouse HID',
+      mapping: '',
+    });
+    const xboxPad = makePad({
+      index: 1,
+      id: 'Xbox Wireless Controller (STANDARD GAMEPAD)',
+      mapping: 'standard',
+      buttons: { 0: true },
+    });
+    let pads: Array<GamepadLike | null> = [hidPad];
+    const ctrl = new GamepadController(() => pads);
+    const s = DEFAULT_CONTROLLER_SETTINGS;
+
+    const first = ctrl.poll(1 / 60, s, 1);
+    expect(first.connected).toBe(true);
+    expect(ctrl.getStatus().name).toContain('SpaceMouse');
+
+    pads = [hidPad, xboxPad];
+    const upgraded = ctrl.poll(1 / 60, s, 1);
+    expect(upgraded.connected).toBe(true);
+    expect(ctrl.getStatus().name).toContain('Xbox');
+    expect(upgraded.jumpPressed).toBe(true);
+  });
+
   it('sanitizes out-of-range controller settings safely', () => {
     const clean = sanitizeControllerSettings({
       gamepadSensitivity: 99,

@@ -22,6 +22,18 @@ import type {
   WeaponId,
 } from '../game/types';
 
+const MOBILE_WEAPON_LABELS: Record<WeaponId, string> = {
+  discus: 'Discus',
+  chaingun: 'Chain',
+  grenade: 'GL',
+  laser: 'Rail',
+  mortar: 'Mortar',
+  plasma: 'Plasma',
+  elf: 'ELF',
+  blaster: 'Blaster',
+  targeter: 'Target',
+};
+
 export interface HudCallbacks {
   onSelectLoadout?: (armorClass: ArmorClassId, pack: PackId, weapons: WeaponId[]) => void;
   onCloseTerminal?: () => void;
@@ -537,6 +549,7 @@ export class HudRenderer {
         weaponId: null,
       };
       row.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
         e.stopPropagation();
         if (entry.weaponId) {
           this.callbacks.onSelectWeapon?.(entry.weaponId);
@@ -636,6 +649,7 @@ export class HudRenderer {
       addRow('T', 'Thanks—owe you one!', emitComm('T'));
       addRow('H', 'Need cover, coming in hot!', emitComm('H'));
       addRow('V', 'VGS Multi-Level Tree...', openBranch('root'));
+      addRow('✕', 'Close Radio', () => this.callbacks.onCloseComms?.());
     }
     this.commsBodyEl.replaceChildren(frag);
   }
@@ -1268,7 +1282,12 @@ export class HudRenderer {
     // Remote Turret Piloting Banner
     if (snap.controlledTurretLabel) {
       this.turretBannerEl.className = 'turret-link-banner visible';
-      this.turretBannerEl.textContent = `REMOTE TURRET LINK: ${snap.controlledTurretLabel} — [O] / [ESC] EXIT`;
+      const exitHint = snap.touchControlsActive
+        ? 'TAP [EXIT]'
+        : snap.inputMethod === 'gamepad'
+          ? '[B] / [VIEW] EXIT'
+          : '[O] / [ESC] EXIT';
+      this.turretBannerEl.textContent = `REMOTE TURRET LINK: ${snap.controlledTurretLabel} — ${exitHint}`;
     } else {
       this.turretBannerEl.className = 'turret-link-banner';
     }
@@ -1449,7 +1468,8 @@ export class HudRenderer {
       slot.el.style.display = 'flex';
       const cfg = WEAPONS[wid];
       slot.el.className = wid === snap.weapon ? 'weapon-slot active' : 'weapon-slot';
-      slot.labelEl.textContent = `[${i + 1}] ${cfg.name}`;
+      const displayName = snap.touchControlsActive ? MOBILE_WEAPON_LABELS[wid] : cfg.name;
+      slot.labelEl.textContent = `[${i + 1}] ${displayName}`;
       slot.ammoEl.textContent = isEnergyOnlyWeapon(wid) ? 'EN' : String(snap.ammo[wid] ?? 0);
     }
 
@@ -1457,8 +1477,8 @@ export class HudRenderer {
       this.renderMinimap(snap.minimap);
     }
 
-    // Live Trooper Tactical Comms Banner
-    if (snap.activeComm) {
+    // Live Trooper Tactical Comms Banner (yields center-top slot on touch while Radio/Turret banner is open)
+    if (snap.activeComm && !(snap.touchControlsActive && (snap.commsOpen || snap.controlledTurretLabel))) {
       const c = snap.activeComm;
       const teamCls = c.team === 'crimson_talon' ? 'crimson' : 'azure';
       this.tacticalCommEl.className = `hud-panel hud-tactical-comm visible ${teamCls}`;

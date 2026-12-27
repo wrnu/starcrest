@@ -284,6 +284,7 @@ export class GamepadController {
     const pads = this.reader();
     if (!pads || pads.length === 0) return null;
 
+    let active: GamepadLike | null = null;
     let preferred: GamepadLike | null = null;
     let fallback: GamepadLike | null = null;
 
@@ -291,13 +292,19 @@ export class GamepadController {
       const p = pads[i];
       if (!p || !p.connected) continue;
       if (this.activeIndex !== null && p.index === this.activeIndex) {
-        return p;
+        active = p;
       }
       if (p.mapping === 'standard' && !preferred) {
         preferred = p;
       } else if (!fallback) {
         fallback = p;
       }
+    }
+    if (active) {
+      if (active.mapping !== 'standard' && preferred) {
+        return preferred;
+      }
+      return active;
     }
     return preferred ?? fallback;
   }

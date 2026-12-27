@@ -56,6 +56,27 @@ describe('mobile virtual controller helpers (STARCREST-070)', () => {
         sawTouch: true,
       })
     ).toBe(false);
+
+    // Auto mode: Windows/Chromebook touchscreen laptop (fine mouse pointer + maxTouchPoints > 0)
+    // stays off until an actual touch event is seen, then flips back off when mouse clears sawTouch
+    expect(
+      resolveTouchControlsEnabled('auto', {
+        maxTouchPoints: 10,
+        coarsePointer: false,
+        finePointer: true,
+        gamepadConnected: false,
+        sawTouch: false,
+      })
+    ).toBe(false);
+    expect(
+      resolveTouchControlsEnabled('auto', {
+        maxTouchPoints: 10,
+        coarsePointer: false,
+        finePointer: true,
+        gamepadConnected: false,
+        sawTouch: true,
+      })
+    ).toBe(true);
   });
 
   it('computes virtual stick axes with deadzone, radius clamping, and diagonal normalization', () => {
