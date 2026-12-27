@@ -1368,7 +1368,7 @@ export class GameEngine {
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('pagehide', this.handlePageHide);
-    window.addEventListener('pointerdown', this.handleGlobalPointerDown, { passive: true });
+    window.addEventListener('pointerdown', this.handleGlobalPointerDown, { passive: true, capture: true });
     window.addEventListener('gamepadconnected', this.handleGamepadConnectionChange);
     window.addEventListener('gamepaddisconnected', this.handleGamepadConnectionChange);
   }
@@ -1941,6 +1941,10 @@ export class GameEngine {
           }
         }
       }
+      if (this.controllerSettings.touchControlsMode === 'auto' && this.sawTouchInput) {
+        this.sawTouchInput = false;
+        this.refreshTouchControlsMode();
+      }
       this.activeInputMethod = 'kbm';
       if (e.code === 'KeyV' && !this.terminalMenuOpen && !this.commandCircuitOpen) {
         this.toggleComms();
@@ -2199,7 +2203,7 @@ export class GameEngine {
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('pagehide', this.handlePageHide);
-    window.removeEventListener('pointerdown', this.handleGlobalPointerDown);
+    window.removeEventListener('pointerdown', this.handleGlobalPointerDown, { capture: true });
     window.removeEventListener('gamepadconnected', this.handleGamepadConnectionChange);
     window.removeEventListener('gamepaddisconnected', this.handleGamepadConnectionChange);
     if (this.menuGamepadRafId) {

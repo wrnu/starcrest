@@ -158,19 +158,35 @@ describe('mobile virtual controller helpers (STARCREST-070)', () => {
         list.push(fn);
         this.listeners.set(type, list);
       }
+      capturedPointers: number[] = [];
       dispatch(type: string, ev: Record<string, unknown>) {
         const list = this.listeners.get(type) ?? [];
-        const payload = { preventDefault() {}, stopPropagation() {}, ...ev };
+        let prevented = false;
+        let stopped = false;
+        const payload = {
+          preventDefault() { prevented = true; },
+          stopPropagation() { stopped = true; },
+          ...ev,
+        };
         list.forEach((fn) => fn(payload));
+        return { prevented, stopped };
       }
       getBoundingClientRect() { return { left: 0, top: 0, width: 164, height: 164 }; }
-      setPointerCapture() {}
+      setPointerCapture(id: number) { this.capturedPointers.push(id); }
       hasPointerCapture() { return false; }
       releasePointerCapture() {}
       findByControl(id: string): MockEl | null {
         if (this.dataset.tcControl === id) return this;
         for (const c of this.children) {
           const hit = c.findByControl(id);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      findByClass(cls: string): MockEl | null {
+        if (this.className.split(/\s+/).includes(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
           if (hit) return hit;
         }
         return null;
@@ -221,6 +237,25 @@ describe('mobile virtual controller helpers (STARCREST-070)', () => {
       expect(overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1).fire).toBe(true);
       fireBtn.dispatch('pointercancel', { pointerId: 4 });
       expect(overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1).fire).toBe(false);
+
+      // P1-V121-R2-1 regression: when capture-phase mouse pointerdown hides the overlay before
+      // target handlers run, no touch zone/button consumes, stops, or captures that pointerdown
+      const lookZone = root.findByClass('tc-look-zone')!;
+      const stickZone = root.findByClass('tc-stick-zone')!;
+      const hintClose = root.findByClass('tc-portrait-dismiss')!;
+      overlay.setVisible(false);
+      for (const el of [lookZone, stickZone, fireBtn, jetBtn, skiBtn, hintClose]) {
+        const beforeCap = el.capturedPointers.length;
+        const res = el.dispatch('pointerdown', { pointerId: 99, clientX: 640, clientY: 400 });
+        expect(res.prevented).toBe(false);
+        expect(res.stopped).toBe(false);
+        expect(el.capturedPointers.length).toBe(beforeCap);
+      }
+      const afterHidden = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1);
+      expect(afterHidden.activeThisFrame).toBe(false);
+      expect(afterHidden.fire).toBe(false);
+      expect(afterHidden.jet).toBe(false);
+      expect(afterHidden.jumpPressed).toBe(false);
 
       overlay.dispose();
     } finally {

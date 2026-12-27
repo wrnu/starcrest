@@ -347,9 +347,11 @@ export class TouchControlsOverlay {
     hintClose.textContent = '✕';
     hintClose.setAttribute('aria-label', 'Dismiss orientation hint');
     hintClose.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       this.portraitDismissed = true;
+      this.lastPortraitHintVisible = false;
       this.portraitHintEl.classList.remove('visible');
     });
     this.portraitHintEl.append(hintText, hintClose);
@@ -408,6 +410,7 @@ export class TouchControlsOverlay {
 
   private bindTapButton(btn: HTMLButtonElement, onTap: () => void): void {
     btn.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       this.activeSinceLastConsume = true;
@@ -415,8 +418,9 @@ export class TouchControlsOverlay {
       btn.classList.add('pressed');
     });
     const release = (e: PointerEvent): void => {
-      e.stopPropagation();
       btn.classList.remove('pressed');
+      if (!this.visible) return;
+      e.stopPropagation();
     };
     btn.addEventListener('pointerup', release);
     btn.addEventListener('pointercancel', release);
@@ -426,6 +430,7 @@ export class TouchControlsOverlay {
   private bindPointerEvents(): void {
     // 1. Virtual Stick (floating origin inside stickZone)
     this.stickZone.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.stickPointerId !== null) return;
@@ -475,6 +480,7 @@ export class TouchControlsOverlay {
 
     // 2. Right Look Zone (drag to aim)
     this.lookZone.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.lookPointerId !== null) return;
@@ -510,6 +516,7 @@ export class TouchControlsOverlay {
 
     // 3. FIRE button (hold to fire AND drag while held to aim simultaneously)
     this.fireBtn.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.firePointerId !== null) return;
@@ -549,6 +556,7 @@ export class TouchControlsOverlay {
 
     // 4. JET button (hold)
     this.jetBtn.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.jetPointerId !== null) return;
