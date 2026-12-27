@@ -1,4 +1,4 @@
-import { ARMOR_CLASSES, getActorMaxEnergy, PHYSICS, WEAPON_ORDER, WEAPONS } from '../game/config';
+import { ARMOR_CLASSES, getActorMaxEnergy, isEnergyOnlyWeapon, PHYSICS, sanitizeLoadoutWeapons, WEAPON_ORDER, WEAPONS } from '../game/config';
 import { getLookDirection, stepActorPhysics } from '../game/physics';
 import type {
   ActorState,
@@ -93,21 +93,37 @@ export class ClientPredictor {
       packToggle: Boolean(input.packToggle),
       throwGrenade: Boolean(input.throwGrenade),
       passFlag: Boolean(input.passFlag),
+      useRepairKit: Boolean(input.useRepairKit),
+      dropMine: Boolean(input.dropMine),
+      placeBeacon: Boolean(input.placeBeacon),
+      deployPack: Boolean(input.deployPack),
       weapon: actor.weapon,
       clientTimeMs: Math.floor(nowMs) >>> 0,
     };
 
     if (actor.alive) {
-      stepActorPhysics(actor, cmd, dt, colliders);
-      updateWeaponCooldowns(actor, cmd.fire, dt);
-      const lookDir = getLookDirection(actor.yaw, actor.pitch);
-      stepActorPack(actor, Boolean(cmd.packToggle), lookDir, [], dt, []);
+      if (actor.controlledTurretId) {
+        stepActorPhysics(
+          actor,
+          { forward: 0, right: 0, jumpPressed: false, jet: false, yaw: actor.yaw, pitch: actor.pitch, fire: false },
+          dt,
+          colliders
+        );
+        updateWeaponCooldowns(actor, false, dt);
+      } else {
+        stepActorPhysics(actor, cmd, dt, colliders);
+        updateWeaponCooldowns(actor, cmd.fire, dt);
+        const lookDir = getLookDirection(actor.yaw, actor.pitch);
+        stepActorPack(actor, Boolean(cmd.packToggle), lookDir, [], dt, []);
+      }
     }
 
     let firedCosmetic: ProjectileState | null = null;
-    if (cmd.fire && actor.alive) {
+    if (cmd.fire && actor.alive && !actor.controlledTurretId) {
       const cfg = WEAPONS[actor.weapon];
-      if (cfg.isHitscan) {
+      if (cfg.isContinuousBeam || cfg.isTargeter) {
+        // continuous beam weapons have no projectile
+      } else if (cfg.isHitscan) {
         const minEn = cfg.minEnergy ?? 12;
         const fullEn = cfg.energyCost ?? 26;
         if (actor.weaponCooldown <= 0 && actor.ammo[actor.weapon] > 0 && actor.energy >= minEn) {
@@ -118,12 +134,19 @@ export class ClientPredictor {
         }
       } else if (
         actor.weaponCooldown <= 0 &&
-        actor.ammo[actor.weapon] > 0 &&
+        (isEnergyOnlyWeapon(actor.weapon)
+          ? actor.energy >= (cfg.minEnergy ?? cfg.energyCost ?? 6)
+          : actor.ammo[actor.weapon] > 0) &&
         (cfg.spinUp <= 0 || actor.chaingunSpin >= cfg.spinUp)
       ) {
         firedCosmetic = this.spawnCosmeticProjectile(actor);
         actor.weaponCooldown = cfg.cooldown;
-        actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+        if (isEnergyOnlyWeapon(actor.weapon)) {
+          actor.energy = Math.max(0, actor.energy - (cfg.energyCost ?? 6));
+          actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
+        } else {
+          actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+        }
       }
     }
 
@@ -271,10 +294,16 @@ export class ClientPredictor {
     localActor.packActive = Boolean(auth.packActive);
     localActor.packCooldown = auth.packCooldown ?? 0;
     localActor.beltGrenades = auth.beltGrenades ?? 3;
+    localActor.mines = auth.mines ?? localActor.mines ?? 3;
+    localActor.beacons = auth.beacons ?? localActor.beacons ?? 3;
+    localActor.repairKits = auth.repairKits ?? localActor.repairKits ?? 1;
+    if (auth.repairKitActive !== undefined) {
+      localActor.repairKitTimer = auth.repairKitActive ? Math.max(0.1, localActor.repairKitTimer) : 0;
+    }
     const clsCfg = ARMOR_CLASSES[localActor.armorClass] ?? ARMOR_CLASSES.medium;
     localActor.maxHealth = auth.maxHealth || clsCfg.maxHealth;
     localActor.maxEnergy = auth.maxEnergy || getActorMaxEnergy(localActor.armorClass, localActor.pack);
-    localActor.loadoutSlots = [...clsCfg.defaultWeapons];
+    localActor.loadoutSlots = sanitizeLoadoutWeapons(localActor.armorClass, auth.loadoutSlots);
     localActor.health = auth.health;
     localActor.energy = auth.energy;
     for (let w = 0; w < WEAPON_ORDER.length; w++) {
@@ -299,7 +328,7 @@ export class ClientPredictor {
     } else {
       localActor.yaw = savedYaw;
       localActor.pitch = savedPitch;
-      localActor.weapon = savedWeapon;
+      localActor.weapon = localActor.loadoutSlots.includes(savedWeapon) ? savedWeapon : auth.weapon;
       localActor.chaingunSpin = savedSpin;
     }
 

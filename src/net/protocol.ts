@@ -2,12 +2,14 @@ import {
   ARMOR_CLASSES,
   createDefaultAmmo,
   getActorMaxEnergy,
+  sanitizeLoadoutWeapons,
 } from '../game/config';
 import type { SimEvent } from '../game/sim';
 import type {
   ActorController,
   ArmorClassId,
   BotRole,
+  DeployableKind,
   FlagStatus,
   PackId,
   PlayerCommand,
@@ -16,11 +18,12 @@ import type {
   RoomSummary,
   RosterEntry,
   Team,
+  TeamOrderKind,
   Vec3,
   WeaponId,
 } from '../game/types';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const PACKET_CLIENT_INPUT = 0x01;
 export const PACKET_SERVER_SNAPSHOT = 0x02;
@@ -29,14 +32,23 @@ export const INPUT_HEADER_BYTES = 2;
 export const INPUT_CMD_BYTES = 20;
 export const MAX_REDUNDANT_INPUTS = 3;
 
-export const SNAPSHOT_HEADER_BYTES = 24;
+export const SNAPSHOT_HEADER_BYTES = 28;
 export const SNAPSHOT_FLAG_BYTES = 28;
 export const SNAPSHOT_BASE_SYSTEM_BYTES = 28;
-export const SNAPSHOT_ACTOR_BYTES = 44;
+export const SNAPSHOT_ACTOR_BYTES = 56;
 export const SNAPSHOT_PROJ_BYTES = 28;
+export const SNAPSHOT_MINE_BYTES = 16;
+export const SNAPSHOT_BEACON_BYTES = 16;
+export const SNAPSHOT_DEPLOYABLE_BYTES = 20;
+export const SNAPSHOT_DROP_BYTES = 16;
+export const SNAPSHOT_PAINTED_BYTES = 16;
 
 export const MAX_SNAPSHOT_ACTORS = 32;
 export const MAX_SNAPSHOT_PROJECTILES = 128;
+export const MAX_SNAPSHOT_MINES = 24;
+export const MAX_SNAPSHOT_BEACONS = 12;
+export const MAX_SNAPSHOT_DEPLOYABLES = 24;
+export const MAX_SNAPSHOT_DROPS = 16;
 
 const WEAPONS_BY_INDEX: readonly WeaponId[] = [
   'discus',
@@ -45,10 +57,27 @@ const WEAPONS_BY_INDEX: readonly WeaponId[] = [
   'laser',
   'mortar',
   'plasma',
+  'elf',
+  'blaster',
+  'targeter',
 ];
 const ROLES_BY_INDEX: readonly BotRole[] = ['capper', 'chaser', 'defender', 'raider'];
 const CLASSES_BY_INDEX: readonly ArmorClassId[] = ['light', 'medium', 'heavy'];
-const PACKS_BY_INDEX: readonly PackId[] = ['energy', 'shield', 'repair'];
+const PACKS_BY_INDEX: readonly PackId[] = [
+  'energy',
+  'shield',
+  'repair',
+  'ammo_pack',
+  'deploy_turret',
+  'deploy_inv',
+  'deploy_sensor',
+];
+const DEPLOYABLE_KINDS_BY_INDEX: readonly DeployableKind[] = [
+  'turret',
+  'inv',
+  'sensor',
+  'ammo_crate',
+];
 const FLAG_STATUS_BY_INDEX: readonly FlagStatus[] = ['AT_BASE', 'CARRIED', 'DROPPED'];
 
 export interface SnapshotFlag {
@@ -71,6 +100,51 @@ export interface SnapshotTeamBaseSystems {
   ];
 }
 
+export interface SnapshotMine {
+  id: number;
+  team: Team;
+  ownerSlotId: number;
+  grounded: boolean;
+  armed: boolean;
+  pos: Vec3;
+}
+
+export interface SnapshotBeacon {
+  id: number;
+  team: Team;
+  health: number;
+  pos: Vec3;
+}
+
+export interface SnapshotDeployable {
+  numId: number;
+  kind: DeployableKind;
+  team: Team;
+  online: boolean;
+  powered: boolean;
+  usesLeft: number;
+  health: number;
+  pos: Vec3;
+  yaw: number;
+  pitch: number;
+}
+
+export interface SnapshotDroppedPack {
+  id: number;
+  weapon: WeaponId;
+  ammoAmount: number;
+  repairKit: boolean;
+  pos: Vec3;
+}
+
+export interface SnapshotPaintedTarget {
+  team: Team;
+  active: boolean;
+  painterSlotId: number;
+  timer: number;
+  pos: Vec3;
+}
+
 export interface SnapshotActor {
   slotId: number;
   team: Team;
@@ -82,6 +156,12 @@ export interface SnapshotActor {
   packActive: boolean;
   packCooldown: number;
   beltGrenades: number;
+  mines?: number;
+  beacons?: number;
+  repairKits?: number;
+  repairKitActive?: boolean;
+  controlledTurretSlot?: number; // -1 none, 0..1 base turret, 2..25 deployable index+2
+  loadoutSlots?: WeaponId[];
   maxHealth: number;
   maxEnergy: number;
   alive: boolean;
@@ -131,6 +211,11 @@ export interface ServerSnapshot {
   baseSystems?: Record<Team, SnapshotTeamBaseSystems>;
   actors: SnapshotActor[];
   projectiles: SnapshotProjectile[];
+  mines?: SnapshotMine[];
+  beacons?: SnapshotBeacon[];
+  deployables?: SnapshotDeployable[];
+  droppedPacks?: SnapshotDroppedPack[];
+  paintedTargets?: Record<Team, SnapshotPaintedTarget>;
 }
 
 export type ClientControlMessage =
@@ -141,7 +226,9 @@ export type ClientControlMessage =
   | { type: 'room_leave' }
   | { type: 'team_switch'; team: Team }
   | { type: 'quick_comms'; key: QuickCommKey }
-  | { type: 'select_loadout'; armorClass: ArmorClassId; pack: PackId }
+  | { type: 'select_loadout'; armorClass: ArmorClassId; pack: PackId; weapons?: WeaponId[] }
+  | { type: 'turret_control'; turretId: string | null }
+  | { type: 'team_order'; kind: TeamOrderKind | null; waypoint?: Vec3 | null }
   | { type: 'k_out' }
   | { type: 'ping'; clientTimeMs: number };
 
@@ -191,9 +278,14 @@ function classToIndex(c: ArmorClassId | undefined): number {
 }
 
 function packToIndex(p: PackId | undefined): number {
-  if (p === 'energy') return 0;
-  if (p === 'repair') return 2;
-  return 1;
+  if (!p) return 1;
+  const idx = PACKS_BY_INDEX.indexOf(p);
+  return idx >= 0 ? idx : 1;
+}
+
+function deployKindToIndex(k: DeployableKind): number {
+  const idx = DEPLOYABLE_KINDS_BY_INDEX.indexOf(k);
+  return idx >= 0 ? idx : 0;
 }
 
 function flagStatusToIndex(s: FlagStatus): number {
@@ -222,6 +314,16 @@ function defaultBaseSys(): SnapshotTeamBaseSystems {
       { hp: 220, online: true, yaw: 0, pitch: 0 },
       { hp: 220, online: true, yaw: 0, pitch: 0 },
     ],
+  };
+}
+
+function defaultPainted(team: Team): SnapshotPaintedTarget {
+  return {
+    team,
+    active: false,
+    painterSlotId: 255,
+    timer: 0,
+    pos: { x: 0, y: 0, z: 0 },
   };
 }
 
@@ -254,11 +356,15 @@ export function encodeClientInput(
       (cmd.jumpPressed ? 1 : 0) |
       (cmd.jet ? 2 : 0) |
       (cmd.fire ? 4 : 0) |
-      ((wIdx & 0x7) << 3);
+      ((wIdx & 0x0f) << 3);
     const auxFlags =
       (cmd.packToggle ? 1 : 0) |
       (cmd.throwGrenade ? 2 : 0) |
-      (cmd.passFlag ? 4 : 0);
+      (cmd.passFlag ? 4 : 0) |
+      (cmd.useRepairKit ? 8 : 0) |
+      (cmd.dropMine ? 16 : 0) |
+      (cmd.placeBeacon ? 32 : 0) |
+      (cmd.deployPack ? 64 : 0);
     view.setUint8(off + 10, flags);
     view.setUint8(off + 11, auxFlags);
 
@@ -291,7 +397,7 @@ export function decodeClientInput(data: ArrayBuffer | Uint8Array): PlayerCommand
     const right = clamp(view.getInt8(off + 9) / 127, -1, 1);
     const flags = view.getUint8(off + 10);
     const auxFlags = view.getUint8(off + 11);
-    const wIdx = (flags >> 3) & 0x7;
+    const wIdx = (flags >> 3) & 0x0f;
     if (wIdx >= WEAPONS_BY_INDEX.length) return null;
 
     const yaw = wrapAnglePi(view.getInt16(off + 12, true) / 10000);
@@ -309,6 +415,10 @@ export function decodeClientInput(data: ArrayBuffer | Uint8Array): PlayerCommand
       packToggle: (auxFlags & 1) !== 0,
       throwGrenade: (auxFlags & 2) !== 0,
       passFlag: (auxFlags & 4) !== 0,
+      useRepairKit: (auxFlags & 8) !== 0,
+      dropMine: (auxFlags & 16) !== 0,
+      placeBeacon: (auxFlags & 32) !== 0,
+      deployPack: (auxFlags & 64) !== 0,
       weapon: WEAPONS_BY_INDEX[wIdx],
       yaw,
       pitch,
@@ -326,12 +436,22 @@ export function encodeServerSnapshot(
 ): Uint8Array {
   const actorCount = Math.min(MAX_SNAPSHOT_ACTORS, snap.actors.length);
   const projCount = Math.min(MAX_SNAPSHOT_PROJECTILES, snap.projectiles.length);
+  const mineCount = Math.min(MAX_SNAPSHOT_MINES, snap.mines?.length ?? 0);
+  const beaconCount = Math.min(MAX_SNAPSHOT_BEACONS, snap.beacons?.length ?? 0);
+  const deployCount = Math.min(MAX_SNAPSHOT_DEPLOYABLES, snap.deployables?.length ?? 0);
+  const dropCount = Math.min(MAX_SNAPSHOT_DROPS, snap.droppedPacks?.length ?? 0);
+
   const totalBytes =
     SNAPSHOT_HEADER_BYTES +
     2 * SNAPSHOT_FLAG_BYTES +
     2 * SNAPSHOT_BASE_SYSTEM_BYTES +
     actorCount * SNAPSHOT_ACTOR_BYTES +
-    projCount * SNAPSHOT_PROJ_BYTES;
+    projCount * SNAPSHOT_PROJ_BYTES +
+    mineCount * SNAPSHOT_MINE_BYTES +
+    beaconCount * SNAPSHOT_BEACON_BYTES +
+    deployCount * SNAPSHOT_DEPLOYABLE_BYTES +
+    dropCount * SNAPSHOT_DROP_BYTES +
+    2 * SNAPSHOT_PAINTED_BYTES;
 
   const buf = scratch && scratch.byteLength >= totalBytes ? scratch : new ArrayBuffer(totalBytes);
   const view = new DataView(buf, 0, totalBytes);
@@ -357,6 +477,10 @@ export function encodeServerSnapshot(
   view.setUint8(20, Math.round(clamp(snap.score.crimson_talon, 0, 255)));
   view.setUint8(21, Math.round(clamp(snap.score.azure_spire, 0, 255)));
   view.setUint16(22, Math.round(clamp(snap.rematchCountdownSec, 0, 6000) * 10), true);
+  view.setUint8(24, mineCount);
+  view.setUint8(25, beaconCount);
+  view.setUint8(26, deployCount);
+  view.setUint8(27, dropCount);
 
   let off = SNAPSHOT_HEADER_BYTES;
   const flagList: SnapshotFlag[] = [snap.flags.crimson_talon, snap.flags.azure_spire];
@@ -376,7 +500,6 @@ export function encodeServerSnapshot(
     off += SNAPSHOT_FLAG_BYTES;
   }
 
-  // Base Systems block (2 x 28 = 56 bytes)
   const baseList: SnapshotTeamBaseSystems[] = [
     snap.baseSystems?.crimson_talon ?? defaultBaseSys(),
     snap.baseSystems?.azure_spire ?? defaultBaseSys(),
@@ -406,19 +529,19 @@ export function encodeServerSnapshot(
     const a = snap.actors[i];
     const clsId = a.armorClass ?? 'medium';
     const clsCfg = ARMOR_CLASSES[clsId] ?? ARMOR_CLASSES.medium;
-    const slots = clsCfg.defaultWeapons;
+    const slots = sanitizeLoadoutWeapons(clsId, a.loadoutSlots);
 
     view.setUint8(off, clamp(Math.round(a.slotId), 0, 254));
     const teamAndMeta =
       (a.team === 'azure_spire' ? 1 : 0) |
       (a.controller === 'human' ? 2 : 0) |
-      ((weaponToIndex(a.weapon) & 0x7) << 2) |
-      ((roleToIndex(a.role) & 0x3) << 5);
+      ((weaponToIndex(a.weapon) & 0x0f) << 2) |
+      ((roleToIndex(a.role) & 0x03) << 6);
     view.setUint8(off + 1, teamAndMeta);
 
     const skiChainBits = clamp(Math.round(a.skiChain), 0, 7) & 0x7;
     const clsBits = classToIndex(clsId) & 0x3;
-    const packBits = packToIndex(a.pack) & 0x3;
+    const packBits = packToIndex(a.pack) & 0x0f;
     const stateBits =
       (a.alive ? 1 : 0) |
       (a.grounded ? 2 : 0) |
@@ -428,7 +551,8 @@ export function encodeServerSnapshot(
       (skiChainBits << 5) |
       (clsBits << 8) |
       (packBits << 10) |
-      (a.packActive ? 1 << 12 : 0);
+      (a.packActive ? 1 << 14 : 0) |
+      (a.repairKitActive ? 1 << 15 : 0);
     view.setUint16(off + 2, stateBits, true);
 
     view.setFloat32(off + 4, Number.isFinite(a.pos.x) ? a.pos.x : 0, true);
@@ -444,24 +568,41 @@ export function encodeServerSnapshot(
 
     view.setUint8(off + 26, Math.round(clamp(a.health, 0, 255)));
     view.setUint8(off + 27, Math.round(clamp(a.energy, 0, 255)));
-    view.setUint8(off + 28, Math.round(clamp(a.ammo[slots[0]] ?? 0, 0, 255)));
-    view.setUint8(off + 29, Math.round(clamp(a.ammo[slots[1]] ?? 0, 0, 255)));
-    view.setUint8(off + 30, Math.round(clamp(a.ammo[slots[2]] ?? 0, 0, 255)));
-    view.setUint8(off + 31, Math.round(clamp(a.weaponCooldown * 100, 0, 255)));
+    for (let s = 0; s < 5; s++) {
+      const wid = slots[s];
+      view.setUint8(off + 28 + s, wid ? Math.round(clamp(a.ammo[wid] ?? 0, 0, 255)) : 0);
+    }
+    view.setUint8(off + 33, Math.round(clamp(a.weaponCooldown * 100, 0, 255)));
 
-    view.setUint8(off + 32, Math.round(clamp(a.jumpBufferTimer * 100, 0, 255)));
-    view.setUint8(off + 33, Math.round(clamp(a.skiPulseTimer * 100, 0, 255)));
-    view.setUint8(off + 34, Math.round(clamp(a.coyoteTimer * 100, 0, 255)));
-    view.setUint8(off + 35, Math.round(clamp(a.respawnTimer * 10, 0, 255)));
+    view.setUint8(off + 34, Math.round(clamp(a.jumpBufferTimer * 100, 0, 255)));
+    view.setUint8(off + 35, Math.round(clamp(a.skiPulseTimer * 100, 0, 255)));
+    view.setUint8(off + 36, Math.round(clamp(a.coyoteTimer * 100, 0, 255)));
+    view.setUint8(off + 37, Math.round(clamp(a.respawnTimer * 10, 0, 255)));
 
-    view.setUint8(off + 36, Math.round(clamp(a.kills, 0, 255)));
-    view.setUint8(off + 37, Math.round(clamp(a.deaths, 0, 255)));
-    view.setUint8(off + 38, Math.round(clamp(a.caps, 0, 255)));
-    view.setUint8(off + 39, Math.round(clamp(a.pingMs / 2, 0, 255)));
+    view.setUint8(off + 38, Math.round(clamp(a.kills, 0, 255)));
+    view.setUint8(off + 39, Math.round(clamp(a.deaths, 0, 255)));
+    view.setUint8(off + 40, Math.round(clamp(a.caps, 0, 255)));
+    view.setUint8(off + 41, Math.round(clamp(a.pingMs / 2, 0, 255)));
 
-    view.setUint16(off + 40, Math.round(clamp(a.maxHealth || clsCfg.maxHealth, 1, 65535)), true);
-    view.setUint8(off + 42, Math.round(clamp(a.beltGrenades ?? 3, 0, 255)));
-    view.setUint8(off + 43, Math.round(clamp((a.packCooldown ?? 0) * 10, 0, 255)));
+    view.setUint16(off + 42, Math.round(clamp(a.maxHealth || clsCfg.maxHealth, 1, 65535)), true);
+    view.setUint8(off + 44, Math.round(clamp(a.beltGrenades ?? 3, 0, 255)));
+    view.setUint8(off + 45, Math.round(clamp((a.packCooldown ?? 0) * 10, 0, 255)));
+    view.setUint8(off + 46, Math.round(clamp(a.mines ?? 3, 0, 255)));
+    view.setUint8(off + 47, Math.round(clamp(a.beacons ?? 3, 0, 255)));
+    view.setUint8(off + 48, Math.round(clamp(a.repairKits ?? 1, 0, 255)));
+    view.setInt8(off + 49, clamp(Math.round(a.controlledTurretSlot ?? -1), -1, 127));
+
+    const s0 = slots[0] ? weaponToIndex(slots[0]) : 0;
+    const s1 = slots[1] ? weaponToIndex(slots[1]) : 0;
+    const s2 = slots[2] ? weaponToIndex(slots[2]) : 0;
+    const s3 = slots[3] ? weaponToIndex(slots[3]) : 0;
+    const s4 = slots[4] ? weaponToIndex(slots[4]) : 0;
+    view.setUint8(off + 50, (s0 & 0x0f) | ((s1 & 0x0f) << 4));
+    view.setUint8(off + 51, (s2 & 0x0f) | ((s3 & 0x0f) << 4));
+    view.setUint8(off + 52, (s4 & 0x0f) | ((slots.length & 0x0f) << 4));
+    view.setUint8(off + 53, 0);
+    view.setUint8(off + 54, 0);
+    view.setUint8(off + 55, 0);
     off += SNAPSHOT_ACTOR_BYTES;
   }
 
@@ -482,13 +623,91 @@ export function encodeServerSnapshot(
     off += SNAPSHOT_PROJ_BYTES;
   }
 
+  const mines = snap.mines ?? [];
+  for (let i = 0; i < mineCount; i++) {
+    const m = mines[i];
+    view.setUint16(off, clamp(Math.round(m.id), 0, 65535), true);
+    const mBits =
+      (m.team === 'azure_spire' ? 1 : 0) |
+      (m.grounded ? 2 : 0) |
+      (m.armed ? 4 : 0);
+    view.setUint8(off + 2, mBits);
+    view.setUint8(off + 3, clamp(Math.round(m.ownerSlotId), 0, 255));
+    view.setFloat32(off + 4, Number.isFinite(m.pos.x) ? m.pos.x : 0, true);
+    view.setFloat32(off + 8, Number.isFinite(m.pos.y) ? m.pos.y : 0, true);
+    view.setFloat32(off + 12, Number.isFinite(m.pos.z) ? m.pos.z : 0, true);
+    off += SNAPSHOT_MINE_BYTES;
+  }
+
+  const beacons = snap.beacons ?? [];
+  for (let i = 0; i < beaconCount; i++) {
+    const b = beacons[i];
+    view.setUint16(off, clamp(Math.round(b.id), 0, 65535), true);
+    view.setUint8(off + 2, b.team === 'azure_spire' ? 1 : 0);
+    view.setUint8(off + 3, Math.round(clamp(b.health, 0, 255)));
+    view.setFloat32(off + 4, Number.isFinite(b.pos.x) ? b.pos.x : 0, true);
+    view.setFloat32(off + 8, Number.isFinite(b.pos.y) ? b.pos.y : 0, true);
+    view.setFloat32(off + 12, Number.isFinite(b.pos.z) ? b.pos.z : 0, true);
+    off += SNAPSHOT_BEACON_BYTES;
+  }
+
+  const deployables = snap.deployables ?? [];
+  for (let i = 0; i < deployCount; i++) {
+    const d = deployables[i];
+    view.setUint16(off, clamp(Math.round(d.numId), 0, 65535), true);
+    const dBits =
+      (d.team === 'azure_spire' ? 1 : 0) |
+      ((deployKindToIndex(d.kind) & 0x3) << 1) |
+      (d.online ? 8 : 0) |
+      (d.powered ? 16 : 0) |
+      ((clamp(Math.round(d.usesLeft), 0, 7) & 0x7) << 5);
+    view.setUint8(off + 2, dBits);
+    view.setUint8(off + 3, Math.round(clamp(d.health, 0, 255)));
+    view.setFloat32(off + 4, Number.isFinite(d.pos.x) ? d.pos.x : 0, true);
+    view.setFloat32(off + 8, Number.isFinite(d.pos.y) ? d.pos.y : 0, true);
+    view.setFloat32(off + 12, Number.isFinite(d.pos.z) ? d.pos.z : 0, true);
+    view.setInt16(off + 16, Math.round(clamp(wrapAnglePi(d.yaw) * 10000, -32767, 32767)), true);
+    view.setInt16(off + 18, Math.round(clamp(d.pitch, -1.55, 1.55) * 10000), true);
+    off += SNAPSHOT_DEPLOYABLE_BYTES;
+  }
+
+  const drops = snap.droppedPacks ?? [];
+  for (let i = 0; i < dropCount; i++) {
+    const dp = drops[i];
+    view.setUint16(off, clamp(Math.round(dp.id), 0, 65535), true);
+    view.setUint8(off + 2, (weaponToIndex(dp.weapon) & 0x0f) | (dp.repairKit ? 16 : 0));
+    view.setUint8(off + 3, Math.round(clamp(dp.ammoAmount, 0, 255)));
+    view.setFloat32(off + 4, Number.isFinite(dp.pos.x) ? dp.pos.x : 0, true);
+    view.setFloat32(off + 8, Number.isFinite(dp.pos.y) ? dp.pos.y : 0, true);
+    view.setFloat32(off + 12, Number.isFinite(dp.pos.z) ? dp.pos.z : 0, true);
+    off += SNAPSHOT_DROP_BYTES;
+  }
+
+  const paintedList: SnapshotPaintedTarget[] = [
+    snap.paintedTargets?.crimson_talon ?? defaultPainted('crimson_talon'),
+    snap.paintedTargets?.azure_spire ?? defaultPainted('azure_spire'),
+  ];
+  for (let i = 0; i < 2; i++) {
+    const pt = paintedList[i];
+    view.setUint8(off, pt.active ? 1 : 0);
+    view.setUint8(off + 1, clamp(Math.round(pt.painterSlotId), 0, 255));
+    view.setUint16(off + 2, Math.round(clamp(pt.timer, 0, 60) * 100), true);
+    view.setFloat32(off + 4, Number.isFinite(pt.pos.x) ? pt.pos.x : 0, true);
+    view.setFloat32(off + 8, Number.isFinite(pt.pos.y) ? pt.pos.y : 0, true);
+    view.setFloat32(off + 12, Number.isFinite(pt.pos.z) ? pt.pos.z : 0, true);
+    off += SNAPSHOT_PAINTED_BYTES;
+  }
+
   return new Uint8Array(buf, 0, totalBytes);
 }
 
 export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnapshot | null {
   const view = toDataView(data);
   const minBytes =
-    SNAPSHOT_HEADER_BYTES + 2 * SNAPSHOT_FLAG_BYTES + 2 * SNAPSHOT_BASE_SYSTEM_BYTES;
+    SNAPSHOT_HEADER_BYTES +
+    2 * SNAPSHOT_FLAG_BYTES +
+    2 * SNAPSHOT_BASE_SYSTEM_BYTES +
+    2 * SNAPSHOT_PAINTED_BYTES;
   if (!view || view.byteLength < minBytes) return null;
   if (view.getUint8(0) !== PACKET_SERVER_SNAPSHOT) return null;
 
@@ -506,10 +725,31 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
 
   const actorCount = view.getUint16(2, true);
   const projCount = view.getUint16(4, true);
+  const version = view.getUint16(6, true);
+  if (version !== PROTOCOL_VERSION) return null;
   if (actorCount > MAX_SNAPSHOT_ACTORS || projCount > MAX_SNAPSHOT_PROJECTILES) return null;
 
+  const mineCount = view.getUint8(24);
+  const beaconCount = view.getUint8(25);
+  const deployCount = view.getUint8(26);
+  const dropCount = view.getUint8(27);
+  if (
+    mineCount > MAX_SNAPSHOT_MINES ||
+    beaconCount > MAX_SNAPSHOT_BEACONS ||
+    deployCount > MAX_SNAPSHOT_DEPLOYABLES ||
+    dropCount > MAX_SNAPSHOT_DROPS
+  ) {
+    return null;
+  }
+
   const expectedBytes =
-    minBytes + actorCount * SNAPSHOT_ACTOR_BYTES + projCount * SNAPSHOT_PROJ_BYTES;
+    minBytes +
+    actorCount * SNAPSHOT_ACTOR_BYTES +
+    projCount * SNAPSHOT_PROJ_BYTES +
+    mineCount * SNAPSHOT_MINE_BYTES +
+    beaconCount * SNAPSHOT_BEACON_BYTES +
+    deployCount * SNAPSHOT_DEPLOYABLE_BYTES +
+    dropCount * SNAPSHOT_DROP_BYTES;
   if (view.byteLength !== expectedBytes) return null;
 
   const serverTick = view.getUint32(8, true);
@@ -578,19 +818,18 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     const teamAndMeta = view.getUint8(off + 1);
     const team: Team = (teamAndMeta & 1) !== 0 ? 'azure_spire' : 'crimson_talon';
     const controller: ActorController = (teamAndMeta & 2) !== 0 ? 'human' : 'bot';
-    const wIdx = (teamAndMeta >> 2) & 0x7;
-    const rIdx = (teamAndMeta >> 5) & 0x3;
+    const wIdx = (teamAndMeta >> 2) & 0x0f;
+    const rIdx = (teamAndMeta >> 6) & 0x03;
     if (wIdx >= WEAPONS_BY_INDEX.length || rIdx >= ROLES_BY_INDEX.length) return null;
 
     const stateBits = view.getUint16(off + 2, true);
     const clsIdx = (stateBits >> 8) & 0x3;
-    const packIdx = (stateBits >> 10) & 0x3;
+    const packIdx = (stateBits >> 10) & 0x0f;
     if (clsIdx >= CLASSES_BY_INDEX.length || packIdx >= PACKS_BY_INDEX.length) return null;
 
     const armorClass = CLASSES_BY_INDEX[clsIdx];
     const pack = PACKS_BY_INDEX[packIdx];
     const clsCfg = ARMOR_CLASSES[armorClass];
-    const slots = clsCfg.defaultWeapons;
 
     const px = view.getFloat32(off + 4, true);
     const py = view.getFloat32(off + 8, true);
@@ -603,10 +842,22 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     const yaw = wrapAnglePi(view.getInt16(off + 22, true) / 10000);
     const pitch = clamp(view.getInt16(off + 24, true) / 10000, -1.55, 1.55);
 
-    const ammo = createDefaultAmmo();
-    ammo[slots[0]] = view.getUint8(off + 28);
-    ammo[slots[1]] = view.getUint8(off + 29);
-    ammo[slots[2]] = view.getUint8(off + 30);
+    const b50 = view.getUint8(off + 50);
+    const b51 = view.getUint8(off + 51);
+    const b52 = view.getUint8(off + 52);
+    const slotCount = Math.min(5, (b52 >> 4) & 0x0f);
+    const rawSlotIdxs = [b50 & 0x0f, (b50 >> 4) & 0x0f, b51 & 0x0f, (b51 >> 4) & 0x0f, b52 & 0x0f];
+    const rawSlots: WeaponId[] = [];
+    for (let s = 0; s < slotCount; s++) {
+      const idx = rawSlotIdxs[s];
+      if (idx < WEAPONS_BY_INDEX.length) rawSlots.push(WEAPONS_BY_INDEX[idx]);
+    }
+    const loadoutSlots = sanitizeLoadoutWeapons(armorClass, rawSlots);
+
+    const ammo = createDefaultAmmo(pack);
+    for (let s = 0; s < loadoutSlots.length && s < 5; s++) {
+      ammo[loadoutSlots[s]] = view.getUint8(off + 28 + s);
+    }
 
     actors.push({
       slotId,
@@ -616,10 +867,16 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       role: ROLES_BY_INDEX[rIdx],
       armorClass,
       pack,
-      packActive: (stateBits & (1 << 12)) !== 0,
-      packCooldown: view.getUint8(off + 43) / 10,
-      beltGrenades: view.getUint8(off + 42),
-      maxHealth: view.getUint16(off + 40, true) || clsCfg.maxHealth,
+      packActive: (stateBits & (1 << 14)) !== 0,
+      packCooldown: view.getUint8(off + 45) / 10,
+      beltGrenades: view.getUint8(off + 44),
+      mines: view.getUint8(off + 46),
+      beacons: view.getUint8(off + 47),
+      repairKits: view.getUint8(off + 48),
+      repairKitActive: (stateBits & (1 << 15)) !== 0,
+      controlledTurretSlot: view.getInt8(off + 49),
+      loadoutSlots,
+      maxHealth: view.getUint16(off + 42, true) || clsCfg.maxHealth,
       maxEnergy: getActorMaxEnergy(armorClass, pack),
       alive: (stateBits & 1) !== 0,
       grounded: (stateBits & 2) !== 0,
@@ -634,15 +891,15 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       health: view.getUint8(off + 26),
       energy: view.getUint8(off + 27),
       ammo,
-      weaponCooldown: view.getUint8(off + 31) / 100,
-      jumpBufferTimer: view.getUint8(off + 32) / 100,
-      skiPulseTimer: view.getUint8(off + 33) / 100,
-      coyoteTimer: view.getUint8(off + 34) / 100,
-      respawnTimer: view.getUint8(off + 35) / 10,
-      kills: view.getUint8(off + 36),
-      deaths: view.getUint8(off + 37),
-      caps: view.getUint8(off + 38),
-      pingMs: view.getUint8(off + 39) * 2,
+      weaponCooldown: view.getUint8(off + 33) / 100,
+      jumpBufferTimer: view.getUint8(off + 34) / 100,
+      skiPulseTimer: view.getUint8(off + 35) / 100,
+      coyoteTimer: view.getUint8(off + 36) / 100,
+      respawnTimer: view.getUint8(off + 37) / 10,
+      kills: view.getUint8(off + 38),
+      deaths: view.getUint8(off + 39),
+      caps: view.getUint8(off + 40),
+      pingMs: view.getUint8(off + 41) * 2,
     });
     off += SNAPSHOT_ACTOR_BYTES;
   }
@@ -678,6 +935,112 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     off += SNAPSHOT_PROJ_BYTES;
   }
 
+  const mines: SnapshotMine[] = [];
+  for (let i = 0; i < mineCount; i++) {
+    const id = view.getUint16(off, true);
+    const mBits = view.getUint8(off + 2);
+    const ownerSlotId = view.getUint8(off + 3);
+    const px = view.getFloat32(off + 4, true);
+    const py = view.getFloat32(off + 8, true);
+    const pz = view.getFloat32(off + 12, true);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    mines.push({
+      id,
+      team: (mBits & 1) !== 0 ? 'azure_spire' : 'crimson_talon',
+      ownerSlotId,
+      grounded: (mBits & 2) !== 0,
+      armed: (mBits & 4) !== 0,
+      pos: { x: px, y: py, z: pz },
+    });
+    off += SNAPSHOT_MINE_BYTES;
+  }
+
+  const beacons: SnapshotBeacon[] = [];
+  for (let i = 0; i < beaconCount; i++) {
+    const id = view.getUint16(off, true);
+    const teamByte = view.getUint8(off + 2);
+    if (teamByte > 1) return null;
+    const health = view.getUint8(off + 3);
+    const px = view.getFloat32(off + 4, true);
+    const py = view.getFloat32(off + 8, true);
+    const pz = view.getFloat32(off + 12, true);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    beacons.push({
+      id,
+      team: teamByte === 1 ? 'azure_spire' : 'crimson_talon',
+      health,
+      pos: { x: px, y: py, z: pz },
+    });
+    off += SNAPSHOT_BEACON_BYTES;
+  }
+
+  const deployables: SnapshotDeployable[] = [];
+  for (let i = 0; i < deployCount; i++) {
+    const numId = view.getUint16(off, true);
+    const dBits = view.getUint8(off + 2);
+    const kindIdx = (dBits >> 1) & 0x3;
+    const health = view.getUint8(off + 3);
+    const px = view.getFloat32(off + 4, true);
+    const py = view.getFloat32(off + 8, true);
+    const pz = view.getFloat32(off + 12, true);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    const yaw = wrapAnglePi(view.getInt16(off + 16, true) / 10000);
+    const pitch = clamp(view.getInt16(off + 18, true) / 10000, -1.55, 1.55);
+    deployables.push({
+      numId,
+      team: (dBits & 1) !== 0 ? 'azure_spire' : 'crimson_talon',
+      kind: DEPLOYABLE_KINDS_BY_INDEX[kindIdx] ?? 'turret',
+      online: (dBits & 8) !== 0,
+      powered: (dBits & 16) !== 0,
+      usesLeft: (dBits >> 5) & 0x7,
+      health,
+      pos: { x: px, y: py, z: pz },
+      yaw,
+      pitch,
+    });
+    off += SNAPSHOT_DEPLOYABLE_BYTES;
+  }
+
+  const droppedPacks: SnapshotDroppedPack[] = [];
+  for (let i = 0; i < dropCount; i++) {
+    const id = view.getUint16(off, true);
+    const meta = view.getUint8(off + 2);
+    const wIdx = meta & 0x0f;
+    if (wIdx >= WEAPONS_BY_INDEX.length) return null;
+    const ammoAmount = view.getUint8(off + 3);
+    const px = view.getFloat32(off + 4, true);
+    const py = view.getFloat32(off + 8, true);
+    const pz = view.getFloat32(off + 12, true);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    droppedPacks.push({
+      id,
+      weapon: WEAPONS_BY_INDEX[wIdx],
+      repairKit: (meta & 16) !== 0,
+      ammoAmount,
+      pos: { x: px, y: py, z: pz },
+    });
+    off += SNAPSHOT_DROP_BYTES;
+  }
+
+  const decodedPainted: Partial<Record<Team, SnapshotPaintedTarget>> = {};
+  for (let i = 0; i < 2; i++) {
+    const active = view.getUint8(off) !== 0;
+    const painterSlotId = view.getUint8(off + 1);
+    const timer = view.getUint16(off + 2, true) / 100;
+    const px = view.getFloat32(off + 4, true);
+    const py = view.getFloat32(off + 8, true);
+    const pz = view.getFloat32(off + 12, true);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    decodedPainted[teams[i]] = {
+      team: teams[i],
+      active,
+      painterSlotId,
+      timer,
+      pos: { x: px, y: py, z: pz },
+    };
+    off += SNAPSHOT_PAINTED_BYTES;
+  }
+
   return {
     serverTick,
     ackInputSeq,
@@ -699,6 +1062,14 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     },
     actors,
     projectiles,
+    mines,
+    beacons,
+    deployables,
+    droppedPacks,
+    paintedTargets: {
+      crimson_talon: decodedPainted.crimson_talon!,
+      azure_spire: decodedPainted.azure_spire!,
+    },
   };
 }
 
@@ -719,7 +1090,18 @@ export function sanitizeRoomCode(raw: unknown): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
 
-const VALID_COMM_KEYS = new Set<string>(['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H']);
+const VALID_COMM_KEYS = new Set<string>(['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H', 'R', 'E']);
+const VALID_PACKS = new Set<string>(PACKS_BY_INDEX);
+const VALID_WEAPONS = new Set<string>(WEAPONS_BY_INDEX);
+const VALID_ORDERS = new Set<string>([
+  'defend_flag',
+  'repair_gen',
+  'attack_base',
+  'attack_gen',
+  'retrieve_flag',
+  'escort_player',
+  'waypoint',
+]);
 
 export function parseClientControlMessage(raw: string): ClientControlMessage | null {
   if (raw.length > 4096) return null;
@@ -781,10 +1163,50 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
       ) {
         return null;
       }
-      if (rec.pack !== 'energy' && rec.pack !== 'shield' && rec.pack !== 'repair') {
+      if (typeof rec.pack !== 'string' || !VALID_PACKS.has(rec.pack)) {
         return null;
       }
-      return { type: 'select_loadout', armorClass: rec.armorClass, pack: rec.pack };
+      let weapons: WeaponId[] | undefined;
+      if (Array.isArray(rec.weapons)) {
+        weapons = rec.weapons
+          .filter((w): w is WeaponId => typeof w === 'string' && VALID_WEAPONS.has(w))
+          .slice(0, 5);
+      }
+      return {
+        type: 'select_loadout',
+        armorClass: rec.armorClass,
+        pack: rec.pack as PackId,
+        weapons,
+      };
+    }
+    case 'turret_control': {
+      if (rec.turretId !== null && typeof rec.turretId !== 'string') return null;
+      const tid = typeof rec.turretId === 'string' ? rec.turretId.slice(0, 64) : null;
+      return { type: 'turret_control', turretId: tid };
+    }
+    case 'team_order': {
+      if (rec.kind !== null && (typeof rec.kind !== 'string' || !VALID_ORDERS.has(rec.kind))) {
+        return null;
+      }
+      let waypoint: Vec3 | null | undefined = null;
+      if (rec.waypoint && typeof rec.waypoint === 'object') {
+        const w = rec.waypoint as Record<string, unknown>;
+        if (
+          typeof w.x === 'number' &&
+          Number.isFinite(w.x) &&
+          typeof w.y === 'number' &&
+          Number.isFinite(w.y) &&
+          typeof w.z === 'number' &&
+          Number.isFinite(w.z)
+        ) {
+          waypoint = { x: w.x, y: w.y, z: w.z };
+        }
+      }
+      return {
+        type: 'team_order',
+        kind: rec.kind as TeamOrderKind | null,
+        waypoint,
+      };
     }
     case 'k_out':
       return { type: 'k_out' };
@@ -800,16 +1222,16 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
   }
 }
 
-export function isServerControlMessage(msg: unknown): msg is ServerControlMessage {
-  if (!msg || typeof msg !== 'object') return false;
-  const type = (msg as Record<string, unknown>).type;
+export function isServerControlMessage(raw: unknown): raw is ServerControlMessage {
+  if (!raw || typeof raw !== 'object') return false;
+  const t = (raw as { type?: unknown }).type;
   return (
-    type === 'welcome' ||
-    type === 'room_list' ||
-    type === 'room_joined' ||
-    type === 'roster_update' ||
-    type === 'sim_events' ||
-    type === 'pong' ||
-    type === 'error'
+    t === 'welcome' ||
+    t === 'room_list' ||
+    t === 'room_joined' ||
+    t === 'roster_update' ||
+    t === 'sim_events' ||
+    t === 'pong' ||
+    t === 'error'
   );
 }

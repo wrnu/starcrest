@@ -6,11 +6,29 @@ export interface Vec3 {
 
 export type Team = 'crimson_talon' | 'azure_spire';
 
-export type WeaponId = 'discus' | 'chaingun' | 'grenade' | 'laser' | 'mortar' | 'plasma';
+export type WeaponId =
+  | 'discus'
+  | 'chaingun'
+  | 'grenade'
+  | 'laser'
+  | 'mortar'
+  | 'plasma'
+  | 'elf'
+  | 'blaster'
+  | 'targeter';
 
 export type ArmorClassId = 'light' | 'medium' | 'heavy';
 
-export type PackId = 'energy' | 'shield' | 'repair';
+export type PackId =
+  | 'energy'
+  | 'shield'
+  | 'repair'
+  | 'ammo_pack'
+  | 'deploy_turret'
+  | 'deploy_inv'
+  | 'deploy_sensor';
+
+export type DeployableKind = 'turret' | 'inv' | 'sensor' | 'ammo_crate';
 
 export type BeltGrenadeKind = 'impulse' | 'frag';
 
@@ -24,7 +42,23 @@ export type SurfaceType = 'snow' | 'rock' | 'grass' | 'metal';
 
 export type SpatialAudioMode = 'hrtf' | 'stereo';
 
-export type QuickCommKey = 'S' | 'C' | 'D' | 'G' | 'A' | 'F' | 'T' | 'H';
+export type QuickCommKey = 'S' | 'C' | 'D' | 'G' | 'A' | 'F' | 'T' | 'H' | 'R' | 'E';
+
+export type TeamOrderKind =
+  | 'defend_flag'
+  | 'repair_gen'
+  | 'attack_base'
+  | 'attack_gen'
+  | 'retrieve_flag'
+  | 'escort_player'
+  | 'waypoint';
+
+export interface TeamOrderState {
+  kind: TeamOrderKind;
+  issuerId: string;
+  waypoint: Vec3 | null;
+  expiresAtSec: number;
+}
 
 export type RoomPrivacy = 'public' | 'private';
 
@@ -80,6 +114,10 @@ export interface MoveInput {
   packToggle?: boolean;
   throwGrenade?: boolean;
   passFlag?: boolean;
+  useRepairKit?: boolean;
+  dropMine?: boolean;
+  placeBeacon?: boolean;
+  deployPack?: boolean;
 }
 
 export interface PlayerCommand extends MoveInput {
@@ -103,7 +141,14 @@ export interface ActorState {
   maxEnergy: number;
   beltGrenades: number;
   beltGrenadeCooldown: number;
-  loadoutSlots: [WeaponId, WeaponId, WeaponId];
+  repairKits: number;
+  repairKitTimer: number;
+  mines: number;
+  mineCooldown: number;
+  beacons: number;
+  beaconCooldown: number;
+  controlledTurretId?: string | null;
+  loadoutSlots: WeaponId[];
   atTerminal?: boolean;
   atTerminalPowered?: boolean;
   pos: Vec3;
@@ -150,7 +195,74 @@ export interface ProjectileState {
   active: boolean;
   beltKind?: BeltGrenadeKind;
   fromTurret?: boolean;
+  turretDamage?: number;
   originPos?: Vec3;
+}
+
+export interface DroppedPackState {
+  id: number;
+  pos: Vec3;
+  weapon: WeaponId;
+  ammoAmount: number;
+  grenades: number;
+  mines: number;
+  repairKit: boolean;
+  age: number;
+  maxAge: number; // 30s
+  active: boolean;
+}
+
+export interface MineState {
+  id: number;
+  ownerId: string;
+  team: Team;
+  pos: Vec3;
+  vel: Vec3;
+  grounded: boolean;
+  armed: boolean;
+  age: number;
+  maxAge: number; // 180s
+  active: boolean;
+}
+
+export interface BeaconState {
+  id: number;
+  ownerId: string;
+  team: Team;
+  pos: Vec3;
+  normal: Vec3;
+  health: number;
+  maxHealth: number;
+  age: number;
+  maxAge: number; // 240s
+  active: boolean;
+}
+
+export interface DeployableState {
+  id: string;
+  numId: number;
+  kind: DeployableKind;
+  ownerId: string;
+  team: Team;
+  pos: Vec3;
+  yaw: number;
+  pitch: number;
+  health: number;
+  maxHealth: number;
+  online: boolean;
+  powered: boolean;
+  cooldown: number;
+  usesLeft: number;
+  targetId: string | null;
+  active: boolean;
+}
+
+export interface PaintedTargetState {
+  team: Team;
+  painterId: string;
+  pos: Vec3;
+  active: boolean;
+  timer: number;
 }
 
 export interface FlagState {
@@ -214,6 +326,7 @@ export interface RosterEntry {
   role: BotRole;
   armorClass?: ArmorClassId;
   pack?: PackId;
+  loadoutSlots?: WeaponId[];
 }
 
 export interface NetHudStatus {
@@ -241,8 +354,26 @@ export interface ActiveCommState {
 export interface MinimapBlip {
   x: number;
   z: number;
-  kind: 'ally' | 'enemy' | 'flag_crimson' | 'flag_azure' | 'gen_crimson' | 'gen_azure' | 'terminal';
+  kind:
+    | 'ally'
+    | 'enemy'
+    | 'flag_crimson'
+    | 'flag_azure'
+    | 'gen_crimson'
+    | 'gen_azure'
+    | 'terminal'
+    | 'turret_crimson'
+    | 'turret_azure'
+    | 'deploy_turret'
+    | 'deploy_inv'
+    | 'deploy_sensor'
+    | 'deploy_ammo'
+    | 'beacon'
+    | 'painted'
+    | 'waypoint';
   online?: boolean;
+  team?: Team;
+  label?: string;
 }
 
 export interface MinimapSnapshot {
@@ -264,7 +395,7 @@ export interface BasePowerHudState {
 export interface AccoladeState {
   label: string;
   subtext: string;
-  tier: 'blue_plate' | 'air_mail' | 'midair' | 'sky_sniper';
+  tier: 'blue_plate' | 'air_mail' | 'midair' | 'sky_sniper' | 'mine_disc';
   timeLeft: number;
 }
 
@@ -275,6 +406,39 @@ export interface LeadCaretState {
   distance: number;
   timeOfFlight: number;
   confidence: number;
+}
+
+export interface MortarArcHint {
+  visible: boolean;
+  screenX: number;
+  screenY: number;
+  distance: number;
+  inRange: boolean;
+  timeOfFlight: number;
+}
+
+export interface CommandCircuitTurretEntry {
+  id: string;
+  label: string;
+  kind: 'base' | 'deploy';
+  online: boolean;
+  hpPct: number;
+  pilotedBy: string | null;
+  pos: Vec3;
+}
+
+export interface CommandCircuitSnapshot {
+  open: boolean;
+  playerTeam: Team;
+  playerPos: Vec3;
+  playerYaw: number;
+  radarOnline: boolean;
+  turrets: CommandCircuitTurretEntry[];
+  controlledTurretId: string | null;
+  activeOrder: TeamOrderState | null;
+  paintedTarget: PaintedTargetState | null;
+  blips: MinimapBlip[];
+  sensorBubbles: Array<{ x: number; z: number; radius: number }>;
 }
 
 export interface ScopeTelemetry {
@@ -308,7 +472,11 @@ export interface HudSnapshot {
   packCooldown: number;
   beltGrenades: number;
   beltGrenadeKind: BeltGrenadeKind;
-  loadoutSlots: [WeaponId, WeaponId, WeaponId];
+  repairKits: number;
+  repairKitActive: boolean;
+  mines: number;
+  beacons: number;
+  loadoutSlots: WeaponId[];
   weapon: WeaponId;
   ammo: Record<WeaponId, number>;
   zoomLevel: 1 | 2.5 | 5;
@@ -317,6 +485,12 @@ export interface HudSnapshot {
   scopeTelemetry?: ScopeTelemetry | null;
   accolade?: AccoladeState | null;
   leadCaret?: LeadCaretState | null;
+  mortarArcHint?: MortarArcHint | null;
+  commandCircuitOpen?: boolean;
+  commandCircuit?: CommandCircuitSnapshot | null;
+  controlledTurretLabel?: string | null;
+  activeTeamOrder?: TeamOrderState | null;
+  vgsBranch?: '' | 'root' | 'G' | 'F' | 'A' | 'R';
   cameraMode: '1p' | '3p';
   terminalPrompt?: { visible: boolean; powered: boolean; menuOpen: boolean };
   basePower?: BasePowerHudState;

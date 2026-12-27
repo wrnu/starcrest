@@ -16,14 +16,20 @@ import {
   BASES,
   createDefaultAmmo,
   CTF,
+  getActorMaxBeltGrenades,
   getActorMaxEnergy,
+  getActorMaxMines,
+  isEnergyOnlyWeapon,
   MAP,
   MIDFIELD_STATION,
   PACKS,
   PHYSICS,
+  REPAIR_KIT,
+  sanitizeLoadoutWeapons,
   WEAPON_ORDER,
   WEAPONS,
 } from './config';
+import { DEPLOYABLES, isEnemySpottedByTeam, packToDeployableKind } from './deployables';
 import {
   createCtfState,
   getEnemyTeam,
@@ -39,16 +45,24 @@ import type {
   ActorState,
   ArmorClassId,
   AudioSettings,
+  BeaconState,
+  CommandCircuitSnapshot,
+  CommandCircuitTurretEntry,
+  DeployableState,
+  DroppedPackState,
   FeedEvent,
   GraphicsQuality,
   HudSnapshot,
   IffMarker,
   LeadCaretState,
+  MineState,
+  MinimapBlip,
+  MortarArcHint,
   MoveInput,
   NetConnectionState,
-  MinimapBlip,
   NetHudStatus,
   PackId,
+  PaintedTargetState,
   PlayerCommand,
   ProjectileState,
   QuickCommKey,
@@ -56,6 +70,8 @@ import type {
   RosterEntry,
   ScopeTelemetry,
   Team,
+  TeamOrderKind,
+  TeamOrderState,
   Vec3,
   WeaponId,
 } from './types';
@@ -70,6 +86,7 @@ import {
 import { resolveVoicePersona, VoiceCommsEngine, type VoiceRequest } from './voice';
 import {
   classifyMidairAccolade,
+  computeMortarBallisticAim,
   isActorInScopeReticle,
   raycastTerrain,
   resolveScopeZoomForState,
@@ -108,6 +125,8 @@ const KEY_CODE_TO_COMM: Record<string, QuickCommKey> = {
   KeyF: 'F',
   KeyT: 'T',
   KeyH: 'H',
+  KeyR: 'R',
+  KeyE: 'E',
 };
 
 const REPAIR_PADS: Vec3[] = [
@@ -134,6 +153,10 @@ export class GameEngine {
   private packToggleQueued = false;
   private throwGrenadeQueued = false;
   private passFlagQueued = false;
+  private useRepairKitQueued = false;
+  private dropMineQueued = false;
+  private placeBeaconQueued = false;
+  private deployPackQueued = false;
   private zoomLevel: 1 | 2.5 | 5 = 1;
   private cameraMode: '1p' | '3p' = '1p';
   private leadIndicatorEnabled = true;
@@ -233,6 +256,29 @@ export class GameEngine {
   private bannerText = '';
   private bannerTimer = 0;
   private commsOpen = false;
+  private vgsBranch: '' | 'root' | 'G' | 'F' | 'A' | 'R' = '';
+  private commandCircuitOpen = false;
+  private mines: MineState[] = [];
+  private beacons: BeaconState[] = [];
+  private deployables: DeployableState[] = [];
+  private droppedPacks: DroppedPackState[] = [];
+  private paintedTargets: Record<Team, PaintedTargetState> = {
+    crimson_talon: { team: 'crimson_talon', painterId: '', pos: { x: 0, y: 0, z: 0 }, active: false, timer: 0 },
+    azure_spire: { team: 'azure_spire', painterId: '', pos: { x: 0, y: 0, z: 0 }, active: false, timer: 0 },
+  };
+  private teamOrders: Record<Team, TeamOrderState | null> = {
+    crimson_talon: null,
+    azure_spire: null,
+  };
+  private readonly tmpMortarOrigin: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly tmpMortarHint: MortarArcHint = {
+    visible: false,
+    screenX: 0,
+    screenY: 0,
+    distance: 0,
+    inRange: true,
+    timeOfFlight: 0,
+  };
   private scoreboardVisible = false;
   private telemetryOverlayVisible = false;
   private telemetryPingTimer = 0;
@@ -263,8 +309,11 @@ export class GameEngine {
     this.canvas = canvas;
     this.world = new GameWorld(renderer, assets);
     this.hud = new HudRenderer(hudRoot, {
-      onSelectLoadout: (armorClass, pack) => this.selectPlayerLoadout(armorClass, pack),
+      onSelectLoadout: (armorClass, pack, weapons) => this.selectPlayerLoadout(armorClass, pack, weapons),
       onCloseTerminal: () => this.closeTerminalMenu(),
+      onCloseCommandCircuit: () => this.closeCommandCircuit(),
+      onControlTurret: (turretId) => this.controlTurret(turretId),
+      onIssueTeamOrder: (kind, waypoint) => this.issueTeamOrder(kind, waypoint),
     });
     this.sound = new SoundEngine();
     this.sound.prefetchSfx();
@@ -423,11 +472,12 @@ export class GameEngine {
     return res !== null;
   }
 
-  selectPlayerLoadout(armorClass: ArmorClassId, pack: PackId): void {
+  selectPlayerLoadout(armorClass: ArmorClassId, pack: PackId, weapons?: WeaponId[]): void {
     const prevClass = this.player.armorClass;
     const prevPack = this.player.pack;
+    const sanitized = sanitizeLoadoutWeapons(armorClass, weapons);
     if (this.mode === 'offline') {
-      const res = this.sim.selectLoadout(this.player.id, armorClass, pack);
+      const res = this.sim.selectLoadout(this.player.id, armorClass, pack, sanitized);
       if (!res.ok) {
         this.bannerText = (res.reason ?? 'Cannot change loadout here.').toUpperCase();
         this.bannerTimer = 2.4;
@@ -455,9 +505,79 @@ export class GameEngine {
         prevPack,
         sentAtMs: performance.now(),
       };
-      this.netClient.sendSelectLoadout(armorClass, pack);
+      this.netClient.sendSelectLoadout(armorClass, pack, sanitized);
     }
     this.closeTerminalMenu();
+  }
+
+  private closeCommandCircuit(): void {
+    if (!this.commandCircuitOpen) return;
+    this.commandCircuitOpen = false;
+    if (!this.paused && !this.matchOver && !this.terminalMenuOpen) {
+      this.requestPointerLockSafe();
+    }
+  }
+
+  private controlTurret(turretId: string | null): void {
+    this.resetScopeZoom();
+    if (this.mode === 'offline') {
+      const ok = this.sim.setTurretControl(this.player.id, turretId);
+      if (!ok && turretId !== null) {
+        this.bannerText = 'TURRET UNAVAILABLE OR PILOTED';
+        this.bannerTimer = 2.0;
+        this.sound.playDryFire();
+        return;
+      }
+      if (turretId !== null) {
+        this.sound.playTacticalCue('turret_link', undefined, true);
+        this.closeCommandCircuit();
+      }
+    } else if (this.netClient) {
+      this.netClient.sendTurretControl(turretId);
+      if (turretId !== null) {
+        this.sound.playTacticalCue('turret_link', undefined, true);
+        this.closeCommandCircuit();
+      }
+    }
+  }
+
+  private issueTeamOrder(kind: TeamOrderKind | null, waypoint?: Vec3 | null): void {
+    if (this.mode === 'offline') {
+      this.sim.issueTeamOrder(this.player.id, kind, waypoint ?? null);
+      this.teamOrders = this.sim.teamOrders;
+      this.handleSimEvents(this.sim.drainPendingEvents(), false);
+    } else if (this.netClient) {
+      this.netClient.sendTeamOrder(kind, waypoint ?? null);
+    }
+  }
+
+  private fireQuickComm(commKey: QuickCommKey): void {
+    this.commsOpen = false;
+    this.vgsBranch = '';
+    this.sound.unlock();
+    this.voice.ensureLoaded();
+    if (this.mode === 'multiplayer' && this.netClient) {
+      this.netClient.sendQuickComm(commKey);
+    } else {
+      const ev = this.sim.queueQuickComm(this.player.id, commKey);
+      if (ev) {
+        this.teamOrders = this.sim.teamOrders;
+        this.handleSimEvents(this.sim.drainPendingEvents(), false);
+      } else {
+        const entry = QUICK_COMMS[commKey];
+        this.pushFeed(`[COMMS] ${this.player.name}: "${entry.text}"`, 'comms');
+        this.triggerVoice({
+          actorId: this.player.id,
+          actorName: this.player.name,
+          team: this.player.team,
+          role: 'player',
+          category: 'quick_comms',
+          pos: this.player.pos,
+          isPlayer: true,
+          preferredLineId: entry.lineId,
+        });
+      }
+    }
   }
 
   private confirmPendingMpLoadout(armorClass: ArmorClassId, pack: PackId): void {
@@ -583,9 +703,16 @@ export class GameEngine {
       packActive: false,
       packCooldown: 0,
       maxEnergy: getActorMaxEnergy(entry.armorClass ?? 'medium', entry.pack ?? 'shield'),
-      beltGrenades: ARMOR_CLASSES[entry.armorClass ?? 'medium'].maxBeltGrenades,
+      beltGrenades: getActorMaxBeltGrenades(entry.armorClass ?? 'medium', entry.pack ?? 'shield'),
       beltGrenadeCooldown: 0,
-      loadoutSlots: [...ARMOR_CLASSES[entry.armorClass ?? 'medium'].defaultWeapons] as [WeaponId, WeaponId, WeaponId],
+      repairKits: REPAIR_KIT.MAX_KITS,
+      repairKitTimer: 0,
+      mines: getActorMaxMines(entry.pack ?? 'shield'),
+      mineCooldown: 0,
+      beacons: 3,
+      beaconCooldown: 0,
+      controlledTurretId: null,
+      loadoutSlots: sanitizeLoadoutWeapons(entry.armorClass ?? 'medium', entry.loadoutSlots),
       energy: getActorMaxEnergy(entry.armorClass ?? 'medium', entry.pack ?? 'shield'),
       jetRechargeTimer: 0,
       health: ARMOR_CLASSES[entry.armorClass ?? 'medium'].maxHealth,
@@ -803,11 +930,18 @@ export class GameEngine {
       }
     }
 
+    // Sync authoritative v12A tactical entities from snapshot
+    this.syncTacticalFromSnapshot(snap);
+
     // Reconcile local player via ClientPredictor
     const authLocal = snap.actors.find((a) => a.slotId === this.localSlotId);
     if (authLocal) {
       const prevAlive = this.player.alive;
       this.predictor.reconcile(this.player, authLocal, snap.ackInputSeq, this.world.colliders);
+      this.player.controlledTurretId = this.resolveTurretIdFromSlot(
+        this.player.team,
+        authLocal.controlledTurretSlot ?? -1
+      );
       if (this.predictor.lastReconcileErrorM > 0.05) {
         this.telemetry.recordReconcile(this.predictor.lastReconcileErrorM >= 3.0);
       }
@@ -974,6 +1108,102 @@ export class GameEngine {
       combinedProj.push(cosmetics[i]);
     }
     this.projectiles = combinedProj;
+    this.syncTacticalFromSnapshot(sample);
+  }
+
+  private resolveTurretIdFromSlot(team: Team, slot: number): string | null {
+    if (slot < 0) return null;
+    if (slot === 0) return this.baseSystems.teams[team].turrets[0].id;
+    if (slot === 1) return this.baseSystems.teams[team].turrets[1].id;
+    const dep = this.deployables[slot - 2];
+    if (dep && dep.active && dep.kind === 'turret' && dep.team === team) {
+      return dep.id;
+    }
+    return null;
+  }
+
+  private syncTacticalFromSnapshot(snap: {
+    mines?: Array<{ id: number; team: Team; ownerSlotId: number; grounded: boolean; armed: boolean; pos: Vec3 }>;
+    beacons?: Array<{ id: number; team: Team; health: number; pos: Vec3 }>;
+    deployables?: Array<{ numId: number; kind: DeployableState['kind']; team: Team; online: boolean; powered: boolean; usesLeft: number; health: number; pos: Vec3; yaw: number; pitch: number }>;
+    droppedPacks?: Array<{ id: number; weapon: WeaponId; ammoAmount: number; repairKit: boolean; pos: Vec3 }>;
+    paintedTargets?: Record<Team, { team: Team; active: boolean; painterSlotId: number; timer: number; pos: Vec3 }>;
+  }): void {
+    if (snap.mines) {
+      this.mines = snap.mines.map((m) => ({
+        id: m.id,
+        ownerId: this.rosterBySlot.get(m.ownerSlotId)?.actorId ?? `slot_${m.ownerSlotId}`,
+        team: m.team,
+        pos: { ...m.pos },
+        vel: { x: 0, y: 0, z: 0 },
+        grounded: m.grounded,
+        armed: m.armed,
+        age: m.armed ? 1 : 0,
+        maxAge: 180,
+        active: true,
+      }));
+    }
+    if (snap.beacons) {
+      this.beacons = snap.beacons.map((b) => ({
+        id: b.id,
+        ownerId: '',
+        team: b.team,
+        pos: { ...b.pos },
+        normal: { x: 0, y: 1, z: 0 },
+        health: b.health,
+        maxHealth: 35,
+        age: 0,
+        maxAge: 240,
+        active: b.health > 0,
+      }));
+    }
+    if (snap.deployables) {
+      this.deployables = snap.deployables.map((d) => ({
+        id: `${d.team}_dep_${d.kind}_${d.numId}`,
+        numId: d.numId,
+        kind: d.kind,
+        ownerId: '',
+        team: d.team,
+        pos: { ...d.pos },
+        yaw: d.yaw,
+        pitch: d.pitch,
+        health: d.health,
+        maxHealth: DEPLOYABLES[d.kind].maxHealth,
+        online: d.online,
+        powered: d.powered,
+        cooldown: 0,
+        usesLeft: d.usesLeft,
+        targetId: null,
+        active: d.health > 0,
+      }));
+    }
+    if (snap.droppedPacks) {
+      this.droppedPacks = snap.droppedPacks.map((dp) => ({
+        id: dp.id,
+        pos: { ...dp.pos },
+        weapon: dp.weapon,
+        ammoAmount: dp.ammoAmount,
+        grenades: 1,
+        mines: 1,
+        repairKit: dp.repairKit,
+        age: 0,
+        maxAge: 30,
+        active: true,
+      }));
+    }
+    if (snap.paintedTargets) {
+      const teams: Team[] = ['crimson_talon', 'azure_spire'];
+      for (const t of teams) {
+        const src = snap.paintedTargets[t];
+        const dst = this.paintedTargets[t];
+        dst.active = src.active;
+        dst.timer = src.timer;
+        dst.painterId = this.rosterBySlot.get(src.painterSlotId)?.actorId ?? '';
+        dst.pos.x = src.pos.x;
+        dst.pos.y = src.pos.y;
+        dst.pos.z = src.pos.z;
+      }
+    }
   }
 
   private copySnapshotIntoRemoteActor(
@@ -1099,6 +1329,15 @@ export class GameEngine {
     if (e.code === 'Escape') {
       if (this.commsOpen) {
         this.commsOpen = false;
+        this.vgsBranch = '';
+        return;
+      }
+      if (this.commandCircuitOpen) {
+        this.closeCommandCircuit();
+        return;
+      }
+      if (this.player.controlledTurretId) {
+        this.controlTurret(null);
         return;
       }
       if (this.terminalMenuOpen) {
@@ -1115,70 +1354,114 @@ export class GameEngine {
     }
 
     if (!e.repeat) {
-      const commKey = KEY_CODE_TO_COMM[e.code];
-      if (this.commsOpen && commKey) {
-        this.commsOpen = false;
-        this.sound.unlock();
-        this.voice.ensureLoaded();
-        if (this.mode === 'multiplayer' && this.netClient) {
-          this.netClient.sendQuickComm(commKey);
-        } else {
-          const entry = QUICK_COMMS[commKey];
-          this.pushFeed(`[COMMS] ${this.player.name}: "${entry.text}"`, 'comms');
-          this.triggerVoice({
-              actorId: this.player.id,
-              actorName: this.player.name,
-              team: this.player.team,
-              role: 'player',
-              category: 'quick_comms',
-              pos: this.player.pos,
-              isPlayer: true,
-              preferredLineId: entry.lineId,
-            });
+      if (this.commsOpen) {
+        if (e.code === 'KeyV') {
+          if (this.vgsBranch === '') {
+            this.vgsBranch = 'root';
+          } else {
+            this.commsOpen = false;
+            this.vgsBranch = '';
+          }
+          return;
         }
-        return;
+        if (this.vgsBranch === 'root') {
+          if (e.code === 'KeyG') { this.vgsBranch = 'G'; return; }
+          if (e.code === 'KeyF') { this.vgsBranch = 'F'; return; }
+          if (e.code === 'KeyA') { this.vgsBranch = 'A'; return; }
+          if (e.code === 'KeyR') { this.vgsBranch = 'R'; return; }
+        } else if (this.vgsBranch === 'G') {
+          if (e.code === 'KeyS') { this.fireQuickComm('S'); return; }
+          if (e.code === 'KeyT') { this.fireQuickComm('T'); return; }
+        } else if (this.vgsBranch === 'F') {
+          if (e.code === 'KeyD') { this.fireQuickComm('D'); return; }
+          if (e.code === 'KeyF') { this.fireQuickComm('F'); return; }
+          if (e.code === 'KeyC') { this.fireQuickComm('C'); return; }
+          if (e.code === 'KeyE') { this.fireQuickComm('E'); return; }
+        } else if (this.vgsBranch === 'A') {
+          if (e.code === 'KeyA') { this.fireQuickComm('A'); return; }
+          if (e.code === 'KeyG') { this.fireQuickComm('R'); return; }
+        } else if (this.vgsBranch === 'R') {
+          if (e.code === 'KeyG') { this.fireQuickComm('G'); return; }
+          if (e.code === 'KeyH') { this.fireQuickComm('H'); return; }
+        } else {
+          const commKey = KEY_CODE_TO_COMM[e.code];
+          if (commKey) {
+            this.fireQuickComm(commKey);
+            return;
+          }
+        }
       }
-      if (e.code === 'KeyV') {
+      if (e.code === 'KeyV' && !this.terminalMenuOpen && !this.commandCircuitOpen) {
         this.sound.unlock();
         this.voice.ensureLoaded();
-        this.commsOpen = !this.commsOpen;
+        this.commsOpen = true;
+        this.vgsBranch = '';
         return;
       }
       if (e.code === 'KeyM') {
         this.sound.toggleMute();
         return;
       }
+      if (e.code === 'KeyO' && !this.terminalMenuOpen) {
+        if (this.player.controlledTurretId) {
+          this.controlTurret(null);
+        } else if (this.commandCircuitOpen) {
+          this.closeCommandCircuit();
+        } else {
+          this.commandCircuitOpen = true;
+          this.commsOpen = false;
+          this.vgsBranch = '';
+          this.resetScopeZoom();
+          this.exitPointerLockSafe();
+        }
+        return;
+      }
       if (e.code === 'Space') {
         this.jumpTapQueued = true;
       }
-      if (e.code === 'KeyQ' && !this.terminalMenuOpen && this.player.alive) {
-        this.packToggleQueued = true;
-        const willActivatePack =
-          this.player.pack === 'energy'
-            ? this.player.packCooldown <= 0
-            : this.player.pack === 'shield'
-              ? !this.player.packActive && this.player.energy > 1
-              : !this.player.packActive && this.player.energy > PACKS.repair.minEnergyToActivate;
-        if (willActivatePack) {
-          this.telemetry.recordPackActivation(this.player.pack);
-          this.sound.playPackCue(this.player.pack);
+      const uiBlocked = this.terminalMenuOpen || this.commandCircuitOpen;
+      if (e.code === 'KeyQ' && !uiBlocked && this.player.alive && !this.player.controlledTurretId) {
+        const depKind = packToDeployableKind(this.player.pack);
+        if (depKind !== null) {
+          this.deployPackQueued = true;
+        } else {
+          this.packToggleQueued = true;
+          const willActivatePack =
+            this.player.pack === 'energy'
+              ? this.player.packCooldown <= 0
+              : this.player.pack === 'shield'
+                ? !this.player.packActive && this.player.energy > 1
+                : !this.player.packActive && this.player.energy > PACKS.repair.minEnergyToActivate;
+          if (willActivatePack) {
+            this.telemetry.recordPackActivation(this.player.pack);
+            this.sound.playPackCue(this.player.pack as 'energy' | 'shield' | 'repair');
+          }
         }
       }
-      if (e.code === 'KeyG' && !this.terminalMenuOpen) {
+      if (e.code === 'KeyH' && !uiBlocked && this.player.alive) {
+        this.useRepairKitQueued = true;
+      }
+      if (e.code === 'KeyX' && !uiBlocked && this.player.alive && !this.player.controlledTurretId) {
+        this.dropMineQueued = true;
+      }
+      if (e.code === 'KeyB' && !uiBlocked && this.player.alive && !this.player.controlledTurretId) {
+        this.placeBeaconQueued = true;
+      }
+      if (e.code === 'KeyG' && !uiBlocked && !this.player.controlledTurretId) {
         this.throwGrenadeQueued = true;
       }
-      if (e.code === 'KeyZ' && !this.terminalMenuOpen && this.player.alive) {
+      if (e.code === 'KeyZ' && !uiBlocked && this.player.alive && !this.player.controlledTurretId) {
         this.zoomLevel = this.zoomLevel === 1 ? 2.5 : this.zoomLevel === 2.5 ? 5 : 1;
         this.world.setZoomLevel(this.zoomLevel);
       }
-      if (e.code === 'KeyF' && !this.terminalMenuOpen) {
+      if (e.code === 'KeyF' && !uiBlocked && !this.player.controlledTurretId) {
         this.passFlagQueued = true;
       }
-      if (e.code === 'KeyC' && !this.terminalMenuOpen) {
+      if (e.code === 'KeyC' && !uiBlocked && !this.player.controlledTurretId) {
         this.cameraMode = this.cameraMode === '1p' ? '3p' : '1p';
         this.resetScopeZoom();
       }
-      if (e.code === 'KeyK' && !this.terminalMenuOpen && this.player.alive) {
+      if (e.code === 'KeyK' && !uiBlocked && this.player.alive) {
         this.resetScopeZoom();
         if (this.mode === 'offline') {
           this.sim.kOutActor(this.player.id);
@@ -1186,11 +1469,11 @@ export class GameEngine {
           this.netClient?.sendKOut();
         }
       }
-      if (e.code === 'KeyE') {
+      if (e.code === 'KeyE' && !this.commandCircuitOpen) {
         if (this.terminalMenuOpen) {
           this.closeTerminalMenu();
         } else {
-          const hit = findActorTerminal(this.baseSystems, this.player);
+          const hit = findActorTerminal(this.baseSystems, this.player, this.deployables);
           if (!this.player.alive || (hit && hit.powered)) {
             this.terminalMenuOpen = true;
             this.resetScopeZoom();
@@ -1210,6 +1493,8 @@ export class GameEngine {
     if (e.code === 'Digit1' && slots[0]) this.switchPlayerWeapon(slots[0]);
     if (e.code === 'Digit2' && slots[1]) this.switchPlayerWeapon(slots[1]);
     if (e.code === 'Digit3' && slots[2]) this.switchPlayerWeapon(slots[2]);
+    if (e.code === 'Digit4' && slots[3]) this.switchPlayerWeapon(slots[3]);
+    if (e.code === 'Digit5' && slots[4]) this.switchPlayerWeapon(slots[4]);
   };
 
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
@@ -1220,7 +1505,7 @@ export class GameEngine {
   };
 
   private readonly handleMouseDown = (e: MouseEvent): void => {
-    if (this.paused || this.terminalMenuOpen) return;
+    if (this.paused || this.terminalMenuOpen || this.commandCircuitOpen) return;
     if (document.pointerLockElement !== this.canvas && e.target === this.canvas) {
       this.requestPointerLockSafe();
     }
@@ -1254,7 +1539,7 @@ export class GameEngine {
 
   private readonly handlePointerLockChange = (): void => {
     const locked = document.pointerLockElement === this.canvas;
-    if (!locked && !this.paused && !this.matchOver && !this.terminalMenuOpen) {
+    if (!locked && !this.paused && !this.matchOver && !this.terminalMenuOpen && !this.commandCircuitOpen) {
       this.pause();
     }
   };
@@ -1419,11 +1704,15 @@ export class GameEngine {
     }
     const forward = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
     const right = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
-    if (this.terminalMenuOpen) {
+    if (this.terminalMenuOpen || this.commandCircuitOpen) {
       this.jumpTapQueued = false;
       this.packToggleQueued = false;
       this.throwGrenadeQueued = false;
       this.passFlagQueued = false;
+      this.useRepairKitQueued = false;
+      this.dropMineQueued = false;
+      this.placeBeaconQueued = false;
+      this.deployPackQueued = false;
       return {
         forward: 0,
         right: 0,
@@ -1438,10 +1727,18 @@ export class GameEngine {
     const packToggle = this.packToggleQueued;
     const throwGrenade = this.throwGrenadeQueued;
     const passFlag = this.passFlagQueued;
+    const useRepairKit = this.useRepairKitQueued;
+    const dropMine = this.dropMineQueued;
+    const placeBeacon = this.placeBeaconQueued;
+    const deployPack = this.deployPackQueued;
     this.jumpTapQueued = false;
     this.packToggleQueued = false;
     this.throwGrenadeQueued = false;
     this.passFlagQueued = false;
+    this.useRepairKitQueued = false;
+    this.dropMineQueued = false;
+    this.placeBeaconQueued = false;
+    this.deployPackQueued = false;
     return {
       forward,
       right,
@@ -1453,6 +1750,10 @@ export class GameEngine {
       packToggle,
       throwGrenade,
       passFlag,
+      useRepairKit,
+      dropMine,
+      placeBeacon,
+      deployPack,
     };
   }
 
@@ -1509,6 +1810,14 @@ export class GameEngine {
             isPlayer: isLocal,
             preferredLineId: ev.lineId,
           });
+      } else if (ev.kind === 'team_order') {
+        this.teamOrders[ev.team] = ev.order;
+        if (ev.team === this.player.team) {
+          const msg = ev.order
+            ? `[CMD] ${ev.issuerName}: ${ev.order.kind.replace('_', ' ').toUpperCase()}`
+            : `[CMD] ${ev.issuerName}: Squad orders cleared`;
+          this.pushFeed(msg, 'comms');
+        }
       } else if (ev.kind === 'roster') {
         const teamName = BASES[ev.team].name;
         if (ev.action === 'join') {
@@ -1695,7 +2004,77 @@ export class GameEngine {
           this.bannerTimer = 2.0;
         }
       } else if (ev.type === 'bounce') {
-        this.sound.playBounce(ev.pos, this.player.pos, ev.surface ?? 'rock');
+        if (ev.weapon === 'blaster') {
+          this.world.spawnBlasterRicochet(ev.pos, ev.normal);
+          this.sound.playTacticalCue('blaster_ricochet', ev.pos, false);
+        } else {
+          this.sound.playBounce(ev.pos, this.player.pos, ev.surface ?? 'rock');
+        }
+      } else if (ev.type === 'elf_beam') {
+        this.world.spawnElfBeam(ev.from, ev.to, ev.team);
+        this.sound.playTacticalCue('elf_zap', ev.to, ev.shooterId === this.localPlayerId);
+      } else if (ev.type === 'target_paint') {
+        this.world.spawnTargeterBeam(ev.from, ev.to, ev.team);
+        if (ev.shooterId === this.localPlayerId) {
+          this.sound.playTacticalCue('targeter_paint', undefined, true);
+        }
+      } else if (ev.type === 'crater') {
+        const isLocal = ev.victimId === this.localPlayerId;
+        this.sound.playTacticalCue('crater_thud', ev.pos, isLocal);
+        if (isLocal) {
+          this.world.vfx.addTrauma(clamp(ev.damage / 55, 0.2, 0.85));
+          if (ev.lethal) {
+            this.bannerText = 'CRATERED!';
+            this.bannerTimer = 2.2;
+          }
+        }
+        if (ev.lethal) {
+          const victim = this.findActorById(ev.victimId);
+          this.pushFeed(`${victim?.name ?? 'Trooper'} cratered!`, 'alert');
+        }
+      } else if (ev.type === 'repair_kit_use') {
+        this.sound.playTacticalCue('repair_kit', ev.pos, ev.actorId === this.localPlayerId);
+        if (ev.actorId === this.localPlayerId) {
+          this.pushFeed('Field Repair Kit activated (+35% HP)', 'normal');
+        }
+      } else if (ev.type === 'drop_pickup') {
+        if (ev.actorId === this.localPlayerId) {
+          this.sound.playTacticalCue('drop_pickup', undefined, true);
+          const parts: string[] = [];
+          if (ev.ammoAdded > 0) parts.push(`+${ev.ammoAdded} ${WEAPONS[ev.weapon]?.name ?? ev.weapon}`);
+          if (ev.grenadesAdded > 0) parts.push(`+${ev.grenadesAdded} Grenade`);
+          if (ev.minesAdded > 0) parts.push(`+${ev.minesAdded} Mine`);
+          if (ev.repairKitAdded) parts.push('+1 Repair Kit');
+          if (parts.length > 0) this.pushFeed(`Scavenged: ${parts.join(', ')}`, 'normal');
+        }
+      } else if (ev.type === 'mine_throw') {
+        this.sound.playTacticalCue('mine_throw', ev.pos, ev.actorId === this.localPlayerId);
+      } else if (ev.type === 'mine_arm') {
+        this.sound.playTacticalCue('mine_arm', ev.pos, false);
+      } else if (ev.type === 'mine_explode') {
+        this.sound.playTacticalCue('mine_disc_boom', ev.pos, false);
+      } else if (ev.type === 'beacon_place') {
+        this.sound.playTacticalCue('beacon_place', ev.pos, ev.actorId === this.localPlayerId);
+        if (ev.actorId === this.localPlayerId) {
+          this.pushFeed('Beacon deployed (18m spot +15% dmg)', 'normal');
+        }
+      } else if (ev.type === 'deploy_place') {
+        this.sound.playTacticalCue('deploy_place', ev.pos, ev.actorId === this.localPlayerId);
+        if (ev.actorId === this.localPlayerId) {
+          this.bannerText = `DEPLOYED ${ev.kind.replace('_', ' ').toUpperCase()}`;
+          this.bannerTimer = 1.8;
+        }
+      } else if (ev.type === 'deploy_fail') {
+        if (ev.actorId === this.localPlayerId) {
+          this.bannerText = ev.reason;
+          this.bannerTimer = 1.8;
+          this.sound.playDryFire();
+        }
+      } else if (ev.type === 'deploy_destroyed') {
+        this.world.spawnExplosion(ev.pos, 5.5, 'plasma', { x: 0, y: 1, z: 0 }, 'metal');
+        if (ev.attackerId === this.localPlayerId) {
+          this.pushFeed(`Destroyed enemy ${ev.kind.replace('_', ' ')}`, 'alert');
+        }
       } else if (ev.type === 'explode') {
         const normal = ev.normal ?? { x: 0, y: 1, z: 0 };
         const surface = ev.surface ?? getSurfaceType(ev.pos, this.world.colliders);
@@ -1746,8 +2125,17 @@ export class GameEngine {
         }
         if (ev.attackerId === this.localPlayerId && ev.victimId !== this.localPlayerId) {
           this.hitmarkerTimer = 0.24;
-          this.hitmarkerAirshot = ev.airshot;
-          if (ev.airshot) {
+          this.hitmarkerAirshot = ev.airshot || Boolean(ev.mineDisc);
+          if (ev.mineDisc) {
+            this.accolade = {
+              label: 'MINE-DISC!',
+              subtext: `${Math.round(ev.damage)} DMG • AIR/FIELD DETONATION`,
+              tier: 'mine_disc',
+              timeLeft: 2.4,
+            };
+            this.sound.playAirshotChime(true);
+            this.pushFeed('MINE-DISC! Direct mine detonation!', 'airshot');
+          } else if (ev.airshot) {
             const info = classifyMidairAccolade(ev.weapon);
             const distM =
               ev.hitDistance !== undefined
@@ -2008,7 +2396,7 @@ export class GameEngine {
       }
       this.sound.playRespawn();
     } else if (this.terminalMenuOpen && this.player.alive) {
-      const termHit = findActorTerminal(this.baseSystems, this.player);
+      const termHit = findActorTerminal(this.baseSystems, this.player, this.deployables);
       if (!termHit || !termHit.powered) {
         this.closeTerminalMenu();
       }
@@ -2129,7 +2517,7 @@ export class GameEngine {
     const playerPrevMaxHealth = this.player.maxHealth;
 
     const input = this.getPlayerInput();
-    if (input.fire && this.player.alive && this.player.ammo[this.player.weapon] <= 0 && this.dryFireTimer <= 0) {
+    if (input.fire && this.player.alive && !this.player.controlledTurretId && !isEnergyOnlyWeapon(this.player.weapon) && this.player.ammo[this.player.weapon] <= 0 && this.dryFireTimer <= 0) {
       this.dryFireTimer = 0.35;
       this.sound.playDryFire();
     }
@@ -2148,7 +2536,13 @@ export class GameEngine {
       this.actors = this.sim.actors;
       this.projectiles = this.sim.projectiles;
       this.ctf = this.sim.ctf;
-    this.baseSystems = this.sim.baseSystems;
+      this.baseSystems = this.sim.baseSystems;
+      this.mines = this.sim.mines;
+      this.beacons = this.sim.beacons;
+      this.deployables = this.sim.deployables;
+      this.droppedPacks = this.sim.droppedPacks;
+      this.paintedTargets = this.sim.paintedTargets;
+      this.teamOrders = this.sim.teamOrders;
     this.voice.setLocalTeam(this.player.team);
       this.handleSimEvents(events, false);
     } else {
@@ -2186,7 +2580,7 @@ export class GameEngine {
       carryingForTel,
       this.player.armorClass ?? 'medium'
     );
-    const termNow = this.player.alive ? findActorTerminal(this.baseSystems, this.player) : null;
+    const termNow = this.player.alive ? findActorTerminal(this.baseSystems, this.player, this.deployables) : null;
     const atPoweredTerm = Boolean(termNow && termNow.powered);
     if (
       playerWasAlive &&
@@ -2397,6 +2791,14 @@ export class GameEngine {
     this.world.syncFlags(this.ctf.flags, dt);
     this.world.syncBaseSystems(this.baseSystems, dt);
     this.world.syncProjectiles(this.projectiles);
+    this.world.syncTacticalObjects(
+      this.mines,
+      this.beacons,
+      this.deployables,
+      this.droppedPacks,
+      this.paintedTargets,
+      dt
+    );
     this.world.updateVfx(dt);
     this.world.updateViewmodel(
       this.player.weapon,
@@ -2404,7 +2806,7 @@ export class GameEngine {
       speedMs,
       this.player.alive,
       this.player.chaingunSpin,
-      effectiveThirdPerson || this.zoomLevel > 1
+      effectiveThirdPerson || this.zoomLevel > 1 || Boolean(this.player.controlledTurretId)
     );
 
     const renT0 = performance.now();
@@ -2425,8 +2827,39 @@ export class GameEngine {
     this.hud.render(this.buildHudSnapshot());
   };
 
+  private findActivePilotedTurret(): { pos: Vec3; label: string; yOff: number } | null {
+    const tid = this.player.controlledTurretId;
+    if (!tid || !this.player.alive) return null;
+    const sys = this.baseSystems.teams[this.player.team];
+    for (let i = 0; i < sys.turrets.length; i++) {
+      const t = sys.turrets[i];
+      if (t.id === tid && t.online && !t.destroyed) {
+        return { pos: t.pos, label: `BASE TURRET ${i + 1}`, yOff: 1.85 };
+      }
+    }
+    for (let i = 0; i < this.deployables.length; i++) {
+      const d = this.deployables[i];
+      if (d.active && d.kind === 'turret' && d.id === tid && d.online) {
+        return { pos: d.pos, label: `DEPLOY TURRET #${d.numId}`, yOff: 1.45 };
+      }
+    }
+    return null;
+  }
+
   private syncCamera(fx: CameraFxOffsets): void {
     if (this.world.isShowcaseCameraActive()) return;
+
+    const piloted = this.findActivePilotedTurret();
+    if (piloted) {
+      this.world.camera.position.set(piloted.pos.x, piloted.pos.y + piloted.yOff, piloted.pos.z);
+      this.world.camera.rotation.order = 'YXZ';
+      this.world.camera.rotation.y = this.player.yaw;
+      this.world.camera.rotation.x = clamp(this.player.pitch, -0.85, 1.1);
+      this.world.camera.rotation.z = 0;
+      this.world.camera.updateMatrixWorld();
+      return;
+    }
+
     const ox = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.x : 0;
     const oy = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.y : 0;
     const oz = this.mode === 'multiplayer' ? this.predictor.renderErrorOffset.z : 0;
@@ -2580,7 +3013,9 @@ export class GameEngine {
     const allowedZoom = resolveScopeZoomForState(
       this.zoomLevel,
       this.player.alive,
-      this.terminalMenuOpen
+      this.terminalMenuOpen,
+      this.commandCircuitOpen,
+      Boolean(this.player.controlledTurretId)
     );
     if (allowedZoom !== this.zoomLevel) {
       this.zoomLevel = allowedZoom;
@@ -2708,11 +3143,11 @@ export class GameEngine {
   }
 
   private computeLeadCaret(): LeadCaretState | null {
-    if (!this.leadIndicatorEnabled || !this.player.alive || this.player.weapon === 'laser') {
+    if (!this.leadIndicatorEnabled || !this.player.alive || this.player.controlledTurretId || this.player.weapon === 'laser') {
       return null;
     }
     const cfg = WEAPONS[this.player.weapon];
-    if (!cfg || cfg.isHitscan) return null;
+    if (!cfg || cfg.isHitscan || cfg.isContinuousBeam || cfg.isTargeter) return null;
 
     const maxRange = Math.min(260, getTeamRadarRange(this.baseSystems, this.player.team));
     const look = getLookDirection(this.player.yaw, this.player.pitch);
@@ -2785,8 +3220,93 @@ export class GameEngine {
     return out;
   }
 
+  private computeMortarArcHint(): MortarArcHint | null {
+    if (!this.player.alive || this.player.weapon !== 'mortar' || this.player.controlledTurretId) {
+      return null;
+    }
+    const pt = this.paintedTargets[this.player.team];
+    if (!pt || !pt.active) return null;
+    this.tmpMortarOrigin.x = this.player.pos.x;
+    this.tmpMortarOrigin.y = this.player.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.16;
+    this.tmpMortarOrigin.z = this.player.pos.z;
+    const sol = computeMortarBallisticAim(
+      this.tmpMortarOrigin,
+      pt.pos,
+      WEAPONS.mortar.muzzleSpeed,
+      WEAPONS.mortar.gravity,
+      220
+    );
+    if (!sol) return null;
+    const proj = this.world.projectToScreen(sol.aimPoint);
+    if (!proj.visible) return null;
+    const dist = Math.hypot(
+      pt.pos.x - this.tmpMortarOrigin.x,
+      pt.pos.z - this.tmpMortarOrigin.z
+    );
+    this.tmpMortarHint.visible = true;
+    this.tmpMortarHint.screenX = proj.x;
+    this.tmpMortarHint.screenY = proj.y;
+    this.tmpMortarHint.distance = dist;
+    this.tmpMortarHint.inRange = sol.inRange;
+    this.tmpMortarHint.timeOfFlight = sol.timeOfFlight;
+    return this.tmpMortarHint;
+  }
+
+  private buildCommandCircuitSnapshot(blips: MinimapBlip[]): CommandCircuitSnapshot {
+    const team = this.player.team;
+    const ownSys = this.baseSystems.teams[team];
+    const turrets: CommandCircuitTurretEntry[] = [];
+    for (let i = 0; i < ownSys.turrets.length; i++) {
+      const t = ownSys.turrets[i];
+      const pilot = this.actors.find((a) => a.alive && a.controlledTurretId === t.id);
+      turrets.push({
+        id: t.id,
+        label: `BASE TURRET ${i + 1}`,
+        kind: 'base',
+        online: t.online && !t.destroyed,
+        hpPct: Math.round((t.health / Math.max(1, t.maxHealth)) * 100),
+        pilotedBy: pilot ? pilot.name : null,
+        pos: t.pos,
+      });
+    }
+    for (let i = 0; i < this.deployables.length; i++) {
+      const d = this.deployables[i];
+      if (!d.active || d.kind !== 'turret' || d.team !== team) continue;
+      const pilot = this.actors.find((a) => a.alive && a.controlledTurretId === d.id);
+      turrets.push({
+        id: d.id,
+        label: `DEPLOY TURRET #${d.numId}`,
+        kind: 'deploy',
+        online: d.online && d.health > 0,
+        hpPct: Math.round((d.health / Math.max(1, d.maxHealth)) * 100),
+        pilotedBy: pilot ? pilot.name : null,
+        pos: d.pos,
+      });
+    }
+    const sensorBubbles: Array<{ x: number; z: number; radius: number }> = [];
+    for (let i = 0; i < this.deployables.length; i++) {
+      const d = this.deployables[i];
+      if (d.active && d.online && d.kind === 'sensor' && d.team === team) {
+        sensorBubbles.push({ x: d.pos.x, z: d.pos.z, radius: DEPLOYABLES.sensor.radarRadius });
+      }
+    }
+    return {
+      open: this.commandCircuitOpen,
+      playerTeam: team,
+      playerPos: this.player.pos,
+      playerYaw: this.player.yaw,
+      radarOnline: ownSys.radar.online,
+      turrets,
+      controlledTurretId: this.player.controlledTurretId ?? null,
+      activeOrder: this.teamOrders[team],
+      paintedTarget: this.paintedTargets[team].active ? this.paintedTargets[team] : null,
+      blips,
+      sensorBubbles,
+    };
+  }
+
   private buildTerminalPrompt(): { visible: boolean; powered: boolean; menuOpen: boolean } {
-    const hit = findActorTerminal(this.baseSystems, this.player);
+    const hit = findActorTerminal(this.baseSystems, this.player, this.deployables);
     if (!this.player.alive) {
       return { visible: true, powered: true, menuOpen: this.terminalMenuOpen };
     }
@@ -2829,16 +3349,50 @@ export class GameEngine {
       blips.push({ x: t.pos.x, z: t.pos.z, kind: 'terminal', online: t.powered });
     }
 
+    for (let ti = 0; ti < ownSys.turrets.length; ti++) {
+      const t = ownSys.turrets[ti];
+      blips.push({
+        x: t.pos.x,
+        z: t.pos.z,
+        kind: this.player.team === 'crimson_talon' ? 'turret_crimson' : 'turret_azure',
+        online: t.online,
+      });
+    }
+    for (let i = 0; i < this.deployables.length; i++) {
+      const d = this.deployables[i];
+      if (!d.active || d.team !== this.player.team) continue;
+      const kind =
+        d.kind === 'turret'
+          ? 'deploy_turret'
+          : d.kind === 'inv'
+            ? 'deploy_inv'
+            : d.kind === 'sensor'
+              ? 'deploy_sensor'
+              : 'deploy_ammo';
+      blips.push({ x: d.pos.x, z: d.pos.z, kind, online: d.online });
+    }
+    for (let i = 0; i < this.beacons.length; i++) {
+      const b = this.beacons[i];
+      if (!b.active || b.team !== this.player.team) continue;
+      blips.push({ x: b.pos.x, z: b.pos.z, kind: 'beacon' });
+    }
+    const pt = this.paintedTargets[this.player.team];
+    if (pt && pt.active) {
+      blips.push({ x: pt.pos.x, z: pt.pos.z, kind: 'painted' });
+    }
+    const ord = this.teamOrders[this.player.team];
+    if (ord && ord.waypoint) {
+      blips.push({ x: ord.waypoint.x, z: ord.waypoint.z, kind: 'waypoint' });
+    }
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
       if (!a.alive || a.id === this.localPlayerId) continue;
       if (a.team === this.player.team) {
         blips.push({ x: a.pos.x, z: a.pos.z, kind: 'ally' });
-      } else {
-        const d = Math.hypot(a.pos.x - this.player.pos.x, a.pos.z - this.player.pos.z);
-        if (d <= radarRange) {
-          blips.push({ x: a.pos.x, z: a.pos.z, kind: 'enemy' });
-        }
+      } else if (
+        isEnemySpottedByTeam(a, this.player.pos, this.player.team, radarRange, this.deployables, this.beacons)
+      ) {
+        blips.push({ x: a.pos.x, z: a.pos.z, kind: 'enemy' });
       }
     }
 
@@ -2874,6 +3428,9 @@ export class GameEngine {
     this.enforceScopeZoomInvariant();
     const scopeTelemetry = this.zoomLevel > 1 ? this.computeScopeTelemetry() : null;
     const leadCaret = this.computeLeadCaret();
+    const mortarArcHint = this.computeMortarArcHint();
+    const minimap = this.buildMinimapSnapshot();
+    const piloted = this.findActivePilotedTurret();
 
     return {
       speedMs,
@@ -2891,7 +3448,11 @@ export class GameEngine {
       packCooldown: this.player.packCooldown,
       beltGrenades: this.player.beltGrenades,
       beltGrenadeKind: (ARMOR_CLASSES[this.player.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).beltGrenade,
-      loadoutSlots: [...this.player.loadoutSlots] as [WeaponId, WeaponId, WeaponId],
+      repairKits: this.player.repairKits,
+      repairKitActive: this.player.repairKitTimer > 0,
+      mines: this.player.mines,
+      beacons: this.player.beacons,
+      loadoutSlots: [...this.player.loadoutSlots],
       weapon: this.player.weapon,
       ammo: { ...this.player.ammo },
       zoomLevel: this.zoomLevel,
@@ -2900,6 +3461,12 @@ export class GameEngine {
       scopeTelemetry,
       accolade: this.accolade,
       leadCaret,
+      mortarArcHint,
+      commandCircuitOpen: this.commandCircuitOpen,
+      commandCircuit: this.commandCircuitOpen && minimap ? this.buildCommandCircuitSnapshot(minimap.blips) : null,
+      controlledTurretLabel: piloted ? piloted.label : null,
+      activeTeamOrder: this.teamOrders[this.player.team],
+      vgsBranch: this.vgsBranch,
       cameraMode: this.cameraMode === '3p' && this.zoomLevel === 1 ? '3p' : '1p',
       terminalPrompt: this.buildTerminalPrompt(),
       basePower: {
@@ -2908,7 +3475,7 @@ export class GameEngine {
         azureGeneratorOnline: this.baseSystems.teams.azure_spire.generator.online,
         azureGeneratorHpPct: Math.round((this.baseSystems.teams.azure_spire.generator.health / this.baseSystems.teams.azure_spire.generator.maxHealth) * 100),
       },
-      minimap: this.buildMinimapSnapshot(),
+      minimap,
       outOfBounds: this.player.outOfBounds,
       alive: this.player.alive,
       respawnTimer: this.player.respawnTimer,

@@ -476,7 +476,17 @@ export function createStarcrestServer(
         }
         case 'select_loadout': {
           if (!session.room) return;
-          session.room.handleSelectLoadout(session.clientId, msg.armorClass, msg.pack);
+          session.room.handleSelectLoadout(session.clientId, msg.armorClass, msg.pack, msg.weapons);
+          break;
+        }
+        case 'turret_control': {
+          if (!session.room) return;
+          session.room.handleTurretControl(session.clientId, msg.turretId);
+          break;
+        }
+        case 'team_order': {
+          if (!session.room) return;
+          session.room.handleTeamOrder(session.clientId, msg.kind, msg.waypoint);
           break;
         }
         case 'k_out': {

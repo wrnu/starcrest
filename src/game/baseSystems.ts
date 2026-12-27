@@ -1,15 +1,19 @@
 import {
-  ARMOR_CLASSES,
   BASES,
-  createDefaultAmmo,
   CTF,
+  getActorMaxAmmo,
+  getActorMaxBeltGrenades,
   getActorMaxEnergy,
+  getActorMaxMines,
   MIDFIELD_STATION,
+  REPAIR_KIT,
   WEAPON_ORDER,
 } from './config';
 import { getHeight } from './terrain';
 import type {
   ActorState,
+  BeaconState,
+  DeployableState,
   ProjectileState,
   Team,
   Vec3,
@@ -226,25 +230,51 @@ export function getTeamRadarRange(state: BaseSystemsState, team: Team): number {
 
 export function findActorTerminal(
   state: BaseSystemsState,
-  actor: ActorState
+  actor: ActorState,
+  deployables?: readonly DeployableState[]
 ): { terminal: InventoryTerminalState; powered: boolean } | null {
-  const candidates: InventoryTerminalState[] = [
-    ...state.teams[actor.team].terminals,
-    state.midfieldTerminal,
-  ];
-  for (let i = 0; i < candidates.length; i++) {
-    const term = candidates[i];
+  const teamTerms = state.teams[actor.team].terminals;
+  for (let i = 0; i < teamTerms.length; i++) {
+    const term = teamTerms[i];
     const hDist = Math.hypot(actor.pos.x - term.pos.x, actor.pos.z - term.pos.z);
     if (hDist <= TERMINAL_HORIZ_RADIUS && Math.abs(actor.pos.y - term.pos.y) <= TERMINAL_VERT_TOLERANCE) {
       return { terminal: term, powered: term.powered };
     }
   }
+  const mid = state.midfieldTerminal;
+  if (
+    Math.hypot(actor.pos.x - mid.pos.x, actor.pos.z - mid.pos.z) <= TERMINAL_HORIZ_RADIUS &&
+    Math.abs(actor.pos.y - mid.pos.y) <= TERMINAL_VERT_TOLERANCE
+  ) {
+    return { terminal: mid, powered: mid.powered };
+  }
+  if (deployables) {
+    const genOnline = state.teams[actor.team].generator.online;
+    for (let i = 0; i < deployables.length; i++) {
+      const d = deployables[i];
+      if (!d.active || d.health <= 0 || d.kind !== 'inv' || d.team !== actor.team) continue;
+      const hDist = Math.hypot(actor.pos.x - d.pos.x, actor.pos.z - d.pos.z);
+      if (hDist <= TERMINAL_HORIZ_RADIUS && Math.abs(actor.pos.y - d.pos.y) <= TERMINAL_VERT_TOLERANCE) {
+        const powered = genOnline;
+        d.powered = powered;
+        d.online = powered && d.health > 0;
+        return {
+          terminal: { id: d.id, team: d.team, pos: d.pos, powered },
+          powered,
+        };
+      }
+    }
+  }
   return null;
 }
 
-export function canActorSwapLoadout(state: BaseSystemsState, actor: ActorState): boolean {
+export function canActorSwapLoadout(
+  state: BaseSystemsState,
+  actor: ActorState,
+  deployables?: readonly DeployableState[]
+): boolean {
   if (!actor.alive) return true;
-  const hit = findActorTerminal(state, actor);
+  const hit = findActorTerminal(state, actor, deployables);
   return hit !== null && hit.powered;
 }
 
@@ -406,9 +436,18 @@ function hasLineOfSight(from: Vec3, to: Vec3, colliders: WorldColliders): boolea
   return true;
 }
 
+export interface TacticalHooksExtra {
+  deployables?: DeployableState[];
+  beacons?: BeaconState[];
+  weaponEvents?: WeaponEvent[];
+  checkMineShot?: StructureDamageHooks['checkMineShot'];
+  getBeaconDamageMult?: StructureDamageHooks['getBeaconDamageMult'];
+}
+
 export function createStructureDamageHooks(
   state: BaseSystemsState,
-  baseEvents: BaseSystemEvent[]
+  baseEvents: BaseSystemEvent[],
+  extra?: TacticalHooksExtra
 ): StructureDamageHooks {
   return {
     onExplosion: (pos, radius, baseDamage, structureMult, attackerId, attackerTeam) => {
@@ -453,6 +492,41 @@ export function createStructureDamageHooks(
         if (rDist < radius + 1.9) {
           const falloff = Math.max(0.25, 1 - Math.max(0, rDist - 1.9) / Math.max(1, radius));
           damageRadar(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
+        }
+      }
+      if (extra?.deployables) {
+        for (let i = 0; i < extra.deployables.length; i++) {
+          const dep = extra.deployables[i];
+          if (!dep.active || dep.health <= 0 || dep.team === attackerTeam) continue;
+          const dDist = Math.hypot(pos.x - dep.pos.x, pos.y - (dep.pos.y + 0.9), pos.z - dep.pos.z);
+          if (dDist < radius + 1.4) {
+            const falloff = Math.max(0.25, 1 - Math.max(0, dDist - 1.4) / Math.max(1, radius));
+            dep.health = Math.max(0, dep.health - baseDamage * structureMult * falloff);
+            if (dep.health <= 0) {
+              dep.active = false;
+              dep.online = false;
+              extra.weaponEvents?.push({
+                type: 'deploy_destroyed',
+                deployableId: dep.id,
+                team: dep.team,
+                kind: dep.kind,
+                attackerId,
+                pos: { ...dep.pos },
+              });
+            }
+          }
+        }
+      }
+      if (extra?.beacons) {
+        for (let i = 0; i < extra.beacons.length; i++) {
+          const b = extra.beacons[i];
+          if (!b.active || b.health <= 0 || b.team === attackerTeam) continue;
+          const bDist = Math.hypot(pos.x - b.pos.x, pos.y - (b.pos.y + 0.5), pos.z - b.pos.z);
+          if (bDist < radius + 0.9) {
+            const falloff = Math.max(0.3, 1 - Math.max(0, bDist - 0.9) / Math.max(1, radius));
+            b.health = Math.max(0, b.health - baseDamage * structureMult * falloff);
+            if (b.health <= 0) b.active = false;
+          }
         }
       }
     },
@@ -528,6 +602,26 @@ export function createStructureDamageHooks(
           }
         }
       }
+      if (extra?.deployables) {
+        for (let i = 0; i < extra.deployables.length; i++) {
+          const dep = extra.deployables[i];
+          if (!dep.active || dep.health <= 0 || dep.team === attackerTeam) continue;
+          const dHit = hitSphere(dep.pos.x, dep.pos.y + 0.9, dep.pos.z, 1.25);
+          if (dHit && (!best || dHit.t < best.t)) {
+            best = { ...dHit, targetKind: 'deployable', team: dep.team, deployableId: dep.id };
+          }
+        }
+      }
+      if (extra?.beacons) {
+        for (let i = 0; i < extra.beacons.length; i++) {
+          const b = extra.beacons[i];
+          if (!b.active || b.health <= 0 || b.team === attackerTeam) continue;
+          const bHit = hitSphere(b.pos.x, b.pos.y + 0.45, b.pos.z, 0.75);
+          if (bHit && (!best || bHit.t < best.t)) {
+            best = { ...bHit, targetKind: 'beacon', team: b.team, beaconId: b.id };
+          }
+        }
+      }
       return best;
     },
 
@@ -539,6 +633,29 @@ export function createStructureDamageHooks(
         if (tur) damageTurret(state, tur, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'radar') {
         damageRadar(state, hit.team, damage, attackerId, baseEvents);
+      } else if (hit.targetKind === 'deployable' && hit.deployableId && extra?.deployables) {
+        const dep = extra.deployables.find((d) => d.id === hit.deployableId && d.active);
+        if (dep && dep.health > 0) {
+          dep.health = Math.max(0, dep.health - damage);
+          if (dep.health <= 0) {
+            dep.active = false;
+            dep.online = false;
+            extra.weaponEvents?.push({
+              type: 'deploy_destroyed',
+              deployableId: dep.id,
+              team: dep.team,
+              kind: dep.kind,
+              attackerId,
+              pos: { ...dep.pos },
+            });
+          }
+        }
+      } else if (hit.targetKind === 'beacon' && hit.beaconId !== undefined && extra?.beacons) {
+        const b = extra.beacons.find((item) => item.id === hit.beaconId && item.active);
+        if (b && b.health > 0) {
+          b.health = Math.max(0, b.health - damage);
+          if (b.health <= 0) b.active = false;
+        }
       }
     },
 
@@ -580,8 +697,22 @@ export function createStructureDamageHooks(
         return { x: sys.radar.pos.x, y: sys.radar.pos.y + 1.6, z: sys.radar.pos.z };
       }
 
+      // Priority 4: Allied Deployables
+      if (extra?.deployables) {
+        for (let i = 0; i < extra.deployables.length; i++) {
+          const dep = extra.deployables[i];
+          if (!dep.active || dep.team !== actor.team || dep.health >= dep.maxHealth) continue;
+          if (checkTarget(dep.pos, 0.9)) {
+            dep.health = Math.min(dep.maxHealth, dep.health + healAmount);
+            return { x: dep.pos.x, y: dep.pos.y + 0.9, z: dep.pos.z };
+          }
+        }
+      }
+
       return null;
     },
+    checkMineShot: extra?.checkMineShot,
+    getBeaconDamageMult: extra?.getBeaconDamageMult,
   };
 }
 
@@ -596,7 +727,9 @@ export function stepBaseSystems(
   nextProjId: { value: number },
   colliders: WorldColliders,
   dt: number,
-  weaponEvents: WeaponEvent[]
+  weaponEvents: WeaponEvent[],
+  deployables?: readonly DeployableState[],
+  pilotedTurretIds?: ReadonlySet<string>
 ): BaseSystemEvent[] {
   const baseEvents: BaseSystemEvent[] = [];
   const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
@@ -615,15 +748,14 @@ export function stepBaseSystems(
   }
   syncBasePowerFlags(state);
 
-  // 2. Step Inventory Terminals (instant repair + ammo & grenade refill + energy recharge)
-  const fullAmmo = createDefaultAmmo();
+  // 2. Step Inventory Terminals & Powered Remote Inv Stations (repair + ammo/grenade/mine/beacon/kit refill)
   for (let i = 0; i < actors.length; i++) {
     const actor = actors[i];
     actor.atTerminal = false;
     actor.atTerminalPowered = false;
     if (!actor.alive) continue;
 
-    const hit = findActorTerminal(state, actor);
+    const hit = findActorTerminal(state, actor, deployables);
     if (!hit) continue;
 
     actor.atTerminal = true;
@@ -641,14 +773,28 @@ export function stepBaseSystems(
     let ammoRefilled = false;
     for (let w = 0; w < WEAPON_ORDER.length; w++) {
       const wid = WEAPON_ORDER[w];
-      if (actor.ammo[wid] < fullAmmo[wid]) {
-        actor.ammo[wid] = fullAmmo[wid];
+      const maxA = getActorMaxAmmo(wid, actor.pack);
+      if (maxA > 0 && actor.ammo[wid] < maxA) {
+        actor.ammo[wid] = maxA;
         ammoRefilled = true;
       }
     }
-    const cls = ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
-    if (actor.beltGrenades < cls.maxBeltGrenades) {
-      actor.beltGrenades = cls.maxBeltGrenades;
+    const maxGrenades = getActorMaxBeltGrenades(actor.armorClass ?? 'medium', actor.pack);
+    if (actor.beltGrenades < maxGrenades) {
+      actor.beltGrenades = maxGrenades;
+      ammoRefilled = true;
+    }
+    const maxMines = getActorMaxMines(actor.pack);
+    if (actor.mines < maxMines) {
+      actor.mines = maxMines;
+      ammoRefilled = true;
+    }
+    if (actor.beacons < 3) {
+      actor.beacons = 3;
+      ammoRefilled = true;
+    }
+    if (actor.repairKits < REPAIR_KIT.MAX_KITS) {
+      actor.repairKits = REPAIR_KIT.MAX_KITS;
       ammoRefilled = true;
     }
 
@@ -673,6 +819,9 @@ export function stepBaseSystems(
       if (tur.cooldown > 0) tur.cooldown = Math.max(0, tur.cooldown - dt);
       if (!tur.online) {
         tur.targetId = null;
+        continue;
+      }
+      if (pilotedTurretIds && pilotedTurretIds.has(tur.id)) {
         continue;
       }
 

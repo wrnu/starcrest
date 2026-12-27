@@ -43,6 +43,13 @@ function makeActor(
     maxEnergy,
     beltGrenades: cls.maxBeltGrenades,
     beltGrenadeCooldown: 0,
+    repairKits: 1,
+    repairKitTimer: 0,
+    mines: 3,
+    mineCooldown: 0,
+    beacons: 3,
+    beaconCooldown: 0,
+    controlledTurretId: null,
     loadoutSlots: [...cls.defaultWeapons],
     pos: { ...pos },
     vel: { x: 0, y: 0, z: 0 },
@@ -91,8 +98,8 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     expect(heavy.maxEnergy).toBe(95);
 
     expect(light.loadoutSlots).toEqual(['discus', 'chaingun', 'laser']);
-    expect(med.loadoutSlots).toEqual(['discus', 'chaingun', 'grenade']);
-    expect(heavy.loadoutSlots).toEqual(['discus', 'plasma', 'mortar']);
+    expect(med.loadoutSlots).toEqual(['discus', 'chaingun', 'grenade', 'plasma']);
+    expect(heavy.loadoutSlots).toEqual(['discus', 'plasma', 'mortar', 'chaingun', 'elf']);
 
     // Light jets climb noticeably faster than Heavy
     for (let i = 0; i < 60; i++) {

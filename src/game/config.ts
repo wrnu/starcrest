@@ -25,6 +25,10 @@ export const PHYSICS = {
   GROUND_SNAP_DIST: 0.4,
   CREST_LAUNCH_NORMAL_VEL: 2.2,
 
+  CRATER_GROUND_THRESHOLD: 24.0,
+  CRATER_WALL_THRESHOLD: 26.0,
+  CRATER_DAMAGE_SCALE: 2.25,
+
   MAX_ENERGY: 100,
   JET_DRAIN: 28,
   JET_RECHARGE: 18,
@@ -40,6 +44,18 @@ export const PHYSICS = {
   AIR_DRAG_ENVELOPE_RATIO: 0.78,
   AIR_DRAG_ENVELOPE_GAIN: 1.50,
   MAX_HORIZ_SPEED: 95,
+} as const;
+
+export const REPAIR_KIT = {
+  MAX_KITS: 1,
+  HEAL_FRACTION: 0.35,
+  DURATION_SEC: 2.5,
+} as const;
+
+export const DEATH_DROPS = {
+  MAX_ACTIVE: 16,
+  LIFETIME_SEC: 30.0,
+  PICKUP_RADIUS: 2.4,
 } as const;
 
 export const MAP = {
@@ -266,7 +282,9 @@ export interface ArmorClassConfig {
   impulseScale: number;
   airDragCoeff: number;
   visualScale: [number, number, number];
-  defaultWeapons: [WeaponId, WeaponId, WeaponId];
+  maxWeaponSlots: 3 | 4 | 5;
+  defaultWeapons: WeaponId[];
+  allowedWeapons: readonly WeaponId[];
   defaultPack: PackId;
   beltGrenade: BeltGrenadeKind;
   maxBeltGrenades: number;
@@ -287,7 +305,9 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     impulseScale: 1.22,
     airDragCoeff: 0.0016,
     visualScale: [0.90, 0.96, 0.90],
+    maxWeaponSlots: 3,
     defaultWeapons: ['discus', 'chaingun', 'laser'],
+    allowedWeapons: ['discus', 'chaingun', 'grenade', 'laser', 'plasma', 'elf', 'blaster', 'targeter'],
     defaultPack: 'energy',
     beltGrenade: 'impulse',
     maxBeltGrenades: 3,
@@ -306,7 +326,9 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     impulseScale: 1.0,
     airDragCoeff: 0.0021,
     visualScale: [1.0, 1.0, 1.0],
-    defaultWeapons: ['discus', 'chaingun', 'grenade'],
+    maxWeaponSlots: 4,
+    defaultWeapons: ['discus', 'chaingun', 'grenade', 'plasma'],
+    allowedWeapons: ['discus', 'chaingun', 'grenade', 'plasma', 'elf', 'blaster', 'targeter'],
     defaultPack: 'shield',
     beltGrenade: 'frag',
     maxBeltGrenades: 3,
@@ -325,7 +347,9 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     impulseScale: 0.65,
     airDragCoeff: 0.0031,
     visualScale: [1.18, 1.08, 1.16],
-    defaultWeapons: ['discus', 'plasma', 'mortar'],
+    maxWeaponSlots: 5,
+    defaultWeapons: ['discus', 'plasma', 'mortar', 'chaingun', 'elf'],
+    allowedWeapons: ['discus', 'chaingun', 'grenade', 'mortar', 'plasma', 'elf', 'blaster', 'targeter'],
     defaultPack: 'repair',
     beltGrenade: 'frag',
     maxBeltGrenades: 3,
@@ -343,6 +367,7 @@ export const PACKS = {
     burstEnergy: 35,
     burstDurationSec: 1.4,
     cooldownSec: 14.0,
+    isDeployable: false,
   },
   shield: {
     id: 'shield' as PackId,
@@ -350,6 +375,7 @@ export const PACKS = {
     passiveDrainPerSec: 3.5,
     absorbFraction: 0.65,
     energyPerHpAbsorbed: 0.8,
+    isDeployable: false,
   },
   repair: {
     id: 'repair' as PackId,
@@ -359,10 +385,46 @@ export const PACKS = {
     beamRange: 16.0,
     targetHealPerSec: 38.0,
     selfHealPerSec: 12.0,
+    isDeployable: false,
+  },
+  ammo_pack: {
+    id: 'ammo_pack' as PackId,
+    name: 'Ammo Pack',
+    ammoMult: 1.5,
+    extraGrenades: 2,
+    extraMines: 2,
+    deployCooldownSec: 15.0,
+    isDeployable: true,
+  },
+  deploy_turret: {
+    id: 'deploy_turret' as PackId,
+    name: 'Deploy Turret',
+    deployCooldownSec: 10.0,
+    isDeployable: true,
+  },
+  deploy_inv: {
+    id: 'deploy_inv' as PackId,
+    name: 'Remote Inv',
+    deployCooldownSec: 12.0,
+    isDeployable: true,
+  },
+  deploy_sensor: {
+    id: 'deploy_sensor' as PackId,
+    name: 'Pulse Sensor',
+    deployCooldownSec: 10.0,
+    isDeployable: true,
   },
 } as const;
 
-export const PACK_ORDER: readonly PackId[] = ['energy', 'shield', 'repair'];
+export const PACK_ORDER: readonly PackId[] = [
+  'energy',
+  'shield',
+  'repair',
+  'ammo_pack',
+  'deploy_turret',
+  'deploy_inv',
+  'deploy_sensor',
+];
 
 export const BELT_GRENADES: Record<
   BeltGrenadeKind,
@@ -442,9 +504,13 @@ export interface WeaponConfig {
   restitution: number;
   hitRadius: number;
   isHitscan?: boolean;
+  isContinuousBeam?: boolean;
+  isTargeter?: boolean;
   maxRange?: number;
   energyCost?: number;
   minEnergy?: number;
+  targetEnergyDrainPerSec?: number;
+  tugAccel?: number;
   structureDamageMult?: number;
 }
 
@@ -586,6 +652,84 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     hitRadius: 1.15,
     structureDamageMult: 1.15,
   },
+  elf: {
+    id: 'elf',
+    name: 'ELF Projector',
+    key: '4',
+    muzzleSpeed: 0,
+    inheritance: 0,
+    gravity: 0,
+    cooldown: 0.08,
+    spinUp: 0,
+    spreadRad: 0,
+    directDamage: 14,
+    splashDamageMin: 0,
+    splashRadius: 0,
+    knockback: 0,
+    selfDamageCap: 0,
+    maxAmmo: 0,
+    maxAge: 0.1,
+    bounces: 0,
+    restitution: 0,
+    hitRadius: 0.9,
+    isContinuousBeam: true,
+    maxRange: 28,
+    energyCost: 4,
+    minEnergy: 2,
+    targetEnergyDrainPerSec: 32,
+    tugAccel: 9.0,
+    structureDamageMult: 0.35,
+  },
+  blaster: {
+    id: 'blaster',
+    name: 'Blaster',
+    key: '4',
+    muzzleSpeed: 140,
+    inheritance: 0.5,
+    gravity: 0,
+    cooldown: 0.24,
+    spinUp: 0,
+    spreadRad: 0.004,
+    directDamage: 28,
+    splashDamageMin: 0,
+    splashRadius: 0,
+    knockback: 4,
+    selfDamageCap: 14,
+    maxAmmo: 0,
+    maxAge: 1.8,
+    bounces: 3,
+    restitution: 1.0,
+    hitRadius: 0.65,
+    energyCost: 6,
+    minEnergy: 6,
+    structureDamageMult: 0.85,
+  },
+  targeter: {
+    id: 'targeter',
+    name: 'Targeting Laser',
+    key: '5',
+    muzzleSpeed: 0,
+    inheritance: 0,
+    gravity: 0,
+    cooldown: 0.08,
+    spinUp: 0,
+    spreadRad: 0,
+    directDamage: 0,
+    splashDamageMin: 0,
+    splashRadius: 0,
+    knockback: 0,
+    selfDamageCap: 0,
+    maxAmmo: 0,
+    maxAge: 0.1,
+    bounces: 0,
+    restitution: 0,
+    hitRadius: 0.5,
+    isTargeter: true,
+    maxRange: 420,
+    energyCost: 0,
+    minEnergy: 0,
+    structureDamageMult: 0,
+  },
 };
 
 export const WEAPON_ORDER: WeaponId[] = [
@@ -595,17 +739,74 @@ export const WEAPON_ORDER: WeaponId[] = [
   'laser',
   'mortar',
   'plasma',
+  'elf',
+  'blaster',
+  'targeter',
 ];
 
-export function createDefaultAmmo(): Record<WeaponId, number> {
+export function isEnergyOnlyWeapon(weapon: WeaponId): boolean {
+  return WEAPONS[weapon].maxAmmo === 0;
+}
+
+export function getActorMaxAmmo(weapon: WeaponId, pack: PackId = 'shield'): number {
+  const base = WEAPONS[weapon].maxAmmo;
+  if (base <= 0) return 0;
+  return pack === 'ammo_pack' ? Math.round(base * PACKS.ammo_pack.ammoMult) : base;
+}
+
+export function getActorMaxBeltGrenades(armorClass: ArmorClassId, pack: PackId = 'shield'): number {
+  const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
+  return cls.maxBeltGrenades + (pack === 'ammo_pack' ? PACKS.ammo_pack.extraGrenades : 0);
+}
+
+export function getActorMaxMines(pack: PackId = 'shield'): number {
+  return 3 + (pack === 'ammo_pack' ? PACKS.ammo_pack.extraMines : 0);
+}
+
+export function createDefaultAmmo(pack: PackId = 'shield'): Record<WeaponId, number> {
   return {
-    discus: WEAPONS.discus.maxAmmo,
-    chaingun: WEAPONS.chaingun.maxAmmo,
-    grenade: WEAPONS.grenade.maxAmmo,
-    laser: WEAPONS.laser.maxAmmo,
-    mortar: WEAPONS.mortar.maxAmmo,
-    plasma: WEAPONS.plasma.maxAmmo,
+    discus: getActorMaxAmmo('discus', pack),
+    chaingun: getActorMaxAmmo('chaingun', pack),
+    grenade: getActorMaxAmmo('grenade', pack),
+    laser: getActorMaxAmmo('laser', pack),
+    mortar: getActorMaxAmmo('mortar', pack),
+    plasma: getActorMaxAmmo('plasma', pack),
+    elf: 0,
+    blaster: 0,
+    targeter: 0,
   };
+}
+
+export function sanitizeLoadoutWeapons(
+  armorClass: ArmorClassId,
+  requested?: readonly WeaponId[]
+): WeaponId[] {
+  const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
+  const maxSlots = cls.maxWeaponSlots;
+  const allowed = cls.allowedWeapons;
+  const out: WeaponId[] = [];
+
+  if (requested && requested.length > 0) {
+    for (let i = 0; i < requested.length && out.length < maxSlots; i++) {
+      const w = requested[i];
+      if (allowed.includes(w) && !out.includes(w)) {
+        out.push(w);
+      }
+    }
+  }
+  for (let i = 0; i < cls.defaultWeapons.length && out.length < maxSlots; i++) {
+    const w = cls.defaultWeapons[i];
+    if (allowed.includes(w) && !out.includes(w)) {
+      out.push(w);
+    }
+  }
+  for (let i = 0; i < allowed.length && out.length < maxSlots; i++) {
+    const w = allowed[i];
+    if (!out.includes(w)) {
+      out.push(w);
+    }
+  }
+  return out;
 }
 
 export function getActorMaxEnergy(armorClass: ArmorClassId, pack: PackId): number {
@@ -616,7 +817,8 @@ export function getActorMaxEnergy(armorClass: ArmorClassId, pack: PackId): numbe
 export function applyArmorClassToActor(
   actor: ActorState,
   armorClass: ArmorClassId,
-  pack?: PackId
+  pack?: PackId,
+  weapons?: readonly WeaponId[]
 ): void {
   const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
   const resolvedPack = pack ?? cls.defaultPack;
@@ -632,13 +834,19 @@ export function applyArmorClassToActor(
   if (actor.alive) {
     actor.energy = actor.maxEnergy;
   }
-  actor.loadoutSlots = [...cls.defaultWeapons] as [WeaponId, WeaponId, WeaponId];
+  actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, weapons);
   if (!actor.loadoutSlots.includes(actor.weapon)) {
     actor.weapon = actor.loadoutSlots[0];
   }
-  actor.beltGrenades = cls.maxBeltGrenades;
+  actor.beltGrenades = getActorMaxBeltGrenades(cls.id, resolvedPack);
   actor.beltGrenadeCooldown = 0;
-  const fullAmmo = createDefaultAmmo();
+  actor.mines = getActorMaxMines(resolvedPack);
+  actor.mineCooldown = 0;
+  actor.beacons = 3;
+  actor.beaconCooldown = 0;
+  actor.repairKits = REPAIR_KIT.MAX_KITS;
+  actor.repairKitTimer = 0;
+  const fullAmmo = createDefaultAmmo(resolvedPack);
   for (const wid of WEAPON_ORDER) {
     actor.ammo[wid] = fullAmmo[wid];
   }

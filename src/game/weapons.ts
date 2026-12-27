@@ -1,11 +1,13 @@
-import { ARMOR_CLASSES, BELT_GRENADES, CTF, getActorMaxEnergy, PACKS, PHYSICS, WEAPONS } from './config';
+import { ARMOR_CLASSES, BELT_GRENADES, CTF, getActorMaxEnergy, isEnergyOnlyWeapon, PACKS, PHYSICS, WEAPONS } from './config';
 import { applyRadialImpulse, getAltitudeAboveSupport } from './physics';
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import type {
   ActorState,
   BeltGrenadeKind,
+  DeployableKind,
   PackId,
+  PaintedTargetState,
   ProjectileState,
   SurfaceType,
   Team,
@@ -24,7 +26,7 @@ export type WeaponEvent =
       shooterPos?: Vec3;
       isBeltGrenade?: boolean;
     }
-  | { type: 'bounce'; pos: Vec3; normal?: Vec3; surface?: SurfaceType }
+  | { type: 'bounce'; pos: Vec3; normal?: Vec3; surface?: SurfaceType; weapon?: WeaponId }
   | {
       type: 'explode';
       weapon: WeaponId;
@@ -47,6 +49,7 @@ export type WeaponEvent =
       hitDistance?: number;
       victimSpeed?: number;
       shieldAbsorbed?: boolean;
+      mineDisc?: boolean;
     }
   | {
       type: 'kill';
@@ -84,15 +87,103 @@ export type WeaponEvent =
       from: Vec3;
       to: Vec3;
       team: Team;
+    }
+  | {
+      type: 'crater';
+      victimId: string;
+      damage: number;
+      impactSpeed: number;
+      kind: 'ground' | 'wall';
+      pos: Vec3;
+      lethal: boolean;
+    }
+  | {
+      type: 'repair_kit_use';
+      actorId: string;
+      pos: Vec3;
+    }
+  | {
+      type: 'drop_pickup';
+      actorId: string;
+      weapon: WeaponId;
+      ammoAdded: number;
+      grenadesAdded: number;
+      minesAdded: number;
+      repairKitAdded: boolean;
+      pos: Vec3;
+    }
+  | {
+      type: 'elf_beam';
+      shooterId: string;
+      targetId: string;
+      from: Vec3;
+      to: Vec3;
+      team: Team;
+    }
+  | {
+      type: 'target_paint';
+      shooterId: string;
+      team: Team;
+      from: Vec3;
+      to: Vec3;
+    }
+  | {
+      type: 'mine_throw';
+      actorId: string;
+      team: Team;
+      pos: Vec3;
+    }
+  | {
+      type: 'mine_arm';
+      mineId: number;
+      team: Team;
+      pos: Vec3;
+    }
+  | {
+      type: 'mine_explode';
+      mineId: number;
+      team: Team;
+      pos: Vec3;
+      radius: number;
+      mineDisc: boolean;
+      attackerId: string;
+    }
+  | {
+      type: 'beacon_place';
+      actorId: string;
+      team: Team;
+      pos: Vec3;
+    }
+  | {
+      type: 'deploy_place';
+      actorId: string;
+      team: Team;
+      kind: DeployableKind;
+      pos: Vec3;
+    }
+  | {
+      type: 'deploy_fail';
+      actorId: string;
+      reason: string;
+    }
+  | {
+      type: 'deploy_destroyed';
+      deployableId: string;
+      team: Team;
+      kind: DeployableKind;
+      attackerId: string;
+      pos: Vec3;
     };
 
 export interface StructureHitResult {
   t: number;
   point: Vec3;
   normal: Vec3;
-  targetKind: 'generator' | 'turret' | 'radar';
+  targetKind: 'generator' | 'turret' | 'radar' | 'deployable' | 'beacon';
   team: Team;
   turretIndex?: number;
+  deployableId?: string;
+  beaconId?: number;
 }
 
 export interface StructureDamageHooks {
@@ -131,6 +222,15 @@ export interface StructureDamageHooks {
     range: number,
     healAmount: number
   ) => Vec3 | null;
+  checkMineShot?: (
+    from: Vec3,
+    to: Vec3,
+    shooterId: string,
+    shooterTeam: Team,
+    weapon: WeaponId,
+    events: WeaponEvent[]
+  ) => { t: number; point: Vec3 } | null;
+  getBeaconDamageMult?: (victim: ActorState, attackerTeam: Team) => number;
 }
 
 export interface RewoundActorPose {
@@ -156,9 +256,11 @@ export interface MidairAccoladeInfo {
 export function resolveScopeZoomForState(
   zoomLevel: 1 | 2.5 | 5,
   alive: boolean,
-  terminalMenuOpen: boolean
+  terminalMenuOpen: boolean,
+  commandCircuitOpen = false,
+  pilotingTurret = false
 ): 1 | 2.5 | 5 {
-  if (!alive || terminalMenuOpen) return 1;
+  if (!alive || terminalMenuOpen || commandCircuitOpen || pilotingTurret) return 1;
   return zoomLevel;
 }
 
@@ -289,6 +391,103 @@ export function solveBallisticIntercept(
     z: shooterPos.z + dz + vz * t,
   };
   return { aimPoint, timeOfFlight: t, distance };
+}
+
+export interface MortarBallisticSolution {
+  pitchRad: number;
+  yawRad: number;
+  aimPoint: Vec3;
+  timeOfFlight: number;
+  inRange: boolean;
+}
+
+/**
+ * Pure quadratic projectile-motion solver for Fusion Mortar firing at a painted target.
+ * Selects the lower direct-arc solution if terrain-clear, otherwise falls back to the high arc.
+ */
+export function computeMortarBallisticAim(
+  origin: Vec3,
+  target: Vec3,
+  speed: number,
+  gravity: number,
+  maxRange = 220
+): MortarBallisticSolution | null {
+  if (!Number.isFinite(speed) || speed <= 1 || !Number.isFinite(gravity) || gravity <= 0.1) {
+    return null;
+  }
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const dz = target.z - origin.z;
+  const horizDist = Math.hypot(dx, dz);
+  if (horizDist < 1.0) return null;
+
+  const yawRad = Math.atan2(-dx, -dz);
+  const v2 = speed * speed;
+  const k = (gravity * horizDist * horizDist) / (2 * v2);
+  const disc = horizDist * horizDist - 4 * k * (dy + k);
+
+  if (horizDist > maxRange || disc < 0) {
+    const fallbackPitch = Math.PI * 0.25;
+    const cosP = Math.cos(fallbackPitch);
+    return {
+      pitchRad: fallbackPitch,
+      yawRad,
+      aimPoint: {
+        x: origin.x - Math.sin(yawRad) * cosP * Math.min(horizDist, maxRange),
+        y: origin.y + Math.sin(fallbackPitch) * Math.min(horizDist, maxRange),
+        z: origin.z - Math.cos(yawRad) * cosP * Math.min(horizDist, maxRange),
+      },
+      timeOfFlight: horizDist / Math.max(1, speed * cosP),
+      inRange: false,
+    };
+  }
+
+  const sqrtD = Math.sqrt(disc);
+  const uLow = (horizDist - sqrtD) / (2 * k);
+  const uHigh = (horizDist + sqrtD) / (2 * k);
+
+  const pitchLow = Math.atan(uLow);
+  const pitchHigh = Math.atan(uHigh);
+
+  const clearsTerrain = (pitch: number): boolean => {
+    const cosP = Math.cos(pitch);
+    if (cosP < 0.08) return false;
+    const tof = horizDist / (speed * cosP);
+    const vx = (-Math.sin(yawRad) * cosP) * speed;
+    const vy = Math.sin(pitch) * speed;
+    const vz = (-Math.cos(yawRad) * cosP) * speed;
+    for (let i = 1; i <= 5; i++) {
+      const t = (tof * i) / 6;
+      const sx = origin.x + vx * t;
+      const sy = origin.y + vy * t - 0.5 * gravity * t * t;
+      const sz = origin.z + vz * t;
+      if (sy <= getHeight(sx, sz) + 0.4) return false;
+    }
+    return true;
+  };
+
+  let chosenPitch = pitchLow;
+  if (!clearsTerrain(pitchLow) && clearsTerrain(pitchHigh)) {
+    chosenPitch = pitchHigh;
+  }
+  chosenPitch = Math.max(-1.35, Math.min(1.42, chosenPitch));
+
+  const cosP = Math.cos(chosenPitch);
+  const timeOfFlight = horizDist / Math.max(1, speed * cosP);
+  const aimDist = Math.min(horizDist, 120);
+  const aimPoint: Vec3 = {
+    x: origin.x - Math.sin(yawRad) * cosP * aimDist,
+    y: origin.y + Math.sin(chosenPitch) * aimDist,
+    z: origin.z - Math.cos(yawRad) * cosP * aimDist,
+  };
+
+  return {
+    pitchRad: chosenPitch,
+    yawRad,
+    aimPoint,
+    timeOfFlight,
+    inRange: true,
+  };
 }
 
 export function computeInheritedVelocity(
@@ -614,6 +813,12 @@ export function updateWeaponCooldowns(
   if (actor.packCooldown > 0) {
     actor.packCooldown = Math.max(0, actor.packCooldown - dt);
   }
+  if (actor.mineCooldown > 0) {
+    actor.mineCooldown = Math.max(0, actor.mineCooldown - dt);
+  }
+  if (actor.beaconCooldown > 0) {
+    actor.beaconCooldown = Math.max(0, actor.beaconCooldown - dt);
+  }
   if (actor.weapon === 'chaingun' && firing && actor.alive && actor.ammo.chaingun > 0) {
     actor.chaingunSpin = Math.min(WEAPONS.chaingun.spinUp, actor.chaingunSpin + dt);
   } else {
@@ -760,6 +965,273 @@ export function raycastTerrain(from: Vec3, dir: Vec3, maxDist: number): { dist: 
   return null;
 }
 
+function hasBeamLineOfSight(from: Vec3, to: Vec3, colliders?: WorldColliders): boolean {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < 0.5) return true;
+  if (colliders && segmentBoxHit(from, to, colliders)) return false;
+  const steps = Math.max(2, Math.min(10, Math.ceil(dist / 4)));
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    const x = from.x + dx * t;
+    const y = from.y + dy * t;
+    const z = from.z + dz * t;
+    if (y <= getHeight(x, z) + 0.15) return false;
+  }
+  return true;
+}
+
+/**
+ * Steps the continuous ELF Projector lightning beam: drains shooter energy (4/s),
+ * strips enemy energy (32/s) and Shield Pack, deals 14/s HP (bypassing shield absorb),
+ * and applies grounding tug toward the shooter.
+ */
+export function stepElfBeam(
+  actor: ActorState,
+  firing: boolean,
+  aimDir: Vec3,
+  actors: ActorState[],
+  colliders: WorldColliders | undefined,
+  dt: number,
+  events: WeaponEvent[],
+  structureHooks?: StructureDamageHooks
+): boolean {
+  if (!actor.alive || actor.weapon !== 'elf' || !firing || dt <= 0) return false;
+  const cfg = WEAPONS.elf;
+  const minEn = cfg.minEnergy ?? 2;
+  if (actor.energy <= minEn) return false;
+
+  actor.energy = Math.max(0, actor.energy - (cfg.energyCost ?? 4) * dt);
+  actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
+
+  const normL = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const lx = aimDir.x / normL;
+  const ly = aimDir.y / normL;
+  const lz = aimDir.z / normL;
+  const muzzlePos: Vec3 = {
+    x: actor.pos.x + lx * 0.9,
+    y: actor.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.16 + ly * 0.9,
+    z: actor.pos.z + lz * 0.9,
+  };
+  const maxRange = cfg.maxRange ?? 28;
+  const minDot = Math.cos((14 * Math.PI) / 180);
+
+  let bestTarget: ActorState | null = null;
+  let bestDist = maxRange;
+  for (let i = 0; i < actors.length; i++) {
+    const other = actors[i];
+    if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+    const cx = other.pos.x;
+    const cy = other.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55;
+    const cz = other.pos.z;
+    const dx = cx - muzzlePos.x;
+    const dy = cy - muzzlePos.y;
+    const dz = cz - muzzlePos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > bestDist || dist < 0.2) continue;
+    const dot = (dx * lx + dy * ly + dz * lz) / dist;
+    if (dot < minDot) continue;
+    if (!hasBeamLineOfSight(muzzlePos, { x: cx, y: cy, z: cz }, colliders)) continue;
+    bestDist = dist;
+    bestTarget = other;
+  }
+
+  if (bestTarget) {
+    const drain = (cfg.targetEnergyDrainPerSec ?? 32) * dt;
+    bestTarget.energy = Math.max(0, bestTarget.energy - drain);
+    bestTarget.jetRechargeTimer = Math.max(bestTarget.jetRechargeTimer, 0.25);
+    if (bestTarget.energy <= 0.05 && bestTarget.pack === 'shield') {
+      bestTarget.packActive = false;
+    }
+
+    const dmgMult = structureHooks?.getBeaconDamageMult?.(bestTarget, actor.team) ?? 1.0;
+    applyDamageToActor(
+      bestTarget,
+      actor.id,
+      actor.team,
+      'elf',
+      cfg.directDamage * dt * dmgMult,
+      true,
+      false,
+      events,
+      muzzlePos,
+      actor.pos,
+      true // ELF bypasses Shield Pack absorption
+    );
+
+    // Gentle grounding tug toward shooter with downward bias
+    const tug = (cfg.tugAccel ?? 9.0) * dt;
+    const tx = actor.pos.x - bestTarget.pos.x;
+    const ty = actor.pos.y - bestTarget.pos.y;
+    const tz = actor.pos.z - bestTarget.pos.z;
+    const tLen = Math.hypot(tx, ty, tz) || 1;
+    bestTarget.vel.x += (tx / tLen) * tug * 0.7;
+    bestTarget.vel.y += Math.min(-0.35, (ty / tLen) - 0.35) * tug;
+    bestTarget.vel.z += (tz / tLen) * tug * 0.7;
+
+    if (actor.weaponCooldown <= 0) {
+      actor.weaponCooldown = cfg.cooldown;
+      events.push({
+        type: 'elf_beam',
+        shooterId: actor.id,
+        targetId: bestTarget.id,
+        from: muzzlePos,
+        to: { x: bestTarget.pos.x, y: bestTarget.pos.y + 1.1, z: bestTarget.pos.z },
+        team: actor.team,
+      });
+    }
+    return true;
+  }
+
+  // Fallback: damage enemy structures within ELF range
+  const endPos: Vec3 = {
+    x: muzzlePos.x + lx * maxRange,
+    y: muzzlePos.y + ly * maxRange,
+    z: muzzlePos.z + lz * maxRange,
+  };
+  if (structureHooks?.querySegmentHit && structureHooks.applyStructureHit) {
+    const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
+    if (sHit) {
+      structureHooks.applyStructureHit(sHit, cfg.directDamage * (cfg.structureDamageMult ?? 0.35) * dt, actor.id);
+      if (actor.weaponCooldown <= 0) {
+        actor.weaponCooldown = cfg.cooldown;
+        events.push({
+          type: 'elf_beam',
+          shooterId: actor.id,
+          targetId: sHit.deployableId ?? sHit.targetKind,
+          from: muzzlePos,
+          to: sHit.point,
+          team: actor.team,
+        });
+      }
+      return true;
+    }
+  }
+
+  if (actor.weaponCooldown <= 0) {
+    actor.weaponCooldown = cfg.cooldown;
+    events.push({
+      type: 'elf_beam',
+      shooterId: actor.id,
+      targetId: '',
+      from: muzzlePos,
+      to: { x: muzzlePos.x + lx * 8, y: muzzlePos.y + ly * 8, z: muzzlePos.z + lz * 8 },
+      team: actor.team,
+    });
+  }
+  return true;
+}
+
+/**
+ * Steps the zero-ammo Targeting Laser: paints a team target up to 420m for 1.5s hold.
+ */
+export function stepTargeterBeam(
+  actor: ActorState,
+  firing: boolean,
+  aimDir: Vec3,
+  actors: ActorState[],
+  colliders: WorldColliders | undefined,
+  paintedTargets: Record<Team, PaintedTargetState>,
+  events: WeaponEvent[],
+  structureHooks?: StructureDamageHooks
+): boolean {
+  if (!actor.alive || actor.weapon !== 'targeter' || !firing) return false;
+  const cfg = WEAPONS.targeter;
+  const maxRange = cfg.maxRange ?? 420;
+  const normL = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const dir: Vec3 = { x: aimDir.x / normL, y: aimDir.y / normL, z: aimDir.z / normL };
+  const muzzlePos: Vec3 = {
+    x: actor.pos.x + dir.x * 0.9,
+    y: actor.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.14 + dir.y * 0.9,
+    z: actor.pos.z + dir.z * 0.9,
+  };
+  const endPos: Vec3 = {
+    x: muzzlePos.x + dir.x * maxRange,
+    y: muzzlePos.y + dir.y * maxRange,
+    z: muzzlePos.z + dir.z * maxRange,
+  };
+
+  let bestT = 1.0;
+  let bestHitPos: Vec3 | null = null;
+  if (colliders) {
+    const bHit = segmentBoxHit(muzzlePos, endPos, colliders);
+    if (bHit && bHit.t < bestT) {
+      bestT = bHit.t;
+      bestHitPos = bHit.point;
+    }
+    const rHit = segmentRampHit(muzzlePos, endPos, colliders);
+    if (rHit && rHit.t < bestT) {
+      bestT = rHit.t;
+      bestHitPos = rHit.point;
+    }
+  }
+  const tHit = raycastTerrain(muzzlePos, dir, maxRange * bestT);
+  if (tHit) {
+    const tt = tHit.dist / maxRange;
+    if (tt < bestT) {
+      bestT = tt;
+      bestHitPos = tHit.point;
+    }
+  }
+  if (structureHooks?.querySegmentHit) {
+    const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
+    if (sHit && sHit.t < bestT) {
+      bestT = sHit.t;
+      bestHitPos = sHit.point;
+    }
+  }
+  for (let i = 0; i < actors.length; i++) {
+    const other = actors[i];
+    if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+    const hit = segmentSphereHit(
+      muzzlePos,
+      endPos,
+      { x: other.pos.x, y: other.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55, z: other.pos.z },
+      1.1
+    );
+    if (hit.hit && hit.t < bestT) {
+      bestT = hit.t;
+      bestHitPos = hit.point;
+    }
+  }
+
+  if (bestHitPos) {
+    const slot = paintedTargets[actor.team];
+    slot.painterId = actor.id;
+    slot.pos.x = bestHitPos.x;
+    slot.pos.y = bestHitPos.y;
+    slot.pos.z = bestHitPos.z;
+    slot.active = true;
+    slot.timer = 1.5;
+  }
+
+  if (actor.weaponCooldown <= 0) {
+    actor.weaponCooldown = cfg.cooldown;
+    events.push({
+      type: 'target_paint',
+      shooterId: actor.id,
+      team: actor.team,
+      from: muzzlePos,
+      to: bestHitPos ?? endPos,
+    });
+  }
+  return true;
+}
+
+export function stepPaintedTargets(paintedTargets: Record<Team, PaintedTargetState>, dt: number): void {
+  const teams: Team[] = ['crimson_talon', 'azure_spire'];
+  for (let i = 0; i < teams.length; i++) {
+    const pt = paintedTargets[teams[i]];
+    if (!pt.active) continue;
+    pt.timer = Math.max(0, pt.timer - dt);
+    if (pt.timer <= 0) {
+      pt.active = false;
+    }
+  }
+}
+
 export function tryFireWeapon(
   actor: ActorState,
   aimDir: Vec3,
@@ -774,8 +1246,14 @@ export function tryFireWeapon(
 ): ProjectileState | null {
   if (!actor.alive) return null;
   const cfg = WEAPONS[actor.weapon];
+  if (cfg.isContinuousBeam || cfg.isTargeter) return null;
   if (actor.weaponCooldown > 0) return null;
-  if (actor.ammo[actor.weapon] <= 0) return null;
+  const energyOnly = isEnergyOnlyWeapon(actor.weapon);
+  if (!energyOnly && actor.ammo[actor.weapon] <= 0) return null;
+  if (energyOnly) {
+    const minEn = cfg.minEnergy ?? cfg.energyCost ?? 6;
+    if (actor.energy < minEn) return null;
+  }
   if (cfg.spinUp > 0 && actor.chaingunSpin < cfg.spinUp) return null;
 
   // Hitscan Rail Laser: consumes jet energy (12 min, linear damage scale up to 26 full)
@@ -882,6 +1360,13 @@ export function tryFireWeapon(
       z: muzzlePos.z + dir.z * maxRange * bestT,
     };
 
+    const mineHit = structureHooks?.checkMineShot?.(muzzlePos, clippedEnd, actor.id, actor.team, 'laser', events) ?? null;
+    if (mineHit) {
+      bestHitPos = mineHit.point;
+      hitVictim = null;
+      hitStructure = null;
+    }
+
     if (hitVictim) {
       const evalPose = hitVictimPose ?? {
         x: hitVictim.pos.x,
@@ -893,12 +1378,13 @@ export function tryFireWeapon(
       const alt = getAltitudeAboveSupport(evalPose, colliders);
       const airshot = !evalPose.grounded && alt > CTF.AIRSHOT_MIN_ALTITUDE;
       const baseDmg = airshot && cfg.airshotDamage ? cfg.airshotDamage : cfg.directDamage;
+      const beaconMult = structureHooks?.getBeaconDamageMult?.(hitVictim, actor.team) ?? 1.0;
       applyDamageToActor(
         hitVictim,
         actor.id,
         actor.team,
         'laser',
-        baseDmg * energyScale,
+        baseDmg * energyScale * beaconMult,
         true,
         airshot,
         events,
@@ -972,7 +1458,12 @@ export function tryFireWeapon(
   };
 
   projectiles.push(proj);
-  actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+  if (energyOnly) {
+    actor.energy = Math.max(0, actor.energy - (cfg.energyCost ?? 6));
+    actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
+  } else {
+    actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+  }
   actor.weaponCooldown = cfg.cooldown;
   events.push({ type: 'fire', weapon: actor.weapon, pos: muzzlePos, shooterId: actor.id, vel: { ...vel }, shooterPos: { ...actor.pos } });
   return proj;
@@ -1031,7 +1522,7 @@ export function tryThrowBeltGrenade(
   return proj;
 }
 
-function applyDamageToActor(
+export function applyDamageToActor(
   victim: ActorState,
   attackerId: string,
   attackerTeam: Team,
@@ -1041,7 +1532,9 @@ function applyDamageToActor(
   airshot: boolean,
   events: WeaponEvent[],
   sourcePos?: Vec3,
-  distanceOriginPos?: Vec3
+  distanceOriginPos?: Vec3,
+  bypassShield = false,
+  mineDisc = false
 ): void {
   if (!victim.alive || damage <= 0) return;
 
@@ -1051,7 +1544,7 @@ function applyDamageToActor(
 
   let finalDamage = damage;
   let shieldAbsorbed = false;
-  if (!isSelf && victim.pack === 'shield' && victim.packActive && victim.energy > 0) {
+  if (!bypassShield && !isSelf && victim.pack === 'shield' && victim.packActive && victim.energy > 0) {
     const desiredAbsorb = finalDamage * PACKS.shield.absorbFraction;
     const maxAbsorbable = victim.energy / PACKS.shield.energyPerHpAbsorbed;
     const absorbed = Math.min(desiredAbsorb, maxAbsorbable);
@@ -1084,6 +1577,7 @@ function applyDamageToActor(
     hitDistance,
     victimSpeed,
     shieldAbsorbed: shieldAbsorbed || undefined,
+    mineDisc: mineDisc || undefined,
   });
 
   if (victim.health <= 0) {
@@ -1118,7 +1612,7 @@ function detonateProjectile(
   const cfg: { directDamage: number; splashDamageMin: number; splashRadius: number; knockback: number; selfDamageCap: number; structureDamageMult?: number } = proj.fromTurret
     ? {
         ...baseCfg,
-        directDamage: 16,
+        directDamage: proj.turretDamage ?? 16,
         splashDamageMin: 6,
         splashRadius: 2.5,
         knockback: 4,
@@ -1163,7 +1657,8 @@ function detonateProjectile(
       altitude > CTF.AIRSHOT_MIN_ALTITUDE;
 
     const shooterActor = actors.find((a) => a.id === proj.ownerId);
-    const dmg = isSelf ? Math.min(cfg.directDamage, cfg.selfDamageCap) : cfg.directDamage;
+    const beaconMult = !isSelf ? (structureHooks?.getBeaconDamageMult?.(directVictim, proj.team) ?? 1.0) : 1.0;
+    const dmg = isSelf ? Math.min(cfg.directDamage, cfg.selfDamageCap) : cfg.directDamage * beaconMult;
     applyDamageToActor(
       directVictim,
       proj.ownerId,
@@ -1226,7 +1721,8 @@ function detonateProjectile(
         }
         const rawSplash =
           cfg.splashDamageMin + (cfg.directDamage * 0.85 - cfg.splashDamageMin) * falloff;
-        const dmg = isSelf ? Math.min(rawSplash, cfg.selfDamageCap) : rawSplash;
+        const beaconMult = !isSelf ? (structureHooks?.getBeaconDamageMult?.(target, proj.team) ?? 1.0) : 1.0;
+        const dmg = isSelf ? Math.min(rawSplash, cfg.selfDamageCap) : rawSplash * beaconMult;
         applyDamageToActor(
           target,
           proj.ownerId,
@@ -1335,7 +1831,8 @@ export function stepProjectiles(
     for (let j = 0; j < actors.length; j++) {
       const actor = actors[j];
       if (!actor.alive) continue;
-      if (actor.id === p.ownerId && p.age < 0.1) continue;
+      const selfSafeAge = p.weapon === 'blaster' ? 0.12 : 0.1;
+      if (actor.id === p.ownerId && p.age < selfSafeAge) continue;
       if (actor.id !== p.ownerId && actor.team === p.team) continue;
 
       const center: Vec3 = {
@@ -1351,6 +1848,15 @@ export function stepProjectiles(
       }
     }
 
+    // 2b. Check Mine-Discing (shooting airborne or grounded mines with projectiles)
+    if (!p.fromTurret && structureHooks?.checkMineShot) {
+      const mHit = structureHooks.checkMineShot(p.prevPos, p.pos, p.ownerId, p.team, p.weapon, events);
+      if (mHit && (!bestWorldHit || mHit.t <= bestWorldHit.t) && (!bestVictim || mHit.t <= bestActorT)) {
+        p.active = false;
+        continue;
+      }
+    }
+
     // 3. Resolve whichever impact occurred first along the swept segment
     if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
       detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null);
@@ -1358,7 +1864,7 @@ export function stepProjectiles(
     }
 
     if (bestWorldHit) {
-      if (p.bouncesLeft > 0) {
+      if (p.bouncesLeft > 0 && !(p.weapon === 'blaster' && bestStructureHit)) {
         p.bouncesLeft -= 1;
         const n = bestWorldHit.normal;
         const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
@@ -1369,7 +1875,7 @@ export function stepProjectiles(
         p.pos.x = bestWorldHit.point.x + n.x * 0.15;
         p.pos.y = bestWorldHit.point.y + n.y * 0.15;
         p.pos.z = bestWorldHit.point.z + n.z * 0.15;
-        events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders) });
+        events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders), weapon: p.weapon });
         continue;
       }
       detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit);

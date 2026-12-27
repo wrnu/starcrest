@@ -69,7 +69,20 @@ export type SoundKey =
   | 'pack_shield_hit'
   | 'pack_repair_loop'
   | 'weapon_switch_heavy'
-  | 'blue_plate_chime';
+  | 'blue_plate_chime'
+  | 'elf_zap'
+  | 'blaster_fire'
+  | 'blaster_ricochet'
+  | 'targeter_paint'
+  | 'mine_throw'
+  | 'mine_arm'
+  | 'mine_disc_boom'
+  | 'beacon_place'
+  | 'deploy_place'
+  | 'repair_kit'
+  | 'drop_pickup'
+  | 'crater_thud'
+  | 'turret_link';
 
 export interface SoundBank {
   buffers: Map<SoundKey, AudioBuffer[]>;
@@ -1287,6 +1300,169 @@ export function buildSoundBank(ctx: BaseAudioContext): SoundBank {
       })
     )
   );
+
+  // v12A procedural tactical WebAudio cues (zero extra public/ disk bytes)
+  buffers.set('elf_zap', [
+    createMono(ctx, 0.16, (out, sr) => {
+      const rng = mulberry32(7101);
+      const bp = makeBP(2200, 3.0, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const buzz = Math.sin(2 * Math.PI * (140 + 480 * Math.sin(t * 95)) * t) * 0.45;
+        const crackle = bp(rng() * 2 - 1) * (Math.sin(t * 210) > 0.2 ? 0.9 : 0.25);
+        out[i] = softClip((buzz + crackle) * Math.exp(-t * 7), 1.4);
+      }
+      normalizePeak(out, 0.85);
+    }),
+  ]);
+
+  buffers.set('blaster_fire', [
+    createMono(ctx, 0.19, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const freq = 1480 * Math.exp(-t * 18) + 210;
+        const env = Math.exp(-t * 19);
+        out[i] = softClip((Math.sin(2 * Math.PI * freq * t) * 0.7 + Math.sin(2 * Math.PI * freq * 1.5 * t) * 0.3) * env, 1.5);
+      }
+      normalizePeak(out, 0.88);
+    }),
+  ]);
+
+  buffers.set('blaster_ricochet', [
+    createMono(ctx, 0.22, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const freq = 2600 - 1500 * Math.min(1, t * 5) + 280 * Math.sin(t * 70);
+        out[i] = softClip(Math.sin(2 * Math.PI * freq * t) * Math.exp(-t * 14), 1.3);
+      }
+      normalizePeak(out, 0.82);
+    }),
+  ]);
+
+  buffers.set('targeter_paint', [
+    createMono(ctx, 0.14, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const ping = Math.sin(2 * Math.PI * 1920 * t) * Math.exp(-t * 24);
+        out[i] = softClip(ping * 0.65, 1.1);
+      }
+      normalizePeak(out, 0.7);
+    }),
+  ]);
+
+  buffers.set('mine_throw', [
+    createMono(ctx, 0.18, (out, sr) => {
+      const rng = mulberry32(7201);
+      const bp = makeBP(900, 1.8, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const clink = Math.sin(2 * Math.PI * (420 + 260 * t) * t) * Math.exp(-t * 20);
+        out[i] = softClip((clink * 0.6 + bp(rng() * 2 - 1) * Math.exp(-t * 26) * 0.6), 1.3);
+      }
+      normalizePeak(out, 0.8);
+    }),
+  ]);
+
+  buffers.set('mine_arm', [
+    createMono(ctx, 0.22, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const b1 = t < 0.08 ? Math.sin(2 * Math.PI * 1120 * t) * Math.exp(-t * 32) : 0;
+        const b2 = t >= 0.09 ? Math.sin(2 * Math.PI * 1680 * (t - 0.09)) * Math.exp(-(t - 0.09) * 28) : 0;
+        out[i] = softClip((b1 + b2) * 0.8, 1.2);
+      }
+      normalizePeak(out, 0.78);
+    }),
+  ]);
+
+  buffers.set('mine_disc_boom', [
+    createMono(ctx, 0.68, (out, sr) => {
+      const rng = mulberry32(7301);
+      const lp = makeLP(420, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const sub = Math.sin(2 * Math.PI * (110 * Math.exp(-t * 5) + 32) * t) * Math.exp(-t * 4.5);
+        const roar = lp(rng() * 2 - 1) * Math.exp(-t * 5.2);
+        const snap = Math.sin(2 * Math.PI * 980 * t) * Math.exp(-t * 38) * 0.55;
+        out[i] = softClip(sub * 0.85 + roar * 0.75 + snap, 1.5);
+      }
+      normalizePeak(out, 0.96);
+    }),
+  ]);
+
+  buffers.set('beacon_place', [
+    createMono(ctx, 0.28, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const f = 680 + 820 * Math.min(1, t * 4);
+        out[i] = softClip(Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 10), 1.2);
+      }
+      normalizePeak(out, 0.8);
+    }),
+  ]);
+
+  buffers.set('deploy_place', [
+    createMono(ctx, 0.36, (out, sr) => {
+      const rng = mulberry32(7401);
+      const bp = makeBP(780, 1.6, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const thump = Math.sin(2 * Math.PI * 165 * Math.exp(-t * 8) * t) * Math.exp(-t * 14);
+        const lock = t > 0.14 ? Math.sin(2 * Math.PI * 860 * (t - 0.14)) * Math.exp(-(t - 0.14) * 22) * 0.5 : 0;
+        out[i] = softClip(thump * 0.8 + bp(rng() * 2 - 1) * Math.exp(-t * 18) * 0.5 + lock, 1.35);
+      }
+      normalizePeak(out, 0.88);
+    }),
+  ]);
+
+  buffers.set('repair_kit', [
+    createMono(ctx, 0.42, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const tone1 = Math.sin(2 * Math.PI * (520 + 280 * t) * t) * Math.exp(-t * 5.5);
+        const tone2 = Math.sin(2 * Math.PI * (780 + 360 * t) * t) * Math.exp(-t * 6.5) * 0.5;
+        out[i] = softClip((tone1 + tone2) * 0.7, 1.2);
+      }
+      normalizePeak(out, 0.8);
+    }),
+  ]);
+
+  buffers.set('drop_pickup', [
+    createMono(ctx, 0.22, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const n1 = t < 0.08 ? Math.sin(2 * Math.PI * 660 * t) * Math.exp(-t * 20) : 0;
+        const n2 = t >= 0.07 ? Math.sin(2 * Math.PI * 990 * (t - 0.07)) * Math.exp(-(t - 0.07) * 18) : 0;
+        out[i] = softClip((n1 + n2) * 0.75, 1.2);
+      }
+      normalizePeak(out, 0.82);
+    }),
+  ]);
+
+  buffers.set('crater_thud', [
+    createMono(ctx, 0.38, (out, sr) => {
+      const rng = mulberry32(7501);
+      const lp = makeLP(260, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const sub = Math.sin(2 * Math.PI * (95 * Math.exp(-t * 9) + 28) * t) * Math.exp(-t * 7.5);
+        const crunch = lp(rng() * 2 - 1) * Math.exp(-t * 11);
+        out[i] = softClip(sub * 0.9 + crunch * 0.7, 1.5);
+      }
+      normalizePeak(out, 0.94);
+    }),
+  ]);
+
+  buffers.set('turret_link', [
+    createMono(ctx, 0.32, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const sweep = Math.sin(2 * Math.PI * (440 + 660 * Math.min(1, t * 3.5)) * t) * Math.exp(-t * 8.5);
+        out[i] = softClip(sweep * 0.75, 1.2);
+      }
+      normalizePeak(out, 0.8);
+    }),
+  ]);
 
   const impulseResponse = buildAlpineImpulseResponse(ctx);
   const buildTimeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;

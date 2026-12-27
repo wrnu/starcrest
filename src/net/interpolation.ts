@@ -5,6 +5,11 @@ import {
   type ServerSnapshot,
   type SnapshotActor,
   type SnapshotFlag,
+  type SnapshotBeacon,
+  type SnapshotDeployable,
+  type SnapshotDroppedPack,
+  type SnapshotMine,
+  type SnapshotPaintedTarget,
   type SnapshotProjectile,
   type SnapshotTeamBaseSystems,
 } from './protocol';
@@ -33,6 +38,11 @@ export interface InterpolatedWorldState {
   baseSystems?: Record<Team, SnapshotTeamBaseSystems>;
   actors: SnapshotActor[];
   projectiles: SnapshotProjectile[];
+  mines?: SnapshotMine[];
+  beacons?: SnapshotBeacon[];
+  deployables?: SnapshotDeployable[];
+  droppedPacks?: SnapshotDroppedPack[];
+  paintedTargets?: Record<Team, SnapshotPaintedTarget>;
   delayMs: number;
 }
 
@@ -264,6 +274,11 @@ export class SnapshotInterpolator {
       baseSystems: s1.snapshot.baseSystems,
       actors,
       projectiles,
+      mines: s1.snapshot.mines,
+      beacons: s1.snapshot.beacons,
+      deployables: s1.snapshot.deployables,
+      droppedPacks: s1.snapshot.droppedPacks,
+      paintedTargets: s1.snapshot.paintedTargets,
       delayMs: this.targetDelayMs,
     };
   }
@@ -321,6 +336,11 @@ export class SnapshotInterpolator {
       baseSystems: s.baseSystems,
       actors,
       projectiles,
+      mines: s.mines,
+      beacons: s.beacons,
+      deployables: s.deployables,
+      droppedPacks: s.droppedPacks,
+      paintedTargets: s.paintedTargets,
       delayMs: this.targetDelayMs,
     };
   }

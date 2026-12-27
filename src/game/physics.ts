@@ -74,6 +74,36 @@ export interface SurfaceHit {
   normal: Vec3;
 }
 
+export interface PhysicsStepResult {
+  impactSpeed: number;
+  impactKind: 'none' | 'ground' | 'wall';
+  impactX: number;
+  impactY: number;
+  impactZ: number;
+}
+
+export function createPhysicsStepResult(): PhysicsStepResult {
+  return {
+    impactSpeed: 0,
+    impactKind: 'none',
+    impactX: 0,
+    impactY: 0,
+    impactZ: 0,
+  };
+}
+
+export function computeCraterDamage(
+  impactSpeed: number,
+  kind: 'ground' | 'wall',
+  mass: number
+): number {
+  const threshold =
+    kind === 'wall' ? PHYSICS.CRATER_WALL_THRESHOLD : PHYSICS.CRATER_GROUND_THRESHOLD;
+  if (!Number.isFinite(impactSpeed) || impactSpeed <= threshold) return 0;
+  const m = Number.isFinite(mass) && mass > 0 ? mass : 1.0;
+  return Math.round((impactSpeed - threshold) * PHYSICS.CRATER_DAMAGE_SCALE * Math.sqrt(m));
+}
+
 export function sampleSupportSurface(
   x: number,
   y: number,
@@ -124,7 +154,11 @@ export function sampleSupportSurface(
   return { y: bestY, normal: bestNormal };
 }
 
-function resolveBoxSideCollisions(actor: ActorState, colliders: WorldColliders): void {
+function resolveBoxSideCollisions(
+  actor: ActorState,
+  colliders: WorldColliders,
+  outResult?: PhysicsStepResult
+): void {
   const rad = PHYSICS.PLAYER_RADIUS;
   const h = PHYSICS.PLAYER_HEIGHT;
   for (let i = 0; i < colliders.boxes.length; i++) {
@@ -140,22 +174,42 @@ function resolveBoxSideCollisions(actor: ActorState, colliders: WorldColliders):
     if (overlapX1 > 0 && overlapX2 > 0 && overlapZ1 > 0 && overlapZ2 > 0) {
       const minXOverlap = Math.min(overlapX1, overlapX2);
       const minZOverlap = Math.min(overlapZ1, overlapZ2);
+      let wallImpact = 0;
       if (minXOverlap < minZOverlap) {
         if (overlapX1 < overlapX2) {
           actor.pos.x = b.minX - rad;
-          if (actor.vel.x > 0) actor.vel.x = 0;
+          if (actor.vel.x > 0) {
+            wallImpact = actor.vel.x;
+            actor.vel.x = 0;
+          }
         } else {
           actor.pos.x = b.maxX + rad;
-          if (actor.vel.x < 0) actor.vel.x = 0;
+          if (actor.vel.x < 0) {
+            wallImpact = -actor.vel.x;
+            actor.vel.x = 0;
+          }
         }
       } else {
         if (overlapZ1 < overlapZ2) {
           actor.pos.z = b.minZ - rad;
-          if (actor.vel.z > 0) actor.vel.z = 0;
+          if (actor.vel.z > 0) {
+            wallImpact = actor.vel.z;
+            actor.vel.z = 0;
+          }
         } else {
           actor.pos.z = b.maxZ + rad;
-          if (actor.vel.z < 0) actor.vel.z = 0;
+          if (actor.vel.z < 0) {
+            wallImpact = -actor.vel.z;
+            actor.vel.z = 0;
+          }
         }
+      }
+      if (outResult && wallImpact > PHYSICS.CRATER_WALL_THRESHOLD && wallImpact > outResult.impactSpeed) {
+        outResult.impactSpeed = wallImpact;
+        outResult.impactKind = 'wall';
+        outResult.impactX = actor.pos.x;
+        outResult.impactY = actor.pos.y;
+        outResult.impactZ = actor.pos.z;
       }
     }
   }
@@ -279,8 +333,16 @@ export function stepActorPhysics(
   actor: ActorState,
   input: MoveInput,
   dt: number,
-  colliders: WorldColliders = EMPTY_COLLIDERS
+  colliders: WorldColliders = EMPTY_COLLIDERS,
+  outResult?: PhysicsStepResult
 ): void {
+  if (outResult) {
+    outResult.impactSpeed = 0;
+    outResult.impactKind = 'none';
+    outResult.impactX = 0;
+    outResult.impactY = 0;
+    outResult.impactZ = 0;
+  }
   if (!actor.alive || dt <= 0) return;
 
   actor.yaw = input.yaw;
@@ -511,7 +573,7 @@ export function stepActorPhysics(
   }
 
   // Resolve solid side collisions with base structures
-  resolveBoxSideCollisions(actor, colliders);
+  resolveBoxSideCollisions(actor, colliders, outResult);
 
   // Post-integration ground / slope collision & touchdown catch
   const postSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
@@ -519,6 +581,16 @@ export function stepActorPhysics(
   const distAbove = actor.pos.y - postSurface.y;
 
   if (distAbove <= 0) {
+    if (!wasGrounded && outResult) {
+      const impactVn = -(actor.vel.x * n.x + actor.vel.y * n.y + actor.vel.z * n.z);
+      if (impactVn > PHYSICS.CRATER_GROUND_THRESHOLD && impactVn > outResult.impactSpeed) {
+        outResult.impactSpeed = impactVn;
+        outResult.impactKind = 'ground';
+        outResult.impactX = actor.pos.x;
+        outResult.impactY = postSurface.y;
+        outResult.impactZ = actor.pos.z;
+      }
+    }
     actor.pos.y = postSurface.y;
     const horizSpeed = Math.hypot(actor.vel.x, actor.vel.z);
     const canCatchSki =

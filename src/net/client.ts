@@ -9,6 +9,9 @@ import type {
   RoomSummary,
   RosterEntry,
   Team,
+  TeamOrderKind,
+  Vec3,
+  WeaponId,
 } from '../game/types';
 import {
   decodeServerSnapshot,
@@ -457,8 +460,16 @@ export class NetClient {
     this.sendControl({ type: 'quick_comms', key });
   }
 
-  sendSelectLoadout(armorClass: ArmorClassId, pack: PackId): void {
-    this.sendControl({ type: 'select_loadout', armorClass, pack });
+  sendSelectLoadout(armorClass: ArmorClassId, pack: PackId, weapons?: WeaponId[]): void {
+    this.sendControl({ type: 'select_loadout', armorClass, pack, weapons });
+  }
+
+  sendTurretControl(turretId: string | null): void {
+    this.sendControl({ type: 'turret_control', turretId });
+  }
+
+  sendTeamOrder(kind: TeamOrderKind | null, waypoint?: Vec3 | null): void {
+    this.sendControl({ type: 'team_order', kind, waypoint: waypoint ?? null });
   }
 
   sendKOut(): void {

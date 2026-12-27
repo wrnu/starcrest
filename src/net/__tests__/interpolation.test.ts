@@ -28,7 +28,7 @@ function makeSnap(tick: number, actorOverrides: Partial<SnapshotActor>): ServerS
     pitch: 0,
     health: 100,
     energy: 100,
-    ammo: { discus: 24, chaingun: 120, grenade: 16, laser: 18, mortar: 14, plasma: 36 },
+    ammo: { discus: 24, chaingun: 120, grenade: 16, laser: 18, mortar: 14, plasma: 36, elf: 0, blaster: 0, targeter: 0 },
     weaponCooldown: 0,
     jumpBufferTimer: 0,
     skiPulseTimer: 0.2,

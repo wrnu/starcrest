@@ -6,7 +6,10 @@ export type TelemetryWeaponId =
   | 'grenade'
   | 'laser'
   | 'mortar'
-  | 'plasma';
+  | 'plasma'
+  | 'elf'
+  | 'blaster'
+  | 'targeter';
 
 export const TELEMETRY_WEAPON_IDS: readonly TelemetryWeaponId[] = [
   'discus',
@@ -15,6 +18,9 @@ export const TELEMETRY_WEAPON_IDS: readonly TelemetryWeaponId[] = [
   'laser',
   'mortar',
   'plasma',
+  'elf',
+  'blaster',
+  'targeter',
 ];
 
 export const TELEMETRY_CLASS_IDS: readonly ArmorClassId[] = ['light', 'medium', 'heavy'];
@@ -278,12 +284,19 @@ export class TelemetryCollector {
     laser: { shots: 0, hits: 0, directHits: 0, kills: 0, airshots: 0, damageDealt: 0, selfBoosts: 0, accuracyPct: 0 },
     mortar: { shots: 0, hits: 0, directHits: 0, kills: 0, airshots: 0, damageDealt: 0, selfBoosts: 0, accuracyPct: 0 },
     plasma: { shots: 0, hits: 0, directHits: 0, kills: 0, airshots: 0, damageDealt: 0, selfBoosts: 0, accuracyPct: 0 },
+    elf: { shots: 0, hits: 0, directHits: 0, kills: 0, airshots: 0, damageDealt: 0, selfBoosts: 0, accuracyPct: 0 },
+    blaster: { shots: 0, hits: 0, directHits: 0, kills: 0, airshots: 0, damageDealt: 0, selfBoosts: 0, accuracyPct: 0 },
+    targeter: { shots: 0, hits: 0, directHits: 0, kills: 0, airshots: 0, damageDealt: 0, selfBoosts: 0, accuracyPct: 0 },
   };
 
   private readonly packActivations: Record<PackId, number> = {
     energy: 0,
     shield: 0,
     repair: 0,
+    ammo_pack: 0,
+    deploy_turret: 0,
+    deploy_inv: 0,
+    deploy_sensor: 0,
   };
 
   private beltGrenadesThrown = 0;
@@ -413,6 +426,10 @@ export class TelemetryCollector {
     this.packActivations.energy = 0;
     this.packActivations.shield = 0;
     this.packActivations.repair = 0;
+    this.packActivations.ammo_pack = 0;
+    this.packActivations.deploy_turret = 0;
+    this.packActivations.deploy_inv = 0;
+    this.packActivations.deploy_sensor = 0;
 
     this.beltGrenadesThrown = 0;
     this.flagGrabs = 0;
@@ -830,6 +847,10 @@ export class TelemetryCollector {
           energy: this.packActivations.energy,
           shield: this.packActivations.shield,
           repair: this.packActivations.repair,
+          ammo_pack: this.packActivations.ammo_pack,
+          deploy_turret: this.packActivations.deploy_turret,
+          deploy_inv: this.packActivations.deploy_inv,
+          deploy_sensor: this.packActivations.deploy_sensor,
         },
         beltGrenadesThrown: this.beltGrenadesThrown,
         flagGrabs: this.flagGrabs,

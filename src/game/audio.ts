@@ -1645,7 +1645,38 @@ export class SoundEngine {
     setAudioParamSmooth(this.repairBeamGain.gain, targetGain, now, 0.04);
   }
 
-  playDiscusReady(): void {
+  playTacticalCue(
+    key:
+      | 'elf_zap'
+      | 'blaster_ricochet'
+      | 'targeter_paint'
+      | 'mine_throw'
+      | 'mine_arm'
+      | 'mine_disc_boom'
+      | 'beacon_place'
+      | 'deploy_place'
+      | 'repair_kit'
+      | 'drop_pickup'
+      | 'crater_thud'
+      | 'turret_link',
+    pos?: Vec3,
+    isLocal = false
+  ): void {
+    if (isLocal || !pos) {
+      this.playLocalBuffer(key, key === 'mine_disc_boom' || key === 'crater_thud' ? 0.62 : 0.42, 1.0, 'sfx', 0.02);
+      return;
+    }
+    this.playSpatialOneShot({
+      key,
+      pos,
+      gain: key === 'mine_disc_boom' ? 0.82 : 0.48,
+      maxDist: key === 'mine_disc_boom' ? 180 : 85,
+      priority: key === 'mine_disc_boom' ? 1 : 3,
+      refDistance: 10,
+    });
+  }
+
+    playDiscusReady(): void {
     this.playLocalBuffer('discus_ready', 0.16, 1.0, 'ui', 0.01);
   }
 

@@ -303,4 +303,131 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
       clientB.ws.close();
     }
   });
+
+  it('STARCREST-067 2-client MatchRoom integration: custom 5-slot loadout swap, Deployable Turret, Remote Turret Piloting & Mine-Discing across network', () => {
+    const room = new MatchRoom({
+      code: 'V12A',
+      name: 'Tribes Parity Arena',
+      privacy: 'private',
+      botBackfill: false,
+      seed: 12001,
+      teamSize: 2,
+      autoStart: false,
+    });
+    const sockA = createFakeSocket('pA', 'Commander');
+    const sockB = createFakeSocket('pB', 'Target');
+    const joinA = room.addClient(sockA, 'crimson_talon');
+    const joinB = room.addClient(sockB, 'azure_spire');
+    expect(joinA.ok && joinB.ok).toBe(true);
+    if (!joinA.ok || !joinB.ok) return;
+
+    const actorA = room.sim.getActorById(joinA.actorId)!;
+    const actorB = room.sim.getActorById(joinB.actorId)!;
+
+    // 1. Custom 5-slot Heavy + Deploy Turret loadout at powered base terminal
+    const term = BASES.crimson_talon.inventoryStations[0];
+    actorA.pos = { x: term.x, y: term.y, z: term.z };
+    room.handleSelectLoadout(sockA.clientId, 'heavy', 'deploy_turret', [
+      'discus',
+      'mortar',
+      'elf',
+      'blaster',
+      'targeter',
+    ]);
+    expect(actorA.armorClass).toBe('heavy');
+    expect(actorA.pack).toBe('deploy_turret');
+    expect(actorA.loadoutSlots).toEqual(['discus', 'mortar', 'elf', 'blaster', 'targeter']);
+
+    // 2. Deploy a Deployable Turret over input stream, then pilot it via handleTurretControl!
+    actorA.pos = { x: 10, y: BASES.crimson_talon.center.y, z: BASES.crimson_talon.center.z - 16 };
+    room.handleClientInputs(sockA.clientId, [
+      {
+        seq: 1,
+        tick: 1,
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: false,
+        yaw: 0,
+        pitch: -0.5,
+        fire: false,
+        deployPack: true,
+        weapon: 'discus',
+      },
+    ]);
+    room.stepOneTick();
+    expect(room.sim.deployables.some((d) => d.kind === 'turret')).toBe(true);
+    const depTurret = room.sim.deployables.find((d) => d.kind === 'turret')!;
+
+    room.handleTurretControl(sockA.clientId, depTurret.id);
+    expect(actorA.controlledTurretId).toBe(depTurret.id);
+    room.handleClientInputs(sockA.clientId, [
+      {
+        seq: 2,
+        tick: 2,
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: false,
+        yaw: 0.6,
+        pitch: 0.15,
+        fire: true,
+        weapon: 'discus',
+      },
+    ]);
+    room.stepOneTick();
+    expect(depTurret.yaw).toBeCloseTo(0.6, 2);
+
+    // Exit turret control & verify Mine-Discing across network hits client B!
+    room.handleTurretControl(sockA.clientId, null);
+    expect(actorA.controlledTurretId).toBeNull();
+    actorA.pos = { x: 0, y: 18, z: 430 };
+    actorB.pos = { x: 0, y: 18, z: 422 };
+    actorB.health = 120;
+
+    // Throw mine straight toward actorB then shoot it mid-air with Discus
+    room.handleClientInputs(sockA.clientId, [
+      {
+        seq: 3,
+        tick: 3,
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: false,
+        yaw: 0,
+        pitch: 0,
+        fire: false,
+        dropMine: true,
+        weapon: 'discus',
+      },
+    ]);
+    room.stepOneTick();
+    expect(room.sim.mines.length).toBe(1);
+    room.sim.mines[0].pos = { x: 0, y: 19.6, z: 424 };
+
+    room.handleClientInputs(sockA.clientId, [
+      {
+        seq: 4,
+        tick: 4,
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: false,
+        yaw: 0,
+        pitch: 0,
+        fire: true,
+        weapon: 'discus',
+      },
+    ]);
+    for (let i = 0; i < 8; i++) room.stepOneTick();
+
+    expect(room.sim.mines.length).toBe(0);
+    expect(actorB.health).toBeLessThan(120);
+
+    // Verify latest binary snapshot sent to Client B decoded cleanly with Protocol v3
+    expect(sockB.snapshots.length).toBeGreaterThan(0);
+    const decoded = sockB.snapshots[sockB.snapshots.length - 1];
+    expect(decoded.deployables?.some((d) => d.kind === 'turret')).toBe(true);
+    room.dispose();
+  });
 });

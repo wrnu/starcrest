@@ -10,6 +10,9 @@ import type {
   RoomSummary,
   RosterEntry,
   Team,
+  TeamOrderKind,
+  Vec3,
+  WeaponId,
 } from '../../src/game/types';
 import {
   encodeServerSnapshot,
@@ -70,7 +73,7 @@ export class MatchRoom {
   private readonly clients = new Map<string, ConnectedPlayer>();
   private readonly slotByActorId = new Map<string, number>();
   private readonly usedSlots = new Set<number>();
-  private readonly snapshotScratch = new ArrayBuffer(4096);
+  private readonly snapshotScratch = new ArrayBuffer(8192);
 
   private pendingEvents: SimEvent[] = [];
   private rematchCountdownSec = 0;
@@ -197,6 +200,7 @@ export class MatchRoom {
       role: a.role,
       armorClass: a.armorClass,
       pack: a.pack,
+      loadoutSlots: [...a.loadoutSlots],
     }));
   }
 
@@ -299,10 +303,15 @@ export class MatchRoom {
     this.flushImmediateEvents(this.sim.drainPendingEvents());
   }
 
-  handleSelectLoadout(clientId: string, armorClass: ArmorClassId, pack: PackId): void {
+  handleSelectLoadout(
+    clientId: string,
+    armorClass: ArmorClassId,
+    pack: PackId,
+    weapons?: WeaponId[]
+  ): void {
     const player = this.clients.get(clientId);
     if (!player) return;
-    const res = this.sim.selectLoadout(player.actorId, armorClass, pack);
+    const res = this.sim.selectLoadout(player.actorId, armorClass, pack, weapons);
     if (!res.ok) {
       player.socket.sendJson({
         type: 'error',
@@ -313,6 +322,28 @@ export class MatchRoom {
     }
     this.broadcastRoster();
     this.broadcastSnapshots();
+  }
+
+  handleTurretControl(clientId: string, turretId: string | null): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    const ok = this.sim.setTurretControl(player.actorId, turretId);
+    if (!ok && turretId !== null) {
+      player.socket.sendJson({
+        type: 'error',
+        code: 'TURRET_CONTROL_DENIED',
+        message: 'Turret unavailable or already piloted.',
+      });
+      return;
+    }
+    this.broadcastSnapshots();
+  }
+
+  handleTeamOrder(clientId: string, kind: TeamOrderKind | null, waypoint?: Vec3 | null): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    this.sim.issueTeamOrder(player.actorId, kind, waypoint);
+    this.flushImmediateEvents(this.sim.drainPendingEvents());
   }
 
   handleKOut(clientId: string): void {
@@ -494,6 +525,7 @@ export class MatchRoom {
       this.pendingEvents.push(ev);
       if (
         ev.kind === 'comms' ||
+        ev.kind === 'team_order' ||
         ev.kind === 'roster' ||
         ev.kind === 'base' ||
         (ev.kind === 'weapon' && ev.event.type === 'kill') ||
@@ -549,6 +581,21 @@ export class MatchRoom {
       pingByActor.set(p.actorId, p.socket.pingMs);
     }
 
+    const deployTurretIndexById = new Map<string, number>();
+    for (let i = 0; i < this.sim.deployables.length; i++) {
+      deployTurretIndexById.set(this.sim.deployables[i].id, i);
+    }
+
+    const resolveControlledSlot = (team: Team, turretId: string | null | undefined): number => {
+      if (!turretId) return -1;
+      const sys = this.sim.baseSystems.teams[team];
+      if (sys.turrets[0].id === turretId) return 0;
+      if (sys.turrets[1].id === turretId) return 1;
+      const depIdx = deployTurretIndexById.get(turretId);
+      if (depIdx !== undefined && depIdx < 24) return 2 + depIdx;
+      return -1;
+    };
+
     const actors: SnapshotActor[] = this.sim.actors.map((a) => ({
       slotId: this.slotByActorId.get(a.id) ?? 0,
       team: a.team,
@@ -560,6 +607,12 @@ export class MatchRoom {
       packActive: a.packActive,
       packCooldown: a.packCooldown,
       beltGrenades: a.beltGrenades,
+      mines: a.mines,
+      beacons: a.beacons,
+      repairKits: a.repairKits,
+      repairKitActive: a.repairKitTimer > 0,
+      controlledTurretSlot: resolveControlledSlot(a.team, a.controlledTurretId),
+      loadoutSlots: [...a.loadoutSlots],
       maxHealth: a.maxHealth,
       maxEnergy: a.maxEnergy,
       alive: a.alive,
@@ -675,6 +728,55 @@ export class MatchRoom {
       },
       actors,
       projectiles,
+      mines: this.sim.mines.map((m) => ({
+        id: m.id,
+        team: m.team,
+        ownerSlotId: this.slotByActorId.get(m.ownerId) ?? 255,
+        grounded: m.grounded,
+        armed: m.armed,
+        pos: m.pos,
+      })),
+      beacons: this.sim.beacons.map((b) => ({
+        id: b.id,
+        team: b.team,
+        health: b.health,
+        pos: b.pos,
+      })),
+      deployables: this.sim.deployables.map((d) => ({
+        numId: d.numId,
+        kind: d.kind,
+        team: d.team,
+        online: d.online,
+        powered: d.powered,
+        usesLeft: d.usesLeft,
+        health: d.health,
+        pos: d.pos,
+        yaw: d.yaw,
+        pitch: d.pitch,
+      })),
+      droppedPacks: this.sim.droppedPacks.map((dp) => ({
+        id: dp.id,
+        weapon: dp.weapon,
+        ammoAmount: dp.ammoAmount,
+        repairKit: dp.repairKit,
+        pos: dp.pos,
+      })),
+      paintedTargets: {
+        crimson_talon: {
+          team: 'crimson_talon',
+          active: this.sim.paintedTargets.crimson_talon.active,
+          painterSlotId: this.slotByActorId.get(this.sim.paintedTargets.crimson_talon.painterId) ?? 255,
+          timer: this.sim.paintedTargets.crimson_talon.timer,
+          pos: this.sim.paintedTargets.crimson_talon.pos,
+        },
+        azure_spire: {
+          team: 'azure_spire',
+          active: this.sim.paintedTargets.azure_spire.active,
+          painterSlotId: this.slotByActorId.get(this.sim.paintedTargets.azure_spire.painterId) ?? 255,
+          timer: this.sim.paintedTargets.azure_spire.timer,
+          pos: this.sim.paintedTargets.azure_spire.pos,
+        },
+      },
     };
   }
 

@@ -4,6 +4,9 @@ import {
   createStructureDamageHooks,
   findActorTerminal,
   stepBaseSystems,
+  TURRET_BOLT_DAMAGE,
+  TURRET_BOLT_SPEED,
+  TURRET_FIRE_COOLDOWN,
   type BaseSystemEvent,
   type BaseSystemsState,
 } from './baseSystems';
@@ -14,8 +17,18 @@ import {
   BASES,
   createBaseColliders,
   createDefaultAmmo,
+  CTF,
+  DEATH_DROPS,
+  getActorMaxAmmo,
+  getActorMaxBeltGrenades,
   getActorMaxEnergy,
+  getActorMaxMines,
+  isEnergyOnlyWeapon,
+  MAP,
+  PACKS,
   PHYSICS,
+  REPAIR_KIT,
+  sanitizeLoadoutWeapons,
   WEAPON_ORDER,
 } from './config';
 import {
@@ -28,25 +41,54 @@ import {
   type CtfEvent,
   type CtfState,
 } from './ctf';
-import { getLookDirection, stepActorPhysics } from './physics';
+import {
+  BEACON,
+  checkMineShotDetonation,
+  DEPLOYABLES,
+  isActorTaggedByBeacon,
+  packToDeployableKind,
+  stepBeacons,
+  stepDeployables,
+  stepMines,
+  tryDeployPack,
+  tryPlaceBeacon,
+  tryThrowMine,
+} from './deployables';
+import {
+  computeCraterDamage,
+  createPhysicsStepResult,
+  getLookDirection,
+  sampleSupportSurface,
+  stepActorPhysics,
+} from './physics';
 import { getHeight } from './terrain';
 import type {
   ActorState,
   ArmorClassId,
+  BeaconState,
   BotRole,
+  DeployableState,
+  DroppedPackState,
+  MineState,
   MoveInput,
   PackId,
+  PaintedTargetState,
   PlayerCommand,
   ProjectileState,
   QuickCommKey,
   Team,
+  TeamOrderKind,
+  TeamOrderState,
   Vec3,
   WeaponId,
   WorldColliders,
 } from './types';
 import {
   stepActorPack,
+  stepElfBeam,
+  stepPaintedTargets,
   stepProjectiles,
+  stepTargeterBeam,
   tryFireWeapon,
   tryThrowBeltGrenade,
   updateWeaponCooldowns,
@@ -69,11 +111,25 @@ export const QUICK_COMMS: Record<QuickCommKey, { text: string; lineId: string }>
   F: { text: 'Flag is loose—grab it!', lineId: 'quick_comms_08' },
   T: { text: 'Thanks—owe you one!', lineId: 'quick_comms_04' },
   H: { text: 'Need cover, coming in hot!', lineId: 'quick_comms_06' },
+  R: { text: 'Attack their generator!', lineId: 'quick_comms_05' },
+  E: { text: 'Cover our flag carrier!', lineId: 'quick_comms_06' },
 };
 
-export const QUICK_COMM_KEYS: readonly QuickCommKey[] = ['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H'];
+export const QUICK_COMM_KEYS: readonly QuickCommKey[] = [
+  'S',
+  'C',
+  'D',
+  'G',
+  'A',
+  'F',
+  'T',
+  'H',
+  'R',
+  'E',
+];
 
 export const QUICK_COMM_COOLDOWN_SEC = 2.0;
+export const TEAM_ORDER_DURATION_SEC = 22.0;
 export const MAX_SERVER_SPAWN_LEAD_SEC = 0.06;
 export const POSE_HISTORY_CAPACITY = 24;
 export const MAX_HITSCAN_REWIND_SEC = 0.20;
@@ -101,6 +157,14 @@ export type SimEvent =
       lineId: string;
       text: string;
       pos: Vec3;
+    }
+  | {
+      id: number;
+      tick: number;
+      kind: 'team_order';
+      team: Team;
+      order: TeamOrderState | null;
+      issuerName: string;
     }
   | {
       id: number;
@@ -134,8 +198,21 @@ function isValidWeapon(w: unknown): w is WeaponId {
     w === 'grenade' ||
     w === 'laser' ||
     w === 'mortar' ||
-    w === 'plasma'
+    w === 'plasma' ||
+    w === 'elf' ||
+    w === 'blaster' ||
+    w === 'targeter'
   );
+}
+
+function createEmptyPaintedTarget(team: Team): PaintedTargetState {
+  return {
+    team,
+    painterId: '',
+    pos: { x: 0, y: 0, z: 0 },
+    active: false,
+    timer: 0,
+  };
 }
 
 export class MatchSimulation {
@@ -144,15 +221,34 @@ export class MatchSimulation {
   tick = 0;
   actors: ActorState[] = [];
   projectiles: ProjectileState[] = [];
+  droppedPacks: DroppedPackState[] = [];
+  mines: MineState[] = [];
+  beacons: BeaconState[] = [];
+  deployables: DeployableState[] = [];
+  paintedTargets: Record<Team, PaintedTargetState> = {
+    crimson_talon: createEmptyPaintedTarget('crimson_talon'),
+    azure_spire: createEmptyPaintedTarget('azure_spire'),
+  };
+  teamOrders: Record<Team, TeamOrderState | null> = {
+    crimson_talon: null,
+    azure_spire: null,
+  };
   ctf: CtfState;
   baseSystems: BaseSystemsState;
 
   private rng: () => number;
   private nextProjId = { value: 1 };
+  private nextDropId = { value: 1 };
+  private nextMineId = { value: 1 };
+  private nextBeaconId = { value: 1 };
+  private nextDeployId = { value: 1 };
   private nextEventId = 1;
   private spawnCounter = 0;
   private pendingEvents: SimEvent[] = [];
   private readonly lastCommTimeSec = new Map<string, number>();
+  private readonly scratchPhysicsResult = createPhysicsStepResult();
+  private readonly pilotedTurretScratch = new Set<string>();
+  private readonly preStepHpByActor = new Map<string, number>();
   private readonly poseHistory: PoseHistorySlot[] = Array.from(
     { length: POSE_HISTORY_CAPACITY },
     () => ({ tick: 0, timeSec: 0, poses: new Map<string, RewoundActorPose>() })
@@ -180,8 +276,24 @@ export class MatchSimulation {
     this.rng = createRng(nextSeed);
     this.tick = 0;
     this.nextProjId.value = 1;
+    this.nextDropId.value = 1;
+    this.nextMineId.value = 1;
+    this.nextBeaconId.value = 1;
+    this.nextDeployId.value = 1;
     this.spawnCounter = 0;
     this.projectiles = [];
+    this.droppedPacks = [];
+    this.mines = [];
+    this.beacons = [];
+    this.deployables = [];
+    this.paintedTargets = {
+      crimson_talon: createEmptyPaintedTarget('crimson_talon'),
+      azure_spire: createEmptyPaintedTarget('azure_spire'),
+    };
+    this.teamOrders = {
+      crimson_talon: null,
+      azure_spire: null,
+    };
     this.ctf = createCtfState();
     this.baseSystems = createBaseSystemsState();
     this.pendingEvents = [];
@@ -215,7 +327,6 @@ export class MatchSimulation {
     slot.tick = this.tick;
     slot.timeSec = this.tick * PHYSICS.FIXED_DT;
 
-    // Mark/update active actors in-place to avoid per-tick GC churn
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
       let entry = slot.poses.get(a.id);
@@ -244,10 +355,6 @@ export class MatchSimulation {
     }
   }
 
-  /**
-   * Samples linearly-interpolated actor poses `rewindSec` in the past (strictly clamped to
-   * `[0, MAX_HITSCAN_REWIND_SEC]`) into a reusable caller-owned Map (zero per-shot GC).
-   */
   sampleRewoundPoses(rewindSec: number, out: Map<string, RewoundActorPose>): boolean {
     if (this.poseHistoryCount <= 0) return false;
     const clampedRewind = Number.isFinite(rewindSec)
@@ -258,7 +365,6 @@ export class MatchSimulation {
     const currentTime = Math.max(latest.timeSec, this.tick * PHYSICS.FIXED_DT);
     const targetTime = currentTime - clampedRewind;
 
-    // Locate bracketing history slots s0 (<= targetTime) and s1 (>= targetTime)
     let s0 = latest;
     let s1 = latest;
     for (let stepBack = 1; stepBack < this.poseHistoryCount; stepBack++) {
@@ -272,10 +378,8 @@ export class MatchSimulation {
     }
 
     const span = s1.timeSec - s0.timeSec;
-    const alpha =
-      span > 1e-6 ? clamp((targetTime - s0.timeSec) / span, 0, 1) : 1;
+    const alpha = span > 1e-6 ? clamp((targetTime - s0.timeSec) / span, 0, 1) : 1;
 
-    // Remove stale IDs not present in either bracketing slot
     for (const key of out.keys()) {
       if (!s1.poses.has(key) && !s0.poses.has(key)) {
         out.delete(key);
@@ -333,13 +437,14 @@ export class MatchSimulation {
         isPlayer: a.isPlayer,
         armorClass: a.armorClass,
         pack: a.pack,
+        loadoutSlots: [...a.loadoutSlots],
       }));
 
     this.reset(seed);
     for (const h of humans) {
       const created = this.addHumanPlayer(h.id, h.name, h.team);
       created.isPlayer = h.isPlayer;
-      applyArmorClassToActor(created, h.armorClass, h.pack);
+      applyArmorClassToActor(created, h.armorClass, h.pack, h.loadoutSlots);
     }
     this.pendingEvents = [];
   }
@@ -402,9 +507,16 @@ export class MatchSimulation {
       packActive: false,
       packCooldown: 0,
       maxEnergy,
-      beltGrenades: cls.maxBeltGrenades,
+      beltGrenades: getActorMaxBeltGrenades(cls.id, cls.defaultPack),
       beltGrenadeCooldown: 0,
-      loadoutSlots: [...cls.defaultWeapons] as [WeaponId, WeaponId, WeaponId],
+      repairKits: REPAIR_KIT.MAX_KITS,
+      repairKitTimer: 0,
+      mines: getActorMaxMines(cls.defaultPack),
+      mineCooldown: 0,
+      beacons: 3,
+      beaconCooldown: 0,
+      controlledTurretId: null,
+      loadoutSlots: [...cls.defaultWeapons],
       pos: { x: sp.x, y: Math.max(sp.y, gy), z: sp.z },
       vel: { x: 0, y: 0, z: 0 },
       yaw: team === 'crimson_talon' ? 0 : Math.PI,
@@ -426,7 +538,7 @@ export class MatchSimulation {
       weapon: cls.defaultWeapons[0],
       weaponCooldown: 0,
       chaingunSpin: 0,
-      ammo: createDefaultAmmo(),
+      ammo: createDefaultAmmo(cls.defaultPack),
       kills: 0,
       deaths: 0,
       caps: 0,
@@ -513,6 +625,7 @@ export class MatchSimulation {
     const idx = this.actors.findIndex((a) => a.id === id && a.controller === 'human');
     if (idx === -1) return false;
     const actor = this.actors[idx];
+    actor.controlledTurretId = null;
 
     const dropEvents: CtfEvent[] = [];
     dropFlagForActor(this.ctf, actor, dropEvents, this.colliders);
@@ -560,6 +673,7 @@ export class MatchSimulation {
       return { ok: false, reason: 'Teams would become unbalanced' };
     }
 
+    actor.controlledTurretId = null;
     const dropEvents: CtfEvent[] = [];
     dropFlagForActor(this.ctf, actor, dropEvents, this.colliders);
     for (let i = 0; i < dropEvents.length; i++) {
@@ -595,18 +709,19 @@ export class MatchSimulation {
   }
 
   /**
-   * Selects armor class and pack when the actor is dead/spawning OR standing at
-   * a powered friendly/midfield Inventory Terminal.
+   * Selects armor class, pack, and optional custom weapon slots when the actor is
+   * dead/spawning OR standing at a powered friendly/midfield/remote Inventory Terminal.
    */
   selectLoadout(
     actorId: string,
     armorClass: ArmorClassId,
-    pack?: PackId
+    pack?: PackId,
+    weapons?: readonly WeaponId[]
   ): { ok: boolean; reason?: string } {
     const actor = this.getActorById(actorId);
     if (!actor) return { ok: false, reason: 'Player not found' };
-    if (!canActorSwapLoadout(this.baseSystems, actor)) {
-      const hit = findActorTerminal(this.baseSystems, actor);
+    if (!canActorSwapLoadout(this.baseSystems, actor, this.deployables)) {
+      const hit = findActorTerminal(this.baseSystems, actor, this.deployables);
       return {
         ok: false,
         reason:
@@ -615,16 +730,281 @@ export class MatchSimulation {
             : 'Must be at a powered Inventory Terminal (or respawning) to switch loadout.',
       };
     }
-    applyArmorClassToActor(actor, armorClass, pack);
+    applyArmorClassToActor(actor, armorClass, pack, weapons);
     return { ok: true };
   }
 
   /**
-   * Tactical Respawn / K-Out ([K]): drops any carried flag and initiates respawn.
+   * Issues a tactical squad order (from [V] Quick-Comms or [O] Command Circuit).
+   */
+  issueTeamOrder(
+    actorId: string,
+    kind: TeamOrderKind | null,
+    waypoint?: Vec3 | null
+  ): TeamOrderState | null {
+    const actor = this.getActorById(actorId);
+    if (!actor) return null;
+    if (kind === null) {
+      this.teamOrders[actor.team] = null;
+      this.pendingEvents.push({
+        ...this.nextEventBase(),
+        kind: 'team_order',
+        team: actor.team,
+        order: null,
+        issuerName: actor.name,
+      });
+      return null;
+    }
+
+    const order: TeamOrderState = {
+      kind,
+      issuerId: actor.id,
+      waypoint: waypoint
+        ? {
+            x: clamp(waypoint.x, -MAP.SOFT_BOUNDARY, MAP.SOFT_BOUNDARY),
+            y: Number.isFinite(waypoint.y) ? waypoint.y : getHeight(waypoint.x, waypoint.z),
+            z: clamp(waypoint.z, -MAP.SOFT_BOUNDARY, MAP.SOFT_BOUNDARY),
+          }
+        : null,
+      expiresAtSec: this.tick * PHYSICS.FIXED_DT + TEAM_ORDER_DURATION_SEC,
+    };
+    this.teamOrders[actor.team] = order;
+    this.pendingEvents.push({
+      ...this.nextEventBase(),
+      kind: 'team_order',
+      team: actor.team,
+      order: { ...order, waypoint: order.waypoint ? { ...order.waypoint } : null },
+      issuerName: actor.name,
+    });
+    return order;
+  }
+
+  /**
+   * Engages or disengages Command Circuit remote turret piloting for an allied online
+   * Base Turret or Deployable Turret.
+   */
+  setTurretControl(actorId: string, turretId: string | null): boolean {
+    const actor = this.getActorById(actorId);
+    if (!actor) return false;
+    if (turretId === null) {
+      actor.controlledTurretId = null;
+      return true;
+    }
+    if (!actor.alive) return false;
+
+    const target = this.findControllableTurret(actor.team, turretId);
+    if (!target || !target.online) return false;
+
+    // Prevent two humans from piloting the same turret simultaneously
+    for (let i = 0; i < this.actors.length; i++) {
+      const other = this.actors[i];
+      if (other.id !== actor.id && other.alive && other.controlledTurretId === turretId) {
+        return false;
+      }
+    }
+
+    actor.controlledTurretId = turretId;
+    return true;
+  }
+
+  findControllableTurret(
+    team: Team,
+    turretId: string
+  ): {
+    kind: 'base' | 'deploy';
+    id: string;
+    label: string;
+    pos: Vec3;
+    yaw: number;
+    pitch: number;
+    online: boolean;
+    cooldown: number;
+    setAimAndCooldown: (yaw: number, pitch: number, nextCooldown?: number) => void;
+    boltSpeed: number;
+    boltDamage: number;
+    fireCooldown: number;
+    muzzleYOffset: number;
+  } | null {
+    const sys = this.baseSystems.teams[team];
+    for (let i = 0; i < sys.turrets.length; i++) {
+      const t = sys.turrets[i];
+      if (t.id === turretId) {
+        return {
+          kind: 'base',
+          id: t.id,
+          label: `BASE TURRET ${i + 1}`,
+          pos: t.pos,
+          yaw: t.yaw,
+          pitch: t.pitch,
+          online: t.online && !t.destroyed && t.health > 0,
+          cooldown: t.cooldown,
+          setAimAndCooldown: (yaw, pitch, nextCd) => {
+            t.yaw = yaw;
+            t.pitch = pitch;
+            if (nextCd !== undefined) t.cooldown = nextCd;
+          },
+          boltSpeed: TURRET_BOLT_SPEED,
+          boltDamage: TURRET_BOLT_DAMAGE,
+          fireCooldown: TURRET_FIRE_COOLDOWN,
+          muzzleYOffset: 1.85,
+        };
+      }
+    }
+    for (let i = 0; i < this.deployables.length; i++) {
+      const d = this.deployables[i];
+      if (d.active && d.kind === 'turret' && d.team === team && d.id === turretId) {
+        return {
+          kind: 'deploy',
+          id: d.id,
+          label: `DEPLOY TURRET #${d.numId}`,
+          pos: d.pos,
+          yaw: d.yaw,
+          pitch: d.pitch,
+          online: d.online && d.health > 0,
+          cooldown: d.cooldown,
+          setAimAndCooldown: (yaw, pitch, nextCd) => {
+            d.yaw = yaw;
+            d.pitch = pitch;
+            if (nextCd !== undefined) d.cooldown = nextCd;
+          },
+          boltSpeed: DEPLOYABLES.turret.boltSpeed,
+          boltDamage: DEPLOYABLES.turret.boltDamage,
+          fireCooldown: DEPLOYABLES.turret.fireCooldown,
+          muzzleYOffset: 1.45,
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Spawns a scavengable death drop snapped to support surface (FIFO capped at 16).
+   */
+  spawnDeathDrop(victim: ActorState): DroppedPackState {
+    if (this.droppedPacks.length >= DEATH_DROPS.MAX_ACTIVE) {
+      this.droppedPacks.shift();
+    }
+    const clampedX = clamp(victim.pos.x, -MAP.HARD_BOUNDARY + 2, MAP.HARD_BOUNDARY - 2);
+    const clampedZ = clamp(victim.pos.z, -MAP.HARD_BOUNDARY + 2, MAP.HARD_BOUNDARY - 2);
+    const surf = sampleSupportSurface(clampedX, victim.pos.y + 1.0, clampedZ, this.colliders);
+    let dropWeapon: WeaponId = victim.weapon;
+    if (isEnergyOnlyWeapon(dropWeapon)) {
+      dropWeapon = victim.loadoutSlots.find((w) => !isEnergyOnlyWeapon(w)) ?? 'discus';
+    }
+    const maxA = getActorMaxAmmo(dropWeapon, 'shield');
+    const ammoAmount = Math.max(4, Math.min(maxA, Math.ceil(maxA * 0.35)));
+    const drop: DroppedPackState = {
+      id: this.nextDropId.value++,
+      pos: { x: clampedX, y: surf.y + 0.12, z: clampedZ },
+      weapon: dropWeapon,
+      ammoAmount,
+      grenades: 1,
+      mines: 1,
+      repairKit: victim.repairKits > 0,
+      age: 0,
+      maxAge: DEATH_DROPS.LIFETIME_SEC,
+      active: true,
+    };
+    this.droppedPacks.push(drop);
+    return drop;
+  }
+
+  private stepDroppedPacks(dt: number, events: WeaponEvent[]): void {
+    if (this.droppedPacks.length === 0) return;
+    for (let i = 0; i < this.droppedPacks.length; i++) {
+      const drop = this.droppedPacks[i];
+      if (!drop.active) continue;
+      drop.age += dt;
+      if (drop.age >= drop.maxAge) {
+        drop.active = false;
+        continue;
+      }
+
+      for (let a = 0; a < this.actors.length; a++) {
+        const actor = this.actors[a];
+        if (!actor.alive) continue;
+        const d = Math.hypot(
+          actor.pos.x - drop.pos.x,
+          actor.pos.y - drop.pos.y,
+          actor.pos.z - drop.pos.z
+        );
+        if (d > DEATH_DROPS.PICKUP_RADIUS) continue;
+
+        let scavenged = false;
+        let ammoAdded = 0;
+        let scavWeapon = drop.weapon;
+        const targetWeapon: WeaponId =
+          actor.loadoutSlots.includes(drop.weapon) && !isEnergyOnlyWeapon(drop.weapon)
+            ? drop.weapon
+            : !isEnergyOnlyWeapon(actor.weapon)
+              ? actor.weapon
+              : (actor.loadoutSlots.find((w) => !isEnergyOnlyWeapon(w)) ?? drop.weapon);
+
+        const maxAmmo = getActorMaxAmmo(targetWeapon, actor.pack);
+        if (maxAmmo > 0 && actor.ammo[targetWeapon] < maxAmmo) {
+          const add = Math.min(maxAmmo - actor.ammo[targetWeapon], drop.ammoAmount);
+          actor.ammo[targetWeapon] += add;
+          ammoAdded = add;
+          scavWeapon = targetWeapon;
+          scavenged = true;
+        }
+
+        const maxGren = getActorMaxBeltGrenades(actor.armorClass, actor.pack);
+        let grenadesAdded = 0;
+        if (drop.grenades > 0 && actor.beltGrenades < maxGren) {
+          grenadesAdded = Math.min(maxGren - actor.beltGrenades, drop.grenades);
+          actor.beltGrenades += grenadesAdded;
+          scavenged = true;
+        }
+
+        const maxMines = getActorMaxMines(actor.pack);
+        let minesAdded = 0;
+        if (drop.mines > 0 && actor.mines < maxMines) {
+          minesAdded = Math.min(maxMines - actor.mines, drop.mines);
+          actor.mines += minesAdded;
+          scavenged = true;
+        }
+
+        let repairKitAdded = false;
+        if (drop.repairKit && actor.repairKits < REPAIR_KIT.MAX_KITS) {
+          actor.repairKits = REPAIR_KIT.MAX_KITS;
+          repairKitAdded = true;
+          scavenged = true;
+        }
+
+        if (scavenged) {
+          drop.active = false;
+          events.push({
+            type: 'drop_pickup',
+            actorId: actor.id,
+            weapon: scavWeapon,
+            ammoAdded,
+            grenadesAdded,
+            minesAdded,
+            repairKitAdded,
+            pos: { ...drop.pos },
+          });
+          break;
+        }
+      }
+    }
+
+    let write = 0;
+    for (let i = 0; i < this.droppedPacks.length; i++) {
+      if (this.droppedPacks[i].active) {
+        this.droppedPacks[write++] = this.droppedPacks[i];
+      }
+    }
+    this.droppedPacks.length = write;
+  }
+
+  /**
+   * Tactical Respawn / K-Out ([K]): drops any carried flag, spawns death drop, and initiates respawn.
    */
   kOutActor(actorId: string): boolean {
     const actor = this.getActorById(actorId);
     if (!actor || !actor.alive) return false;
+    actor.controlledTurretId = null;
     const dropEvents: CtfEvent[] = [];
     dropFlagForActor(this.ctf, actor, dropEvents, this.colliders);
     for (let i = 0; i < dropEvents.length; i++) {
@@ -634,9 +1014,11 @@ export class MatchSimulation {
         event: dropEvents[i],
       });
     }
+    this.spawnDeathDrop(actor);
     actor.alive = false;
     actor.health = 0;
     actor.packActive = false;
+    actor.repairKitTimer = 0;
     actor.respawnTimer = 2.0;
     actor.deaths += 1;
     this.pendingEvents.push({
@@ -680,6 +1062,23 @@ export class MatchSimulation {
       pos: { x: actor.pos.x, y: actor.pos.y, z: actor.pos.z },
     };
     this.pendingEvents.push(ev);
+
+    // Trigger responsive squad order from tactical quick-comms
+    const orderByKey: Partial<Record<QuickCommKey, TeamOrderKind>> = {
+      D: 'defend_flag',
+      G: 'repair_gen',
+      A: 'attack_base',
+      R: 'attack_gen',
+      F: 'retrieve_flag',
+      C: 'escort_player',
+      H: 'escort_player',
+      E: 'escort_player',
+    };
+    const mapped = orderByKey[key];
+    if (mapped) {
+      this.issueTeamOrder(actor.id, mapped, null);
+    }
+
     return ev;
   }
 
@@ -711,9 +1110,16 @@ export class MatchSimulation {
     actor.jetRechargeTimer = 0;
     actor.packActive = false;
     actor.packCooldown = 0;
-    actor.beltGrenades = cls.maxBeltGrenades;
+    actor.beltGrenades = getActorMaxBeltGrenades(cls.id, actor.pack);
     actor.beltGrenadeCooldown = 0;
-    actor.loadoutSlots = [...cls.defaultWeapons] as [WeaponId, WeaponId, WeaponId];
+    actor.repairKits = REPAIR_KIT.MAX_KITS;
+    actor.repairKitTimer = 0;
+    actor.mines = getActorMaxMines(actor.pack);
+    actor.mineCooldown = 0;
+    actor.beacons = 3;
+    actor.beaconCooldown = 0;
+    actor.controlledTurretId = null;
+    actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, actor.loadoutSlots);
     if (!actor.loadoutSlots.includes(actor.weapon)) {
       actor.weapon = actor.loadoutSlots[0];
     }
@@ -721,7 +1127,7 @@ export class MatchSimulation {
     actor.respawnTimer = 0;
     actor.weaponCooldown = 0;
     actor.chaingunSpin = 0;
-    const fullAmmo = createDefaultAmmo();
+    const fullAmmo = createDefaultAmmo(actor.pack);
     for (let i = 0; i < WEAPON_ORDER.length; i++) {
       actor.ammo[WEAPON_ORDER[i]] = fullAmmo[WEAPON_ORDER[i]];
     }
@@ -781,7 +1187,85 @@ export class MatchSimulation {
       packToggle: Boolean(cmd.packToggle),
       throwGrenade: Boolean(cmd.throwGrenade),
       passFlag: Boolean(cmd.passFlag),
+      useRepairKit: Boolean(cmd.useRepairKit),
+      dropMine: Boolean(cmd.dropMine),
+      placeBeacon: Boolean(cmd.placeBeacon),
+      deployPack: Boolean(cmd.deployPack),
     };
+  }
+
+  private applyCrateringIfNeeded(
+    actor: ActorState,
+    fireEvents: WeaponEvent[],
+    actionCtfEvents: CtfEvent[]
+  ): void {
+    const res = this.scratchPhysicsResult;
+    if (res.impactKind === 'none' || !actor.alive) return;
+    const cls = ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
+    const rawDamage = computeCraterDamage(res.impactSpeed, res.impactKind, cls.mass);
+    if (rawDamage <= 0) return;
+
+    let finalDamage = rawDamage;
+    if (actor.pack === 'shield' && actor.packActive && actor.energy > 0) {
+      const desiredAbsorb = finalDamage * PACKS.shield.absorbFraction;
+      const maxAbsorbable = actor.energy / PACKS.shield.energyPerHpAbsorbed;
+      const absorbed = Math.min(desiredAbsorb, maxAbsorbable);
+      actor.energy = Math.max(0, actor.energy - absorbed * PACKS.shield.energyPerHpAbsorbed);
+      finalDamage = Math.max(0, finalDamage - absorbed);
+      if (actor.energy <= 0.05) {
+        actor.packActive = false;
+      }
+    }
+
+    actor.health = Math.max(0, actor.health - finalDamage);
+    const lethal = actor.health <= 0;
+    fireEvents.push({
+      type: 'crater',
+      victimId: actor.id,
+      damage: finalDamage,
+      impactSpeed: res.impactSpeed,
+      kind: res.impactKind,
+      pos: { x: res.impactX, y: res.impactY, z: res.impactZ },
+      lethal,
+    });
+
+    if (lethal) {
+      actor.alive = false;
+      actor.packActive = false;
+      actor.repairKitTimer = 0;
+      actor.controlledTurretId = null;
+      actor.respawnTimer = CTF.RESPAWN_DELAY_SEC;
+      actor.deaths += 1;
+      dropFlagForActor(this.ctf, actor, actionCtfEvents, this.colliders);
+      this.spawnDeathDrop(actor);
+    }
+  }
+
+  private stepActorRepairKit(actor: ActorState, usePressed: boolean, dt: number, events: WeaponEvent[]): void {
+    if (!actor.alive) {
+      actor.repairKitTimer = 0;
+      return;
+    }
+    if (
+      usePressed &&
+      actor.repairKits > 0 &&
+      actor.repairKitTimer <= 0 &&
+      actor.health < actor.maxHealth - 0.01
+    ) {
+      actor.repairKits -= 1;
+      actor.repairKitTimer = REPAIR_KIT.DURATION_SEC;
+      events.push({
+        type: 'repair_kit_use',
+        actorId: actor.id,
+        pos: { ...actor.pos },
+      });
+    }
+    if (actor.repairKitTimer > 0) {
+      const stepDt = Math.min(dt, actor.repairKitTimer);
+      const healPerSec = (actor.maxHealth * REPAIR_KIT.HEAL_FRACTION) / REPAIR_KIT.DURATION_SEC;
+      actor.health = Math.min(actor.maxHealth, actor.health + healPerSec * stepDt);
+      actor.repairKitTimer = Math.max(0, actor.repairKitTimer - dt);
+    }
   }
 
   step(
@@ -791,17 +1275,67 @@ export class MatchSimulation {
     hitscanRewindSecByActor?: ReadonlyMap<string, number>
   ): SimEvent[] {
     this.tick += 1;
+    const nowSec = this.tick * PHYSICS.FIXED_DT;
     const outEvents: SimEvent[] = this.drainPendingEvents();
 
     if (this.ctf.winner !== null) {
       return outEvents;
     }
 
+    // Expire old team orders
+    const teams: Team[] = ['crimson_talon', 'azure_spire'];
+    for (let t = 0; t < teams.length; t++) {
+      const ord = this.teamOrders[teams[t]];
+      if (ord && nowSec >= ord.expiresAtSec) {
+        this.teamOrders[teams[t]] = null;
+      }
+    }
+
     const fireEvents: WeaponEvent[] = [];
     const leadEvents: WeaponEvent[] = [];
     const baseEvents: BaseSystemEvent[] = [];
     const actionCtfEvents: CtfEvent[] = [];
-    const structureHooks = createStructureDamageHooks(this.baseSystems, baseEvents);
+
+    const structureHooks = createStructureDamageHooks(this.baseSystems, baseEvents, {
+      deployables: this.deployables,
+      beacons: this.beacons,
+      weaponEvents: fireEvents,
+      checkMineShot: (from, to, shooterId, shooterTeam, weapon, evs) =>
+        checkMineShotDetonation(
+          from,
+          to,
+          shooterId,
+          shooterTeam,
+          weapon,
+          this.mines,
+          this.actors,
+          this.colliders,
+          structureHooks,
+          evs
+        ),
+      getBeaconDamageMult: (victim, attackerTeam) =>
+        isActorTaggedByBeacon(victim, attackerTeam, this.beacons) ? BEACON.damageBonusMult : 1.0,
+    });
+
+    // Track currently piloted turrets & pre-step HP for burst-damage auto-exit
+    this.pilotedTurretScratch.clear();
+    this.preStepHpByActor.clear();
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      if (!a.alive) {
+        a.controlledTurretId = null;
+        continue;
+      }
+      if (a.controlledTurretId) {
+        const tur = this.findControllableTurret(a.team, a.controlledTurretId);
+        if (!tur || !tur.online) {
+          a.controlledTurretId = null;
+        } else {
+          this.pilotedTurretScratch.add(tur.id);
+          this.preStepHpByActor.set(a.id, a.health);
+        }
+      }
+    }
 
     for (let i = 0; i < this.actors.length; i++) {
       const actor = this.actors[i];
@@ -823,28 +1357,228 @@ export class MatchSimulation {
 
         for (let c = 0; c < cmds.length; c++) {
           if (!actor.alive) break;
-          const input = this.sanitizeCommand(actor, cmds[c]);
-          stepActorPhysics(actor, input, dt, this.colliders);
-          updateWeaponCooldowns(actor, input.fire, dt);
-          const lookDir = getLookDirection(actor.yaw, actor.pitch);
-          stepActorPack(actor, Boolean(input.packToggle), lookDir, this.actors, dt, fireEvents, structureHooks);
+          const rawInput = this.sanitizeCommand(actor, cmds[c]);
 
-          if (input.passFlag) {
+          // Remote Turret Piloting: freeze trooper movement & steer/fire turret
+          if (actor.controlledTurretId) {
+            const tur = this.findControllableTurret(actor.team, actor.controlledTurretId);
+            if (!tur || !tur.online) {
+              actor.controlledTurretId = null;
+            } else {
+              const frozenInput: MoveInput = {
+                forward: 0,
+                right: 0,
+                jumpPressed: false,
+                jet: false,
+                yaw: actor.yaw,
+                pitch: actor.pitch,
+                fire: false,
+              };
+              stepActorPhysics(actor, frozenInput, dt, this.colliders, this.scratchPhysicsResult);
+              this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
+              updateWeaponCooldowns(actor, false, dt);
+              this.stepActorRepairKit(actor, Boolean(rawInput.useRepairKit), dt, fireEvents);
+
+              const tYaw = rawInput.yaw;
+              const tPitch = clamp(rawInput.pitch, -0.85, 1.1);
+              let nextCd: number | undefined;
+              if (rawInput.fire && tur.cooldown <= 0) {
+                const cosP = Math.cos(tPitch);
+                const fx = -Math.sin(tYaw) * cosP;
+                const fy = Math.sin(tPitch);
+                const fz = -Math.cos(tYaw) * cosP;
+                const muzzleOrigin: Vec3 = {
+                  x: tur.pos.x,
+                  y: tur.pos.y + tur.muzzleYOffset,
+                  z: tur.pos.z,
+                };
+                const spawnPos: Vec3 = {
+                  x: muzzleOrigin.x + fx * 2.1,
+                  y: muzzleOrigin.y + fy * 2.1,
+                  z: muzzleOrigin.z + fz * 2.1,
+                };
+                const vel: Vec3 = {
+                  x: fx * tur.boltSpeed,
+                  y: fy * tur.boltSpeed,
+                  z: fz * tur.boltSpeed,
+                };
+                this.projectiles.push({
+                  id: this.nextProjId.value++,
+                  weapon: 'plasma',
+                  fromTurret: true,
+                  turretDamage: tur.boltDamage,
+                  ownerId: actor.id,
+                  team: actor.team,
+                  pos: { ...spawnPos },
+                  prevPos: { ...spawnPos },
+                  vel,
+                  age: 0,
+                  maxAge: 1.45,
+                  bouncesLeft: 0,
+                  active: true,
+                });
+                nextCd = tur.fireCooldown;
+                fireEvents.push({
+                  type: 'fire',
+                  weapon: 'plasma',
+                  pos: spawnPos,
+                  shooterId: actor.id,
+                  vel,
+                  shooterPos: muzzleOrigin,
+                });
+              }
+              tur.setAimAndCooldown(tYaw, tPitch, nextCd);
+              continue;
+            }
+          }
+
+          stepActorPhysics(actor, rawInput, dt, this.colliders, this.scratchPhysicsResult);
+          this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
+          if (!actor.alive) break;
+
+          updateWeaponCooldowns(actor, rawInput.fire, dt);
+          this.stepActorRepairKit(actor, Boolean(rawInput.useRepairKit), dt, fireEvents);
+
+          const lookDir = getLookDirection(actor.yaw, actor.pitch);
+          const isDeployPack = packToDeployableKind(actor.pack) !== null;
+          if (isDeployPack && (rawInput.deployPack || rawInput.packToggle)) {
+            tryDeployPack(
+              actor,
+              lookDir,
+              this.deployables,
+              this.colliders,
+              this.baseSystems,
+              this.nextDeployId,
+              fireEvents
+            );
+          } else {
+            stepActorPack(
+              actor,
+              Boolean(rawInput.packToggle),
+              lookDir,
+              this.actors,
+              dt,
+              fireEvents,
+              structureHooks
+            );
+          }
+
+          if (rawInput.passFlag) {
             passFlagForActor(this.ctf, actor, lookDir, actionCtfEvents, this.colliders);
           }
-          if (input.throwGrenade) {
+          if (rawInput.throwGrenade) {
             tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
           }
+          if (rawInput.dropMine) {
+            tryThrowMine(actor, lookDir, this.mines, this.nextMineId, fireEvents);
+          }
+          if (rawInput.placeBeacon) {
+            tryPlaceBeacon(actor, lookDir, this.beacons, this.colliders, this.nextBeaconId, fireEvents);
+          }
 
-          if (input.fire) {
-            let rewoundForShot: ReadonlyMap<string, RewoundActorPose> | undefined;
-            if (actor.weapon === 'laser' && hitscanRewindSecByActor) {
-              const rewindSec = hitscanRewindSecByActor.get(actor.id) ?? 0;
-              if (rewindSec > 1e-4 && this.sampleRewoundPoses(rewindSec, this.scratchRewoundPoses)) {
-                rewoundForShot = this.scratchRewoundPoses;
+          if (rawInput.fire) {
+            if (actor.weapon === 'elf') {
+              stepElfBeam(actor, true, lookDir, this.actors, this.colliders, dt, fireEvents, structureHooks);
+            } else if (actor.weapon === 'targeter') {
+              stepTargeterBeam(
+                actor,
+                true,
+                lookDir,
+                this.actors,
+                this.colliders,
+                this.paintedTargets,
+                fireEvents,
+                structureHooks
+              );
+            } else {
+              let rewoundForShot: ReadonlyMap<string, RewoundActorPose> | undefined;
+              if (actor.weapon === 'laser' && hitscanRewindSecByActor) {
+                const rewindSec = hitscanRewindSecByActor.get(actor.id) ?? 0;
+                if (rewindSec > 1e-4 && this.sampleRewoundPoses(rewindSec, this.scratchRewoundPoses)) {
+                  rewoundForShot = this.scratchRewoundPoses;
+                }
+              }
+              const proj = tryFireWeapon(
+                actor,
+                lookDir,
+                this.projectiles,
+                this.nextProjId,
+                fireEvents,
+                this.rng,
+                this.actors,
+                this.colliders,
+                structureHooks,
+                rewoundForShot
+              );
+
+              if (proj) {
+                const baseLead = leadSecByActor?.get(actor.id) ?? 0;
+                const catchupLead = (cmds.length - 1 - c) * dt;
+                const rawLead = baseLead + catchupLead;
+                const leadSec = Number.isFinite(rawLead)
+                  ? clamp(rawLead, 0, MAX_SERVER_SPAWN_LEAD_SEC)
+                  : 0;
+                if (leadSec > 1e-4) {
+                  const single = [proj];
+                  const evs = stepProjectiles(single, this.actors, this.colliders, leadSec, structureHooks);
+                  for (let k = 0; k < evs.length; k++) {
+                    leadEvents.push(evs[k]);
+                  }
+                  if (!proj.active) {
+                    const pIdx = this.projectiles.indexOf(proj);
+                    if (pIdx !== -1) this.projectiles.splice(pIdx, 1);
+                  }
+                }
               }
             }
-            const proj = tryFireWeapon(
+          }
+        }
+      } else {
+        const input = computeBotInput(
+          actor,
+          this.actors,
+          this.ctf,
+          dt,
+          this.baseSystems,
+          this.teamOrders[actor.team],
+          this.deployables
+        );
+        stepActorPhysics(actor, input, dt, this.colliders, this.scratchPhysicsResult);
+        this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
+        if (!actor.alive) continue;
+
+        updateWeaponCooldowns(actor, input.fire, dt);
+        this.stepActorRepairKit(actor, Boolean(input.useRepairKit), dt, fireEvents);
+
+        const lookDir = getLookDirection(actor.yaw, actor.pitch);
+        stepActorPack(actor, Boolean(input.packToggle), lookDir, this.actors, dt, fireEvents, structureHooks);
+
+        if (input.passFlag) {
+          passFlagForActor(this.ctf, actor, lookDir, actionCtfEvents, this.colliders);
+        }
+        if (input.throwGrenade) {
+          tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
+        }
+        if (input.dropMine) {
+          tryThrowMine(actor, lookDir, this.mines, this.nextMineId, fireEvents);
+        }
+
+        if (input.fire) {
+          if (actor.weapon === 'elf') {
+            stepElfBeam(actor, true, lookDir, this.actors, this.colliders, dt, fireEvents, structureHooks);
+          } else if (actor.weapon === 'targeter') {
+            stepTargeterBeam(
+              actor,
+              true,
+              lookDir,
+              this.actors,
+              this.colliders,
+              this.paintedTargets,
+              fireEvents,
+              structureHooks
+            );
+          } else {
+            tryFireWeapon(
               actor,
               lookDir,
               this.projectiles,
@@ -853,54 +1587,9 @@ export class MatchSimulation {
               this.rng,
               this.actors,
               this.colliders,
-              structureHooks,
-              rewoundForShot
+              structureHooks
             );
-
-            if (proj) {
-              const baseLead = leadSecByActor?.get(actor.id) ?? 0;
-              const catchupLead = (cmds.length - 1 - c) * dt;
-              const rawLead = baseLead + catchupLead;
-              const leadSec = Number.isFinite(rawLead)
-                ? clamp(rawLead, 0, MAX_SERVER_SPAWN_LEAD_SEC)
-                : 0;
-              if (leadSec > 1e-4) {
-                const single = [proj];
-                const evs = stepProjectiles(single, this.actors, this.colliders, leadSec, structureHooks);
-                for (let k = 0; k < evs.length; k++) {
-                  leadEvents.push(evs[k]);
-                }
-                if (!proj.active) {
-                  const pIdx = this.projectiles.indexOf(proj);
-                  if (pIdx !== -1) this.projectiles.splice(pIdx, 1);
-                }
-              }
-            }
           }
-        }
-      } else {
-        const input = computeBotInput(actor, this.actors, this.ctf, dt, this.baseSystems);
-        stepActorPhysics(actor, input, dt, this.colliders);
-        updateWeaponCooldowns(actor, input.fire, dt);
-        const lookDir = getLookDirection(actor.yaw, actor.pitch);
-        stepActorPack(actor, Boolean(input.packToggle), lookDir, this.actors, dt, fireEvents, structureHooks);
-
-        if (input.throwGrenade) {
-          tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
-        }
-
-        if (input.fire) {
-          tryFireWeapon(
-            actor,
-            lookDir,
-            this.projectiles,
-            this.nextProjId,
-            fireEvents,
-            this.rng,
-            this.actors,
-            this.colliders,
-            structureHooks
-          );
         }
       }
     }
@@ -912,11 +1601,28 @@ export class MatchSimulation {
       this.nextProjId,
       this.colliders,
       dt,
-      fireEvents
+      fireEvents,
+      this.deployables,
+      this.pilotedTurretScratch
     );
     for (let i = 0; i < stepBaseEvents.length; i++) {
       baseEvents.push(stepBaseEvents[i]);
     }
+
+    stepDeployables(
+      this.deployables,
+      this.baseSystems,
+      this.actors,
+      this.projectiles,
+      this.nextProjId,
+      this.colliders,
+      dt,
+      fireEvents,
+      this.pilotedTurretScratch
+    );
+    stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents);
+    stepBeacons(this.beacons, dt);
+    stepPaintedTargets(this.paintedTargets, dt);
 
     const projEvents = stepProjectiles(
       this.projectiles,
@@ -938,7 +1644,10 @@ export class MatchSimulation {
           attacker.kills += 1;
         }
         if (victim) {
+          victim.repairKitTimer = 0;
+          victim.controlledTurretId = null;
           dropFlagForActor(this.ctf, victim, killDropEvents, this.colliders);
+          this.spawnDeathDrop(victim);
         }
       } else if (ev.type === 'flag_concuss') {
         const victim = this.getActorById(ev.victimId);
@@ -951,6 +1660,27 @@ export class MatchSimulation {
         kind: 'weapon',
         event: ev,
       });
+    }
+
+    // Step scavengable death drops after kills so new drops are visible cleanly
+    const dropPickupEvents: WeaponEvent[] = [];
+    this.stepDroppedPacks(dt, dropPickupEvents);
+    for (let i = 0; i < dropPickupEvents.length; i++) {
+      outEvents.push({
+        ...this.nextEventBase(),
+        kind: 'weapon',
+        event: dropPickupEvents[i],
+      });
+    }
+
+    // Auto-disengage remote turret control if pilot died, took > 25 burst damage, or turret died/offline
+    for (const [actorId, hpBefore] of this.preStepHpByActor) {
+      const a = this.getActorById(actorId);
+      if (!a || !a.controlledTurretId) continue;
+      const tur = this.findControllableTurret(a.team, a.controlledTurretId);
+      if (!a.alive || !tur || !tur.online || hpBefore - a.health > 25) {
+        a.controlledTurretId = null;
+      }
     }
 
     for (let i = 0; i < baseEvents.length; i++) {

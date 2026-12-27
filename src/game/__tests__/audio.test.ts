@@ -711,7 +711,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
       await new Promise((r) => setTimeout(r, 15));
 
       const telOffline = offlineEngine.getTelemetry();
-      expect(telOffline.bankCount).toBe(63);
+      expect(telOffline.bankCount).toBe(76);
       expect(telOffline.sfxPackReady).toBe(false);
       expect(telOffline.sfxSamplesLoaded).toBe(0);
       offlineEngine.setPaused(false);

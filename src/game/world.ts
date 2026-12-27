@@ -47,6 +47,7 @@ import {
 export { buildSeamlessAlpineVistaGeometry };
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
+import { TacticalObjectsRenderer } from './tacticalVisuals';
 import { VfxSystem, type VfxTelemetry } from './vfx';
 import { createJetpackFlameMaterial, createMuzzleStarMaterial } from './vfxShaders';
 import {
@@ -61,7 +62,12 @@ import {
 } from './trooperAnim';
 import type {
   ActorState,
+  BeaconState,
+  DeployableState,
+  DroppedPackState,
   FlagState,
+  MineState,
+  PaintedTargetState,
   GraphicsQuality,
   ProjectileState,
   SurfaceType,
@@ -220,6 +226,9 @@ interface ViewmodelRig {
   laser: THREE.Group;
   mortar: THREE.Group;
   plasma: THREE.Group;
+  elf: THREE.Group;
+  blaster: THREE.Group;
+  targeter: THREE.Group;
   spinDisc: THREE.Object3D | null;
   barrelCluster: THREE.Object3D | null;
   ammoDrum: THREE.Object3D | null;
@@ -410,6 +419,8 @@ export class GameWorld {
   private grenadeInst!: THREE.InstancedMesh;
   private mortarInst!: THREE.InstancedMesh;
   private plasmaInst!: THREE.InstancedMesh;
+  private blasterInst!: THREE.InstancedMesh;
+  private tacticalVisuals!: TacticalObjectsRenderer;
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpLookMat = new THREE.Matrix4();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
@@ -566,6 +577,7 @@ export class GameWorld {
 
     // Initialize GPU-instanced VFX engine & pooled projectile meshes
     this.vfx = new VfxSystem(this.scene, this.camera);
+    this.tacticalVisuals = new TacticalObjectsRenderer(this.scene);
     this.initPools();
 
     // Post-Processing: HalfFloat MSAA4 -> N8AOPostPass -> Viewmodel Pass (depth-clear only) -> HdrSanitize + Bloom + AgX + FilmicGrade
@@ -1688,6 +1700,9 @@ export class GameWorld {
         laser: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_laser),
         mortar: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_mortar),
         plasma: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
+        elf: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
+        blaster: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
+        targeter: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_laser),
       };
     }
     return this.thirdPersonWeaponTemplates;
@@ -1807,7 +1822,7 @@ export class GameWorld {
       flameR,
       flameMat,
       weaponMount,
-      weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade, laser: wLaser, mortar: wMortar, plasma: wPlasma },
+      weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade, laser: wLaser, mortar: wMortar, plasma: wPlasma, elf: wPlasma, blaster: wPlasma, targeter: wLaser },
       shieldMesh,
       shieldMat,
       muzzleFlash,
@@ -1856,6 +1871,9 @@ export class GameWorld {
     const laser = cloneAssetScene(this.assets.models.weapon_laser, false, false);
     const mortar = cloneAssetScene(this.assets.models.weapon_mortar, false, false);
     const plasma = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
+    const elf = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
+    const blaster = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
+    const targeter = cloneAssetScene(this.assets.models.weapon_laser, false, false);
 
     this.enhanceViewmodelMaterials(discus);
     this.enhanceViewmodelMaterials(chaingun);
@@ -1863,6 +1881,29 @@ export class GameWorld {
     this.enhanceViewmodelMaterials(laser);
     this.enhanceViewmodelMaterials(mortar);
     this.enhanceViewmodelMaterials(plasma);
+    this.enhanceViewmodelMaterials(elf);
+    this.enhanceViewmodelMaterials(blaster);
+    this.enhanceViewmodelMaterials(targeter);
+
+    const tintViewmodel = (root: THREE.Group, bodyHex: number, glowHex: number): void => {
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            if (m.emissiveIntensity > 0.25) {
+              m.emissive.setHex(glowHex);
+              m.emissiveIntensity = 1.75;
+            } else {
+              m.color.lerp(new THREE.Color(bodyHex), 0.35);
+            }
+          }
+        }
+      });
+    };
+    tintViewmodel(elf, 0x3b2c6e, 0x9b66ff);
+    tintViewmodel(blaster, 0x622436, 0xff2c66);
+    tintViewmodel(targeter, 0x264834, 0x48ff8c);
 
     // Tuned proportions for dedicated 62-deg FOV viewmodel camera
     discus.scale.setScalar(0.78);
@@ -1876,12 +1917,21 @@ export class GameWorld {
     mortar.position.set(0.03, -0.03, 0.04);
     plasma.scale.setScalar(0.80);
     plasma.position.set(0.01, -0.01, 0.02);
+    elf.scale.set(0.76, 0.80, 0.84);
+    elf.position.set(0.01, -0.01, 0.02);
+    blaster.scale.set(0.70, 0.72, 0.78);
+    blaster.position.set(0.01, -0.01, 0.03);
+    targeter.scale.set(0.72, 0.72, 0.78);
+    targeter.position.set(0.01, -0.01, 0.02);
 
     chaingun.visible = false;
     grenade.visible = false;
     laser.visible = false;
     mortar.visible = false;
     plasma.visible = false;
+    elf.visible = false;
+    blaster.visible = false;
+    targeter.visible = false;
 
     // Locate BarrelTipHeat material on Chaingun for dynamic cherry-orange barrel overheating glow
     let barrelHeatMat: THREE.MeshStandardMaterial | null = null;
@@ -1916,6 +1966,9 @@ export class GameWorld {
       laser: attachMuzzle(laser, [0, 0.03, -0.86], 0x52f6ff, 0.42, 0.80, 0.085),
       mortar: attachMuzzle(mortar, [0, 0.06, -0.72], 0x38ff7a, 0.68, 0.85, 0.13),
       plasma: attachMuzzle(plasma, [0, 0.02, -0.60], 0xffa624, 0.50, 0.66, 0.09),
+      elf: attachMuzzle(elf, [0, 0.02, -0.62], 0x8e66ff, 0.44, 0.58, 0.08),
+      blaster: attachMuzzle(blaster, [0, 0.02, -0.58], 0xff2e66, 0.42, 0.56, 0.075),
+      targeter: attachMuzzle(targeter, [0, 0.03, -0.82], 0x48ff8c, 0.28, 0.52, 0.07),
     };
 
     // Twin crackling plasma-arc strips merged into 1 draw call along the front Arc Discus emitter prongs!
@@ -1938,7 +1991,7 @@ export class GameWorld {
     discusArcs.visible = false;
     discus.add(discusArcs);
 
-    this.viewmodelRoot.add(discus, chaingun, grenade, laser, mortar, plasma);
+    this.viewmodelRoot.add(discus, chaingun, grenade, laser, mortar, plasma, elf, blaster, targeter);
 
     return {
       discus,
@@ -1947,6 +2000,9 @@ export class GameWorld {
       laser,
       mortar,
       plasma,
+      elf,
+      blaster,
+      targeter,
       spinDisc: discus.getObjectByName('SpinDisc') ?? null,
       barrelCluster: chaingun.getObjectByName('BarrelCluster') ?? null,
       ammoDrum: grenade.getObjectByName('AmmoDrum') ?? grenade.getObjectByName('GrenadeDrum') ?? null,
@@ -2022,6 +2078,13 @@ export class GameWorld {
       color: new THREE.Color(2.8, 1.45, 0.45),
     });
     this.plasmaInst = makeProjInst(plasmaGeo, plasmaMat, 40, 'ProjPlasmaBolts');
+
+    // Blaster high-speed ricochet energy bolts (0 DC when empty)
+    const blasterGeo = new THREE.BoxGeometry(0.11, 0.11, 1.35);
+    const blasterMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.2, 0.65, 1.55),
+    });
+    this.blasterInst = makeProjInst(blasterGeo, blasterMat, 48, 'ProjBlasterBolts');
 
     // GPU-instanced Trooper LOD1 batches (2 shared + 2 per team = max 6 draw calls for all 10 troopers!)
     const isTeamLodMat = (mat: THREE.Material): boolean => {
@@ -2334,9 +2397,9 @@ export class GameWorld {
       vis.weapons.discus.visible = actor.weapon === 'discus';
       vis.weapons.chaingun.visible = actor.weapon === 'chaingun';
       vis.weapons.grenade.visible = actor.weapon === 'grenade';
-      vis.weapons.laser.visible = actor.weapon === 'laser';
+      vis.weapons.laser.visible = actor.weapon === 'laser' || actor.weapon === 'targeter';
       vis.weapons.mortar.visible = actor.weapon === 'mortar';
-      vis.weapons.plasma.visible = actor.weapon === 'plasma';
+      vis.weapons.plasma.visible = actor.weapon === 'plasma' || actor.weapon === 'elf' || actor.weapon === 'blaster';
     }
 
     // Commit instanced Trooper LOD1 batches
@@ -2545,6 +2608,9 @@ export class GameWorld {
     this.viewRig.laser.visible = weapon === 'laser';
     this.viewRig.mortar.visible = weapon === 'mortar';
     this.viewRig.plasma.visible = weapon === 'plasma';
+    this.viewRig.elf.visible = weapon === 'elf';
+    this.viewRig.blaster.visible = weapon === 'blaster';
+    this.viewRig.targeter.visible = weapon === 'targeter';
 
     this.discSpinBoost = Math.max(0, this.discSpinBoost - dt * 18);
     if (this.viewRig.spinDisc) {
@@ -2582,7 +2648,7 @@ export class GameWorld {
     }
 
     // Update 3D viewmodel-space multi-fin star muzzle flashes + Discus twin-rail plasma arcs
-    for (const wid of ['discus', 'chaingun', 'grenade'] as const) {
+    for (const wid of ['discus', 'chaingun', 'grenade', 'laser', 'mortar', 'plasma', 'elf', 'blaster', 'targeter'] as const) {
       const fx = this.viewRig.muzzleFx[wid];
       if (fx.timer > 0) {
         fx.timer = Math.max(0, fx.timer - dt);
@@ -2685,6 +2751,7 @@ export class GameWorld {
     let glIdx = 0;
     let mortIdx = 0;
     let plasIdx = 0;
+    let blasIdx = 0;
     this.tmpScale.set(1, 1, 1);
 
     for (let i = 0; i < projectiles.length; i++) {
@@ -2722,6 +2789,13 @@ export class GameWorld {
         this.tmpQuat.identity();
         this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.plasmaInst.setMatrixAt(plasIdx++, this.tmpMat4);
+      } else if (p.weapon === 'blaster' && blasIdx < 48) {
+        this.tmpPos.set(p.pos.x, p.pos.y, p.pos.z);
+        this.tmpDir.set(p.pos.x + p.vel.x, p.pos.y + p.vel.y, p.pos.z + p.vel.z);
+        this.tmpLookMat.lookAt(this.tmpDir, this.tmpPos, this.tmpUp);
+        this.tmpQuat.setFromRotationMatrix(this.tmpLookMat);
+        this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.blasterInst.setMatrixAt(blasIdx++, this.tmpMat4);
       }
     }
 
@@ -2736,7 +2810,31 @@ export class GameWorld {
     commit(this.grenadeInst, glIdx);
     commit(this.mortarInst, mortIdx);
     commit(this.plasmaInst, plasIdx);
+    commit(this.blasterInst, blasIdx);
     this.vfx.syncProjectileRibbons(projectiles);
+  }
+
+  syncTacticalObjects(
+    mines: readonly MineState[],
+    beacons: readonly BeaconState[],
+    deployables: readonly DeployableState[],
+    droppedPacks: readonly DroppedPackState[],
+    paintedTargets: Record<Team, PaintedTargetState>,
+    dt: number
+  ): void {
+    this.tacticalVisuals.sync(mines, beacons, deployables, droppedPacks, paintedTargets, dt);
+  }
+
+  spawnElfBeam(from: Vec3, to: Vec3, team: Team): void {
+    this.vfx.spawnElfBeam(from, to, team);
+  }
+
+  spawnTargeterBeam(from: Vec3, to: Vec3, team: Team): void {
+    this.vfx.spawnTargeterBeam(from, to, team);
+  }
+
+  spawnBlasterRicochet(pos: Vec3, normal?: Vec3): void {
+    this.vfx.spawnBlasterRicochet(pos, normal);
   }
 
   spawnExplosion(
@@ -2862,6 +2960,7 @@ export class GameWorld {
   dispose(): void {
     delete window.__STARCREST_DEBUG__;
 
+    this.tacticalVisuals.dispose();
     this.vfx.dispose();
     this.csm.remove();
     this.csm.dispose();

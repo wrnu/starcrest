@@ -40,7 +40,7 @@ function makeActorSnap(slotId: number): SnapshotActor {
     pitch: -0.35 + slotId * 0.08,
     health: 88,
     energy: 74,
-    ammo: { discus: 20, chaingun: 112, grenade: 14, laser: 18, mortar: 14, plasma: 36 },
+    ammo: { discus: 20, chaingun: 112, grenade: 14, laser: 18, mortar: 14, plasma: 36, elf: 0, blaster: 0, targeter: 0 },
     weaponCooldown: 0.42,
     jumpBufferTimer: 0.14,
     skiPulseTimer: 0.28,
@@ -167,7 +167,7 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(bytes[0]).toBe(PACKET_SERVER_SNAPSHOT);
     // <= 1,750 bytes guarantees <= 35 KB/s @ 20 Hz
     expect(bytes.byteLength).toBeLessThanOrEqual(1750);
-    expect(bytes.byteLength).toBe(24 + 56 + 56 + 10 * 44 + 16 * 28);
+    expect(bytes.byteLength).toBe(28 + 56 + 56 + 10 * 56 + 16 * 28 + 32);
 
     const decoded = decodeServerSnapshot(bytes);
     expect(decoded).not.toBeNull();
@@ -212,7 +212,7 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
         pitch: 0,
       },
     ]);
-    badWeapon[2 + 10] = 7 << 3;
+    badWeapon[2 + 10] = 15 << 3;
     expect(decodeClientInput(badWeapon)).toBeNull();
 
     // Truncated / bogus snapshot
@@ -261,5 +261,168 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     // Reject unknown quick_comms key & broken JSON
     expect(parseClientControlMessage(JSON.stringify({ type: 'quick_comms', key: 'Z' }))).toBeNull();
     expect(parseClientControlMessage('{not json')).toBeNull();
+  });
+
+  it('STARCREST-066 Protocol v3 round-trips all 9 weapons, auxFlags, 5-slot loadouts, Mines, Beacons, Deployables, Drops, PaintedTargets & turret control', () => {
+    const cmds = [
+      {
+        seq: 42,
+        tick: 100,
+        forward: 1,
+        right: -0.5,
+        jumpPressed: true,
+        jet: false,
+        fire: true,
+        packToggle: true,
+        throwGrenade: false,
+        passFlag: false,
+        useRepairKit: true,
+        dropMine: true,
+        placeBeacon: true,
+        deployPack: true,
+        weapon: 'targeter' as const,
+        yaw: 0.75,
+        pitch: -0.3,
+        clientTimeMs: 9999,
+      },
+      {
+        seq: 43,
+        tick: 101,
+        forward: 0,
+        right: 0,
+        jumpPressed: false,
+        jet: true,
+        fire: true,
+        weapon: 'elf' as const,
+        yaw: -1.1,
+        pitch: 0.4,
+      },
+      {
+        seq: 44,
+        tick: 102,
+        forward: 0.5,
+        right: 0.5,
+        jumpPressed: false,
+        jet: false,
+        fire: true,
+        weapon: 'blaster' as const,
+        yaw: 2.1,
+        pitch: 0.1,
+      },
+    ];
+    const encodedIn = encodeClientInput(cmds);
+    const decodedIn = decodeClientInput(encodedIn);
+    expect(decodedIn).not.toBeNull();
+    expect(decodedIn!.length).toBe(3);
+    expect(decodedIn![0].weapon).toBe('targeter');
+    expect(decodedIn![0].useRepairKit).toBe(true);
+    expect(decodedIn![0].dropMine).toBe(true);
+    expect(decodedIn![0].placeBeacon).toBe(true);
+    expect(decodedIn![0].deployPack).toBe(true);
+    expect(decodedIn![1].weapon).toBe('elf');
+    expect(decodedIn![2].weapon).toBe('blaster');
+
+    const snapBytes = encodeServerSnapshot({
+      serverTick: 500,
+      ackInputSeq: 44,
+      matchTimeRemaining: 420,
+      matchEnded: false,
+      winner: null,
+      score: { crimson_talon: 2, azure_spire: 1 },
+      rematchCountdownSec: 0,
+      flags: {
+        crimson_talon: { team: 'crimson_talon', status: 'AT_BASE', carrierSlotId: -1, dropTimer: 0, pos: { x: 0, y: 22, z: 460 }, vel: { x: 0, y: 0, z: 0 } },
+        azure_spire: { team: 'azure_spire', status: 'AT_BASE', carrierSlotId: -1, dropTimer: 0, pos: { x: 0, y: 22, z: -460 }, vel: { x: 0, y: 0, z: 0 } },
+      },
+      actors: [
+        {
+          slotId: 0,
+          team: 'crimson_talon',
+          controller: 'human',
+          weapon: 'mortar',
+          role: 'raider',
+          armorClass: 'heavy',
+          pack: 'deploy_turret',
+          packActive: false,
+          packCooldown: 4.5,
+          beltGrenades: 3,
+          mines: 2,
+          beacons: 1,
+          repairKits: 0,
+          repairKitActive: true,
+          controlledTurretSlot: 2,
+          loadoutSlots: ['discus', 'plasma', 'mortar', 'elf', 'blaster'],
+          maxHealth: 195,
+          maxEnergy: 95,
+          alive: true,
+          grounded: true,
+          skiing: false,
+          jetting: false,
+          outOfBounds: false,
+          skiChain: 0,
+          pos: { x: 10, y: 18, z: 430 },
+          vel: { x: 1, y: 0, z: -2 },
+          yaw: 0.5,
+          pitch: -0.1,
+          health: 150,
+          energy: 80,
+          ammo: { discus: 20, chaingun: 120, grenade: 16, laser: 18, mortar: 11, plasma: 30, elf: 0, blaster: 0, targeter: 0 },
+          weaponCooldown: 0.4,
+          jumpBufferTimer: 0,
+          skiPulseTimer: 0,
+          coyoteTimer: 0,
+          respawnTimer: 0,
+          kills: 4,
+          deaths: 1,
+          caps: 0,
+          pingMs: 24,
+        },
+      ],
+      projectiles: [],
+      mines: [{ id: 7, team: 'crimson_talon', ownerSlotId: 0, grounded: true, armed: true, pos: { x: 1, y: 22, z: 458 } }],
+      beacons: [{ id: 3, team: 'azure_spire', health: 35, pos: { x: -12, y: 18, z: 0 } }],
+      deployables: [
+        { numId: 9, kind: 'turret', team: 'crimson_talon', online: true, powered: true, usesLeft: 0, health: 140, pos: { x: 14, y: 18, z: 430 }, yaw: 0.8, pitch: 0.2 },
+        { numId: 10, kind: 'inv', team: 'crimson_talon', online: true, powered: true, usesLeft: 0, health: 180, pos: { x: -14, y: 18, z: 430 }, yaw: 0, pitch: 0 },
+      ],
+      droppedPacks: [{ id: 12, weapon: 'discus', ammoAmount: 8, repairKit: true, pos: { x: 0, y: 16, z: 5 } }],
+      paintedTargets: {
+        crimson_talon: { team: 'crimson_talon', active: true, painterSlotId: 0, timer: 1.3, pos: { x: 0, y: 20, z: -450 } },
+        azure_spire: { team: 'azure_spire', active: false, painterSlotId: 255, timer: 0, pos: { x: 0, y: 0, z: 0 } },
+      },
+    });
+
+    const dec = decodeServerSnapshot(snapBytes);
+    expect(dec).not.toBeNull();
+    const a = dec!.actors[0];
+    expect(a.armorClass).toBe('heavy');
+    expect(a.pack).toBe('deploy_turret');
+    expect(a.loadoutSlots).toEqual(['discus', 'plasma', 'mortar', 'elf', 'blaster']);
+    expect(a.mines).toBe(2);
+    expect(a.beacons).toBe(1);
+    expect(a.repairKits).toBe(0);
+    expect(a.repairKitActive).toBe(true);
+    expect(a.controlledTurretSlot).toBe(2);
+    expect(dec!.mines?.length).toBe(1);
+    expect(dec!.mines![0].armed).toBe(true);
+    expect(dec!.beacons?.length).toBe(1);
+    expect(dec!.deployables?.length).toBe(2);
+    expect(dec!.deployables![1].kind).toBe('inv');
+    expect(dec!.droppedPacks?.length).toBe(1);
+    expect(dec!.droppedPacks![0].repairKit).toBe(true);
+    expect(dec!.paintedTargets?.crimson_talon.active).toBe(true);
+
+    // Control messages for v3
+    const loadoutMsg = parseClientControlMessage(JSON.stringify({
+      type: 'select_loadout',
+      armorClass: 'heavy',
+      pack: 'deploy_inv',
+      weapons: ['discus', 'mortar', 'elf', 'blaster', 'targeter'],
+    }));
+    expect(loadoutMsg?.type).toBe('select_loadout');
+    const turMsg = parseClientControlMessage(JSON.stringify({ type: 'turret_control', turretId: 'crimson_talon_turret_0' }));
+    expect(turMsg?.type).toBe('turret_control');
+    const ordMsg = parseClientControlMessage(JSON.stringify({ type: 'team_order', kind: 'waypoint', waypoint: { x: 10, y: 18, z: -20 } }));
+    expect(ordMsg?.type).toBe('team_order');
   });
 });

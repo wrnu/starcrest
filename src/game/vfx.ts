@@ -1201,6 +1201,48 @@ export class VfxSystem {
     });
   }
 
+  spawnElfBeam(from: Vec3, to: Vec3, team: Team): void {
+    const col = team === 'crimson_talon' ? 0xd462ff : 0x5ef0ff;
+    this.spawnBeam(from, to, col, 0.11, 0.11);
+    for (let i = 0; i < 3; i++) {
+      this.emitParticle(this.additiveBatch, {
+        x: to.x, y: to.y, z: to.z,
+        vx: (Math.random() - 0.5) * 6.5,
+        vy: (Math.random() - 0.3) * 5.0,
+        vz: (Math.random() - 0.5) * 6.5,
+        r: 1.6, g: 2.2, b: 4.0, a: 0.9,
+        startSize: 0.42, endSize: 0.05,
+        lifetime: 0.16, cell: 12,
+      });
+    }
+  }
+
+  spawnTargeterBeam(from: Vec3, to: Vec3, team: Team): void {
+    const col = team === 'crimson_talon' ? 0xffaa44 : 0x44ff99;
+    this.spawnBeam(from, to, col, 0.032, 0.12);
+    this.emitParticle(this.additiveBatch, {
+      x: to.x, y: to.y, z: to.z,
+      vx: 0, vy: 0.5, vz: 0,
+      r: 0.8, g: 3.5, b: 1.4, a: 0.9,
+      startSize: 0.7, endSize: 0.12,
+      lifetime: 0.14, cell: 12,
+    });
+  }
+
+  spawnBlasterRicochet(pos: Vec3, normal: Vec3 = { x: 0, y: 1, z: 0 }): void {
+    for (let i = 0; i < 6; i++) {
+      this.emitParticle(this.additiveBatch, {
+        x: pos.x, y: pos.y, z: pos.z,
+        vx: normal.x * 5 + (Math.random() - 0.5) * 8,
+        vy: normal.y * 5 + (Math.random() - 0.5) * 8,
+        vz: normal.z * 5 + (Math.random() - 0.5) * 8,
+        r: 4.0, g: 0.8, b: 1.9, a: 0.95,
+        startSize: 0.36, endSize: 0.04,
+        lifetime: 0.18, cell: 12,
+      });
+    }
+  }
+
   spawnMuzzleFlash(
     muzzleWorldPos: Vec3,
     forwardDir: Vec3,
