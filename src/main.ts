@@ -1,9 +1,16 @@
 import './style.css';
 import { loadGameAssets } from './game/assets';
 import { DEFAULT_AUDIO_SETTINGS } from './game/audio';
+import {
+  DEFAULT_CONTROLLER_SETTINGS,
+  sanitizeControllerSettings,
+  type GamepadStatus,
+} from './game/gamepad';
 import { GameEngine } from './game/engine';
 import type {
   AudioSettings,
+  ControllerSettings,
+  TouchControlsMode,
   GraphicsQuality,
   RoomPrivacy,
   RoomSummary,
@@ -16,6 +23,49 @@ import { sanitizeCallsign, sanitizeRoomCode, sanitizeRoomName } from './net/prot
 const AUDIO_STORAGE_KEY = 'starcrest_audio_v1';
 const CALLSIGN_STORAGE_KEY = 'starcrest_callsign_v1';
 const LEAD_INDICATOR_STORAGE_KEY = 'starcrest_lead_indicator';
+const CONTROLS_STORAGE_KEY = 'starcrest_controls_v1';
+const QUALITY_STORAGE_KEY = 'starcrest_quality_v1';
+
+function loadStoredControllerSettings(): ControllerSettings {
+  try {
+    const raw = window.localStorage.getItem(CONTROLS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CONTROLLER_SETTINGS };
+    return sanitizeControllerSettings(JSON.parse(raw) as Partial<ControllerSettings>);
+  } catch {
+    return { ...DEFAULT_CONTROLLER_SETTINGS };
+  }
+}
+
+function saveControllerSettings(settings: ControllerSettings): void {
+  try {
+    window.localStorage.setItem(CONTROLS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadStoredQuality(): GraphicsQuality {
+  try {
+    const raw = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (raw === 'high' || raw === 'balanced') return raw;
+  } catch {
+    // ignore
+  }
+  const isCoarseMobile =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches &&
+    Math.min(window.innerWidth, window.innerHeight) <= 600;
+  return isCoarseMobile ? 'balanced' : 'high';
+}
+
+function saveQuality(quality: GraphicsQuality): void {
+  try {
+    window.localStorage.setItem(QUALITY_STORAGE_KEY, quality);
+  } catch {
+    // ignore
+  }
+}
 
 function loadStoredLeadIndicator(): boolean {
   try {
@@ -124,6 +174,27 @@ const pauseAmbientVal = document.getElementById('pause-ambient-val') as HTMLElem
 const startSpatial = document.getElementById('start-spatial') as HTMLSelectElement;
 const pauseSpatial = document.getElementById('pause-spatial') as HTMLSelectElement;
 
+const startTouchMode = document.getElementById('start-touch-mode') as HTMLSelectElement;
+const pauseTouchMode = document.getElementById('pause-touch-mode') as HTMLSelectElement;
+const startCtrlSens = document.getElementById('start-ctrl-sens') as HTMLInputElement;
+const pauseCtrlSens = document.getElementById('pause-ctrl-sens') as HTMLInputElement;
+const startCtrlSensVal = document.getElementById('start-ctrl-sens-val') as HTMLElement;
+const pauseCtrlSensVal = document.getElementById('pause-ctrl-sens-val') as HTMLElement;
+const startCtrlDz = document.getElementById('start-ctrl-dz') as HTMLInputElement;
+const pauseCtrlDz = document.getElementById('pause-ctrl-dz') as HTMLInputElement;
+const startCtrlDzVal = document.getElementById('start-ctrl-dz-val') as HTMLElement;
+const pauseCtrlDzVal = document.getElementById('pause-ctrl-dz-val') as HTMLElement;
+const startInvertY = document.getElementById('start-invert-y') as HTMLInputElement;
+const pauseInvertY = document.getElementById('pause-invert-y') as HTMLInputElement;
+const startInvertYVal = document.getElementById('start-invert-y-val') as HTMLElement;
+const pauseInvertYVal = document.getElementById('pause-invert-y-val') as HTMLElement;
+const startRumble = document.getElementById('start-rumble') as HTMLInputElement;
+const pauseRumble = document.getElementById('pause-rumble') as HTMLInputElement;
+const startRumbleVal = document.getElementById('start-rumble-val') as HTMLElement;
+const pauseRumbleVal = document.getElementById('pause-rumble-val') as HTMLElement;
+const startGamepadStatus = document.getElementById('start-gamepad-status') as HTMLElement;
+const pauseGamepadStatus = document.getElementById('pause-gamepad-status') as HTMLElement;
+
 function loadStoredAudioSettings(): AudioSettings {
   try {
     const raw = window.localStorage.getItem(AUDIO_STORAGE_KEY);
@@ -183,9 +254,10 @@ let matchEnded = false;
 let mpBusy = false;
 let currentSens = Number(startSens.value);
 let currentFov = Number(startFov.value);
-let currentQuality: GraphicsQuality = (startQuality.value as GraphicsQuality) || 'high';
+let currentQuality: GraphicsQuality = loadStoredQuality();
 let currentAudio: AudioSettings = loadStoredAudioSettings();
 let currentLeadIndicator = loadStoredLeadIndicator();
+let currentController: ControllerSettings = loadStoredControllerSettings();
 
 // Deep-link `?room=CODE` support
 const urlParams = new URLSearchParams(window.location.search);
@@ -413,11 +485,54 @@ function syncFov(val: number): void {
   engine?.setFov(val);
 }
 
-function syncQuality(val: GraphicsQuality): void {
+function syncQuality(val: GraphicsQuality, persist = true): void {
   currentQuality = val;
   startQuality.value = val;
   pauseQuality.value = val;
+  if (persist) saveQuality(val);
   engine?.setQuality(val);
+}
+
+function updateGamepadStatusUi(status: GamepadStatus): void {
+  const shortName = status.connected ? status.name.replace(/\s*\([^)]*$/, '').trim().slice(0, 24) || status.name.slice(0, 24) : '';
+  const text = status.connected ? `GAMEPAD: ${shortName}` : 'GAMEPAD: NOT DETECTED';
+  startGamepadStatus.textContent = text;
+  pauseGamepadStatus.textContent = text;
+  startGamepadStatus.classList.toggle('connected', status.connected);
+  pauseGamepadStatus.classList.toggle('connected', status.connected);
+}
+
+function syncController(partial: Partial<ControllerSettings>, persist = true): void {
+  currentController = sanitizeControllerSettings({ ...currentController, ...partial });
+  startTouchMode.value = currentController.touchControlsMode;
+  pauseTouchMode.value = currentController.touchControlsMode;
+
+  const sensTxt = currentController.gamepadSensitivity.toFixed(1);
+  startCtrlSens.value = sensTxt;
+  pauseCtrlSens.value = sensTxt;
+  startCtrlSensVal.textContent = sensTxt;
+  pauseCtrlSensVal.textContent = sensTxt;
+
+  const dzTxt = currentController.gamepadDeadzone.toFixed(2);
+  startCtrlDz.value = dzTxt;
+  pauseCtrlDz.value = dzTxt;
+  startCtrlDzVal.textContent = dzTxt;
+  pauseCtrlDzVal.textContent = dzTxt;
+
+  startInvertY.checked = currentController.invertY;
+  pauseInvertY.checked = currentController.invertY;
+  const invLbl = currentController.invertY ? 'ON' : 'OFF';
+  startInvertYVal.textContent = invLbl;
+  pauseInvertYVal.textContent = invLbl;
+
+  startRumble.checked = currentController.rumbleEnabled;
+  pauseRumble.checked = currentController.rumbleEnabled;
+  const rumLbl = currentController.rumbleEnabled ? 'ON' : 'OFF';
+  startRumbleVal.textContent = rumLbl;
+  pauseRumbleVal.textContent = rumLbl;
+
+  if (persist) saveControllerSettings(currentController);
+  engine?.setControllerSettings(currentController);
 }
 
 function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
@@ -460,8 +575,10 @@ function syncLeadIndicator(enabled: boolean, persist = true): void {
 }
 
 // Initialize audio sliders, lead caret toggle, and tabs immediately
+syncQuality(currentQuality, false);
 syncAudio(currentAudio, false);
 syncLeadIndicator(currentLeadIndicator, false);
+syncController(currentController, false);
 syncPrivacyUi();
 if (deepLinkRoomCode) {
   setActiveTab('mp');
@@ -557,6 +674,39 @@ startSpatial.addEventListener('change', () =>
 );
 pauseSpatial.addEventListener('change', () =>
   syncAudio({ spatialMode: pauseSpatial.value as SpatialAudioMode })
+);
+
+startTouchMode.addEventListener('change', () =>
+  syncController({ touchControlsMode: startTouchMode.value as TouchControlsMode })
+);
+pauseTouchMode.addEventListener('change', () =>
+  syncController({ touchControlsMode: pauseTouchMode.value as TouchControlsMode })
+);
+startCtrlSens.addEventListener('input', () => {
+  const v = Number(startCtrlSens.value);
+  syncController({ gamepadSensitivity: v, touchSensitivity: v });
+});
+pauseCtrlSens.addEventListener('input', () => {
+  const v = Number(pauseCtrlSens.value);
+  syncController({ gamepadSensitivity: v, touchSensitivity: v });
+});
+startCtrlDz.addEventListener('input', () =>
+  syncController({ gamepadDeadzone: Number(startCtrlDz.value) })
+);
+pauseCtrlDz.addEventListener('input', () =>
+  syncController({ gamepadDeadzone: Number(pauseCtrlDz.value) })
+);
+startInvertY.addEventListener('change', () =>
+  syncController({ invertY: startInvertY.checked })
+);
+pauseInvertY.addEventListener('change', () =>
+  syncController({ invertY: pauseInvertY.checked })
+);
+startRumble.addEventListener('change', () =>
+  syncController({ rumbleEnabled: startRumble.checked })
+);
+pauseRumble.addEventListener('change', () =>
+  syncController({ rumbleEnabled: pauseRumble.checked })
 );
 
 playBtn.addEventListener('click', () => {
@@ -679,12 +829,17 @@ void loadGameAssets(renderer, (pct) => {
       started = false;
       matchEnded = false;
     },
+    onGamepadStatusChange: (status) => {
+      updateGamepadStatusUi(status);
+    },
   });
   engine.setSensitivity(currentSens);
   engine.setFov(currentFov);
   engine.setQuality(currentQuality);
   engine.setAudioSettings(currentAudio);
   engine.setLeadIndicatorEnabled(currentLeadIndicator);
+  engine.setControllerSettings(currentController);
+  updateGamepadStatusUi(engine.getGamepadStatus());
 
   assetsReady = true;
   playBtn.disabled = false;

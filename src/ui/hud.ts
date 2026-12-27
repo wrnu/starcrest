@@ -15,6 +15,7 @@ import type {
   HudSnapshot,
   MinimapSnapshot,
   PackId,
+  QuickCommKey,
   Team,
   TeamOrderKind,
   Vec3,
@@ -27,6 +28,11 @@ export interface HudCallbacks {
   onCloseCommandCircuit?: () => void;
   onControlTurret?: (turretId: string | null) => void;
   onIssueTeamOrder?: (kind: TeamOrderKind | null, waypoint?: Vec3 | null) => void;
+  onSelectWeapon?: (weapon: WeaponId) => void;
+  onSelectComm?: (key: QuickCommKey) => void;
+  onSelectVgsBranch?: (branch: '' | 'root' | 'G' | 'F' | 'A' | 'R') => void;
+  onCloseComms?: () => void;
+  onOpenTerminal?: () => void;
 }
 
 interface SavedLoadoutFavorite {
@@ -226,7 +232,7 @@ export class HudRenderer {
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D | null;
   private readonly minimapLabelEl: HTMLElement;
-  private readonly weaponSlotEls: Array<{ el: HTMLElement; labelEl: HTMLElement; ammoEl: HTMLElement }> = [];
+  private readonly weaponSlotEls: Array<{ el: HTMLElement; labelEl: HTMLElement; ammoEl: HTMLElement; weaponId: WeaponId | null }> = [];
   private readonly iffPool: HTMLElement[] = [];
 
   private selectedMenuClass: ArmorClassId = 'medium';
@@ -357,7 +363,7 @@ export class HudRenderer {
             <span class="gear-pill" id="hud-mine-row">[X] MINE x3</span>
             <span class="gear-pill" id="hud-beacon-row">[B] BCN x3</span>
           </div>
-          <div class="bar-label" style="margin-top:2px;color:#8cbeb0;">
+          <div class="bar-label vitals-key-hint" style="margin-top:2px;color:#8cbeb0;">
             <span>[Z] Optic &bull; [O] Cmd &bull; [F] Pass &bull; [C] Cam</span>
             <span id="hud-mute">SFX ON</span>
           </div>
@@ -514,7 +520,7 @@ export class HudRenderer {
     this.minimapCtx = this.minimapCanvas.getContext('2d');
     this.minimapLabelEl = this.root.querySelector('#hud-minimap-label') as HTMLElement;
 
-    // Build 5 dynamic weapon slots ([1]..[5] — Light 3, Medium 4, Heavy 5)
+    // Build 5 dynamic weapon slots ([1]..[5] — Light 3, Medium 4, Heavy 5), clickable/tappable
     const weaponsEl = this.root.querySelector('#hud-weapons') as HTMLElement;
     for (let i = 0; i < 5; i++) {
       const row = document.createElement('div');
@@ -524,8 +530,27 @@ export class HudRenderer {
       ammoSpan.className = 'weapon-ammo';
       row.append(labelSpan, ammoSpan);
       weaponsEl.appendChild(row);
-      this.weaponSlotEls.push({ el: row, labelEl: labelSpan, ammoEl: ammoSpan });
+      const entry: { el: HTMLElement; labelEl: HTMLElement; ammoEl: HTMLElement; weaponId: WeaponId | null } = {
+        el: row,
+        labelEl: labelSpan,
+        ammoEl: ammoSpan,
+        weaponId: null,
+      };
+      row.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        if (entry.weaponId) {
+          this.callbacks.onSelectWeapon?.(entry.weaponId);
+        }
+      });
+      this.weaponSlotEls.push(entry);
     }
+
+    this.terminalPromptEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.terminalPromptEl.classList.contains('powered')) {
+        this.callbacks.onOpenTerminal?.();
+      }
+    });
 
     this.buildTerminalMenuDom();
     this.buildCommandCircuitDom();
@@ -547,52 +572,70 @@ export class HudRenderer {
 
   private renderCommsMenu(branch: string): void {
     const frag = document.createDocumentFragment();
-    const addRow = (key: string, label: string): void => {
-      const row = document.createElement('div');
+    const addRow = (key: string, label: string, onTrigger: () => void): void => {
+      const row = document.createElement('button');
+      row.type = 'button';
       row.className = 'comms-row';
+      row.dataset.commAction = key;
       const kbd = document.createElement('kbd');
       kbd.textContent = key;
       row.append(kbd, document.createTextNode(` ${label}`));
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onTrigger();
+      });
       frag.appendChild(row);
+    };
+
+    const emitComm = (commKey: QuickCommKey): (() => void) => () => {
+      this.callbacks.onSelectComm?.(commKey);
+    };
+    const openBranch = (b: '' | 'root' | 'G' | 'F' | 'A' | 'R'): (() => void) => () => {
+      this.callbacks.onSelectVgsBranch?.(b);
     };
 
     if (branch === 'root') {
       this.commsTitleEl.textContent = 'VGS TREE [V][V]';
-      addRow('G', 'Global (Scrap / Thanks)');
-      addRow('F', 'Flag (Defend / Loose / Cover)');
-      addRow('A', 'Attack (Base / Generator)');
-      addRow('R', 'Repair (Generator)');
+      addRow('G', 'Global (Scrap / Thanks)', openBranch('G'));
+      addRow('F', 'Flag (Defend / Loose / Cover)', openBranch('F'));
+      addRow('A', 'Attack (Base / Generator)', openBranch('A'));
+      addRow('R', 'Repair (Generator)', openBranch('R'));
+      addRow('✕', 'Close Radio', () => this.callbacks.onCloseComms?.());
     } else if (branch === 'G') {
       this.commsTitleEl.textContent = 'VGS > GLOBAL';
-      addRow('S', 'Scrap!');
-      addRow('T', 'Thanks—owe you one!');
+      addRow('S', 'Scrap!', emitComm('S'));
+      addRow('T', 'Thanks—owe you one!', emitComm('T'));
+      addRow('←', 'Back', openBranch('root'));
     } else if (branch === 'F') {
       this.commsTitleEl.textContent = 'VGS > FLAG';
-      addRow('D', 'Defend our flag!');
-      addRow('F', 'Flag is loose—grab it!');
-      addRow('C', 'I have the flag—cover me!');
-      addRow('E', 'Cover our flag carrier!');
+      addRow('D', 'Defend our flag!', emitComm('D'));
+      addRow('F', 'Flag is loose—grab it!', emitComm('F'));
+      addRow('C', 'I have the flag—cover me!', emitComm('C'));
+      addRow('E', 'Cover our flag carrier!', emitComm('E'));
+      addRow('←', 'Back', openBranch('root'));
     } else if (branch === 'A') {
       this.commsTitleEl.textContent = 'VGS > ATTACK';
-      addRow('A', 'Attack their base!');
-      addRow('G', 'Attack their generator!');
+      addRow('A', 'Attack their base!', emitComm('A'));
+      addRow('G', 'Attack their generator!', emitComm('R'));
+      addRow('←', 'Back', openBranch('root'));
     } else if (branch === 'R') {
       this.commsTitleEl.textContent = 'VGS > REPAIR';
-      addRow('G', 'Repair our generator!');
-      addRow('H', 'Need cover, coming in hot!');
+      addRow('G', 'Repair our generator!', emitComm('G'));
+      addRow('H', 'Need cover, coming in hot!', emitComm('H'));
+      addRow('←', 'Back', openBranch('root'));
     } else {
       this.commsTitleEl.textContent = 'TACTICAL RADIO [V]';
-      addRow('S', 'Scrap!');
-      addRow('C', 'I have the flag—cover me!');
-      addRow('D', 'Defend our flag!');
-      addRow('G', 'Repair our generator!');
-      addRow('A', 'Attack their base!');
-      addRow('R', 'Attack their generator!');
-      addRow('F', 'Flag is loose—grab it!');
-      addRow('E', 'Cover our flag carrier!');
-      addRow('T', 'Thanks—owe you one!');
-      addRow('H', 'Need cover, coming in hot!');
-      addRow('V', 'VGS Multi-Level Tree...');
+      addRow('S', 'Scrap!', emitComm('S'));
+      addRow('C', 'I have the flag—cover me!', emitComm('C'));
+      addRow('D', 'Defend our flag!', emitComm('D'));
+      addRow('G', 'Repair our generator!', emitComm('G'));
+      addRow('A', 'Attack their base!', emitComm('A'));
+      addRow('R', 'Attack their generator!', emitComm('R'));
+      addRow('F', 'Flag is loose—grab it!', emitComm('F'));
+      addRow('E', 'Cover our flag carrier!', emitComm('E'));
+      addRow('T', 'Thanks—owe you one!', emitComm('T'));
+      addRow('H', 'Need cover, coming in hot!', emitComm('H'));
+      addRow('V', 'VGS Multi-Level Tree...', openBranch('root'));
     }
     this.commsBodyEl.replaceChildren(frag);
   }
@@ -1398,9 +1441,11 @@ export class HudRenderer {
       const slot = this.weaponSlotEls[i];
       const wid = snap.loadoutSlots[i];
       if (!wid) {
+        slot.weaponId = null;
         slot.el.style.display = 'none';
         continue;
       }
+      slot.weaponId = wid;
       slot.el.style.display = 'flex';
       const cfg = WEAPONS[wid];
       slot.el.className = wid === snap.weapon ? 'weapon-slot active' : 'weapon-slot';

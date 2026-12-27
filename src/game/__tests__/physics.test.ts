@@ -653,4 +653,60 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
     expect(sawSkiing).toBe(true);
     expect(maxChain).toBeGreaterThanOrEqual(2);
   });
+
+  it('scales walking speed and ski carve proportionally for analog inputs (0 < wishLen < 1) while preserving digital (±1) behavior', () => {
+    const slowWalk = makeActor(0, MAP.BASE_Z);
+    const fullWalk = makeActor(0, MAP.BASE_Z);
+    const diagWalk = makeActor(0, MAP.BASE_Z);
+
+    for (let i = 0; i < 60; i++) {
+      stepActorPhysics(
+        slowWalk,
+        { forward: 0.4, right: 0, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT
+      );
+      stepActorPhysics(
+        fullWalk,
+        { forward: 1.0, right: 0, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT
+      );
+      stepActorPhysics(
+        diagWalk,
+        { forward: 1.0, right: 1.0, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT
+      );
+    }
+
+    const slowSpd = Math.hypot(slowWalk.vel.x, slowWalk.vel.z);
+    const fullSpd = Math.hypot(fullWalk.vel.x, fullWalk.vel.z);
+    const diagSpd = Math.hypot(diagWalk.vel.x, diagWalk.vel.z);
+
+    // 40% stick deflection walks at ~40% of full speed
+    expect(slowSpd).toBeGreaterThan(fullSpd * 0.34);
+    expect(slowSpd).toBeLessThan(fullSpd * 0.46);
+    // Digital diagonal (1, 1) clamps wishMag to 1.0, identical speed to forward=1
+    expect(diagSpd).toBeCloseTo(fullSpd, 4);
+
+    // Proportional ski carving on partial stick vs full stick
+    const halfCarve = makeActor(0, MAP.BASE_Z);
+    const fullCarve = makeActor(0, MAP.BASE_Z);
+    halfCarve.skiPulseTimer = 0.25;
+    fullCarve.skiPulseTimer = 0.25;
+    halfCarve.vel.z = -25;
+    fullCarve.vel.z = -25;
+
+    stepActorPhysics(
+      halfCarve,
+      { forward: 0, right: 0.5, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+      PHYSICS.FIXED_DT
+    );
+    stepActorPhysics(
+      fullCarve,
+      { forward: 0, right: 1.0, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+      PHYSICS.FIXED_DT
+    );
+
+    expect(halfCarve.vel.x).toBeGreaterThan(0);
+    expect(halfCarve.vel.x).toBeCloseTo(fullCarve.vel.x * 0.5, 4);
+  });
 });

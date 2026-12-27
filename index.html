@@ -2,7 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -14,6 +16,7 @@
     <div id="app">
       <canvas id="game-canvas"></canvas>
       <div id="hud-root"></div>
+      <div id="touch-controls-root"></div>
 
       <!-- Start / Title Overlay -->
       <div id="start-overlay" class="overlay visible">
@@ -48,6 +51,10 @@
               <div><kbd>F</kbd> Pass Flag &bull; <kbd>C</kbd> 1P/3P &bull; <kbd>K</kbd> Respawn</div>
               <div><kbd>V</kbd> Radio &bull; <kbd>Tab</kbd> Scores &bull; <kbd>F3</kbd> Telemetry</div>
               <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
+            </div>
+            <div class="controls-gamepad-legend">
+              <span class="gp-legend-tag">GAMEPAD</span>
+              <span>L-Stick Move &bull; R-Stick Aim &bull; RT Fire &bull; LT Jet &bull; LB/A Tap-to-Ski &bull; RB Grenade &bull; B Pack &bull; X Term/Flag &bull; Y Weapon &bull; RS Scope &bull; D-Pad Kit/Mine/Bcn/Comms &bull; View Cmd/Tab</span>
             </div>
             <div class="settings-row settings-row-3">
               <label>
@@ -93,6 +100,39 @@
                 Ballistic Lead Caret (Projectile Weapons)
               </label>
               <span id="start-lead-caret-val">ON</span>
+            </div>
+            <div class="controller-settings-block">
+              <div class="settings-row settings-row-3 settings-row-ctrl">
+                <label>
+                  Touch Controls
+                  <select id="start-touch-mode" class="quality-select">
+                    <option value="auto" selected>Auto (Mobile)</option>
+                    <option value="on">Always On</option>
+                    <option value="off">Off</option>
+                  </select>
+                </label>
+                <label>
+                  Stick / Touch Sens <span id="start-ctrl-sens-val">1.2</span>
+                  <input id="start-ctrl-sens" type="range" min="0.4" max="2.5" step="0.1" value="1.2" />
+                </label>
+                <label>
+                  Stick Deadzone <span id="start-ctrl-dz-val">0.15</span>
+                  <input id="start-ctrl-dz" type="range" min="0.05" max="0.30" step="0.01" value="0.15" />
+                </label>
+              </div>
+              <div class="ctrl-toggles-bar">
+                <label class="ctrl-check" for="start-invert-y">
+                  <input id="start-invert-y" type="checkbox" />
+                  <span>Invert Look Y</span>
+                  <small id="start-invert-y-val">OFF</small>
+                </label>
+                <label class="ctrl-check" for="start-rumble">
+                  <input id="start-rumble" type="checkbox" checked />
+                  <span>Rumble</span>
+                  <small id="start-rumble-val">ON</small>
+                </label>
+                <span id="start-gamepad-status" class="gamepad-status-pill">GAMEPAD: NOT DETECTED</span>
+              </div>
             </div>
             <button id="play-btn" class="primary-btn" disabled>LOADING ASSETS 0%...</button>
           </div>
@@ -246,6 +286,39 @@
               Ballistic Lead Caret (Projectile Weapons)
             </label>
             <span id="pause-lead-caret-val">ON</span>
+          </div>
+          <div class="controller-settings-block">
+            <div class="settings-row settings-row-3 settings-row-ctrl">
+              <label>
+                Touch Controls
+                <select id="pause-touch-mode" class="quality-select">
+                  <option value="auto" selected>Auto (Mobile)</option>
+                  <option value="on">Always On</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
+              <label>
+                Stick / Touch Sens <span id="pause-ctrl-sens-val">1.2</span>
+                <input id="pause-ctrl-sens" type="range" min="0.4" max="2.5" step="0.1" value="1.2" />
+              </label>
+              <label>
+                Stick Deadzone <span id="pause-ctrl-dz-val">0.15</span>
+                <input id="pause-ctrl-dz" type="range" min="0.05" max="0.30" step="0.01" value="0.15" />
+              </label>
+            </div>
+            <div class="ctrl-toggles-bar">
+              <label class="ctrl-check" for="pause-invert-y">
+                <input id="pause-invert-y" type="checkbox" />
+                <span>Invert Look Y</span>
+                <small id="pause-invert-y-val">OFF</small>
+              </label>
+              <label class="ctrl-check" for="pause-rumble">
+                <input id="pause-rumble" type="checkbox" checked />
+                <span>Rumble</span>
+                <small id="pause-rumble-val">ON</small>
+              </label>
+              <span id="pause-gamepad-status" class="gamepad-status-pill">GAMEPAD: NOT DETECTED</span>
+            </div>
           </div>
           <div id="pause-offline-actions" class="btn-row">
             <button id="resume-btn" class="primary-btn">RESUME</button>

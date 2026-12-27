@@ -362,6 +362,7 @@ export function stepActorPhysics(
   let wishX = fwd.x * input.forward + right.x * input.right;
   let wishZ = fwd.z * input.forward + right.z * input.right;
   const wishLen = Math.hypot(wishX, wishZ);
+  const wishMag = wishLen > 1e-4 ? Math.min(1, wishLen) : 0;
   if (wishLen > 1e-4) {
     wishX /= wishLen;
     wishZ /= wishLen;
@@ -414,8 +415,8 @@ export function stepActorPhysics(
     actor.skiing = false;
     actor.skiPulseTimer = 0;
     actor.vel.y += (jetUpThrust - PHYSICS.GRAVITY) * dt;
-    actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * dt;
-    actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * dt;
+    actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * wishMag * dt;
+    actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * wishMag * dt;
   } else if (actor.jumpBufferTimer > 0 && (wasGrounded || actor.coyoteTimer > 0)) {
     // Case A: Edge-triggered Space press on ground or within coyote window
     actor.jumpBufferTimer = 0;
@@ -444,9 +445,9 @@ export function stepActorPhysics(
         const wy = -wDotN * n.y;
         const wz = wishZ - wDotN * n.z;
         const wNorm = Math.hypot(wx, wy, wz) || 1;
-        actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
-        actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
-        actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+        actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
+        actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
+        actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
       }
 
       applyCappedNormalHop(actor.vel, n, PHYSICS.SKI_HOP_VELOCITY);
@@ -484,9 +485,9 @@ export function stepActorPhysics(
       const wy = -wDotN * n.y;
       const wz = wishZ - wDotN * n.z;
       const wNorm = Math.hypot(wx, wy, wz) || 1;
-      actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
-      actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
-      actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * dt;
+      actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
+      actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
+      actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
     }
 
     // Near-zero ski friction
@@ -506,9 +507,9 @@ export function stepActorPhysics(
 
     if (wishLen > 1e-4) {
       const currentAlongWish = actor.vel.x * wishX + actor.vel.z * wishZ;
-      const addSpeed = maxWalkSpeed - currentAlongWish;
+      const addSpeed = maxWalkSpeed * wishMag - currentAlongWish;
       if (addSpeed > 0) {
-        const accelSpeed = Math.min(addSpeed, PHYSICS.WALK_ACCEL * dt);
+        const accelSpeed = Math.min(addSpeed, PHYSICS.WALK_ACCEL * wishMag * dt);
         actor.vel.x += wishX * accelSpeed;
         actor.vel.z += wishZ * accelSpeed;
       }
@@ -524,8 +525,8 @@ export function stepActorPhysics(
     actor.skiing = actor.skiPulseTimer > 0;
     actor.vel.y -= PHYSICS.GRAVITY * dt;
     if (wishLen > 1e-4) {
-      actor.vel.x += wishX * PHYSICS.AIR_PASSIVE_ACCEL * dt;
-      actor.vel.z += wishZ * PHYSICS.AIR_PASSIVE_ACCEL * dt;
+      actor.vel.x += wishX * PHYSICS.AIR_PASSIVE_ACCEL * wishMag * dt;
+      actor.vel.z += wishZ * PHYSICS.AIR_PASSIVE_ACCEL * wishMag * dt;
     }
   }
 

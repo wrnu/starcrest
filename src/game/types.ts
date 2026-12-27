@@ -42,6 +42,19 @@ export type SurfaceType = 'snow' | 'rock' | 'grass' | 'metal';
 
 export type SpatialAudioMode = 'hrtf' | 'stereo';
 
+export type InputMethod = 'kbm' | 'gamepad' | 'touch';
+export type TouchControlsMode = 'auto' | 'on' | 'off';
+export type GamepadGlyphStyle = 'xbox' | 'playstation' | 'generic';
+
+export interface ControllerSettings {
+  gamepadSensitivity: number; // 0.4..2.5, default 1.2
+  gamepadDeadzone: number; // 0.05..0.30, default 0.15
+  invertY: boolean; // default false (applies to gamepad right stick & touch look)
+  rumbleEnabled: boolean; // default true
+  touchControlsMode: TouchControlsMode; // default 'auto'
+  touchSensitivity: number; // 0.4..2.5, default 1.0
+}
+
 export type QuickCommKey = 'S' | 'C' | 'D' | 'G' | 'A' | 'F' | 'T' | 'H' | 'R' | 'E';
 
 export type TeamOrderKind =
@@ -517,6 +530,10 @@ export interface HudSnapshot {
   commsOpen: boolean;
   muted: boolean;
   carryingEnemyFlag: boolean;
+  inputMethod?: InputMethod;
+  gamepadConnected?: boolean;
+  gamepadGlyphs?: GamepadGlyphStyle;
+  touchControlsActive?: boolean;
   activeComm: ActiveCommState | null;
   net?: NetHudStatus;
   telemetryOverlay?: {
