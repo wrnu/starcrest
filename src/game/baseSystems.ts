@@ -17,6 +17,8 @@ import type {
 } from './types';
 import type { StructureDamageHooks, StructureHitResult, WeaponEvent } from './weapons';
 
+const ALL_TEAMS: readonly Team[] = ['crimson_talon', 'azure_spire'];
+
 export const GENERATOR_MAX_HP = 500;
 export const GENERATOR_ONLINE_THRESHOLD = 250;
 export const GENERATOR_BACKUP_DELAY_SEC = 75.0;
@@ -836,9 +838,8 @@ export function raycastAllBaseStructures(
     }
   };
 
-  const teams: Team[] = ['crimson_talon', 'azure_spire'];
-  for (let tIdx = 0; tIdx < teams.length; tIdx++) {
-    const team = teams[tIdx];
+  for (let tIdx = 0; tIdx < ALL_TEAMS.length; tIdx++) {
+    const team = ALL_TEAMS[tIdx];
     const sys = state.teams[team];
     testSphere(
       sys.generator.pos.x,

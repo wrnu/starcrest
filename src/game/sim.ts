@@ -255,7 +255,8 @@ export class MatchSimulation {
       : 0;
     const latestIdx = (this.poseHistoryHead - 1 + POSE_HISTORY_CAPACITY) % POSE_HISTORY_CAPACITY;
     const latest = this.poseHistory[latestIdx];
-    const targetTime = latest.timeSec - clampedRewind;
+    const currentTime = Math.max(latest.timeSec, this.tick * PHYSICS.FIXED_DT);
+    const targetTime = currentTime - clampedRewind;
 
     // Locate bracketing history slots s0 (<= targetTime) and s1 (>= targetTime)
     let s0 = latest;

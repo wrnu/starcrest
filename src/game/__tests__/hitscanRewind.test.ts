@@ -202,4 +202,24 @@ describe('Authoritative Server-Side Hitscan Lag Rewind (STARCREST-058)', () => {
     expect(evs.some((e) => e.kind === 'weapon' && e.event.type === 'hit')).toBe(false);
     expect(capper.alive).toBe(false);
   });
+
+  it('anchors sampleRewoundPoses to the current firing tick without 1-tick bias', () => {
+    const sim = new MatchSimulation({ seed: 55, teamSize: 2, botBackfill: false });
+    const capper = sim.addHumanPlayer('capper', 'Capper', 'azure_spire');
+    const baseY = getHeight(0, 0) + 16;
+
+    for (let t = 1; t <= 12; t++) {
+      capper.pos = { x: t * 1.0, y: baseY, z: 0 };
+      capper.vel = { x: 0, y: 0, z: 0 };
+      capper.grounded = false;
+      sim.step(PHYSICS.FIXED_DT, new Map());
+    }
+    // Simulate mid-tick firing on tick 13 (before recordPoseHistory runs for tick 13)
+    sim.tick += 1;
+    const out = new Map();
+    const ok = sim.sampleRewoundPoses(6 * PHYSICS.FIXED_DT, out);
+    expect(ok).toBe(true);
+    // 13 - 6 = tick 7 (x === 7.0), not tick 6 (x === 6.0)
+    expect(out.get('capper')?.x).toBeCloseTo(7.0, 2);
+  });
 });

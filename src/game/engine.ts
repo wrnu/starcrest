@@ -70,10 +70,11 @@ import {
 import { resolveVoicePersona, VoiceCommsEngine, type VoiceRequest } from './voice';
 import {
   classifyMidairAccolade,
+  isActorInScopeReticle,
   raycastTerrain,
+  resolveScopeZoomForState,
   segmentBoxHit,
   segmentRampHit,
-  segmentSphereHit,
   solveBallisticIntercept,
   type WeaponEvent,
 } from './weapons';
@@ -822,10 +823,7 @@ export class GameEngine {
           this.confirmPendingMpLoadout(authLocal.armorClass, authLocal.pack);
         }
       }
-      if (prevAlive && !this.player.alive && this.zoomLevel !== 1) {
-        this.zoomLevel = 1;
-        this.world.setZoomLevel(1);
-      }
+      this.enforceScopeZoomInvariant();
       if (!prevAlive && this.player.alive) {
         this.damageIndicatorTimer = 0;
         if (this.terminalMenuOpen) {
@@ -1153,10 +1151,18 @@ export class GameEngine {
       if (e.code === 'Space') {
         this.jumpTapQueued = true;
       }
-      if (e.code === 'KeyQ' && !this.terminalMenuOpen) {
+      if (e.code === 'KeyQ' && !this.terminalMenuOpen && this.player.alive) {
         this.packToggleQueued = true;
-        this.telemetry.recordPackActivation(this.player.pack);
-        this.sound.playPackCue(this.player.pack);
+        const willActivatePack =
+          this.player.pack === 'energy'
+            ? this.player.packCooldown <= 0
+            : this.player.pack === 'shield'
+              ? !this.player.packActive && this.player.energy > 1
+              : !this.player.packActive && this.player.energy > PACKS.repair.minEnergyToActivate;
+        if (willActivatePack) {
+          this.telemetry.recordPackActivation(this.player.pack);
+          this.sound.playPackCue(this.player.pack);
+        }
       }
       if (e.code === 'KeyG' && !this.terminalMenuOpen) {
         this.throwGrenadeQueued = true;
@@ -1170,12 +1176,10 @@ export class GameEngine {
       }
       if (e.code === 'KeyC' && !this.terminalMenuOpen) {
         this.cameraMode = this.cameraMode === '1p' ? '3p' : '1p';
-        if (this.zoomLevel !== 1) {
-          this.zoomLevel = 1;
-          this.world.setZoomLevel(1);
-        }
+        this.resetScopeZoom();
       }
       if (e.code === 'KeyK' && !this.terminalMenuOpen && this.player.alive) {
+        this.resetScopeZoom();
         if (this.mode === 'offline') {
           this.sim.kOutActor(this.player.id);
         } else {
@@ -1189,6 +1193,7 @@ export class GameEngine {
           const hit = findActorTerminal(this.baseSystems, this.player);
           if (!this.player.alive || (hit && hit.powered)) {
             this.terminalMenuOpen = true;
+            this.resetScopeZoom();
             this.exitPointerLockSafe();
           } else if (hit && !hit.powered) {
             this.bannerText = 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
@@ -1731,7 +1736,8 @@ export class GameEngine {
         if (
           ev.attackerId !== ev.victimId &&
           (ev.shieldAbsorbed ||
-            (hitVictimActor && hitVictimActor.pack === 'shield' && hitVictimActor.packActive))
+            (hitVictimActor && hitVictimActor.pack === 'shield' && hitVictimActor.packActive)) &&
+          (ev.victimId === this.localPlayerId || Boolean(hitVictimActor?.pos))
         ) {
           this.sound.playPackCue(
             'shield_hit',
@@ -1994,10 +2000,7 @@ export class GameEngine {
     playerPrevDiscusCd: number,
     playerPrevHealth: number
   ): void {
-    if (playerWasAlive && !this.player.alive && this.zoomLevel !== 1) {
-      this.zoomLevel = 1;
-      this.world.setZoomLevel(1);
-    }
+    this.enforceScopeZoomInvariant();
     if (!playerWasAlive && this.player.alive) {
       this.damageIndicatorTimer = 0;
       if (this.terminalMenuOpen) {
@@ -2566,7 +2569,27 @@ export class GameEngine {
     };
   }
 
+  private resetScopeZoom(): void {
+    if (this.zoomLevel !== 1) {
+      this.zoomLevel = 1;
+      this.world.setZoomLevel(1);
+    }
+  }
+
+  private enforceScopeZoomInvariant(): void {
+    const allowedZoom = resolveScopeZoomForState(
+      this.zoomLevel,
+      this.player.alive,
+      this.terminalMenuOpen
+    );
+    if (allowedZoom !== this.zoomLevel) {
+      this.zoomLevel = allowedZoom;
+      this.world.setZoomLevel(allowedZoom);
+    }
+  }
+
   private computeScopeTelemetry(): ScopeTelemetry | null {
+    this.enforceScopeZoomInvariant();
     if (this.zoomLevel === 1) return null;
     const MAX_RANGE = 900;
     const look = getLookDirection(this.player.yaw, this.player.pitch);
@@ -2635,28 +2658,18 @@ export class GameEngine {
       targetHealthPct = structHit.healthPct;
     }
 
-    // Layer 3: Unoccluded alive actors within reticle lock cone (dot > 0.9965 or 1.6m ray-sphere)
+    // Layer 3: Unoccluded alive actors tight on optical reticle (zoom-scaled cone + 1.35m ray-sphere)
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
       if (!a.alive || a.id === this.localPlayerId) continue;
       const cx = a.pos.x;
       const cy = a.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55;
       const cz = a.pos.z;
-      const dx = cx - eye.x;
-      const dy = cy - eye.y;
-      const dz = cz - eye.z;
-      const d = Math.hypot(dx, dy, dz);
-      if (d < 2 || d >= maxDist) continue;
-      const dot = (dx * look.x + dy * look.y + dz * look.z) / d;
-      let locked = dot > 0.9965;
-      if (!locked) {
-        this.tmpScopeActorCenter.x = cx;
-        this.tmpScopeActorCenter.y = cy;
-        this.tmpScopeActorCenter.z = cz;
-        const sh = segmentSphereHit(eye, end, this.tmpScopeActorCenter, 1.6);
-        locked = sh.hit && sh.t * MAX_RANGE < maxDist;
-      }
-      if (locked) {
+      this.tmpScopeActorCenter.x = cx;
+      this.tmpScopeActorCenter.y = cy;
+      this.tmpScopeActorCenter.z = cz;
+      if (isActorInScopeReticle(eye, look, this.tmpScopeActorCenter, this.zoomLevel, maxDist)) {
+        const d = Math.hypot(cx - eye.x, cy - eye.y, cz - eye.z);
         maxDist = d;
         hitY = cy;
         targetKind = 'actor';
@@ -2858,6 +2871,7 @@ export class GameEngine {
         : 0;
 
     const localPing = this.netClient ? this.netClient.getPingMs() : 0;
+    this.enforceScopeZoomInvariant();
     const scopeTelemetry = this.zoomLevel > 1 ? this.computeScopeTelemetry() : null;
     const leadCaret = this.computeLeadCaret();
 

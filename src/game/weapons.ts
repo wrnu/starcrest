@@ -153,6 +153,43 @@ export interface MidairAccoladeInfo {
   isBluePlateChime: boolean;
 }
 
+export function resolveScopeZoomForState(
+  zoomLevel: 1 | 2.5 | 5,
+  alive: boolean,
+  terminalMenuOpen: boolean
+): 1 | 2.5 | 5 {
+  if (!alive || terminalMenuOpen) return 1;
+  return zoomLevel;
+}
+
+/**
+ * Pure zero-allocation predicate for optical scope actor rangefinder lock.
+ * Scales angular lock cone inversely with magnification (`0.014 / zoomLevel` rad:
+ * ~5.6 mils / 0.32° at 2.5x, ~2.8 mils / 0.16° at 5.0x) and pairs with a tight
+ * ray-sphere fallback (default 1.35m) on the already-occluded optical center ray.
+ */
+export function isActorInScopeReticle(
+  eye: Vec3,
+  look: Vec3,
+  actorCenter: Vec3,
+  zoomLevel: 1 | 2.5 | 5,
+  maxDist: number,
+  sphereRadius = 1.35
+): boolean {
+  const dx = actorCenter.x - eye.x;
+  const dy = actorCenter.y - eye.y;
+  const dz = actorCenter.z - eye.z;
+  const d = Math.hypot(dx, dy, dz);
+  if (d < 2 || d >= maxDist) return false;
+  const proj = dx * look.x + dy * look.y + dz * look.z;
+  if (proj <= 0 || proj >= maxDist) return false;
+  const effectiveZoom = zoomLevel > 1 ? zoomLevel : 1;
+  const minDot = Math.cos(0.014 / effectiveZoom);
+  if (proj / d >= minDot) return true;
+  const perpSq = Math.max(0, d * d - proj * proj);
+  return perpSq <= sphereRadius * sphereRadius;
+}
+
 export function classifyMidairAccolade(weapon: WeaponId): MidairAccoladeInfo {
   if (weapon === 'discus') {
     return { label: 'BLUE PLATE SPECIAL!', tier: 'blue_plate', isBluePlateChime: true };
