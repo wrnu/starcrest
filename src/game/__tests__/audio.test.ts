@@ -811,7 +811,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
         origPlayLocal(key, gain, rate, bus, jitter, wet);
       };
 
-      const weapons = ['discus', 'chaingun', 'grenade', 'laser', 'plasma', 'mortar'] as const;
+      const weapons = ['discus', 'chaingun', 'grenade', 'laser', 'plasma', 'blaster', 'mortar'] as const;
       for (const w of weapons) {
         engine.playWeaponFire(w, { x: 0, y: 20, z: 0 }, { x: 0, y: 20, z: 0 }, true);
       }
@@ -821,6 +821,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
         'fire_grenade',
         'fire_laser',
         'fire_plasma',
+        'blaster_fire',
         'fire_mortar',
       ]);
       for (const p of played) {

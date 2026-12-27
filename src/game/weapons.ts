@@ -1085,12 +1085,31 @@ export function stepElfBeam(
     return true;
   }
 
-  // Fallback: damage enemy structures within ELF range
-  const endPos: Vec3 = {
+  // Fallback: damage enemy structures within ELF range (clipped against world walls/ramps/terrain)
+  const rawEndPos: Vec3 = {
     x: muzzlePos.x + lx * maxRange,
     y: muzzlePos.y + ly * maxRange,
     z: muzzlePos.z + lz * maxRange,
   };
+  let bestObsT = 1.0;
+  if (colliders) {
+    const bHit = segmentBoxHit(muzzlePos, rawEndPos, colliders);
+    if (bHit && bHit.t < bestObsT) bestObsT = bHit.t;
+    const rHit = segmentRampHit(muzzlePos, rawEndPos, colliders);
+    if (rHit && rHit.t < bestObsT) bestObsT = rHit.t;
+  }
+  const tHit = raycastTerrain(muzzlePos, { x: lx, y: ly, z: lz }, maxRange * bestObsT);
+  if (tHit && tHit.dist / maxRange < bestObsT) {
+    bestObsT = tHit.dist / maxRange;
+  }
+  const endPos: Vec3 =
+    bestObsT < 1.0
+      ? {
+          x: muzzlePos.x + (rawEndPos.x - muzzlePos.x) * bestObsT,
+          y: muzzlePos.y + (rawEndPos.y - muzzlePos.y) * bestObsT,
+          z: muzzlePos.z + (rawEndPos.z - muzzlePos.z) * bestObsT,
+        }
+      : rawEndPos;
   if (structureHooks?.querySegmentHit && structureHooks.applyStructureHit) {
     const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
     if (sHit) {
@@ -1848,10 +1867,20 @@ export function stepProjectiles(
       }
     }
 
-    // 2b. Check Mine-Discing (shooting airborne or grounded mines with projectiles)
+    // 2b. Check Mine-Discing (shooting airborne or grounded mines with projectiles),
+    // clipped to earliest wall/ramp/structure/terrain/actor impact to prevent wallbangs & double explosions.
     if (!p.fromTurret && structureHooks?.checkMineShot) {
-      const mHit = structureHooks.checkMineShot(p.prevPos, p.pos, p.ownerId, p.team, p.weapon, events);
-      if (mHit && (!bestWorldHit || mHit.t <= bestWorldHit.t) && (!bestVictim || mHit.t <= bestActorT)) {
+      const clipT = Math.min(bestWorldHit ? bestWorldHit.t : 1, bestVictim ? bestActorT : 1);
+      const mineEnd: Vec3 =
+        clipT < 1
+          ? {
+              x: p.prevPos.x + (p.pos.x - p.prevPos.x) * clipT,
+              y: p.prevPos.y + (p.pos.y - p.prevPos.y) * clipT,
+              z: p.prevPos.z + (p.pos.z - p.prevPos.z) * clipT,
+            }
+          : p.pos;
+      const mHit = structureHooks.checkMineShot(p.prevPos, mineEnd, p.ownerId, p.team, p.weapon, events);
+      if (mHit) {
         p.active = false;
         continue;
       }

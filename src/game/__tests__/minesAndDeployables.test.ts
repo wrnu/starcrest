@@ -210,4 +210,59 @@ describe('STARCREST-064 Mines, Mine-Discing, Beacons & 4 Deployable Packs', () =
       isEnemySpottedByTeam(enemy, { x: 0, y: 18, z: 460 }, 'crimson_talon', 220, sim.deployables, sim.beacons)
     ).toBe(true);
   });
+
+  it('P1-REV-1: solid wall blocks projectile Mine-Discing behind it without double explosion', () => {
+    const sim = new MatchSimulation({ seed: 6405, teamSize: 2, botBackfill: false });
+    const shooter = sim.addHumanPlayer('sh', 'Shooter', 'crimson_talon');
+    const wallY = getHeight(0, 0) + 10;
+
+    // Place a solid wall at z = -4 between shooter (z = 0) and mine (z = -6.5)
+    sim.colliders.boxes.push({
+      id: 'test_mine_blocker_wall',
+      minX: -5,
+      maxX: 5,
+      minY: wallY - 5,
+      maxY: wallY + 5,
+      minZ: -4.5,
+      maxZ: -3.5,
+    });
+
+    sim.mines.push({
+      id: 999,
+      ownerId: shooter.id,
+      team: 'crimson_talon',
+      pos: { x: 0, y: wallY, z: -6.5 },
+      vel: { x: 0, y: 0, z: 0 },
+      grounded: true,
+      armed: true,
+      age: 2,
+      maxAge: 180,
+      active: true,
+    });
+
+    // Spawn a fast discus sweeping from z = -2.0 to z = -7.5 in one tick (wall at -3.5..-4.5, mine at -6.5)
+    sim.projectiles.push({
+      id: 777,
+      weapon: 'discus',
+      ownerId: shooter.id,
+      team: 'crimson_talon',
+      pos: { x: 0, y: wallY, z: -2.0 },
+      prevPos: { x: 0, y: wallY, z: -2.0 },
+      vel: { x: 0, y: 0, z: -330 },
+      age: 0.2,
+      maxAge: 2.0,
+      bouncesLeft: 0,
+      active: true,
+    });
+
+    const events = sim.step(PHYSICS.FIXED_DT, new Map());
+    // Mine behind the wall MUST remain intact and un-detonated!
+    expect(sim.mines.length).toBe(1);
+    expect(sim.mines[0].active).toBe(true);
+    const mineDiscEvs = events.filter((e) => e.kind === 'weapon' && e.event.type === 'mine_explode');
+    expect(mineDiscEvs.length).toBe(0);
+    // Only the single discus wall impact explosion occurs
+    const explodeEvs = events.filter((e) => e.kind === 'weapon' && e.event.type === 'explode');
+    expect(explodeEvs.length).toBe(1);
+  });
 });

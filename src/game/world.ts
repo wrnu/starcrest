@@ -1886,16 +1886,21 @@ export class GameWorld {
     this.enhanceViewmodelMaterials(targeter);
 
     const tintViewmodel = (root: THREE.Group, bodyHex: number, glowHex: number): void => {
+      const bodyColor = new THREE.Color(bodyHex);
       root.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh)) return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
           if (m instanceof THREE.MeshStandardMaterial) {
-            if (m.emissiveIntensity > 0.25) {
+            const hasGlow =
+              Boolean(m.emissiveMap) ||
+              (m.emissive.r + m.emissive.g + m.emissive.b > 0.05 && m.emissiveIntensity > 0.25);
+            if (hasGlow) {
+              m.color.setHex(glowHex);
               m.emissive.setHex(glowHex);
-              m.emissiveIntensity = 1.75;
+              m.emissiveIntensity = 1.65;
             } else {
-              m.color.lerp(new THREE.Color(bodyHex), 0.35);
+              m.color.lerp(bodyColor, 0.35);
             }
           }
         }

@@ -430,6 +430,7 @@ export function checkMineShotDetonation(
     if (!m.active) continue;
     const hit = segmentSphereHit(from, to, m.pos, MINE.shotHitRadius);
     if (hit.hit && hit.t < bestT) {
+      if (segmentBoxHit(from, m.pos, colliders)) continue;
       bestT = hit.t;
       bestMine = m;
       bestPoint = hit.point;

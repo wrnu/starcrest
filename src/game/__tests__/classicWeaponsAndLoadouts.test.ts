@@ -160,4 +160,50 @@ describe('STARCREST-063 ELF Gun, Blaster, Targeting Laser & 3/4/5-Slot Loadouts'
     expect(far).not.toBeNull();
     expect(far!.inRange).toBe(false);
   });
+
+  it('ELF Projector structure beam is occluded by intervening solid walls', () => {
+    const sim = new MatchSimulation({ seed: 6304, teamSize: 2, botBackfill: false });
+    const shooter = sim.addHumanPlayer('elf_sh', 'ElfShooter', 'crimson_talon');
+    shooter.loadoutSlots = ['discus', 'elf', 'blaster', 'plasma'];
+    shooter.weapon = 'elf';
+    shooter.energy = 80;
+    const baseY = getHeight(0, 0) + 6;
+    shooter.pos = { x: 0, y: baseY, z: 0 };
+
+    // Put solid wall at z = -6 between shooter (z=0) and enemy deployable (z=-12)
+    sim.colliders.boxes.push({
+      id: 'elf_wall_blocker',
+      minX: -6,
+      maxX: 6,
+      minY: baseY - 2,
+      maxY: baseY + 8,
+      minZ: -6.5,
+      maxZ: -5.5,
+    });
+    sim.deployables.push({
+      id: 'azure_spire_dep_turret_99',
+      numId: 99,
+      kind: 'turret',
+      ownerId: 'enemy',
+      team: 'azure_spire',
+      pos: { x: 0, y: baseY, z: -12 },
+      yaw: 0,
+      pitch: 0,
+      health: 150,
+      maxHealth: 150,
+      online: true,
+      powered: true,
+      cooldown: 0,
+      usesLeft: 0,
+      targetId: null,
+      active: true,
+    });
+
+    const inputs = new Map<string, PlayerCommand>();
+    inputs.set(shooter.id, cmd(1, 1, { weapon: 'elf', fire: true, yaw: 0, pitch: 0 }));
+    for (let i = 0; i < 10; i++) {
+      sim.step(PHYSICS.FIXED_DT, inputs);
+    }
+    expect(sim.deployables[0].health).toBe(150);
+  });
 });

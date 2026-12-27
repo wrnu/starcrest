@@ -204,10 +204,19 @@ export class GameEngine {
   private pendingMpLoadout: {
     armorClass: ArmorClassId;
     pack: PackId;
+    weaponsKey: string;
     prevClass: ArmorClassId;
     prevPack: PackId;
+    prevWeaponsKey: string;
     sentAtMs: number;
   } | null = null;
+  private lastSyncedTacticalRefs: {
+    mines?: unknown;
+    beacons?: unknown;
+    deployables?: unknown;
+    droppedPacks?: unknown;
+    paintedTargets?: unknown;
+  } = {};
   private speedDemonAwarded = false;
   private baseAttackCheckAccum = 0;
   private mouseLeft = false;
@@ -498,11 +507,14 @@ export class GameEngine {
     }
 
     if (this.netClient) {
+      const prevWeaponsKey = this.player.loadoutSlots.join(',');
       this.pendingMpLoadout = {
         armorClass,
         pack,
+        weaponsKey: sanitized.join(','),
         prevClass,
         prevPack,
+        prevWeaponsKey,
         sentAtMs: performance.now(),
       };
       this.netClient.sendSelectLoadout(armorClass, pack, sanitized);
@@ -626,6 +638,7 @@ export class GameEngine {
     this.world.setZoomLevel(1);
     this.terminalMenuOpen = false;
     this.pendingMpLoadout = null;
+    this.lastSyncedTacticalRefs = {};
     this.speedDemonAwarded = false;
     this.baseAttackCheckAccum = 0;
     this.accumulator = 0;
@@ -906,6 +919,7 @@ export class GameEngine {
 
   private detachNetClient(leaveAndDisconnect: boolean): void {
     this.pendingMpLoadout = null;
+    this.lastSyncedTacticalRefs = {};
     if (!this.netClient) return;
     const client = this.netClient;
     this.netClient = null;
@@ -948,13 +962,21 @@ export class GameEngine {
       if (this.pendingMpLoadout) {
         if (performance.now() - this.pendingMpLoadout.sentAtMs > 2500) {
           this.pendingMpLoadout = null;
-        } else if (
-          authLocal.armorClass === this.pendingMpLoadout.armorClass &&
-          authLocal.pack === this.pendingMpLoadout.pack &&
-          (this.pendingMpLoadout.prevClass !== authLocal.armorClass ||
-            this.pendingMpLoadout.prevPack !== authLocal.pack)
-        ) {
-          this.confirmPendingMpLoadout(authLocal.armorClass, authLocal.pack);
+        } else {
+          const authWeaponsKey = sanitizeLoadoutWeapons(
+            authLocal.armorClass,
+            authLocal.loadoutSlots
+          ).join(',');
+          if (
+            authLocal.armorClass === this.pendingMpLoadout.armorClass &&
+            authLocal.pack === this.pendingMpLoadout.pack &&
+            authWeaponsKey === this.pendingMpLoadout.weaponsKey &&
+            (this.pendingMpLoadout.prevClass !== authLocal.armorClass ||
+              this.pendingMpLoadout.prevPack !== authLocal.pack ||
+              this.pendingMpLoadout.prevWeaponsKey !== authWeaponsKey)
+          ) {
+            this.confirmPendingMpLoadout(authLocal.armorClass, authLocal.pack);
+          }
         }
       }
       this.enforceScopeZoomInvariant();
@@ -1048,6 +1070,10 @@ export class GameEngine {
         sf.carrierSlotId >= 0 ? (this.rosterBySlot.get(sf.carrierSlotId)?.actorId ?? null) : null;
     }
 
+    // Sync tactical deployables/mines/beacons first (reference-cached; zero churn when unchanged)
+    // so resolveTurretIdFromSlot() inside copySnapshotIntoRemoteActor() sees current deployables.
+    this.syncTacticalFromSnapshot(sample);
+
     const activeActors: ActorState[] = [];
     for (let i = 0; i < sample.actors.length; i++) {
       const sa = sample.actors[i];
@@ -1108,7 +1134,6 @@ export class GameEngine {
       combinedProj.push(cosmetics[i]);
     }
     this.projectiles = combinedProj;
-    this.syncTacticalFromSnapshot(sample);
   }
 
   private resolveTurretIdFromSlot(team: Team, slot: number): string | null {
@@ -1129,7 +1154,8 @@ export class GameEngine {
     droppedPacks?: Array<{ id: number; weapon: WeaponId; ammoAmount: number; repairKit: boolean; pos: Vec3 }>;
     paintedTargets?: Record<Team, { team: Team; active: boolean; painterSlotId: number; timer: number; pos: Vec3 }>;
   }): void {
-    if (snap.mines) {
+    if (snap.mines && snap.mines !== this.lastSyncedTacticalRefs.mines) {
+      this.lastSyncedTacticalRefs.mines = snap.mines;
       this.mines = snap.mines.map((m) => ({
         id: m.id,
         ownerId: this.rosterBySlot.get(m.ownerSlotId)?.actorId ?? `slot_${m.ownerSlotId}`,
@@ -1143,7 +1169,8 @@ export class GameEngine {
         active: true,
       }));
     }
-    if (snap.beacons) {
+    if (snap.beacons && snap.beacons !== this.lastSyncedTacticalRefs.beacons) {
+      this.lastSyncedTacticalRefs.beacons = snap.beacons;
       this.beacons = snap.beacons.map((b) => ({
         id: b.id,
         ownerId: '',
@@ -1157,7 +1184,8 @@ export class GameEngine {
         active: b.health > 0,
       }));
     }
-    if (snap.deployables) {
+    if (snap.deployables && snap.deployables !== this.lastSyncedTacticalRefs.deployables) {
+      this.lastSyncedTacticalRefs.deployables = snap.deployables;
       this.deployables = snap.deployables.map((d) => ({
         id: `${d.team}_dep_${d.kind}_${d.numId}`,
         numId: d.numId,
@@ -1177,7 +1205,8 @@ export class GameEngine {
         active: d.health > 0,
       }));
     }
-    if (snap.droppedPacks) {
+    if (snap.droppedPacks && snap.droppedPacks !== this.lastSyncedTacticalRefs.droppedPacks) {
+      this.lastSyncedTacticalRefs.droppedPacks = snap.droppedPacks;
       this.droppedPacks = snap.droppedPacks.map((dp) => ({
         id: dp.id,
         pos: { ...dp.pos },
@@ -1191,7 +1220,8 @@ export class GameEngine {
         active: true,
       }));
     }
-    if (snap.paintedTargets) {
+    if (snap.paintedTargets && snap.paintedTargets !== this.lastSyncedTacticalRefs.paintedTargets) {
+      this.lastSyncedTacticalRefs.paintedTargets = snap.paintedTargets;
       const teams: Team[] = ['crimson_talon', 'azure_spire'];
       for (const t of teams) {
         const src = snap.paintedTargets[t];
@@ -1239,7 +1269,11 @@ export class GameEngine {
     actor.beltGrenades = sa.beltGrenades ?? 3;
     actor.maxHealth = sa.maxHealth || ARMOR_CLASSES[actor.armorClass].maxHealth;
     actor.maxEnergy = sa.maxEnergy || getActorMaxEnergy(actor.armorClass, actor.pack);
-    actor.loadoutSlots = [...ARMOR_CLASSES[actor.armorClass].defaultWeapons];
+    actor.loadoutSlots = sanitizeLoadoutWeapons(actor.armorClass, sa.loadoutSlots);
+    actor.controlledTurretId = this.resolveTurretIdFromSlot(
+      sa.team,
+      sa.controlledTurretSlot ?? -1
+    );
     actor.health = sa.health;
     actor.energy = sa.energy;
     actor.weapon = sa.weapon;
@@ -2827,20 +2861,22 @@ export class GameEngine {
     this.hud.render(this.buildHudSnapshot());
   };
 
-  private findActivePilotedTurret(): { pos: Vec3; label: string; yOff: number } | null {
+  private findActivePilotedTurret(): { pos: Vec3; label: string; yOff: number; fwdOff: number } | null {
     const tid = this.player.controlledTurretId;
     if (!tid || !this.player.alive) return null;
     const sys = this.baseSystems.teams[this.player.team];
     for (let i = 0; i < sys.turrets.length; i++) {
       const t = sys.turrets[i];
       if (t.id === tid && t.online && !t.destroyed) {
-        return { pos: t.pos, label: `BASE TURRET ${i + 1}`, yOff: 1.85 };
+        // Offset cleanly above watchtower radar dish (y+1.0..2.5) and turret head (y+1.05..1.72)
+        return { pos: t.pos, label: `BASE TURRET ${i + 1}`, yOff: 2.95, fwdOff: 1.55 };
       }
     }
     for (let i = 0; i < this.deployables.length; i++) {
       const d = this.deployables[i];
       if (d.active && d.kind === 'turret' && d.id === tid && d.online) {
-        return { pos: d.pos, label: `DEPLOY TURRET #${d.numId}`, yOff: 1.45 };
+        // Offset cleanly above deployable turret head box (y+1.04..1.46) and forward of pivot
+        return { pos: d.pos, label: `DEPLOY TURRET #${d.numId}`, yOff: 1.95, fwdOff: 0.72 };
       }
     }
     return null;
@@ -2851,7 +2887,13 @@ export class GameEngine {
 
     const piloted = this.findActivePilotedTurret();
     if (piloted) {
-      this.world.camera.position.set(piloted.pos.x, piloted.pos.y + piloted.yOff, piloted.pos.z);
+      const fwdX = -Math.sin(this.player.yaw);
+      const fwdZ = -Math.cos(this.player.yaw);
+      this.world.camera.position.set(
+        piloted.pos.x + fwdX * piloted.fwdOff,
+        piloted.pos.y + piloted.yOff,
+        piloted.pos.z + fwdZ * piloted.fwdOff
+      );
       this.world.camera.rotation.order = 'YXZ';
       this.world.camera.rotation.y = this.player.yaw;
       this.world.camera.rotation.x = clamp(this.player.pitch, -0.85, 1.1);

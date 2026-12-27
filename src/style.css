@@ -600,7 +600,7 @@ kbd {
 
 .hud-comms {
   position: absolute;
-  bottom: 228px;
+  bottom: 254px;
   left: 178px;
   width: 256px;
   z-index: 25;

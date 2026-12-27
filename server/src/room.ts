@@ -27,6 +27,8 @@ const MAX_SUBSTEPS = 4;
 const SNAPSHOT_EVERY_N_TICKS = 3; // 20 Hz from 60 Hz sim
 const REMATCH_DELAY_SEC = 10.0;
 const RATE_LIMIT_TOKENS_PER_SEC = 75;
+const TEAM_ORDER_COOLDOWN_MS = 500;
+const TURRET_CONTROL_COOLDOWN_MS = 250;
 const RATE_LIMIT_MAX_BURST = 24;
 const MAX_COMMANDS_PER_TICK = 2;
 const CATCHUP_QUEUE_THRESHOLD = 3;
@@ -49,6 +51,8 @@ interface ConnectedPlayer {
   cmdQueue: PlayerCommand[];
   rateTokens: number;
   lastTokenRefillMs: number;
+  lastTeamOrderMs: number;
+  lastTurretControlMs: number;
 }
 
 export interface MatchRoomOptions {
@@ -237,6 +241,8 @@ export class MatchRoom {
       cmdQueue: [],
       rateTokens: RATE_LIMIT_MAX_BURST,
       lastTokenRefillMs: nowMs,
+      lastTeamOrderMs: 0,
+      lastTurretControlMs: 0,
     });
     this.emptySinceMs = null;
 
@@ -327,6 +333,18 @@ export class MatchRoom {
   handleTurretControl(clientId: string, turretId: string | null): void {
     const player = this.clients.get(clientId);
     if (!player) return;
+    const actor = this.sim.getActorById(player.actorId);
+    const wasPiloting = Boolean(actor?.controlledTurretId);
+    if (turretId === null && !wasPiloting) return;
+
+    const nowMs = Date.now();
+    // Always allow clean immediate exit from a currently piloted turret, while enforcing
+    // >= 250ms cooldown on engaging/switching to prevent broadcastSnapshots amplification.
+    if (turretId !== null && nowMs - player.lastTurretControlMs < TURRET_CONTROL_COOLDOWN_MS) {
+      return;
+    }
+    player.lastTurretControlMs = nowMs;
+
     const ok = this.sim.setTurretControl(player.actorId, turretId);
     if (!ok && turretId !== null) {
       player.socket.sendJson({
@@ -342,6 +360,11 @@ export class MatchRoom {
   handleTeamOrder(clientId: string, kind: TeamOrderKind | null, waypoint?: Vec3 | null): void {
     const player = this.clients.get(clientId);
     if (!player) return;
+    const nowMs = Date.now();
+    if (nowMs - player.lastTeamOrderMs < TEAM_ORDER_COOLDOWN_MS) {
+      return;
+    }
+    player.lastTeamOrderMs = nowMs;
     this.sim.issueTeamOrder(player.actorId, kind, waypoint);
     this.flushImmediateEvents(this.sim.drainPendingEvents());
   }
@@ -404,9 +427,28 @@ export class MatchRoom {
 
   private flushImmediateEvents(events: SimEvent[]): void {
     if (events.length === 0 || this.clients.size === 0) return;
-    const msg: ServerControlMessage = { type: 'sim_events', events };
+    let hasTeamScopedOrder = false;
+    for (let i = 0; i < events.length; i++) {
+      if (events[i].kind === 'team_order') {
+        hasTeamScopedOrder = true;
+        break;
+      }
+    }
+    if (!hasTeamScopedOrder) {
+      const msg: ServerControlMessage = { type: 'sim_events', events };
+      for (const p of this.clients.values()) {
+        p.socket.sendJson(msg);
+      }
+      return;
+    }
     for (const p of this.clients.values()) {
-      p.socket.sendJson(msg);
+      const recipientTeam = this.sim.getActorById(p.actorId)?.team;
+      const filtered = events.filter(
+        (ev) => ev.kind !== 'team_order' || (recipientTeam !== undefined && ev.team === recipientTeam)
+      );
+      if (filtered.length > 0) {
+        p.socket.sendJson({ type: 'sim_events', events: filtered });
+      }
     }
   }
 

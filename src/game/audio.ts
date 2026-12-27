@@ -1537,26 +1537,32 @@ export class SoundEngine {
               ? 'fire_laser'
               : weapon === 'plasma'
                 ? 'fire_plasma'
-                : 'fire_mortar';
+                : weapon === 'blaster'
+                  ? 'blaster_fire'
+                  : 'fire_mortar';
     if (isLocal) {
       const gain =
         weapon === 'chaingun'
           ? 0.44
-          : weapon === 'mortar'
-            ? 0.86
-            : weapon === 'laser'
-              ? 0.74
-              : weapon === 'plasma'
-                ? 0.70
-                : 0.72;
+          : weapon === 'blaster'
+            ? 0.42
+            : weapon === 'mortar'
+              ? 0.86
+              : weapon === 'laser'
+                ? 0.74
+                : weapon === 'plasma'
+                  ? 0.70
+                  : 0.72;
       const wetSend =
         weapon === 'chaingun'
           ? 0.07
-          : weapon === 'mortar'
-            ? 0.18
-            : weapon === 'laser'
-              ? 0.15
-              : 0.14;
+          : weapon === 'blaster'
+            ? 0.09
+            : weapon === 'mortar'
+              ? 0.18
+              : weapon === 'laser'
+                ? 0.15
+                : 0.14;
       this.playLocalBuffer(key, gain, 1.0, 'sfx', 0.03, wetSend);
       return;
     }
@@ -1566,23 +1572,27 @@ export class SoundEngine {
       gain:
         weapon === 'chaingun'
           ? 0.48
-          : weapon === 'mortar'
-            ? 0.90
-            : weapon === 'laser'
-              ? 0.78
-              : 0.74,
+          : weapon === 'blaster'
+            ? 0.46
+            : weapon === 'mortar'
+              ? 0.90
+              : weapon === 'laser'
+                ? 0.78
+                : 0.74,
       playbackRate: 1.0,
       jitter: 0.03,
       maxDist:
         weapon === 'chaingun'
           ? 145
-          : weapon === 'mortar'
-            ? 260
-            : weapon === 'laser'
-              ? 230
-              : 195,
+          : weapon === 'blaster'
+            ? 155
+            : weapon === 'mortar'
+              ? 260
+              : weapon === 'laser'
+                ? 230
+                : 195,
       priority: 1,
-      applyDelay: weapon !== 'chaingun',
+      applyDelay: weapon !== 'chaingun' && weapon !== 'blaster',
       refDistance: 10,
     });
   }

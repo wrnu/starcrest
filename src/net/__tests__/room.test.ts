@@ -430,4 +430,66 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
     expect(decoded.deployables?.some((d) => d.kind === 'turret')).toBe(true);
     room.dispose();
   });
+
+  it('P1-REV-4: scopes team_order events to issuer team and rate-limits team_order & turret_control spam', () => {
+    const room = new MatchRoom({
+      code: 'SEC4',
+      name: 'Security Test',
+      privacy: 'public',
+      botBackfill: false,
+      seed: 1205,
+      teamSize: 4,
+      autoStart: false,
+    });
+
+    const sockCrimson1 = createFakeSocket('c1', 'CrimsonLead');
+    const sockAzure = createFakeSocket('a1', 'AzureSpy');
+    const sockCrimson2 = createFakeSocket('c2', 'CrimsonWing');
+    room.addClient(sockCrimson1); // crimson_talon
+    room.addClient(sockAzure); // azure_spire
+    room.addClient(sockCrimson2); // crimson_talon
+
+    sockCrimson1.jsonOut.length = 0;
+    sockAzure.jsonOut.length = 0;
+    sockCrimson2.jsonOut.length = 0;
+
+    // Issue team order with secret waypoint from CrimsonLead
+    room.handleTeamOrder(sockCrimson1.clientId, 'waypoint', { x: 42, y: 20, z: -120 });
+
+    const countOrders = (sock: ReturnType<typeof createFakeSocket>) =>
+      sock.jsonOut
+        .filter((m) => m.type === 'sim_events')
+        .flatMap((m) => (m.type === 'sim_events' ? m.events : []))
+        .filter((e) => e.kind === 'team_order').length;
+
+    // Both Crimson teammates receive the team_order; Azure enemy MUST NOT receive it
+    expect(countOrders(sockCrimson1)).toBe(1);
+    expect(countOrders(sockCrimson2)).toBe(1);
+    expect(countOrders(sockAzure)).toBe(0);
+
+    // Immediate spam call within 500ms cooldown is dropped (still 1 order total)
+    room.handleTeamOrder(sockCrimson1.clientId, 'attack_base', null);
+    expect(countOrders(sockCrimson1)).toBe(1);
+    expect(room.sim.teamOrders.crimson_talon?.kind).toBe('waypoint');
+
+    // Turret control engage spam within 250ms cooldown is throttled; exit from piloted turret works cleanly
+    const t0 = room.sim.baseSystems.teams.crimson_talon.turrets[0].id;
+    const t1 = room.sim.baseSystems.teams.crimson_talon.turrets[1].id;
+    sockCrimson1.snapshots.length = 0;
+    room.handleTurretControl(sockCrimson1.clientId, t0);
+    expect(room.sim.getActorById(room.getRoster().find((r) => r.name === 'CrimsonLead')!.actorId)?.controlledTurretId).toBe(t0);
+    expect(sockCrimson1.snapshots.length).toBe(1);
+
+    // Immediate switch attempt within 250ms is dropped without broadcasting
+    room.handleTurretControl(sockCrimson1.clientId, t1);
+    expect(sockCrimson1.snapshots.length).toBe(1);
+
+    // Disengaging from currently piloted turret succeeds immediately, and redundant null spam does not broadcast
+    room.handleTurretControl(sockCrimson1.clientId, null);
+    expect(sockCrimson1.snapshots.length).toBe(2);
+    room.handleTurretControl(sockCrimson1.clientId, null);
+    expect(sockCrimson1.snapshots.length).toBe(2);
+
+    room.dispose();
+  });
 });
