@@ -1,6 +1,7 @@
 import { ARMOR_CLASSES, getActorMaxEnergy, isEnergyOnlyWeapon, PHYSICS, sanitizeLoadoutWeapons, WEAPON_ORDER, WEAPONS } from '../game/config';
 import { getLookDirection, stepActorPhysics } from '../game/physics';
 import type {
+  ActiveForceFields,
   ActorState,
   MoveInput,
   PlayerCommand,
@@ -76,7 +77,8 @@ export class ClientPredictor {
     input: MoveInput,
     dt: number,
     colliders: WorldColliders,
-    nowMs = 0
+    nowMs = 0,
+    activeForceFields?: ActiveForceFields
   ): { cmd: PlayerCommand; bundle: PlayerCommand[]; firedCosmetic: ProjectileState | null } {
     const seq = this.nextSeq++;
     const tick = ++this.localTick;
@@ -107,11 +109,13 @@ export class ClientPredictor {
           actor,
           { forward: 0, right: 0, jumpPressed: false, jet: false, yaw: actor.yaw, pitch: actor.pitch, fire: false },
           dt,
-          colliders
+          colliders,
+          undefined,
+          activeForceFields
         );
         updateWeaponCooldowns(actor, false, dt);
       } else {
-        stepActorPhysics(actor, cmd, dt, colliders);
+        stepActorPhysics(actor, cmd, dt, colliders, undefined, activeForceFields);
         updateWeaponCooldowns(actor, cmd.fire, dt);
         const lookDir = getLookDirection(actor.yaw, actor.pitch);
         stepActorPack(actor, Boolean(cmd.packToggle), lookDir, [], dt, []);
@@ -258,7 +262,8 @@ export class ClientPredictor {
     localActor: ActorState,
     auth: SnapshotActor,
     ackInputSeq: number,
-    colliders: WorldColliders
+    colliders: WorldColliders,
+    activeForceFields?: ActiveForceFields
   ): ReconcileResult {
     this.lastAckSeq = ackInputSeq;
 
@@ -347,7 +352,7 @@ export class ClientPredictor {
       for (let i = 0; i < this.history.length; i++) {
         const entry = this.history[i];
         localActor.weapon = entry.cmd.weapon;
-        stepActorPhysics(localActor, entry.cmd, PHYSICS.FIXED_DT, colliders);
+        stepActorPhysics(localActor, entry.cmd, PHYSICS.FIXED_DT, colliders, undefined, activeForceFields);
         updateWeaponCooldowns(localActor, entry.cmd.fire, PHYSICS.FIXED_DT);
         const lookDir = getLookDirection(localActor.yaw, localActor.pitch);
         stepActorPack(localActor, Boolean(entry.cmd.packToggle), lookDir, [], PHYSICS.FIXED_DT, []);

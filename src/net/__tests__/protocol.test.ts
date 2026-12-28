@@ -8,7 +8,11 @@ import {
   PACKET_CLIENT_INPUT,
   PACKET_SERVER_SNAPSHOT,
   parseClientControlMessage,
+  PROTOCOL_VERSION,
   sanitizeCallsign,
+  SNAPSHOT_BASE_SYSTEM_BYTES,
+  SNAPSHOT_FLAG_BYTES,
+  SNAPSHOT_HEADER_BYTES,
   type ServerSnapshot,
   type SnapshotActor,
   type SnapshotProjectile,
@@ -424,5 +428,83 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(turMsg?.type).toBe('turret_control');
     const ordMsg = parseClientControlMessage(JSON.stringify({ type: 'team_order', kind: 'waypoint', waypoint: { x: 10, y: 18, z: -20 } }));
     expect(ordMsg?.type).toBe('team_order');
+  });
+
+  it('preserves PROTOCOL_VERSION=3 and 28-byte base-system struct while syncing turrets[2] & terminals[0..1] with backwards-compatible extFlag=0 decode (STARCREST-074)', () => {
+    expect(PROTOCOL_VERSION).toBe(3);
+    expect(SNAPSHOT_BASE_SYSTEM_BYTES).toBe(28);
+
+    const bytes = encodeServerSnapshot({
+      serverTick: 77,
+      ackInputSeq: 19,
+      matchTimeRemaining: 520,
+      matchEnded: false,
+      rematchCountdownSec: 0,
+      winner: null,
+      score: { crimson_talon: 2, azure_spire: 1 },
+      flags: {
+        crimson_talon: { team: 'crimson_talon', status: 'AT_BASE', carrierSlotId: 255, dropTimer: 0, pos: { x: 0, y: 21, z: 460 }, vel: { x: 0, y: 0, z: 0 } },
+        azure_spire: { team: 'azure_spire', status: 'AT_BASE', carrierSlotId: 255, dropTimer: 0, pos: { x: 0, y: 21, z: -460 }, vel: { x: 0, y: 0, z: 0 } },
+      },
+      baseSystems: {
+        crimson_talon: {
+          generatorHp: 400,
+          generatorOnline: true,
+          radarHp: 180,
+          radarOnline: true,
+          turrets: [
+            { hp: 220, online: true, yaw: 0.5, pitch: -0.1 },
+            { hp: 140, online: true, yaw: -0.4, pitch: 0.2 },
+            { hp: 165, online: true, yaw: 1.25, pitch: -0.22 },
+          ],
+          terminals: [
+            { hp: 0, destroyed: true },
+            { hp: 175, destroyed: false },
+          ],
+        },
+        azure_spire: {
+          generatorHp: 0,
+          generatorOnline: false,
+          radarHp: 200,
+          radarOnline: false,
+          turrets: [
+            { hp: 250, online: false, yaw: 0, pitch: 0 },
+            { hp: 250, online: false, yaw: 0, pitch: 0 },
+            { hp: 90, online: false, yaw: -2.1, pitch: 0.15 },
+          ],
+          terminals: [
+            { hp: 220, destroyed: false },
+            { hp: 80, destroyed: true },
+          ],
+        },
+      },
+      actors: [],
+      projectiles: [],
+    });
+
+    const dec = decodeServerSnapshot(bytes);
+    expect(dec?.baseSystems).toBeDefined();
+    const ct = dec!.baseSystems!.crimson_talon;
+    expect(ct.turrets.length).toBe(3);
+    expect(ct.turrets[2]!.hp).toBe(165);
+    expect(ct.turrets[2]!.online).toBe(true);
+    expect(ct.turrets[2]!.yaw).toBeCloseTo(1.25, 1);
+    expect(ct.turrets[2]!.pitch).toBeCloseTo(-0.22, 1);
+    expect(ct.terminals?.[0]).toEqual({ hp: 0, destroyed: true });
+    expect(ct.terminals?.[1]).toEqual({ hp: 175, destroyed: false });
+
+    const az = dec!.baseSystems!.azure_spire;
+    expect(az.turrets[2]!.hp).toBe(90);
+    expect(az.turrets[2]!.online).toBe(false);
+    expect(az.terminals?.[0]).toEqual({ hp: 220, destroyed: false });
+    expect(az.terminals?.[1]).toEqual({ hp: 80, destroyed: true });
+
+    // Legacy backwards-compatible decode when extFlag byte (off+5) === 0
+    const legacy = new Uint8Array(bytes);
+    legacy[SNAPSHOT_HEADER_BYTES + 2 * SNAPSHOT_FLAG_BYTES + 5] = 0;
+    const decLegacy = decodeServerSnapshot(legacy);
+    expect(decLegacy!.baseSystems!.crimson_talon.turrets.length).toBe(3);
+    expect(decLegacy!.baseSystems!.crimson_talon.turrets[2]!.hp).toBe(220);
+    expect(decLegacy!.baseSystems!.crimson_talon.terminals?.[0]).toEqual({ hp: 220, destroyed: false });
   });
 });

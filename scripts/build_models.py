@@ -219,6 +219,10 @@ def get_base_palette():
             "CommandGlow", (0.28, 0.88, 1.0, 1.0), metallic=0.10, roughness=0.12,
             emission_color=(0.32, 0.95, 1.0, 1.0), emission_strength=2.4
         ),
+        "InteriorLight": make_solid_material(
+            "InteriorLight", (0.94, 0.97, 1.0, 1.0), metallic=0.05, roughness=0.12,
+            emission_color=(0.90, 0.96, 1.0, 1.0), emission_strength=2.8
+        ),
     }
 
 
@@ -273,11 +277,13 @@ def bm_sphere(bm, r, segs=14, rings=10, center=(0, 0, 0)):
     return ret["verts"]
 
 
-# Trim sheet horizontal V bands (matching build_trim_sheet.py!)
-BAND_CONCRETE = (0.015, 0.285)   # Band 0: reinforced concrete slabs + tie bolts
-BAND_TREAD    = (0.315, 0.535)   # Band 1: anti-slip ski deck tread + machined rails
-BAND_ARMOR    = (0.565, 0.785)   # Band 2: brushed titanium armor + intake louvers
-BAND_TRUSS    = (0.815, 0.985)   # Band 3: dark-steel trusses + armored conduits
+# Trim sheet horizontal V bands (matching 6-band build_trim_sheet.py!)
+BAND_CONCRETE = (0.010, 0.170)   # Band 0: weathered alpine formwork concrete + frost
+BAND_TREAD    = (0.190, 0.330)   # Band 1: anti-slip diamond tread + rails
+BAND_ARMOR    = (0.350, 0.530)   # Band 2: chamfered titanium armor cladding + louvers
+BAND_TRUSS    = (0.550, 0.670)   # Band 3: steel trusses, conduits + yellow-black hazard chevrons
+BAND_INT_WALL = (0.690, 0.840)   # Band 4: interior bunker wall paneling + acoustic ribs
+BAND_INT_CEIL = (0.860, 0.990)   # Band 5: interior coffered ceiling trusses & grating
 
 
 def apply_trim_band_uvs(bm, v_range, u_tile_m=4.0):
@@ -643,6 +649,9 @@ def build_base_ramp():
                 strut_len = min(2.05, (z_mid - 0.12) / math.sin(0.42))
                 bm_box(bm_truss, 0.12, strut_len, 0.14, center=(sgn * (hw - 0.07), y_mid, z_mid), rot=(0.42, 0, 0))
                 bm_box(bm_truss, 0.12, strut_len, 0.14, center=(sgn * (hw - 0.07), y_mid, z_mid), rot=(-0.42, 0, 0))
+    # Low entry & top transition hazard aprons (Band 3 yellow-black chevron trim)
+    bm_box(bm_truss, W - 1.10, 0.52, 0.08, center=(0, hl - 0.26, 0.05))
+    bm_box(bm_truss, W - 1.10, 0.52, 0.14, center=(0, -hl + 0.26, H - 0.07))
     bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
     apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=3.0)
 
@@ -825,6 +834,344 @@ def build_base_tower():
     min_v, max_v, _, _ = export_glb("base_tower.glb")
     assert abs((max_v[0] - min_v[0]) - 5.5) <= 0.10, f"Tower width mismatch: {max_v[0]-min_v[0]}"
     assert abs(min_v[1]) <= 0.05 and max_v[1] >= 18.0, f"Tower height mismatch: {min_v[1]}..{max_v[1]}"
+
+
+
+# ---------------------------------------------------------------------------
+# 3B. base_bunker.glb — Fortified 36x22x6.8m Multi-Room Command & Gen Bunker
+# ---------------------------------------------------------------------------
+
+def build_base_bunker():
+    """
+    Multi-room enclosed Command & Generator Bunker (exact 36.0 x 22.0 x 6.8m collider alignment +/-0.05m).
+    Coordinate convention (Blender X, Y, Z -> glTF X, Y_up=Z, Z_fwd=-Y):
+      - Local origin at bunker center: X in [-18, +18], Y_bl in [-11, +11], Z_bl in [0, 6.8]
+      - z_local = 32.0 - Y_bl:
+          * Front outer wall (z_local 21.0..22.2) -> Y_bl in [+9.8, +11.0]
+          * Rear outer wall  (z_local 41.8..43.0) -> Y_bl in [-11.0, -9.8]
+          * Skylight hatch   (z_local 27.6..32.4) -> Y_bl in [-0.4, +4.4], X in [-2.4, +2.4]
+          * Force-field side portals (z_local 29.8..34.2) -> Y_bl in [-2.2, +2.2], X = +/-17.4
+          * Indoor turret bracket (z_local 26.2) -> Y_bl = +5.8, X = 0
+          * Generator chamber center (z_local 36.0) -> Y_bl = -4.0, X = 0
+          * Armory terminals (z_local 32.0) -> Y_bl = 0.0, X = +/-13.2
+    """
+    reset_scene()
+    p = get_base_palette()
+    root = make_empty("BaseBunkerRoot", (0, 0, 0))
+
+    CEIL_Z = 5.6
+    ROOF_Z = 6.8
+    ROOF_H = ROOF_Z - CEIL_Z
+
+    def add_local_box(bm, x0, x1, z0, z1, zl0, zl1):
+        # Convert z_local -> Blender Y = 32.0 - z_local
+        y0 = 32.0 - zl1
+        y1 = 32.0 - zl0
+        sx = abs(x1 - x0)
+        sy = abs(y1 - y0)
+        sz = abs(z1 - z0)
+        cx = (x0 + x1) * 0.5
+        cy = (y0 + y1) * 0.5
+        cz = (z0 + z1) * 0.5
+        bm_box(bm, sx, sy, sz, center=(cx, cy, cz))
+
+    # --- Band 0: Brutalist Concrete Exterior Plinth, Corner Buttresses & Rear Foundation ---
+    bm_conc = bmesh.new()
+    # Lower concrete skirt around exterior walls (Z = 0..1.55)
+    add_local_box(bm_conc, -18.0, -8.5, 0.0, 1.55, 21.0, 22.2)
+    add_local_box(bm_conc, -3.5, 3.5, 0.0, 1.55, 21.0, 22.2)
+    add_local_box(bm_conc, 8.5, 18.0, 0.0, 1.55, 21.0, 22.2)
+    add_local_box(bm_conc, -18.0, -2.5, 0.0, 1.55, 41.8, 43.0)
+    add_local_box(bm_conc, 2.5, 18.0, 0.0, 1.55, 41.8, 43.0)
+    add_local_box(bm_conc, -18.0, -16.8, 0.0, 1.55, 22.2, 29.8)
+    add_local_box(bm_conc, -18.0, -16.8, 0.0, 1.55, 34.2, 41.8)
+    add_local_box(bm_conc, 16.8, 18.0, 0.0, 1.55, 22.2, 29.8)
+    add_local_box(bm_conc, 16.8, 18.0, 0.0, 1.55, 34.2, 41.8)
+    # Tapered brutalist corner armor piers (flush within +/-18.0, z_local 21..43)
+    for sx in (-1.0, 1.0):
+        for zl_c in (22.0, 42.0):
+            bm_taper_box(bm_conc, 2.1, 2.0, 1.6, 1.5, 3.4, center=(sx * 16.95, 32.0 - zl_c, 1.7))
+    bmesh.ops.bevel(bm_conc, geom=list(bm_conc.edges), offset=0.05, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_conc, faces=bm_conc.faces)
+    apply_trim_band_uvs(bm_conc, BAND_CONCRETE, u_tile_m=4.0)
+
+    # --- Band 2: Exterior Titanium Armor Cladding, Roof Parapets & Blast Door Hoods ---
+    bm_arm = bmesh.new()
+    # Upper exterior walls (Z = 1.55..5.6)
+    add_local_box(bm_arm, -18.0, -8.5, 1.55, CEIL_Z, 21.0, 21.65)
+    add_local_box(bm_arm, -8.5, -3.5, 4.20, CEIL_Z, 21.0, 22.2)
+    add_local_box(bm_arm, -3.5, 3.5, 1.55, CEIL_Z, 21.0, 21.65)
+    add_local_box(bm_arm, 3.5, 8.5, 4.20, CEIL_Z, 21.0, 22.2)
+    add_local_box(bm_arm, 8.5, 18.0, 1.55, CEIL_Z, 21.0, 21.65)
+
+    add_local_box(bm_arm, -18.0, -2.5, 1.55, CEIL_Z, 42.35, 43.0)
+    add_local_box(bm_arm, -2.5, 2.5, 4.00, CEIL_Z, 41.8, 43.0)
+    add_local_box(bm_arm, 2.5, 18.0, 1.55, CEIL_Z, 42.35, 43.0)
+
+    add_local_box(bm_arm, -18.0, -17.35, 1.55, CEIL_Z, 22.2, 29.8)
+    add_local_box(bm_arm, -18.0, -16.8, 4.00, CEIL_Z, 29.8, 34.2)
+    add_local_box(bm_arm, -18.0, -17.35, 1.55, CEIL_Z, 34.2, 41.8)
+
+    add_local_box(bm_arm, 17.35, 18.0, 1.55, CEIL_Z, 22.2, 29.8)
+    add_local_box(bm_arm, 16.8, 18.0, 4.00, CEIL_Z, 29.8, 34.2)
+    add_local_box(bm_arm, 17.35, 18.0, 1.55, CEIL_Z, 34.2, 41.8)
+
+    # Exterior structural pilasters along front/rear/side facades
+    for px in (-14.0, -9.2, -3.2, 3.2, 9.2, 14.0):
+        add_local_box(bm_arm, px - 0.45, px + 0.45, 0.0, ROOF_Z - 0.2, 20.96, 21.35)
+        add_local_box(bm_arm, px - 0.45, px + 0.45, 0.0, ROOF_Z - 0.2, 42.65, 43.04)
+    for pzl in (25.5, 29.4, 34.6, 38.5):
+        add_local_box(bm_arm, -18.04, -17.65, 0.0, ROOF_Z - 0.2, pzl - 0.45, pzl + 0.45)
+        add_local_box(bm_arm, 17.65, 18.04, 0.0, ROOF_Z - 0.2, pzl - 0.45, pzl + 0.45)
+
+    # Snow-shedding beveled roof cornice fascia (exact outer perimeter 36 x 22)
+    add_local_box(bm_arm, -18.0, 18.0, CEIL_Z + 0.35, ROOF_Z - 0.16, 21.0, 21.85)
+    add_local_box(bm_arm, -18.0, 18.0, CEIL_Z + 0.35, ROOF_Z - 0.16, 42.15, 43.0)
+    add_local_box(bm_arm, -18.0, -17.15, CEIL_Z + 0.35, ROOF_Z - 0.16, 21.85, 42.15)
+    add_local_box(bm_arm, 17.15, 18.0, CEIL_Z + 0.35, ROOF_Z - 0.16, 21.85, 42.15)
+
+    # Twin Front Airlock cantilevered blast-door brow hoods (flush inside z_local 21.0..43.0)
+    for sx in (-1.0, 1.0):
+        bm_taper_box(bm_arm, 5.8, 0.56, 5.2, 0.36, 0.72, center=(sx * 6.0, 32.0 - 21.28, 4.65))
+    # Rear Flank Tunnel brow hood
+    bm_taper_box(bm_arm, 5.8, 0.56, 5.2, 0.36, 0.72, center=(0.0, 32.0 - 42.72, 4.45))
+
+    # Low rooftop tactical cover merlons along front edge (stay <= ROOF_Z + 0.04 so bounding height = 6.8m)
+    for rx in (-13.0, -6.0, 6.0, 13.0):
+        add_local_box(bm_arm, rx - 2.2, rx + 2.2, ROOF_Z - 0.25, ROOF_Z, 21.1, 21.7)
+
+    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
+    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=3.6)
+
+    # --- Band 1: Walkable Rooftop Deck (4 slabs framing Skylight Drop-Shaft) + Interior Floor Apron ---
+    bm_deck = bmesh.new()
+    # 4 Roof deck top plates (exact Z = 6.50..6.80 leaving 4.8x4.8m skylight open at x in [-2.4,2.4], zl in [27.6,32.4])
+    add_local_box(bm_deck, -18.0, 18.0, ROOF_Z - 0.32, ROOF_Z, 21.0, 27.6)
+    add_local_box(bm_deck, -18.0, 18.0, ROOF_Z - 0.32, ROOF_Z, 32.4, 43.0)
+    add_local_box(bm_deck, -18.0, -2.4, ROOF_Z - 0.32, ROOF_Z, 27.6, 32.4)
+    add_local_box(bm_deck, 2.4, 18.0, ROOF_Z - 0.32, ROOF_Z, 27.6, 32.4)
+    # Recessed interior industrial deck floor apron (flush at Z = 0.00..0.04 so zero player step snag)
+    add_local_box(bm_deck, -17.6, 17.6, 0.00, 0.04, 21.4, 42.6)
+    bmesh.ops.recalc_face_normals(bm_deck, faces=bm_deck.faces)
+    apply_trim_band_uvs(bm_deck, BAND_TREAD, u_tile_m=3.6)
+
+    # --- Band 3: Hazard-Chevron Airlock Headers, Drop-Shaft Collar, Force-Field Emitters & Turret Stanchion ---
+    bm_truss = bmesh.new()
+    # Front Airlock yellow-black hazard header beams
+    add_local_box(bm_truss, -8.5, -3.5, 4.18, 4.62, 20.96, 22.24)
+    add_local_box(bm_truss, 3.5, 8.5, 4.18, 4.62, 20.96, 22.24)
+    # Rear Flank hazard header beam
+    add_local_box(bm_truss, -2.5, 2.5, 3.98, 4.42, 41.76, 43.04)
+    # Skylight Drop-Shaft coaming collar & hazard rim (exact 4.8x4.8m opening clear!)
+    add_local_box(bm_truss, -2.75, 2.75, CEIL_Z, ROOF_Z, 27.25, 27.62)
+    add_local_box(bm_truss, -2.75, 2.75, CEIL_Z, ROOF_Z, 32.38, 32.75)
+    add_local_box(bm_truss, -2.75, -2.38, CEIL_Z, ROOF_Z, 27.62, 32.38)
+    add_local_box(bm_truss, 2.38, 2.75, CEIL_Z, ROOF_Z, 27.62, 32.38)
+    # Recessed Force-Field Emitter Pylons flanking East/West portals
+    for sx in (-1.0, 1.0):
+        x_in = sx * 16.75
+        x_out = sx * 18.02
+        add_local_box(bm_truss, min(x_in, x_out), max(x_in, x_out), 0.0, 4.30, 29.45, 29.82)
+        add_local_box(bm_truss, min(x_in, x_out), max(x_in, x_out), 0.0, 4.30, 34.18, 34.55)
+        add_local_box(bm_truss, min(x_in, x_out), max(x_in, x_out), 3.98, 4.38, 29.80, 34.20)
+    # Indoor Defense Turret heavy steel ceiling suspension bracket (at X=0, z_local=26.2, Z=4.35..5.6)
+    bm_taper_box(bm_truss, 1.55, 1.55, 2.15, 2.15, 1.25, center=(0.0, 32.0 - 26.2, 4.98))
+    bmesh.ops.bevel(bm_truss, geom=list(bm_truss.edges), offset=0.03, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
+    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=3.0)
+
+    # --- Band 4: High-Tech Interior Bunker Wall Paneling, Partition Bulkheads & Structural Wall Ribs ---
+    bm_int = bmesh.new()
+    # Inner liner faces of exterior walls (Z = 0.04..5.6)
+    add_local_box(bm_int, -17.35, -8.5, 0.04, CEIL_Z, 21.65, 22.2)
+    add_local_box(bm_int, -3.5, 3.5, 0.04, CEIL_Z, 21.65, 22.2)
+    add_local_box(bm_int, 8.5, 17.35, 0.04, CEIL_Z, 21.65, 22.2)
+    add_local_box(bm_int, -17.35, -2.5, 0.04, CEIL_Z, 41.8, 42.35)
+    add_local_box(bm_int, 2.5, 17.35, 0.04, CEIL_Z, 41.8, 42.35)
+    add_local_box(bm_int, -17.35, -16.8, 0.04, CEIL_Z, 22.2, 29.8)
+    add_local_box(bm_int, -17.35, -16.8, 0.04, CEIL_Z, 34.2, 41.8)
+    add_local_box(bm_int, 16.8, 17.35, 0.04, CEIL_Z, 22.2, 29.8)
+    add_local_box(bm_int, 16.8, 17.35, 0.04, CEIL_Z, 34.2, 41.8)
+
+    # East & West Interior Partition Bulkheads with wide 8.8m x 4.2m Archways into Armory Wings
+    for sx in (-1.0, 1.0):
+        px0, px1 = (sx * 8.6, sx * 9.6)
+        add_local_box(bm_int, min(px0, px1), max(px0, px1), 0.04, CEIL_Z, 22.2, 27.6)
+        add_local_box(bm_int, min(px0, px1), max(px0, px1), 4.20, CEIL_Z, 27.6, 36.4)
+        add_local_box(bm_int, min(px0, px1), max(px0, px1), 0.04, CEIL_Z, 36.4, 41.8)
+        # Interior structural wall ribs every ~3.5m inside Armory Wings & Gen Chamber
+        for rzl in (24.8, 27.4, 36.6, 39.2):
+            add_local_box(bm_int, sx * 16.45, sx * 16.80, 0.04, CEIL_Z, rzl - 0.26, rzl + 0.26)
+            add_local_box(bm_int, sx * 8.28, sx * 8.60, 0.04, CEIL_Z, rzl - 0.26, rzl + 0.26)
+    # Generator Core Chamber rear accent wall ribs framing the Reactor Core
+    for rx in (-6.0, -2.8, 2.8, 6.0):
+        add_local_box(bm_int, rx - 0.28, rx + 0.28, 0.04, CEIL_Z, 41.45, 41.80)
+
+    bmesh.ops.bevel(bm_int, geom=list(bm_int.edges), offset=0.035, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_int, faces=bm_int.faces)
+    apply_trim_band_uvs(bm_int, BAND_INT_WALL, u_tile_m=3.6)
+
+    # --- Band 5: Coffered Interior Ceiling Slabs & Overhead Structural Rib Beams ---
+    bm_ceil = bmesh.new()
+    # Lower ceiling underside slabs (Z = 5.60..6.48, matching the 4 roof slabs)
+    add_local_box(bm_ceil, -17.15, 17.15, CEIL_Z, ROOF_Z - 0.32, 21.85, 27.6)
+    add_local_box(bm_ceil, -17.15, 17.15, CEIL_Z, ROOF_Z - 0.32, 32.4, 42.15)
+    add_local_box(bm_ceil, -17.15, -2.4, CEIL_Z, ROOF_Z - 0.32, 27.6, 32.4)
+    add_local_box(bm_ceil, 2.4, 17.15, CEIL_Z, ROOF_Z - 0.32, 27.6, 32.4)
+    # Exposed interior overhead structural steel I-beams (at Z = 5.36..5.60, high above 2m player!)
+    for bzl in (24.8, 35.6, 39.2):
+        add_local_box(bm_ceil, -16.8, 16.8, 5.36, CEIL_Z, bzl - 0.24, bzl + 0.24)
+    for bx in (-13.2, -5.6, 5.6, 13.2):
+        add_local_box(bm_ceil, bx - 0.24, bx + 0.24, 5.38, CEIL_Z, 22.2, 41.8)
+    bmesh.ops.recalc_face_normals(bm_ceil, faces=bm_ceil.faces)
+    apply_trim_band_uvs(bm_ceil, BAND_INT_CEIL, u_tile_m=3.8)
+
+    _join_trim_parts(
+        [
+            ("bk_conc", bm_conc),
+            ("bk_arm", bm_arm),
+            ("bk_deck", bm_deck),
+            ("bk_truss", bm_truss),
+            ("bk_int", bm_int),
+            ("bk_ceil", bm_ceil),
+        ],
+        "BunkerTrimArchitecture",
+        p["BaseTrimSheet"],
+        root,
+    )
+
+    # --- TeamArmor Exterior Faction Trim Bands ---
+    bm_ta = bmesh.new()
+    add_local_box(bm_ta, -18.03, 18.03, 5.55, 6.02, 20.97, 21.12)
+    add_local_box(bm_ta, -18.03, 18.03, 5.55, 6.02, 42.88, 43.03)
+    add_local_box(bm_ta, -18.03, -17.88, 5.55, 6.02, 21.0, 43.0)
+    add_local_box(bm_ta, 17.88, 18.03, 5.55, 6.02, 21.0, 43.0)
+    # Central front blast-pier faction shield chevron plate
+    add_local_box(bm_ta, -2.6, 2.6, 1.75, 4.10, 20.95, 21.06)
+    finalize_mesh(bm_ta, "BunkerTeamArmor", p["TeamArmor"], bevel_width=0.03, smooth=False, parent=root)
+
+    # --- InteriorLight Bright Architectural Ceiling Strips (0 extra dynamic point lights!) ---
+    bm_lit = bmesh.new()
+    # Foyer & Front Airlock overhead light bars
+    for lx in (-6.0, 6.0):
+        add_local_box(bm_lit, lx - 1.8, lx + 1.8, 5.52, 5.60, 23.2, 23.65)
+        add_local_box(bm_lit, lx - 1.8, lx + 1.8, 5.52, 5.60, 26.2, 26.65)
+    # Generator Core Chamber bright framing ceiling strips
+    for lx in (-5.2, 5.2):
+        add_local_box(bm_lit, lx - 0.35, lx + 0.35, 5.52, 5.60, 33.4, 40.4)
+    add_local_box(bm_lit, -4.6, 4.6, 5.52, 5.60, 39.8, 40.25)
+    # East & West Armory Wing overhead bay lighting strips
+    for sx in (-1.0, 1.0):
+        ax = sx * 13.2
+        add_local_box(bm_lit, ax - 0.45, ax + 0.45, 5.52, 5.60, 24.4, 39.6)
+        add_local_box(bm_lit, ax - 2.4, ax + 2.4, 5.52, 5.60, 31.7, 32.3)
+    # Interior archway lintel downlights
+    for sx in (-1.0, 1.0):
+        add_local_box(bm_lit, sx * 8.65, sx * 9.55, 4.16, 4.24, 28.4, 35.6)
+    finalize_mesh(bm_lit, "BunkerInteriorLights", p["InteriorLight"], smooth=False, parent=root)
+
+    # --- TeamBeacon Power-Reactive Strips, Floor Power Conduits & Portal Emitters ---
+    bm_tb = bmesh.new()
+    # Exterior airlock framing beacons & front blast-pier emblem bar
+    add_local_box(bm_tb, -2.1, 2.1, 2.85, 3.12, 20.93, 21.02)
+    for sx in (-1.0, 1.0):
+        add_local_box(bm_tb, sx * 8.58, sx * 8.76, 0.4, 4.1, 20.94, 21.04)
+        add_local_box(bm_tb, sx * 3.24, sx * 3.42, 0.4, 4.1, 20.94, 21.04)
+        # Force-Field emitter pylon glowing bars
+        add_local_box(bm_tb, sx * 17.25, sx * 17.55, 0.25, 3.95, 29.74, 29.88)
+        add_local_box(bm_tb, sx * 17.25, sx * 17.55, 0.25, 3.95, 34.12, 34.26)
+        # Interior Armory wall power rails
+        add_local_box(bm_tb, sx * 16.68, sx * 16.82, 2.45, 2.62, 23.0, 29.2)
+        add_local_box(bm_tb, sx * 16.68, sx * 16.82, 2.45, 2.62, 34.8, 41.0)
+        # Glowing floor power conduits running from Generator Core -> Armory Terminals -> Force Fields!
+        add_local_box(bm_tb, sx * 2.1, sx * 17.1, 0.03, 0.055, 31.85, 32.15)
+        add_local_box(bm_tb, sx * 2.0, sx * 2.28, 0.03, 0.055, 32.0, 36.1)
+    # Central floor conduit spine from Foyer into Generator Core
+    add_local_box(bm_tb, -0.18, 0.18, 0.03, 0.055, 22.8, 34.2)
+    # Rooftop skylight perimeter warning strips
+    add_local_box(bm_tb, -2.55, 2.55, ROOF_Z - 0.03, ROOF_Z + 0.01, 27.32, 27.46)
+    add_local_box(bm_tb, -2.55, 2.55, ROOF_Z - 0.03, ROOF_Z + 0.01, 32.54, 32.68)
+    finalize_mesh(bm_tb, "BunkerTeamBeacons", p["TeamBeacon"], smooth=False, parent=root)
+
+    min_v, max_v, _, _ = export_glb("base_bunker.glb")
+    assert abs((max_v[0] - min_v[0]) - 36.0) <= 0.15, f"Bunker width mismatch: {max_v[0]-min_v[0]}"
+    assert abs(max_v[1] - 6.8) <= 0.08 and abs(min_v[1]) <= 0.05, f"Bunker height mismatch: {min_v[1]}..{max_v[1]}"
+    assert abs((max_v[2] - min_v[2]) - 22.0) <= 0.15, f"Bunker depth mismatch: {max_v[2]-min_v[2]}"
+
+
+# ---------------------------------------------------------------------------
+# 3C. midfield_outpost.glb — 8.0 x 8.0 x 4.6m Alpine Relay Canopy
+# ---------------------------------------------------------------------------
+
+def build_midfield_outpost():
+    """Open-sided sci-fi alpine relay shelter framing the neutral Midfield Inventory Terminal."""
+    reset_scene()
+    p = get_base_palette()
+    root = make_empty("MidfieldOutpostRoot", (0, 0, 0))
+
+    # Band 0: Low chamfered foundation footings at the 4 open corners (legs at +/-3.4, +/-3.4 -> wide ski-through!)
+    bm_conc = bmesh.new()
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            bm_taper_box(bm_conc, 1.15, 1.15, 0.82, 0.82, 0.65, center=(sx * 3.4, sy * 3.4, 0.325))
+    bmesh.ops.bevel(bm_conc, geom=list(bm_conc.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_conc, faces=bm_conc.faces)
+    apply_trim_band_uvs(bm_conc, BAND_CONCRETE, u_tile_m=3.2)
+
+    # Band 2: 4 canted armor canopy legs + sloped snow-shedding roof hood + dorsal comms fin
+    bm_arm = bmesh.new()
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            bm_box(
+                bm_arm, 0.46, 0.46, 3.65,
+                center=(sx * 3.22, sy * 3.22, 2.25),
+                rot=(sy * 0.11, -sx * 0.11, 0.0),
+            )
+    # Tapered sloped snow canopy roof (Z = 3.92..4.52)
+    bm_taper_box(bm_arm, 8.0, 8.0, 6.2, 6.2, 0.56, center=(0, 0, 4.22))
+    # Dorsal communications fin
+    bm_taper_box(bm_arm, 0.42, 4.8, 0.22, 3.6, 0.55, center=(0, 0, 4.72))
+    bmesh.ops.bevel(bm_arm, geom=list(bm_arm.edges), offset=0.04, segments=1, affect="EDGES", clamp_overlap=True)
+    bmesh.ops.recalc_face_normals(bm_arm, faces=bm_arm.faces)
+    apply_trim_band_uvs(bm_arm, BAND_ARMOR, u_tile_m=3.4)
+
+    # Band 5: Coffered ceiling underside + cross-trusses
+    bm_ceil = bmesh.new()
+    bm_box(bm_ceil, 6.6, 6.6, 0.18, center=(0, 0, 3.86))
+    bmesh.ops.recalc_face_normals(bm_ceil, faces=bm_ceil.faces)
+    apply_trim_band_uvs(bm_ceil, BAND_INT_CEIL, u_tile_m=3.2)
+
+    # Band 3: Perimeter hazard eaves + antenna masts
+    bm_truss = bmesh.new()
+    for sgn in (-1.0, 1.0):
+        bm_box(bm_truss, 7.6, 0.18, 0.22, center=(0, sgn * 3.92, 3.98))
+        bm_box(bm_truss, 0.18, 7.6, 0.22, center=(sgn * 3.92, 0, 3.98))
+    bm_cyl(bm_truss, 0.06, 0.03, 1.5, segs=8, center=(0.0, 1.8, 5.45))
+    bmesh.ops.recalc_face_normals(bm_truss, faces=bm_truss.faces)
+    apply_trim_band_uvs(bm_truss, BAND_TRUSS, u_tile_m=3.0)
+
+    _join_trim_parts(
+        [("mo_conc", bm_conc), ("mo_arm", bm_arm), ("mo_ceil", bm_ceil), ("mo_truss", bm_truss)],
+        "MidfieldOutpostTrim",
+        p["BaseTrimSheet"],
+        root,
+    )
+
+    # Neutral cyan relay beacon & underside downlights
+    bm_glow = bmesh.new()
+    for sgn in (-1.0, 1.0):
+        bm_box(bm_glow, 4.2, 0.10, 0.12, center=(0, sgn * 4.00, 4.10))
+        bm_box(bm_glow, 0.10, 4.2, 0.12, center=(sgn * 4.00, 0, 4.10))
+    bm_box(bm_glow, 0.14, 3.2, 0.14, center=(0, 0, 4.96))
+    finalize_mesh(bm_glow, "MidfieldRelayBeacon", p["CommandGlow"], smooth=False, parent=root)
+
+    bm_lit = bmesh.new()
+    bm_box(bm_lit, 2.8, 0.28, 0.08, center=(0, -1.6, 3.74))
+    bm_box(bm_lit, 2.8, 0.28, 0.08, center=(0, 1.6, 3.74))
+    finalize_mesh(bm_lit, "MidfieldCanopyLights", p["InteriorLight"], smooth=False, parent=root)
+
+    export_glb("midfield_outpost.glb")
 
 
 # ---------------------------------------------------------------------------
@@ -1701,6 +2048,8 @@ def main():
         build_base_platform()
         build_base_ramp()
         build_base_tower()
+        build_base_bunker()
+        build_midfield_outpost()
         build_repair_pad()
         build_flag_pole()
     if only in (None, "scenery", "pines"):

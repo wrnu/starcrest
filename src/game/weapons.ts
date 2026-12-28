@@ -1,8 +1,9 @@
 import { ARMOR_CLASSES, BELT_GRENADES, CTF, getActorMaxEnergy, isEnergyOnlyWeapon, PACKS, PHYSICS, WEAPONS } from './config';
-import { applyRadialImpulse, getAltitudeAboveSupport } from './physics';
+import { applyRadialImpulse, getAltitudeAboveSupport, isColliderSolidForTeam } from './physics';
 import { getSurfaceType } from './surface';
 import { getHeight, getNormal } from './terrain';
 import type {
+  ActiveForceFields,
   ActorState,
   BeltGrenadeKind,
   DeployableKind,
@@ -179,9 +180,10 @@ export interface StructureHitResult {
   t: number;
   point: Vec3;
   normal: Vec3;
-  targetKind: 'generator' | 'turret' | 'radar' | 'deployable' | 'beacon';
+  targetKind: 'generator' | 'turret' | 'radar' | 'terminal' | 'deployable' | 'beacon';
   team: Team;
   turretIndex?: number;
+  terminalIndex?: number;
   deployableId?: string;
   beaconId?: number;
 }
@@ -543,7 +545,9 @@ interface WorldHit {
 export function segmentBoxHit(
   a: Vec3,
   b: Vec3,
-  colliders: WorldColliders
+  colliders: WorldColliders,
+  actorTeam?: Team | null,
+  activeForceFields?: ActiveForceFields
 ): WorldHit | null {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -556,6 +560,7 @@ export function segmentBoxHit(
 
   for (let i = 0; i < colliders.boxes.length; i++) {
     const box = colliders.boxes[i];
+    if (!isColliderSolidForTeam(box, actorTeam, activeForceFields)) continue;
     let tmin = 0;
     let tmax = 1;
     let nx = 0;
@@ -965,13 +970,20 @@ export function raycastTerrain(from: Vec3, dir: Vec3, maxDist: number): { dist: 
   return null;
 }
 
-function hasBeamLineOfSight(from: Vec3, to: Vec3, colliders?: WorldColliders): boolean {
+function hasBeamLineOfSight(
+  from: Vec3,
+  to: Vec3,
+  colliders?: WorldColliders,
+  actorTeam?: Team | null,
+  activeForceFields?: ActiveForceFields
+): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 0.5) return true;
-  if (colliders && segmentBoxHit(from, to, colliders)) return false;
+  if (colliders && segmentBoxHit(from, to, colliders, actorTeam, activeForceFields)) return false;
+  if (colliders && segmentRampHit(from, to, colliders)) return false;
   const steps = Math.max(2, Math.min(10, Math.ceil(dist / 4)));
   for (let s = 1; s < steps; s++) {
     const t = s / steps;
@@ -996,7 +1008,8 @@ export function stepElfBeam(
   colliders: WorldColliders | undefined,
   dt: number,
   events: WeaponEvent[],
-  structureHooks?: StructureDamageHooks
+  structureHooks?: StructureDamageHooks,
+  activeForceFields?: ActiveForceFields
 ): boolean {
   if (!actor.alive || actor.weapon !== 'elf' || !firing || dt <= 0) return false;
   const cfg = WEAPONS.elf;
@@ -1033,7 +1046,7 @@ export function stepElfBeam(
     if (dist > bestDist || dist < 0.2) continue;
     const dot = (dx * lx + dy * ly + dz * lz) / dist;
     if (dot < minDot) continue;
-    if (!hasBeamLineOfSight(muzzlePos, { x: cx, y: cy, z: cz }, colliders)) continue;
+    if (!hasBeamLineOfSight(muzzlePos, { x: cx, y: cy, z: cz }, colliders, actor.team, activeForceFields)) continue;
     bestDist = dist;
     bestTarget = other;
   }
@@ -1093,7 +1106,7 @@ export function stepElfBeam(
   };
   let bestObsT = 1.0;
   if (colliders) {
-    const bHit = segmentBoxHit(muzzlePos, rawEndPos, colliders);
+    const bHit = segmentBoxHit(muzzlePos, rawEndPos, colliders, actor.team, activeForceFields);
     if (bHit && bHit.t < bestObsT) bestObsT = bHit.t;
     const rHit = segmentRampHit(muzzlePos, rawEndPos, colliders);
     if (rHit && rHit.t < bestObsT) bestObsT = rHit.t;
@@ -1154,7 +1167,8 @@ export function stepTargeterBeam(
   colliders: WorldColliders | undefined,
   paintedTargets: Record<Team, PaintedTargetState>,
   events: WeaponEvent[],
-  structureHooks?: StructureDamageHooks
+  structureHooks?: StructureDamageHooks,
+  activeForceFields?: ActiveForceFields
 ): boolean {
   if (!actor.alive || actor.weapon !== 'targeter' || !firing) return false;
   const cfg = WEAPONS.targeter;
@@ -1175,7 +1189,7 @@ export function stepTargeterBeam(
   let bestT = 1.0;
   let bestHitPos: Vec3 | null = null;
   if (colliders) {
-    const bHit = segmentBoxHit(muzzlePos, endPos, colliders);
+    const bHit = segmentBoxHit(muzzlePos, endPos, colliders, actor.team, activeForceFields);
     if (bHit && bHit.t < bestT) {
       bestT = bHit.t;
       bestHitPos = bHit.point;
@@ -1261,7 +1275,8 @@ export function tryFireWeapon(
   actors: ActorState[] = [],
   colliders?: WorldColliders,
   structureHooks?: StructureDamageHooks,
-  rewoundPoses?: ReadonlyMap<string, RewoundActorPose>
+  rewoundPoses?: ReadonlyMap<string, RewoundActorPose>,
+  activeForceFields?: ActiveForceFields
 ): ProjectileState | null {
   if (!actor.alive) return null;
   const cfg = WEAPONS[actor.weapon];
@@ -1314,7 +1329,7 @@ export function tryFireWeapon(
     let bestT = 1.0;
     let bestHitPos: Vec3 | null = null;
     if (colliders) {
-      const boxHit = segmentBoxHit(muzzlePos, endPos, colliders);
+      const boxHit = segmentBoxHit(muzzlePos, endPos, colliders, actor.team, activeForceFields);
       if (boxHit && boxHit.t < bestT) {
         bestT = boxHit.t;
         bestHitPos = boxHit.point;
@@ -1785,7 +1800,8 @@ export function stepProjectiles(
   actors: ActorState[],
   colliders: WorldColliders,
   dt: number,
-  structureHooks?: StructureDamageHooks
+  structureHooks?: StructureDamageHooks,
+  activeForceFields?: ActiveForceFields
 ): WeaponEvent[] {
   const events: WeaponEvent[] = [];
 
@@ -1805,7 +1821,13 @@ export function stepProjectiles(
     p.age += dt;
 
     // 1. Find earliest world impact across solid boxes, base ramps, and terrain
-    let bestWorldHit: WorldHit | null = segmentBoxHit(p.prevPos, p.pos, colliders);
+    let bestWorldHit: WorldHit | null = segmentBoxHit(
+      p.prevPos,
+      p.pos,
+      colliders,
+      p.team,
+      activeForceFields
+    );
 
     const rampHit = segmentRampHit(p.prevPos, p.pos, colliders);
     if (rampHit && (!bestWorldHit || rampHit.t < bestWorldHit.t)) {

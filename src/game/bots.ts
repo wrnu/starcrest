@@ -151,7 +151,7 @@ function getCapperRoute(team: Team, flankSign: number, returning: boolean): Vec3
       { x: xFlank * 0.38, y: 0, z: zSign * 285 },
       { x: xFlank * 0.92, y: 6, z: 0 },
       { x: xFlank * 0.32, y: 0, z: -zSign * 285 },
-      { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: enemyStand.z + zSign * 26 },
+      { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: enemyStand.z + zSign * 22 },
       enemyStand,
     ];
   }
@@ -159,7 +159,7 @@ function getCapperRoute(team: Team, flankSign: number, returning: boolean): Vec3
     { x: -xFlank * 0.38, y: 0, z: -zSign * 285 },
     { x: -xFlank * 0.92, y: 6, z: 0 },
     { x: -xFlank * 0.32, y: 0, z: zSign * 285 },
-    { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: homeStand.z - zSign * 26 },
+    { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: homeStand.z - zSign * 22 },
     homeStand,
   ];
 }
@@ -344,12 +344,61 @@ export function computeBotInput(
     }
   }
 
-  // Engineer defender prioritizes repairing damaged friendly Generator / Turrets!
+  // Route bots cleanly through open bunker Front Airlocks (x = ±6.0, z_local 18.5->25.5)
+  // or friendly Armory Force-Field Portals (x = ±17.4, z_local = 32) instead of hitting exterior walls.
+  const routeIntoBunker = (targetTeam: Team, dest: Vec3): { wp: Vec3; inside: boolean } => {
+    const tSign = targetTeam === 'crimson_talon' ? 1 : -1;
+    const baseZ = BASES[targetTeam].center.z;
+    const botLocalZ = (bot.pos.z - baseZ) * tSign;
+    const destLocalZ = (dest.z - baseZ) * tSign;
+    const destIsIndoor = destLocalZ > 21.5 && destLocalZ < 42.5 && Math.abs(dest.x) < 17.5;
+    if (!destIsIndoor) return { wp: dest, inside: true };
+
+    const botIsIndoor = botLocalZ > 22.0 && botLocalZ < 42.0 && Math.abs(bot.pos.x) < 17.0;
+    if (botIsIndoor) {
+      const destInArmory = Math.abs(dest.x) > 9.6;
+      const botInArmory = Math.abs(bot.pos.x) > 9.6;
+      if (destInArmory !== botInArmory && (botLocalZ < 28.2 || botLocalZ > 35.8)) {
+        return {
+          wp: { x: bot.pos.x, y: MAP.BASE_PLATEAU_HEIGHT, z: baseZ + tSign * 32.0 },
+          inside: false,
+        };
+      }
+      return { wp: dest, inside: true };
+    }
+
+    if (targetTeam === ownTeam && Math.abs(dest.x) > 9.6) {
+      const sideSign = dest.x < 0 ? -1 : 1;
+      const portalOuter: Vec3 = {
+        x: sideSign * 20.5,
+        y: MAP.BASE_PLATEAU_HEIGHT,
+        z: baseZ + tSign * 32.0,
+      };
+      if (Math.hypot(bot.pos.x - portalOuter.x, bot.pos.z - portalOuter.z) > 4.5 && Math.abs(bot.pos.x) > 17.2) {
+        return { wp: portalOuter, inside: false };
+      }
+      if (Math.abs(bot.pos.x) >= 16.5 && Math.abs(botLocalZ - 32.0) < 3.0) {
+        return { wp: dest, inside: false };
+      }
+    }
+
+    const airlockX = bot.pos.x < 0 ? -6.0 : 6.0;
+    const airlockOuter: Vec3 = { x: airlockX, y: MAP.BASE_PLATEAU_HEIGHT, z: baseZ + tSign * 18.5 };
+    const airlockInner: Vec3 = { x: airlockX, y: MAP.BASE_PLATEAU_HEIGHT, z: baseZ + tSign * 25.5 };
+    if (botLocalZ < 20.5 && Math.abs(bot.pos.x - airlockX) > 2.4) {
+      return { wp: airlockOuter, inside: false };
+    }
+    return { wp: airlockInner, inside: false };
+  };
+
+  // Engineer defender prioritizes repairing damaged friendly Generator / Turrets / Indoor Terminals!
   const damagedOwnStructure: Vec3 | null =
     bot.pack === 'repair' && ownSys && !isCarryingFlag && (bot.role === 'defender' || teamOrder?.kind === 'repair_gen')
       ? ownSys.generator.health < ownSys.generator.maxHealth * (teamOrder?.kind === 'repair_gen' ? 0.99 : 0.92)
         ? ownSys.generator.pos
-        : ownSys.turrets.find((t) => t.health < t.maxHealth * 0.85)?.pos ?? null
+        : ownSys.turrets.find((t) => t.health < t.maxHealth * 0.85)?.pos ??
+          ownSys.terminals.find((tm) => tm.health < tm.maxHealth * 0.85)?.pos ??
+          null
       : null;
 
   // Responsive Squad Orders from [V] Quick-Comms & [O] Command Circuit
@@ -366,19 +415,20 @@ export function computeBotInput(
       };
       orderPrecise = true;
     } else if (teamOrder.kind === 'repair_gen' && bot.pack === 'repair' && ownSys) {
-      orderTarget = ownSys.generator.pos;
+      const routed = routeIntoBunker(ownTeam, ownSys.generator.pos);
+      orderTarget = routed.wp;
       orderPrecise = true;
-      if (ownSys.generator.health < ownSys.generator.maxHealth) {
+      if (routed.inside && ownSys.generator.health < ownSys.generator.maxHealth) {
         repairTargetPos = ownSys.generator.pos;
       }
     } else if (teamOrder.kind === 'attack_gen' && (bot.role === 'raider' || bot.role === 'capper') && enemySys) {
       const gen = enemySys.generator.pos;
-      orderTarget = {
-        x: gen.x + flankSign * 22,
-        y: gen.y + 1,
-        z: gen.z + zSign * 30,
-      };
-      siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+      const raidSpot: Vec3 = { x: flankSign * 3.8, y: gen.y, z: gen.z + zSign * 6.5 };
+      const routed = routeIntoBunker(enemyTeam, raidSpot);
+      orderTarget = routed.wp;
+      if (routed.inside) {
+        siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+      }
       orderPrecise = Math.hypot(orderTarget.x - bot.pos.x, orderTarget.z - bot.pos.z) < 55;
     } else if (teamOrder.kind === 'attack_base' && (bot.role === 'raider' || bot.role === 'capper')) {
       orderTarget = BASES[enemyTeam].flagStand;
@@ -410,12 +460,15 @@ export function computeBotInput(
     navTarget = orderTarget;
     isPreciseObjective = orderPrecise;
   } else if ((bot.health < bot.maxHealth * 0.34 || lowAmmo) && !isCarryingFlag && homePowered && distToHomePad < 260) {
-    navTarget = homeTerminal;
+    navTarget = routeIntoBunker(ownTeam, homeTerminal).wp;
     isPreciseObjective = true;
   } else if (damagedOwnStructure) {
-    navTarget = damagedOwnStructure;
+    const routed = routeIntoBunker(ownTeam, damagedOwnStructure);
+    navTarget = routed.wp;
     isPreciseObjective = true;
-    repairTargetPos = damagedOwnStructure;
+    if (routed.inside) {
+      repairTargetPos = damagedOwnStructure;
+    }
   } else if (isCarryingFlag) {
     const route = getCapperRoute(ownTeam, flankSign, true);
     if (bot.botWaypointIndex < 3 && bot.pos.z * zSign > 220) {
@@ -424,7 +477,7 @@ export function computeBotInput(
 
     const idx = Math.min(bot.botWaypointIndex, route.length - 1);
     const wp = route[idx];
-    const advanceRadius = idx === route.length - 2 ? 20 : 68;
+    const advanceRadius = idx === route.length - 2 ? 9.5 : 68;
     const lowEnough = idx !== route.length - 2 || altitude < 14;
     if (lowEnough && Math.hypot(wp.x - bot.pos.x, wp.z - bot.pos.z) < advanceRadius && idx < route.length - 1) {
       bot.botWaypointIndex = idx + 1;
@@ -478,7 +531,7 @@ export function computeBotInput(
       const route = getCapperRoute(ownTeam, flankSign, false);
       const idx = Math.min(bot.botWaypointIndex, route.length - 1);
       const wp = route[idx];
-      const advanceRadius = idx === route.length - 2 ? 20 : 68;
+      const advanceRadius = idx === route.length - 2 ? 9.5 : 68;
       const lowEnough = idx !== route.length - 2 || altitude < 14;
       if (lowEnough && Math.hypot(wp.x - bot.pos.x, wp.z - bot.pos.z) < advanceRadius && idx < route.length - 1) {
         bot.botWaypointIndex = idx + 1;
@@ -494,12 +547,12 @@ export function computeBotInput(
   } else if (bot.role === 'raider') {
     if (enemySys && enemySys.generator.online) {
       const gen = enemySys.generator.pos;
-      navTarget = {
-        x: gen.x + flankSign * 26,
-        y: gen.y + 1,
-        z: gen.z + zSign * 36,
-      };
-      siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+      const raidSpot: Vec3 = { x: flankSign * 3.8, y: gen.y, z: gen.z + zSign * 6.5 };
+      const routed = routeIntoBunker(enemyTeam, raidSpot);
+      navTarget = routed.wp;
+      if (routed.inside) {
+        siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+      }
       isPreciseObjective = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z) < 55;
     } else {
       const stand = BASES[ownTeam].flagStand;

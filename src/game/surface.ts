@@ -13,6 +13,7 @@ const SNOW_ELEVATION_THRESHOLD = 10.5;
 export function getSurfaceType(pos: Vec3, colliders: WorldColliders): SurfaceType {
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
+    if (b.teamGate) continue;
     if (
       pos.x >= b.minX - STRUCTURE_MARGIN_XZ &&
       pos.x <= b.maxX + STRUCTURE_MARGIN_XZ &&
@@ -42,6 +43,12 @@ export function getSurfaceType(pos: Vec3, colliders: WorldColliders): SurfaceTyp
         return 'metal';
       }
     }
+  }
+
+  // Indoor Command & Generator Bunker concrete/metal floor apron (both bases symmetrical across z = 0)
+  const absZ = Math.abs(pos.z);
+  if (Math.abs(pos.x) <= 18.0 && absZ >= 481.0 && absZ <= 503.0 && pos.y >= 17.5 && pos.y <= 18.8) {
+    return 'metal';
   }
 
   const normal = getNormal(pos.x, pos.z);

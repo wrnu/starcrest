@@ -97,6 +97,11 @@ export interface SnapshotTeamBaseSystems {
   turrets: [
     { hp: number; online: boolean; yaw: number; pitch: number },
     { hp: number; online: boolean; yaw: number; pitch: number },
+    { hp: number; online: boolean; yaw: number; pitch: number }?,
+  ];
+  terminals?: [
+    { hp: number; destroyed: boolean },
+    { hp: number; destroyed: boolean },
   ];
 }
 
@@ -160,7 +165,7 @@ export interface SnapshotActor {
   beacons?: number;
   repairKits?: number;
   repairKitActive?: boolean;
-  controlledTurretSlot?: number; // -1 none, 0..1 base turret, 2..25 deployable index+2
+  controlledTurretSlot?: number; // -1 none, 0..2 base turrets (2=indoor), 3..26 deployable index+3
   loadoutSlots?: WeaponId[];
   maxHealth: number;
   maxEnergy: number;
@@ -313,6 +318,11 @@ function defaultBaseSys(): SnapshotTeamBaseSystems {
     turrets: [
       { hp: 220, online: true, yaw: 0, pitch: 0 },
       { hp: 220, online: true, yaw: 0, pitch: 0 },
+      { hp: 220, online: true, yaw: 0, pitch: 0 },
+    ],
+    terminals: [
+      { hp: 220, destroyed: false },
+      { hp: 220, destroyed: false },
     ],
   };
 }
@@ -506,22 +516,32 @@ export function encodeServerSnapshot(
   ];
   for (let i = 0; i < 2; i++) {
     const bs = baseList[i];
+    const t2 = bs.turrets[2] ?? { hp: 220, online: bs.generatorOnline, yaw: 0, pitch: -0.18 };
+    const term0 = bs.terminals?.[0] ?? { hp: 220, destroyed: false };
+    const term1 = bs.terminals?.[1] ?? { hp: 220, destroyed: false };
     view.setUint16(off, Math.round(clamp(bs.generatorHp, 0, 65535)), true);
     view.setUint16(off + 2, Math.round(clamp(bs.radarHp, 0, 65535)), true);
     const pBits =
       (bs.generatorOnline ? 1 : 0) |
       (bs.radarOnline ? 2 : 0) |
       (bs.turrets[0].online ? 4 : 0) |
-      (bs.turrets[1].online ? 8 : 0);
+      (bs.turrets[1].online ? 8 : 0) |
+      (t2.online ? 16 : 0) |
+      (term0.destroyed ? 32 : 0) |
+      (term1.destroyed ? 64 : 0);
     view.setUint8(off + 4, pBits);
-    view.setUint8(off + 5, 0);
+    view.setUint8(off + 5, 0x01); // v12B extended fields present in bytes 18..27
     view.setUint16(off + 6, Math.round(clamp(bs.turrets[0].hp, 0, 65535)), true);
     view.setInt16(off + 8, Math.round(clamp(wrapAnglePi(bs.turrets[0].yaw) * 10000, -32767, 32767)), true);
     view.setInt16(off + 10, Math.round(clamp(bs.turrets[0].pitch, -1.55, 1.55) * 10000), true);
     view.setUint16(off + 12, Math.round(clamp(bs.turrets[1].hp, 0, 65535)), true);
     view.setInt16(off + 14, Math.round(clamp(wrapAnglePi(bs.turrets[1].yaw) * 10000, -32767, 32767)), true);
     view.setInt16(off + 16, Math.round(clamp(bs.turrets[1].pitch, -1.55, 1.55) * 10000), true);
-    for (let z = 18; z < SNAPSHOT_BASE_SYSTEM_BYTES; z++) view.setUint8(off + z, 0);
+    view.setUint16(off + 18, Math.round(clamp(t2.hp, 0, 65535)), true);
+    view.setInt16(off + 20, Math.round(clamp(wrapAnglePi(t2.yaw) * 10000, -32767, 32767)), true);
+    view.setInt16(off + 22, Math.round(clamp(t2.pitch, -1.55, 1.55) * 10000), true);
+    view.setUint16(off + 24, Math.round(clamp(term0.hp, 0, 65535)), true);
+    view.setUint16(off + 26, Math.round(clamp(term1.hp, 0, 65535)), true);
     off += SNAPSHOT_BASE_SYSTEM_BYTES;
   }
 
@@ -793,20 +813,33 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     const generatorHp = view.getUint16(off, true);
     const radarHp = view.getUint16(off + 2, true);
     const pBits = view.getUint8(off + 4);
+    const extFlag = view.getUint8(off + 5);
+    const hasExt = (extFlag & 0x01) !== 0;
+    const genOnline = (pBits & 1) !== 0;
     const t0Hp = view.getUint16(off + 6, true);
     const t0Yaw = wrapAnglePi(view.getInt16(off + 8, true) / 10000);
     const t0Pitch = clamp(view.getInt16(off + 10, true) / 10000, -1.55, 1.55);
     const t1Hp = view.getUint16(off + 12, true);
     const t1Yaw = wrapAnglePi(view.getInt16(off + 14, true) / 10000);
     const t1Pitch = clamp(view.getInt16(off + 16, true) / 10000, -1.55, 1.55);
+    const t2Hp = hasExt ? view.getUint16(off + 18, true) : 220;
+    const t2Yaw = hasExt ? wrapAnglePi(view.getInt16(off + 20, true) / 10000) : 0;
+    const t2Pitch = hasExt ? clamp(view.getInt16(off + 22, true) / 10000, -1.55, 1.55) : -0.18;
+    const term0Hp = hasExt ? view.getUint16(off + 24, true) : 220;
+    const term1Hp = hasExt ? view.getUint16(off + 26, true) : 220;
     decodedBase[teams[i]] = {
       generatorHp,
-      generatorOnline: (pBits & 1) !== 0,
+      generatorOnline: genOnline,
       radarHp,
       radarOnline: (pBits & 2) !== 0,
       turrets: [
         { hp: t0Hp, online: (pBits & 4) !== 0, yaw: t0Yaw, pitch: t0Pitch },
         { hp: t1Hp, online: (pBits & 8) !== 0, yaw: t1Yaw, pitch: t1Pitch },
+        { hp: t2Hp, online: hasExt ? (pBits & 16) !== 0 : genOnline, yaw: t2Yaw, pitch: t2Pitch },
+      ],
+      terminals: [
+        { hp: term0Hp, destroyed: hasExt ? (pBits & 32) !== 0 : false },
+        { hp: term1Hp, destroyed: hasExt ? (pBits & 64) !== 0 : false },
       ],
     };
     off += SNAPSHOT_BASE_SYSTEM_BYTES;

@@ -8,8 +8,12 @@ import { clampHdrTextureRadiance } from './postfxGuard';
 import type { Team } from './types';
 
 export type ModelKey =
-  | 'trooper'
-  | 'trooper_lod1'
+  | 'trooper_light'
+  | 'trooper_light_lod1'
+  | 'trooper_medium'
+  | 'trooper_medium_lod1'
+  | 'trooper_heavy'
+  | 'trooper_heavy_lod1'
   | 'weapon_discus'
   | 'weapon_chaingun'
   | 'weapon_grenade'
@@ -22,6 +26,8 @@ export type ModelKey =
   | 'base_platform'
   | 'base_ramp'
   | 'base_tower'
+  | 'base_bunker'
+  | 'midfield_outpost'
   | 'repair_pad'
   | 'flag_pole'
   | 'alpine_pine'
@@ -63,8 +69,12 @@ export interface GameAssets {
 }
 
 const MODEL_KEYS: ModelKey[] = [
-  'trooper',
-  'trooper_lod1',
+  'trooper_light',
+  'trooper_light_lod1',
+  'trooper_medium',
+  'trooper_medium_lod1',
+  'trooper_heavy',
+  'trooper_heavy_lod1',
   'weapon_discus',
   'weapon_chaingun',
   'weapon_grenade',
@@ -77,6 +87,8 @@ const MODEL_KEYS: ModelKey[] = [
   'base_platform',
   'base_ramp',
   'base_tower',
+  'base_bunker',
+  'midfield_outpost',
   'repair_pad',
   'flag_pole',
   'alpine_pine',
@@ -89,26 +101,35 @@ const MODEL_KEYS: ModelKey[] = [
 const TEAM_PALETTE: Record<
   Team,
   {
+    armorPrimaryHex: number;
+    armorFactionHex: number;
     armorHex: number;
     bakedArmorTint: number;
     accentHex: number;
     glowHex: number;
     visorHex: number;
+    commsHex: number;
   }
 > = {
   crimson_talon: {
+    armorPrimaryHex: 0x464e5a, // Obsidian-Charcoal Aerospace Composite
+    armorFactionHex: 0xc8242c, // Weathered Blood-Crimson war-paint plates
     armorHex: 0x9e342c,
     bakedArmorTint: 0xa8382e,
     accentHex: 0xd94b3b,
     glowHex: 0xff623c,
-    visorHex: 0xff6238,
+    visorHex: 0xffa028, // Polarized Molten Gold-Amber combat visor
+    commsHex: 0xff5a36,
   },
   azure_spire: {
+    armorPrimaryHex: 0xdce4ee, // Arctic Ceramic-White composite
+    armorFactionHex: 0x1f6fd4, // Cobalt-Sapphire war-paint plates
     armorHex: 0x4c6e8e,
     bakedArmorTint: 0x566f86,
     accentHex: 0x3b8ed4,
     glowHex: 0x4ef0d0,
-    visorHex: 0x56f6ce,
+    visorHex: 0x4cf0ff, // Polarized Electric Ice-Cyan combat visor
+    commsHex: 0x46e8ff,
   },
 };
 
@@ -127,7 +148,7 @@ function createFallbackModel(key: ModelKey): THREE.Group {
     metalness: 0.25,
   });
 
-  if (key === 'trooper' || key === 'trooper_lod1') {
+  if (key.startsWith('trooper_')) {
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.72, 0.36), mat);
     torso.name = 'Torso';
     torso.position.y = 1.2;
@@ -346,6 +367,8 @@ function getOrCreateTeamMaterial(
 ): THREE.Material {
   const name = (srcMat.name || '').toLowerCase();
   const isTeamSensitive =
+    name.includes('armorprimary') ||
+    name.includes('armorfaction') ||
     name.includes('teamarmor') ||
     name.includes('teamaccent') ||
     name.includes('teamtrim') ||
@@ -370,9 +393,9 @@ function getOrCreateTeamMaterial(
   const mat = srcMat.clone();
 
   if (name.includes('commsglow')) {
-    mat.color.setHex(palette.visorHex);
-    mat.emissive.setHex(palette.visorHex);
-    mat.emissiveIntensity = 1.6;
+    mat.color.setHex(palette.commsHex);
+    mat.emissive.setHex(palette.commsHex);
+    mat.emissiveIntensity = 1.75;
     mat.roughness = 0.14;
   } else if (name.includes('teamglow') || name.includes('teambeacon')) {
     mat.color.setHex(palette.glowHex);
@@ -384,14 +407,20 @@ function getOrCreateTeamMaterial(
     mat.emissive.setHex(palette.visorHex);
     mat.emissiveIntensity = Math.max(1.9, mat.emissiveIntensity || 1.9);
     mat.roughness = 0.05;
-    mat.metalness = 0.25;
-    mat.envMapIntensity = 2.0;
+    mat.metalness = 0.65;
+    mat.envMapIntensity = 2.2;
+  } else if (name.includes('armorprimary')) {
+    mat.color.setHex(palette.armorPrimaryHex);
+    if (mat.aoMap) mat.aoMapIntensity = 0.85;
+  } else if (name.includes('armorfaction')) {
+    mat.color.setHex(palette.armorFactionHex);
+    if (mat.aoMap) mat.aoMapIntensity = 0.85;
   } else if (name.includes('teamaccent') || name.includes('teamtrim')) {
     mat.color.setHex(palette.accentHex);
     if (!mat.roughnessMap) mat.roughness = 0.34;
     if (!mat.metalnessMap) mat.metalness = 0.55;
   } else if (name.includes('teamarmor')) {
-    // Preserve baked satin-composite albedo detail with balanced single-pass AO alongside N8AO
+    // Preserve baked satin-composite albedo detail for base architecture trims
     mat.color.setHex(mat.map ? palette.bakedArmorTint : palette.armorHex);
     if (mat.aoMap) mat.aoMapIntensity = 0.85;
   }
@@ -479,7 +508,7 @@ export async function loadGameAssets(
   };
   let envHdr: THREE.DataTexture | null = null;
   let ktx2OkCount = 0;
-  let trooperLod1Missing = false;
+  const missingTrooperLod1 = new Set<string>();
 
   const tasks: Promise<void>[] = [];
 
@@ -562,8 +591,8 @@ export async function loadGameAssets(
           models[key] = root;
         })
         .catch((err) => {
-          if (key === 'trooper_lod1') {
-            trooperLod1Missing = true;
+          if (key.endsWith('_lod1') && key.startsWith('trooper_')) {
+            missingTrooperLod1.add(key);
           } else {
             console.warn(`[Starcrest] Failed to load ${url}, using fallback:`, err);
           }
@@ -580,11 +609,15 @@ export async function loadGameAssets(
     bindSharedEnvironmentMaterials(models[key], sharedTextures);
   }
 
-  // Share trooper LOD0 textures onto LOD1 (or alias LOD0 if LOD1 not yet built)
-  if (trooperLod1Missing) {
-    models.trooper_lod1 = models.trooper.clone(true);
-  } else {
-    shareTrooperLodMaterials(models.trooper, models.trooper_lod1);
+  // Share each class's LOD0 textures onto its LOD1 (0 extra VRAM!)
+  for (const cls of ['light', 'medium', 'heavy'] as const) {
+    const lod0Key = `trooper_${cls}` as ModelKey;
+    const lod1Key = `trooper_${cls}_lod1` as ModelKey;
+    if (missingTrooperLod1.has(lod1Key)) {
+      models[lod1Key] = models[lod0Key].clone(true);
+    } else {
+      shareTrooperLodMaterials(models[lod0Key], models[lod1Key]);
+    }
   }
 
   return {
@@ -638,7 +671,8 @@ export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): bo
     n.includes('plasmaamber') ||
     n.includes('statusglow') ||
     n.includes('coreglow') ||
-    n.includes('sensorglow')
+    n.includes('sensorglow') ||
+    n.includes('interiorlight')
   );
 }
 

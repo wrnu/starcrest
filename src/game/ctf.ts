@@ -1,7 +1,7 @@
 import { ARMOR_CLASSES, BASES, createDefaultAmmo, CTF, MAP, PHYSICS, WEAPON_ORDER } from './config';
-import { EMPTY_COLLIDERS } from './physics';
+import { EMPTY_COLLIDERS, isColliderSolidForTeam } from './physics';
 import { getHeight } from './terrain';
-import type { ActorState, FlagState, Team, Vec3, WorldColliders } from './types';
+import type { ActiveForceFields, ActorState, FlagState, Team, Vec3, WorldColliders } from './types';
 
 export type CtfEvent =
   | { type: 'flag_grab'; team: Team; actorId: string; actorName: string; fromBase: boolean }
@@ -84,7 +84,8 @@ function sampleFlagSupportHeight(
   x: number,
   prevY: number,
   z: number,
-  colliders: WorldColliders
+  colliders: WorldColliders,
+  activeForceFields?: ActiveForceFields
 ): number {
   let bestY = getHeight(x, z);
 
@@ -96,7 +97,7 @@ function sampleFlagSupportHeight(
           ? Math.max(0, Math.min(1, (z - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
           : Math.max(0, Math.min(1, (x - r.minX) / Math.max(0.001, r.maxX - r.minX)));
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
-      if (rampY > bestY) {
+      if (prevY >= rampY - 0.85 && rampY > bestY) {
         bestY = rampY;
       }
     }
@@ -104,13 +105,14 @@ function sampleFlagSupportHeight(
 
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
+    if (!isColliderSolidForTeam(b, null, activeForceFields)) continue;
     if (
       x + FLAG_RADIUS > b.minX &&
       x - FLAG_RADIUS < b.maxX &&
       z + FLAG_RADIUS > b.minZ &&
       z - FLAG_RADIUS < b.maxZ
     ) {
-      if (prevY >= b.maxY - 0.6 && b.maxY > bestY) {
+      if (prevY >= b.maxY - 0.85 && b.maxY > bestY) {
         bestY = b.maxY;
       }
     }
@@ -122,11 +124,26 @@ function sampleFlagSupportHeight(
 function resolveFlagBoxSides(
   flag: FlagState,
   prevY: number,
-  colliders: WorldColliders
+  colliders: WorldColliders,
+  activeForceFields?: ActiveForceFields
 ): void {
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
-    if (prevY >= b.maxY - 0.25 || flag.pos.y >= b.maxY - 0.25 || flag.pos.y < b.minY) {
+    if (!isColliderSolidForTeam(b, null, activeForceFields)) continue;
+    // Ceiling clamp for flags tossed inside enclosed rooms
+    if (
+      flag.pos.x + FLAG_RADIUS > b.minX &&
+      flag.pos.x - FLAG_RADIUS < b.maxX &&
+      flag.pos.z + FLAG_RADIUS > b.minZ &&
+      flag.pos.z - FLAG_RADIUS < b.maxZ &&
+      prevY <= b.minY + 0.15 &&
+      flag.pos.y > b.minY - 0.1
+    ) {
+      flag.pos.y = b.minY - 0.1;
+      if (flag.vel.y > 0) flag.vel.y = -flag.vel.y * 0.25;
+      continue;
+    }
+    if (prevY >= b.maxY - 0.25 || flag.pos.y >= b.maxY - 0.25 || flag.pos.y <= b.minY) {
       continue;
     }
     const overlapX1 = flag.pos.x + FLAG_RADIUS - b.minX;
@@ -156,13 +173,55 @@ function resolveFlagBoxSides(
       }
     }
   }
+
+  // Solid ramp side-wall collision for dropped flags
+  for (let i = 0; i < colliders.ramps.length; i++) {
+    const r = colliders.ramps[i];
+    const rampMinY = Math.min(r.yStart, r.yEnd);
+    if (flag.pos.y < rampMinY) continue;
+    const overlapX1 = flag.pos.x + FLAG_RADIUS - r.minX;
+    const overlapX2 = r.maxX - (flag.pos.x - FLAG_RADIUS);
+    const overlapZ1 = flag.pos.z + FLAG_RADIUS - r.minZ;
+    const overlapZ2 = r.maxZ - (flag.pos.z - FLAG_RADIUS);
+    if (overlapX1 > 0 && overlapX2 > 0 && overlapZ1 > 0 && overlapZ2 > 0) {
+      const cx = Math.max(r.minX, Math.min(r.maxX, flag.pos.x));
+      const cz = Math.max(r.minZ, Math.min(r.maxZ, flag.pos.z));
+      const t =
+        r.axis === 'z'
+          ? Math.max(0, Math.min(1, (cz - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
+          : Math.max(0, Math.min(1, (cx - r.minX) / Math.max(0.001, r.maxX - r.minX)));
+      const rampY = r.yStart + (r.yEnd - r.yStart) * t;
+      if (flag.pos.y >= rampY - 0.65 || prevY >= rampY - 0.65) continue;
+
+      const minXOverlap = Math.min(overlapX1, overlapX2);
+      const minZOverlap = Math.min(overlapZ1, overlapZ2);
+      if (minXOverlap < minZOverlap) {
+        if (overlapX1 < overlapX2) {
+          flag.pos.x = r.minX - FLAG_RADIUS;
+          if (flag.vel.x > 0) flag.vel.x = -flag.vel.x * 0.3;
+        } else {
+          flag.pos.x = r.maxX + FLAG_RADIUS;
+          if (flag.vel.x < 0) flag.vel.x = -flag.vel.x * 0.3;
+        }
+      } else {
+        if (overlapZ1 < overlapZ2) {
+          flag.pos.z = r.minZ - FLAG_RADIUS;
+          if (flag.vel.z > 0) flag.vel.z = -flag.vel.z * 0.3;
+        } else {
+          flag.pos.z = r.maxZ + FLAG_RADIUS;
+          if (flag.vel.z < 0) flag.vel.z = -flag.vel.z * 0.3;
+        }
+      }
+    }
+  }
 }
 
 export function dropFlagForActor(
   ctf: CtfState,
   actor: ActorState,
   events: CtfEvent[],
-  colliders: WorldColliders = EMPTY_COLLIDERS
+  colliders: WorldColliders = EMPTY_COLLIDERS,
+  activeForceFields?: ActiveForceFields
 ): void {
   const enemyTeam = getEnemyTeam(actor.team);
   const flag = ctf.flags[enemyTeam];
@@ -185,7 +244,7 @@ export function dropFlagForActor(
   flag.carrierId = null;
   flag.dropTimer = CTF.FLAG_DROP_RETURN_SEC;
   const dropStartY = actor.pos.y + 1.2;
-  const supportY = sampleFlagSupportHeight(actor.pos.x, dropStartY, actor.pos.z, colliders);
+  const supportY = sampleFlagSupportHeight(actor.pos.x, dropStartY, actor.pos.z, colliders, activeForceFields);
   flag.pos.x = actor.pos.x;
   flag.pos.y = Math.max(dropStartY, supportY + 0.5);
   flag.pos.z = actor.pos.z;
@@ -206,12 +265,13 @@ export function concussFlagForActor(
   ctf: CtfState,
   victim: ActorState,
   events: CtfEvent[],
-  colliders: WorldColliders = EMPTY_COLLIDERS
+  colliders: WorldColliders = EMPTY_COLLIDERS,
+  activeForceFields?: ActiveForceFields
 ): boolean {
   const enemyTeam = getEnemyTeam(victim.team);
   const flag = ctf.flags[enemyTeam];
   if (flag.status !== 'CARRIED' || flag.carrierId !== victim.id) return false;
-  dropFlagForActor(ctf, victim, events, colliders);
+  dropFlagForActor(ctf, victim, events, colliders, activeForceFields);
   flag.pickupLockoutId = victim.id;
   flag.pickupLockoutTimer = 1.2;
   const last = events[events.length - 1];
@@ -226,7 +286,8 @@ export function passFlagForActor(
   actor: ActorState,
   lookDir: Vec3,
   events: CtfEvent[],
-  colliders: WorldColliders = EMPTY_COLLIDERS
+  colliders: WorldColliders = EMPTY_COLLIDERS,
+  activeForceFields?: ActiveForceFields
 ): boolean {
   if (!actor.alive) return false;
   const enemyTeam = getEnemyTeam(actor.team);
@@ -245,7 +306,7 @@ export function passFlagForActor(
   flag.pickupLockoutTimer = 0.5;
 
   const startY = actor.pos.y + 1.5;
-  const supportY = sampleFlagSupportHeight(actor.pos.x, startY, actor.pos.z, colliders);
+  const supportY = sampleFlagSupportHeight(actor.pos.x, startY, actor.pos.z, colliders, activeForceFields);
   flag.pos.x = actor.pos.x + lx * 1.1;
   flag.pos.y = Math.max(startY, supportY + 0.5);
   flag.pos.z = actor.pos.z + lz * 1.1;
@@ -273,7 +334,8 @@ export function stepCtf(
   actors: ActorState[],
   dt: number,
   colliders: WorldColliders = EMPTY_COLLIDERS,
-  handleLegacyRepairPad = true
+  handleLegacyRepairPad = true,
+  activeForceFields?: ActiveForceFields
 ): CtfEvent[] {
   const events: CtfEvent[] = [];
   if (ctf.winner !== null) return events;
@@ -307,7 +369,7 @@ export function stepCtf(
       const carrier = flag.carrierId ? actorById.get(flag.carrierId) : undefined;
       if (!carrier || !carrier.alive) {
         if (carrier) {
-          dropFlagForActor(ctf, carrier, events, colliders);
+          dropFlagForActor(ctf, carrier, events, colliders, activeForceFields);
         } else {
           returnFlagToBase(flag);
           events.push({ type: 'flag_return', team, byActorName: null });
@@ -325,9 +387,15 @@ export function stepCtf(
       flag.pos.y += flag.vel.y * dt;
       flag.pos.z += flag.vel.z * dt;
 
-      resolveFlagBoxSides(flag, prevY, colliders);
+      resolveFlagBoxSides(flag, prevY, colliders, activeForceFields);
 
-      const supportY = sampleFlagSupportHeight(flag.pos.x, prevY, flag.pos.z, colliders);
+      const supportY = sampleFlagSupportHeight(
+        flag.pos.x,
+        prevY,
+        flag.pos.z,
+        colliders,
+        activeForceFields
+      );
       if (flag.pos.y <= supportY + 0.1) {
         flag.pos.y = supportY + 0.1;
         flag.vel.y = 0;

@@ -4,6 +4,7 @@ import { SoundEngine } from './audio';
 import {
   createBaseSystemsState,
   findActorTerminal,
+  getActiveForceFields,
   getTeamRadarRange,
   raycastAllBaseStructures,
   syncBasePowerFlags,
@@ -1013,7 +1014,7 @@ export class GameEngine {
     const authLocal = snap.actors.find((a) => a.slotId === this.localSlotId);
     if (authLocal) {
       const prevAlive = this.player.alive;
-      this.predictor.reconcile(this.player, authLocal, snap.ackInputSeq, this.world.colliders);
+      this.predictor.reconcile(this.player, authLocal, snap.ackInputSeq, this.world.colliders, getActiveForceFields(this.baseSystems));
       this.player.controlledTurretId = this.resolveTurretIdFromSlot(
         this.player.team,
         authLocal.controlledTurretSlot ?? -1
@@ -1104,13 +1105,23 @@ export class GameEngine {
         dst.radar.health = src.radarHp;
         dst.radar.online = src.radarOnline;
         dst.radar.destroyed = src.radarHp <= 0 || (src.generatorOnline && !src.radarOnline);
-        for (let ti = 0; ti < 2; ti++) {
-          dst.turrets[ti].health = src.turrets[ti].hp;
-          dst.turrets[ti].online = src.turrets[ti].online;
+        for (let ti = 0; ti < dst.turrets.length; ti++) {
+          const st = src.turrets[ti];
+          if (!st) continue;
+          dst.turrets[ti].health = st.hp;
+          dst.turrets[ti].online = st.online;
           dst.turrets[ti].destroyed =
-            src.turrets[ti].hp <= 0 || (src.generatorOnline && !src.turrets[ti].online);
-          dst.turrets[ti].yaw = src.turrets[ti].yaw;
-          dst.turrets[ti].pitch = src.turrets[ti].pitch;
+            st.hp <= 0 || (src.generatorOnline && !st.online);
+          dst.turrets[ti].yaw = st.yaw;
+          dst.turrets[ti].pitch = st.pitch;
+        }
+        if (src.terminals) {
+          for (let tm = 0; tm < dst.terminals.length; tm++) {
+            const termSrc = src.terminals[tm];
+            if (!termSrc) continue;
+            dst.terminals[tm].health = termSrc.hp;
+            dst.terminals[tm].destroyed = termSrc.destroyed || termSrc.hp <= 0;
+          }
         }
       }
       syncBasePowerFlags(this.baseSystems);
@@ -1202,7 +1213,8 @@ export class GameEngine {
     if (slot < 0) return null;
     if (slot === 0) return this.baseSystems.teams[team].turrets[0].id;
     if (slot === 1) return this.baseSystems.teams[team].turrets[1].id;
-    const dep = this.deployables[slot - 2];
+    if (slot === 2) return this.baseSystems.teams[team].turrets[2].id;
+    const dep = this.deployables[slot - 3];
     if (dep && dep.active && dep.kind === 'turret' && dep.team === team) {
       return dep.id;
     }
@@ -2474,16 +2486,18 @@ export class GameEngine {
           }
         }
       } else if (ev.type === 'turret_down') {
+        const isIndoor = ev.turretId.endsWith('_turret_2');
         if (ev.attackerId === this.localPlayerId) {
           this.telemetry.recordBaseEvent('turret_kill');
-          this.pushFeed('Enemy Defense Turret destroyed!', 'alert');
+          this.pushFeed(isIndoor ? 'Enemy Indoor Defense Turret destroyed!' : 'Enemy Defense Turret destroyed!', 'alert');
         } else if (ev.team === this.player.team) {
           this.telemetry.recordBaseEvent('turret_death');
-          this.pushFeed('Friendly Watchtower Turret destroyed!', 'alert');
+          this.pushFeed(isIndoor ? 'Friendly Indoor Defense Turret destroyed!' : 'Friendly Watchtower Turret destroyed!', 'alert');
         }
       } else if (ev.type === 'turret_up') {
+        const isIndoor = ev.turretId.endsWith('_turret_2');
         if (ev.team === this.player.team) {
-          this.pushFeed('Friendly Watchtower Turret restored!', 'alert');
+          this.pushFeed(isIndoor ? 'Friendly Indoor Defense Turret restored!' : 'Friendly Watchtower Turret restored!', 'alert');
         }
       } else if (ev.type === 'radar_down') {
         if (ev.team === this.player.team) {
@@ -2494,6 +2508,16 @@ export class GameEngine {
       } else if (ev.type === 'radar_up') {
         if (ev.team === this.player.team) {
           this.pushFeed('Friendly Base Radar restored (520m range)!', 'alert');
+        }
+      } else if (ev.type === 'terminal_down') {
+        if (ev.team === this.player.team) {
+          this.pushFeed('WARNING: Friendly Armory Inventory Terminal destroyed!', 'alert');
+        } else if (ev.attackerId === this.localPlayerId) {
+          this.pushFeed('Enemy Armory Inventory Terminal destroyed!', 'alert');
+        }
+      } else if (ev.type === 'terminal_up') {
+        if (ev.team === this.player.team) {
+          this.pushFeed('Friendly Armory Inventory Terminal restored!', 'alert');
         }
       } else if (ev.type === 'terminal_resupply') {
         if (ev.actorId === this.localPlayerId) {
@@ -3125,7 +3149,8 @@ export class GameEngine {
         input,
         dt,
         this.world.colliders,
-        nowMs
+        nowMs,
+        getActiveForceFields(this.baseSystems)
       );
       this.predictor.stepCosmeticProjectiles(dt);
       this.netClient?.sendInputPacket(bundle);
@@ -3447,6 +3472,9 @@ export class GameEngine {
     for (let i = 0; i < sys.turrets.length; i++) {
       const t = sys.turrets[i];
       if (t.id === tid && t.online && !t.destroyed) {
+        if (t.indoor) {
+          return { pos: t.pos, label: 'INDOOR TURRET', yOff: -0.75, fwdOff: 1.1 };
+        }
         // Offset cleanly above watchtower radar dish (y+1.0..2.5) and turret head (y+1.05..1.72)
         return { pos: t.pos, label: `BASE TURRET ${i + 1}`, yOff: 2.95, fwdOff: 1.55 };
       }
@@ -3709,7 +3737,9 @@ export class GameEngine {
           ? 'GENERATOR'
           : structHit.targetKind === 'turret'
             ? 'TURRET'
-            : 'SENSOR';
+            : structHit.targetKind === 'terminal'
+              ? 'INV TERMINAL'
+              : 'SENSOR';
       targetTeam = structHit.team;
       targetHealthPct = structHit.healthPct;
     }
@@ -3882,7 +3912,7 @@ export class GameEngine {
       const pilot = this.actors.find((a) => a.alive && a.controlledTurretId === t.id);
       turrets.push({
         id: t.id,
-        label: `BASE TURRET ${i + 1}`,
+        label: t.indoor ? 'INDOOR TURRET' : `BASE TURRET ${i + 1}`,
         kind: 'base',
         online: t.online && !t.destroyed,
         hpPct: Math.round((t.health / Math.max(1, t.maxHealth)) * 100),

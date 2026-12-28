@@ -633,8 +633,9 @@ export class MatchRoom {
       const sys = this.sim.baseSystems.teams[team];
       if (sys.turrets[0].id === turretId) return 0;
       if (sys.turrets[1].id === turretId) return 1;
+      if (sys.turrets[2].id === turretId) return 2;
       const depIdx = deployTurretIndexById.get(turretId);
-      if (depIdx !== undefined && depIdx < 24) return 2 + depIdx;
+      if (depIdx !== undefined && depIdx < 24) return 3 + depIdx;
       return -1;
     };
 
@@ -745,6 +746,16 @@ export class MatchRoom {
               yaw: ctSys.turrets[1].yaw,
               pitch: ctSys.turrets[1].pitch,
             },
+            {
+              hp: ctSys.turrets[2].health,
+              online: ctSys.turrets[2].online,
+              yaw: ctSys.turrets[2].yaw,
+              pitch: ctSys.turrets[2].pitch,
+            },
+          ],
+          terminals: [
+            { hp: ctSys.terminals[0].health, destroyed: ctSys.terminals[0].destroyed },
+            { hp: ctSys.terminals[1].health, destroyed: ctSys.terminals[1].destroyed },
           ],
         },
         azure_spire: {
@@ -765,6 +776,16 @@ export class MatchRoom {
               yaw: asSys.turrets[1].yaw,
               pitch: asSys.turrets[1].pitch,
             },
+            {
+              hp: asSys.turrets[2].health,
+              online: asSys.turrets[2].online,
+              yaw: asSys.turrets[2].yaw,
+              pitch: asSys.turrets[2].pitch,
+            },
+          ],
+          terminals: [
+            { hp: asSys.terminals[0].health, destroyed: asSys.terminals[0].destroyed },
+            { hp: asSys.terminals[1].health, destroyed: asSys.terminals[1].destroyed },
           ],
         },
       },

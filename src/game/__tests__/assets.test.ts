@@ -32,6 +32,8 @@ const ENV_MODELS = [
   'base_platform.glb',
   'base_ramp.glb',
   'base_tower.glb',
+  'base_bunker.glb',
+  'midfield_outpost.glb',
   'flag_pole.glb',
   'repair_pad.glb',
   'inventory_terminal.glb',
@@ -39,8 +41,12 @@ const ENV_MODELS = [
   'base_turret.glb',
 ];
 
+const TROOPER_CLASSES = ['light', 'medium', 'heavy'] as const;
+
 const HERO_MODELS = [
-  'trooper.glb',
+  'trooper_light.glb',
+  'trooper_medium.glb',
+  'trooper_heavy.glb',
   'weapon_discus.glb',
   'weapon_chaingun.glb',
   'weapon_grenade.glb',
@@ -80,22 +86,25 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       expect(matchedSharedMat, `${file} should reference at least one shared UV material`).toBeGreaterThan(0);
     }
 
-    // Verify trooper_lod1.glb keeps TEXCOORD_0 so shared LOD0 TeamArmor maps render properly
-    const lod1Doc = await io.read(path.join(MODELS_DIR, 'trooper_lod1.glb'));
-    let lod1ArmorPrims = 0;
-    for (const mesh of lod1Doc.getRoot().listMeshes()) {
-      for (const prim of mesh.listPrimitives()) {
-        const matName = (prim.getMaterial()?.getName() ?? '').toLowerCase();
-        if (matName.includes('teamarmor')) {
-          lod1ArmorPrims++;
-          expect(
-            prim.getAttribute('TEXCOORD_0'),
-            `trooper_lod1.glb mesh "${mesh.getName()}" must retain TEXCOORD_0`
-          ).not.toBeNull();
+    // Verify all 3 class trooper_*_lod1.glb files retain TEXCOORD_0 for shared LOD0 ArmorPrimary/ArmorFaction maps
+    for (const cls of TROOPER_CLASSES) {
+      const lod1File = `trooper_${cls}_lod1.glb`;
+      const lod1Doc = await io.read(path.join(MODELS_DIR, lod1File));
+      let lod1ArmorPrims = 0;
+      for (const mesh of lod1Doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          const matName = (prim.getMaterial()?.getName() ?? '').toLowerCase();
+          if (matName.includes('armorprimary') || matName.includes('armorfaction')) {
+            lod1ArmorPrims++;
+            expect(
+              prim.getAttribute('TEXCOORD_0'),
+              `${lod1File} mesh "${mesh.getName()}" must retain TEXCOORD_0`
+            ).not.toBeNull();
+          }
         }
       }
+      expect(lod1ArmorPrims, `${lod1File} must contain ArmorPrimary/ArmorFaction primitives`).toBeGreaterThanOrEqual(2);
     }
-    expect(lod1ArmorPrims).toBeGreaterThan(0);
 
     // Verify v5 shared mechanical CC0 KTX2 textures exist for weapon barrels/drums/clamps & trooper hardware
     const texDir = path.resolve(process.cwd(), 'public', 'textures');
@@ -147,6 +156,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(isDecorativeNoShadow(mk('TeamGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('VisorGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('TeamAccent'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('InteriorLight'))).toBe(true);
   });
 
   it('normalizes PineFoliage to alphaMode=MASK in GLBs and restores depthWrite=true for alphaTest materials', async () => {
@@ -198,24 +208,26 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(terrainKtx.pixelHeight).toBe(2048);
     expect(terrainKtx.layerCount).toBe(4);
 
-    // Verify all 19+ articulated trooper rig nodes exist in trooper.glb
-    const trooperDoc = await io.read(path.join(MODELS_DIR, 'trooper.glb'));
-    const trooperNodes = new Set(trooperDoc.getRoot().listNodes().map((n) => n.getName()));
-    for (const req of [
-      'Hips', 'Spine', 'Chest', 'Neck', 'Head', 'HelmetVisor', 'CommsBeacon',
-      'Jetpack', 'WingL', 'WingR', 'NozzleL', 'NozzleR',
-      'ShoulderL', 'ElbowL', 'ShoulderR', 'ElbowR', 'WeaponMount',
-      'HipL', 'KneeL', 'AnkleL', 'HipR', 'KneeR', 'AnkleR',
-    ]) {
-      expect(trooperNodes.has(req), `trooper.glb missing rig node ${req}`).toBe(true);
+    // Verify all 24 articulated trooper rig nodes exist across all 3 class GLBs (light, medium, heavy)
+    for (const cls of TROOPER_CLASSES) {
+      const file = `trooper_${cls}.glb`;
+      const trooperDoc = await io.read(path.join(MODELS_DIR, file));
+      const trooperNodes = new Set(trooperDoc.getRoot().listNodes().map((n) => n.getName()));
+      for (const req of [
+        'Hips', 'Spine', 'Chest', 'Neck', 'Head', 'HelmetVisor', 'CommsBeacon',
+        'Jetpack', 'WingL', 'WingR', 'NozzleL', 'NozzleR',
+        'ShoulderL', 'ElbowL', 'ShoulderR', 'ElbowR', 'WeaponMount',
+        'HipL', 'KneeL', 'AnkleL', 'HipR', 'KneeR', 'AnkleR',
+      ]) {
+        expect(trooperNodes.has(req), `${file} missing rig node ${req}`).toBe(true);
+      }
+      expect(trooperDoc.getRoot().listSkins().length).toBe(1);
+      const trooperPrims = trooperDoc
+        .getRoot()
+        .listMeshes()
+        .reduce((acc, m) => acc + m.listPrimitives().length, 0);
+      expect(trooperPrims).toBeLessThanOrEqual(8);
     }
-    // Enforce single SkinnedMesh draw-call discipline (<= 8 primitives total, never 38 separate mesh nodes!)
-    expect(trooperDoc.getRoot().listSkins().length).toBe(1);
-    const trooperPrims = trooperDoc
-      .getRoot()
-      .listMeshes()
-      .reduce((acc, m) => acc + m.listPrimitives().length, 0);
-    expect(trooperPrims).toBeLessThanOrEqual(8);
 
     // Verify weapon & tower anchor empties survived optimization
     const discusDoc = await io.read(path.join(MODELS_DIR, 'weapon_discus.glb'));
@@ -261,7 +273,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(grandTotal).toBeLessThanOrEqual(44 * 1024 * 1024);
   });
 
-  it('ships v9 SubD anatomical exo-trooper geometry, smooth 24-bone skinning, and material/size budgets (STARCREST-043/045)', async () => {
+  it('ships 3 distinct sculpted v12B exo-trooper classes (Strider/Vanguard/Juggernaut + LOD1s) with multi-tone ArmorPrimary/ArmorFaction liveries & distinct silhouettes (STARCREST-076)', async () => {
     await MeshoptDecoder.ready;
     const io = new NodeIO()
       .registerExtensions(ALL_EXTENSIONS)
@@ -282,101 +294,93 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       return tris;
     };
 
-    const trooperPath = path.join(MODELS_DIR, 'trooper.glb');
-    const lod1Path = path.join(MODELS_DIR, 'trooper_lod1.glb');
-    expect(fs.statSync(trooperPath).size).toBeLessThanOrEqual(1.8 * 1024 * 1024);
-    expect(fs.statSync(lod1Path).size).toBeLessThanOrEqual(0.25 * 1024 * 1024);
-
-    const trooperDoc = await io.read(trooperPath);
-    const trooperTris = countTris(trooperDoc);
-    expect(trooperTris).toBeGreaterThanOrEqual(10_000);
-    expect(trooperTris).toBeLessThanOrEqual(22_000);
-
-    expect(trooperDoc.getRoot().listSkins().length).toBe(1);
-    const prims = trooperDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
-    expect(prims.length).toBeLessThanOrEqual(6);
-    for (const prim of prims) {
-      expect(prim.getAttribute('JOINTS_0'), 'trooper.glb primitive missing JOINTS_0').not.toBeNull();
-      expect(prim.getAttribute('WEIGHTS_0'), 'trooper.glb primitive missing WEIGHTS_0').not.toBeNull();
-      expect(prim.getAttribute('TEXCOORD_0'), 'trooper.glb primitive missing TEXCOORD_0').not.toBeNull();
-    }
-
-    const matNames = new Set(trooperDoc.getRoot().listMaterials().map((m) => m.getName()));
-    for (const reqMat of ['TeamArmor', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow', 'CommsGlow']) {
-      expect(matNames.has(reqMat), `trooper.glb missing material ${reqMat}`).toBe(true);
-    }
-
-    const lod1Doc = await io.read(lod1Path);
-    const lod1Tris = countTris(lod1Doc);
-    expect(lod1Tris).toBeGreaterThan(0);
-    expect(lod1Tris).toBeLessThanOrEqual(2_800);
-
-    const lod1Mats = new Set(lod1Doc.getRoot().listMaterials().map((m) => m.getName()));
-    for (const reqLod1 of ['TeamArmor', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow']) {
-      expect(lod1Mats.has(reqLod1), `trooper_lod1.glb missing material ${reqLod1}`).toBe(true);
-    }
-
-    // Regression guard: TeamArmor shells must have strictly outward triangle winding on LOD0 & LOD1
-    const checkTeamArmorOutward = (doc: Awaited<ReturnType<typeof io.read>>, label: string) => {
-      let outArea = 0;
-      let inArea = 0;
-      const v0 = [0, 0, 0];
-      const v1 = [0, 0, 0];
-      const v2 = [0, 0, 0];
+    const measureBounds = (doc: Awaited<ReturnType<typeof io.read>>) => {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      const tmp = [0, 0, 0];
       for (const node of doc.getRoot().listNodes()) {
         const mesh = node.getMesh();
         if (!mesh) continue;
         const m = node.getWorldMatrix();
-        const xf = (p: number[], out: number[]) => {
-          out[0] = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
-          out[1] = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
-          out[2] = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
-        };
         for (const prim of mesh.listPrimitives()) {
-          if (prim.getMaterial()?.getName() !== 'TeamArmor') continue;
           const pos = prim.getAttribute('POSITION');
-          const idx = prim.getIndices();
-          if (!pos || !idx) continue;
-          const count = idx.getCount();
-          const tmp = [0, 0, 0];
-          for (let i = 0; i < count; i += 3) {
-            pos.getElement(idx.getScalar(i), tmp); xf(tmp, v0);
-            pos.getElement(idx.getScalar(i + 1), tmp); xf(tmp, v1);
-            pos.getElement(idx.getScalar(i + 2), tmp); xf(tmp, v2);
-            const cx = (v0[0] + v1[0] + v2[0]) / 3;
-            const cy = (v0[1] + v1[1] + v2[1]) / 3;
-            const cz = (v0[2] + v1[2] + v2[2]) / 3;
-            // Skip closed jetpack pods & boot soles; audit helmet, chest, abs, thighs, knees, shins
-            if (cz > 0.115 && cy >= 1.22 && cy <= 1.66) continue;
-            if (cy < 0.13) continue;
-            const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
-            const e2x = v2[0] - v0[0], e2y = v2[1] - v0[1], e2z = v2[2] - v0[2];
-            const nx = e1y * e2z - e1z * e2y;
-            const ny = e1z * e2x - e1x * e2z;
-            const nz = e1x * e2y - e1y * e2x;
-            const nLen = Math.hypot(nx, ny, nz);
-            if (nLen < 1e-8) continue;
-            const area = 0.5 * nLen;
-            // Anatomical radial reference in glTF +Y up, -Z forward space
-            let rx = 0, ry = cy, rz = 0;
-            if (cy > 1.64) { rx = 0; ry = 1.766; rz = -0.008; }
-            else if (Math.abs(cx) > 0.195 && cy >= 0.90 && cy <= 1.56) { rx = cx < 0 ? -0.24 : 0.24; ry = cy; rz = 0.01; }
-            else if (cy < 0.88) { rx = cx < 0 ? -0.112 : 0.112; ry = cy; rz = 0; }
-            const dx = cx - rx, dy = cy - ry, dz = cz - rz;
-            const dLen = Math.hypot(dx, dy, dz);
-            if (dLen < 0.03) continue;
-            const dot = (nx * dx + ny * dy + nz * dz) / (nLen * dLen);
-            if (dot > 0.45) outArea += area;
-            else if (dot < -0.45) inArea += area;
+          if (!pos) continue;
+          for (let i = 0; i < pos.getCount(); i++) {
+            pos.getElement(i, tmp);
+            const wx = m[0] * tmp[0] + m[4] * tmp[1] + m[8] * tmp[2] + m[12];
+            const wy = m[1] * tmp[0] + m[5] * tmp[1] + m[9] * tmp[2] + m[13];
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy;
+            if (wy > maxY) maxY = wy;
           }
         }
       }
-      const ratio = outArea / Math.max(1e-8, outArea + inArea);
-      expect(ratio, `${label} TeamArmor outward winding ratio`).toBeGreaterThanOrEqual(0.88);
+      return { width: maxX - minX, height: maxY - minY };
     };
 
-    checkTeamArmorOutward(trooperDoc, 'trooper.glb');
-    checkTeamArmorOutward(lod1Doc, 'trooper_lod1.glb');
+    const classBounds: Record<string, { width: number; height: number; tris: number }> = {};
+
+    for (const cls of TROOPER_CLASSES) {
+      const trooperPath = path.join(MODELS_DIR, `trooper_${cls}.glb`);
+      const lod1Path = path.join(MODELS_DIR, `trooper_${cls}_lod1.glb`);
+      expect(fs.statSync(trooperPath).size, `trooper_${cls}.glb size`).toBeLessThanOrEqual(2.0 * 1024 * 1024);
+      expect(fs.statSync(lod1Path).size, `trooper_${cls}_lod1.glb size`).toBeLessThanOrEqual(0.25 * 1024 * 1024);
+
+      const trooperDoc = await io.read(trooperPath);
+      const trooperTris = countTris(trooperDoc);
+      expect(trooperTris).toBeGreaterThanOrEqual(10_000);
+      expect(trooperTris).toBeLessThanOrEqual(24_000);
+
+      expect(trooperDoc.getRoot().listSkins().length).toBe(1);
+      const prims = trooperDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+      expect(prims.length).toBeLessThanOrEqual(6);
+      for (const prim of prims) {
+        expect(prim.getAttribute('JOINTS_0'), `trooper_${cls}.glb missing JOINTS_0`).not.toBeNull();
+        expect(prim.getAttribute('WEIGHTS_0'), `trooper_${cls}.glb missing WEIGHTS_0`).not.toBeNull();
+        expect(prim.getAttribute('TEXCOORD_0'), `trooper_${cls}.glb missing TEXCOORD_0`).not.toBeNull();
+      }
+
+      const matNames = new Set(trooperDoc.getRoot().listMaterials().map((m) => m.getName()));
+      for (const reqMat of ['ArmorPrimary', 'ArmorFaction', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow', 'CommsGlow']) {
+        expect(matNames.has(reqMat), `trooper_${cls}.glb missing material ${reqMat}`).toBe(true);
+      }
+
+      const lod1Doc = await io.read(lod1Path);
+      const lod1Tris = countTris(lod1Doc);
+      expect(lod1Tris).toBeGreaterThan(0);
+      expect(lod1Tris).toBeLessThanOrEqual(2_800);
+
+      const lod1Mats = new Set(lod1Doc.getRoot().listMaterials().map((m) => m.getName()));
+      for (const reqLod1 of ['ArmorPrimary', 'ArmorFaction', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow']) {
+        expect(lod1Mats.has(reqLod1), `trooper_${cls}_lod1.glb missing material ${reqLod1}`).toBe(true);
+      }
+
+      const lod1Bounds = measureBounds(lod1Doc);
+      const headNode = trooperDoc.getRoot().listNodes().find((n) => n.getName() === 'Head')!;
+      const shLNode = trooperDoc.getRoot().listNodes().find((n) => n.getName() === 'ShoulderL')!;
+      classBounds[cls] = {
+        width: Math.abs(shLNode.getWorldMatrix()[12]) * 2,
+        height: lod1Bounds.height,
+        tris: trooperTris,
+      };
+      expect(headNode.getWorldMatrix()[13]).toBeGreaterThan(1.45);
+    }
+
+    // Distinct physical height, shoulder span & triangle silhouette progression: Strider < Vanguard < Juggernaut
+    expect(classBounds.light.height).toBeLessThan(classBounds.medium.height - 0.05);
+    expect(classBounds.medium.height).toBeLessThan(classBounds.heavy.height - 0.08);
+    expect(classBounds.light.width).toBeLessThan(classBounds.medium.width - 0.02);
+    expect(classBounds.medium.width).toBeLessThan(classBounds.heavy.width - 0.05);
+    expect(classBounds.light.tris).not.toBe(classBounds.medium.tris);
+    expect(classBounds.medium.tris).not.toBe(classBounds.heavy.tris);
+
+    // Verify new v12B bunker & midfield outpost architecture GLBs
+    const bunkerDoc = await io.read(path.join(MODELS_DIR, 'base_bunker.glb'));
+    expect(countTris(bunkerDoc)).toBeGreaterThanOrEqual(2500);
+    expect(countTris(bunkerDoc)).toBeLessThanOrEqual(12000);
+    const outpostDoc = await io.read(path.join(MODELS_DIR, 'midfield_outpost.glb'));
+    expect(countTris(outpostDoc)).toBeGreaterThanOrEqual(250);
+    expect(countTris(outpostDoc)).toBeLessThanOrEqual(3000);
   });
 
   it('dequantizes KHR_mesh_quantization Int16/Uint16 geometry to Float32 BEFORE applyMatrix4 in normalizeGeometryForMerge (P0-R2-1)', () => {

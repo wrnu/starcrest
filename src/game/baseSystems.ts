@@ -9,8 +9,10 @@ import {
   REPAIR_KIT,
   WEAPON_ORDER,
 } from './config';
+import { isColliderSolidForTeam } from './physics';
 import { getHeight } from './terrain';
 import type {
+  ActiveForceFields,
   ActorState,
   BeaconState,
   DeployableState,
@@ -30,6 +32,7 @@ export const GENERATOR_BACKUP_REPAIR_RATE = 25.0;
 
 export const TURRET_MAX_HP = 220;
 export const TURRET_RANGE = 115.0;
+export const INDOOR_TURRET_RANGE = 34.0;
 export const TURRET_TURN_RATE = 2.6;
 export const TURRET_FIRE_COOLDOWN = 0.65;
 export const TURRET_BOLT_SPEED = 95.0;
@@ -39,6 +42,8 @@ export const RADAR_MAX_HP = 180;
 export const RADAR_RANGE_ONLINE = 520;
 export const RADAR_RANGE_OFFLINE = 220;
 
+export const TERMINAL_MAX_HP = 220;
+export const TERMINAL_ONLINE_THRESHOLD = 110;
 export const TERMINAL_HORIZ_RADIUS = 3.8;
 export const TERMINAL_VERT_TOLERANCE = 2.5;
 
@@ -68,6 +73,8 @@ export interface TurretState {
   pitch: number;
   cooldown: number;
   targetId: string | null;
+  indoor?: boolean;
+  range?: number;
 }
 
 export interface RadarState {
@@ -85,12 +92,15 @@ export interface InventoryTerminalState {
   team: Team | 'neutral';
   pos: Vec3;
   powered: boolean;
+  health: number;
+  maxHealth: number;
+  destroyed: boolean;
 }
 
 export interface TeamBaseSystems {
   team: Team;
   generator: GeneratorState;
-  turrets: [TurretState, TurretState];
+  turrets: [TurretState, TurretState, TurretState];
   radar: RadarState;
   terminals: [InventoryTerminalState, InventoryTerminalState];
 }
@@ -107,6 +117,8 @@ export type BaseSystemEvent =
   | { type: 'turret_up'; team: Team; turretId: string; repairerId: string | null }
   | { type: 'radar_down'; team: Team; attackerId: string }
   | { type: 'radar_up'; team: Team; repairerId: string | null }
+  | { type: 'terminal_down'; team: Team; terminalId: string; attackerId: string }
+  | { type: 'terminal_up'; team: Team; terminalId: string; repairerId: string | null }
   | { type: 'terminal_resupply'; actorId: string; terminalId: string; hpRepaired: number; ammoRefilled: boolean };
 
 function cloneVec(v: Vec3): Vec3 {
@@ -163,6 +175,22 @@ function createTeamSystems(team: Team): TeamBaseSystems {
         cooldown: 0,
         targetId: null,
       },
+      {
+        id: `${team}_turret_2`,
+        team,
+        index: 2,
+        pos: cloneVec(cfg.turrets[2]),
+        health: TURRET_MAX_HP,
+        maxHealth: TURRET_MAX_HP,
+        online: true,
+        destroyed: false,
+        yaw: defaultYaw,
+        pitch: -0.18,
+        cooldown: 0,
+        targetId: null,
+        indoor: true,
+        range: INDOOR_TURRET_RANGE,
+      },
     ],
     radar: {
       id: `${team}_radar`,
@@ -179,12 +207,18 @@ function createTeamSystems(team: Team): TeamBaseSystems {
         team,
         pos: cloneVec(cfg.inventoryStations[0]),
         powered: true,
+        health: TERMINAL_MAX_HP,
+        maxHealth: TERMINAL_MAX_HP,
+        destroyed: false,
       },
       {
         id: `${team}_terminal_1`,
         team,
         pos: cloneVec(cfg.inventoryStations[1]),
         powered: true,
+        health: TERMINAL_MAX_HP,
+        maxHealth: TERMINAL_MAX_HP,
+        destroyed: false,
       },
     ],
   };
@@ -201,7 +235,17 @@ export function createBaseSystemsState(): BaseSystemsState {
       team: 'neutral',
       pos: cloneVec(MIDFIELD_STATION),
       powered: true,
+      health: TERMINAL_MAX_HP,
+      maxHealth: TERMINAL_MAX_HP,
+      destroyed: false,
     },
+  };
+}
+
+export function getActiveForceFields(state: BaseSystemsState): ActiveForceFields {
+  return {
+    crimson_talon: state.teams.crimson_talon.generator.online,
+    azure_spire: state.teams.azure_spire.generator.online,
   };
 }
 
@@ -218,10 +262,13 @@ export function syncBasePowerFlags(state: BaseSystemsState): void {
       sys.turrets[i].online = genOnline && !sys.turrets[i].destroyed && sys.turrets[i].health > 0;
     }
     for (let i = 0; i < sys.terminals.length; i++) {
-      sys.terminals[i].powered = genOnline;
+      if (sys.terminals[i].health <= 0) sys.terminals[i].destroyed = true;
+      sys.terminals[i].powered =
+        genOnline && !sys.terminals[i].destroyed && sys.terminals[i].health > 0;
     }
   }
   state.midfieldTerminal.powered = true;
+  state.midfieldTerminal.destroyed = false;
 }
 
 export function getTeamRadarRange(state: BaseSystemsState, team: Team): number {
@@ -259,7 +306,15 @@ export function findActorTerminal(
         d.powered = powered;
         d.online = powered && d.health > 0;
         return {
-          terminal: { id: d.id, team: d.team, pos: d.pos, powered },
+          terminal: {
+            id: d.id,
+            team: d.team,
+            pos: d.pos,
+            powered,
+            health: d.health,
+            maxHealth: d.maxHealth,
+            destroyed: d.health <= 0,
+          },
           powered,
         };
       }
@@ -384,6 +439,57 @@ export function repairRadar(
   return true;
 }
 
+export function damageTerminal(
+  _state: BaseSystemsState,
+  terminal: InventoryTerminalState,
+  damage: number,
+  attackerId: string,
+  events: BaseSystemEvent[]
+): boolean {
+  if (terminal.team === 'neutral' || damage <= 0 || terminal.health <= 0) return false;
+  const wasDestroyed = terminal.destroyed;
+  terminal.health = Math.max(0, terminal.health - damage);
+  if (terminal.health <= 0) {
+    terminal.destroyed = true;
+    terminal.powered = false;
+    if (!wasDestroyed) {
+      events.push({
+        type: 'terminal_down',
+        team: terminal.team,
+        terminalId: terminal.id,
+        attackerId,
+      });
+    }
+  }
+  return true;
+}
+
+export function repairTerminal(
+  state: BaseSystemsState,
+  terminal: InventoryTerminalState,
+  amount: number,
+  repairerId: string | null,
+  events: BaseSystemEvent[]
+): boolean {
+  if (terminal.team === 'neutral' || amount <= 0 || terminal.health >= terminal.maxHealth) {
+    return false;
+  }
+  const sys = state.teams[terminal.team];
+  const wasDestroyed = terminal.destroyed;
+  terminal.health = Math.min(terminal.maxHealth, terminal.health + amount);
+  if (wasDestroyed && terminal.health >= TERMINAL_ONLINE_THRESHOLD) {
+    terminal.destroyed = false;
+    terminal.powered = sys.generator.online;
+    events.push({
+      type: 'terminal_up',
+      team: terminal.team,
+      terminalId: terminal.id,
+      repairerId,
+    });
+  }
+  return true;
+}
+
 export function repairGenerator(
   state: BaseSystemsState,
   team: Team,
@@ -405,22 +511,29 @@ export function repairGenerator(
   return true;
 }
 
-function hasLineOfSight(from: Vec3, to: Vec3, colliders: WorldColliders): boolean {
+function hasLineOfSight(
+  from: Vec3,
+  to: Vec3,
+  colliders: WorldColliders,
+  team?: Team,
+  activeForceFields?: ActiveForceFields
+): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 1.0) return true;
 
-  const steps = Math.max(3, Math.min(14, Math.ceil(dist / 10)));
+  const steps = Math.max(4, Math.min(18, Math.ceil(dist / 2.2)));
   for (let s = 1; s < steps; s++) {
     const t = s / steps;
     const x = from.x + dx * t;
     const y = from.y + dy * t;
     const z = from.z + dz * t;
-    if (y <= getHeight(x, z) + 0.3) return false;
+    if (y <= getHeight(x, z) + 0.25) return false;
     for (let b = 0; b < colliders.boxes.length; b++) {
       const box = colliders.boxes[b];
+      if (!isColliderSolidForTeam(box, team, activeForceFields)) continue;
       if (
         x >= box.minX &&
         x <= box.maxX &&
@@ -469,12 +582,13 @@ export function createStructureDamageHooks(
           damageGenerator(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
         }
 
-        // Turrets
+        // Turrets (watchtower + indoor Gen-room turret)
         for (let i = 0; i < sys.turrets.length; i++) {
           const tur = sys.turrets[i];
+          const turCenterY = tur.indoor ? tur.pos.y - 0.35 : tur.pos.y + 1.0;
           const tDist = Math.hypot(
             pos.x - tur.pos.x,
-            pos.y - (tur.pos.y + 1.0),
+            pos.y - turCenterY,
             pos.z - tur.pos.z
           );
           if (tDist < radius + 1.9) {
@@ -492,6 +606,20 @@ export function createStructureDamageHooks(
         if (rDist < radius + 1.9) {
           const falloff = Math.max(0.25, 1 - Math.max(0, rDist - 1.9) / Math.max(1, radius));
           damageRadar(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
+        }
+
+        // Destructible Indoor Inventory Terminals
+        for (let i = 0; i < sys.terminals.length; i++) {
+          const term = sys.terminals[i];
+          const termDist = Math.hypot(
+            pos.x - term.pos.x,
+            pos.y - (term.pos.y + 1.1),
+            pos.z - term.pos.z
+          );
+          if (termDist < radius + 1.6) {
+            const falloff = Math.max(0.25, 1 - Math.max(0, termDist - 1.6) / Math.max(1, radius));
+            damageTerminal(state, term, baseDamage * structureMult * falloff, attackerId, baseEvents);
+          }
         }
       }
       if (extra?.deployables) {
@@ -590,7 +718,8 @@ export function createStructureDamageHooks(
         for (let i = 0; i < sys.turrets.length; i++) {
           const tur = sys.turrets[i];
           if (tur.health <= 0) continue;
-          const tHit = hitSphere(tur.pos.x, tur.pos.y + 1.0, tur.pos.z, 1.8);
+          const turCenterY = tur.indoor ? tur.pos.y - 0.35 : tur.pos.y + 1.0;
+          const tHit = hitSphere(tur.pos.x, turCenterY, tur.pos.z, 1.8);
           if (tHit && (!best || tHit.t < best.t)) {
             best = { ...tHit, targetKind: 'turret', team, turretIndex: i };
           }
@@ -599,6 +728,14 @@ export function createStructureDamageHooks(
           const rHit = hitSphere(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z, 1.8);
           if (rHit && (!best || rHit.t < best.t)) {
             best = { ...rHit, targetKind: 'radar', team };
+          }
+        }
+        for (let i = 0; i < sys.terminals.length; i++) {
+          const term = sys.terminals[i];
+          if (term.health <= 0) continue;
+          const termHit = hitSphere(term.pos.x, term.pos.y + 1.1, term.pos.z, 1.5);
+          if (termHit && (!best || termHit.t < best.t)) {
+            best = { ...termHit, targetKind: 'terminal', team, terminalIndex: i };
           }
         }
       }
@@ -633,6 +770,9 @@ export function createStructureDamageHooks(
         if (tur) damageTurret(state, tur, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'radar') {
         damageRadar(state, hit.team, damage, attackerId, baseEvents);
+      } else if (hit.targetKind === 'terminal' && hit.terminalIndex !== undefined) {
+        const term = state.teams[hit.team].terminals[hit.terminalIndex];
+        if (term) damageTerminal(state, term, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'deployable' && hit.deployableId && extra?.deployables) {
         const dep = extra.deployables.find((d) => d.id === hit.deployableId && d.active);
         if (dep && dep.health > 0) {
@@ -685,9 +825,10 @@ export function createStructureDamageHooks(
       // Priority 2: Turrets
       for (let i = 0; i < sys.turrets.length; i++) {
         const tur = sys.turrets[i];
-        if (tur.health < tur.maxHealth && checkTarget(tur.pos, 1.0)) {
+        const yOff = tur.indoor ? -0.35 : 1.0;
+        if (tur.health < tur.maxHealth && checkTarget(tur.pos, yOff)) {
           repairTurret(state, tur, healAmount, actor.id, baseEvents);
-          return { x: tur.pos.x, y: tur.pos.y + 1.0, z: tur.pos.z };
+          return { x: tur.pos.x, y: tur.pos.y + yOff, z: tur.pos.z };
         }
       }
 
@@ -695,6 +836,15 @@ export function createStructureDamageHooks(
       if (sys.radar.health < sys.radar.maxHealth && checkTarget(sys.radar.pos, 1.6)) {
         repairRadar(state, actor.team, healAmount, actor.id, baseEvents);
         return { x: sys.radar.pos.x, y: sys.radar.pos.y + 1.6, z: sys.radar.pos.z };
+      }
+
+      // Priority 3b: Indoor Inventory Terminals
+      for (let i = 0; i < sys.terminals.length; i++) {
+        const term = sys.terminals[i];
+        if (term.health < term.maxHealth && checkTarget(term.pos, 1.1)) {
+          repairTerminal(state, term, healAmount, actor.id, baseEvents);
+          return { x: term.pos.x, y: term.pos.y + 1.1, z: term.pos.z };
+        }
       }
 
       // Priority 4: Allied Deployables
@@ -810,7 +960,8 @@ export function stepBaseSystems(
     }
   }
 
-  // 3. Step Watchtower Auto-Defense Turrets
+  // 3. Step Watchtower & Indoor Gen-Room Auto-Defense Turrets
+  const activeFF = getActiveForceFields(state);
   for (let t = 0; t < teamIds.length; t++) {
     const team = teamIds[t];
     const sys = state.teams[team];
@@ -827,13 +978,14 @@ export function stepBaseSystems(
 
       const muzzleOrigin: Vec3 = {
         x: tur.pos.x,
-        y: tur.pos.y + 1.35,
+        y: tur.pos.y + (tur.indoor ? -0.45 : 1.35),
         z: tur.pos.z,
       };
+      const turretRange = tur.range ?? (tur.indoor ? INDOOR_TURRET_RANGE : TURRET_RANGE);
 
-      // Pick closest visible alive enemy within 115m
+      // Pick closest visible alive enemy within range
       let bestTarget: ActorState | null = null;
-      let bestDist = TURRET_RANGE;
+      let bestDist = turretRange;
       for (let a = 0; a < actors.length; a++) {
         const enemy = actors[a];
         if (!enemy.alive || enemy.team === team) continue;
@@ -844,7 +996,7 @@ export function stepBaseSystems(
           targetPos.z - muzzleOrigin.z
         );
         if (dist >= bestDist) continue;
-        if (!hasLineOfSight(muzzleOrigin, targetPos, colliders)) continue;
+        if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF)) continue;
         bestDist = dist;
         bestTarget = enemy;
       }
@@ -879,10 +1031,11 @@ export function stepBaseSystems(
         const fx = -Math.sin(tur.yaw) * cosP;
         const fy = Math.sin(tur.pitch);
         const fz = -Math.cos(tur.yaw) * cosP;
+        const barrelLead = tur.indoor ? 1.35 : 2.1;
         const spawnPos: Vec3 = {
-          x: muzzleOrigin.x + fx * 2.1,
-          y: muzzleOrigin.y + fy * 2.1,
-          z: muzzleOrigin.z + fz * 2.1,
+          x: muzzleOrigin.x + fx * barrelLead,
+          y: muzzleOrigin.y + fy * barrelLead,
+          z: muzzleOrigin.z + fz * barrelLead,
         };
         const vel: Vec3 = {
           x: fx * TURRET_BOLT_SPEED,
@@ -923,7 +1076,7 @@ export interface ScopeStructureHit {
   t: number;
   distance: number;
   point: Vec3;
-  targetKind: 'generator' | 'turret' | 'radar';
+  targetKind: 'generator' | 'turret' | 'radar' | 'terminal';
   team: Team;
   healthPct: number;
 }
@@ -947,7 +1100,7 @@ export function raycastAllBaseStructures(
   const segLen = Math.sqrt(abLenSq);
 
   let bestT = Infinity;
-  let bestKind: 'generator' | 'turret' | 'radar' = 'generator';
+  let bestKind: 'generator' | 'turret' | 'radar' | 'terminal' = 'generator';
   let bestTeam: Team = 'crimson_talon';
   let bestHpPct = 0;
 
@@ -956,7 +1109,7 @@ export function raycastAllBaseStructures(
     cy: number,
     cz: number,
     rad: number,
-    kind: 'generator' | 'turret' | 'radar',
+    kind: 'generator' | 'turret' | 'radar' | 'terminal',
     team: Team,
     hp: number,
     maxHp: number
@@ -1004,7 +1157,7 @@ export function raycastAllBaseStructures(
       const tur = sys.turrets[i];
       testSphere(
         tur.pos.x,
-        tur.pos.y + 1.0,
+        tur.indoor ? tur.pos.y - 0.35 : tur.pos.y + 1.0,
         tur.pos.z,
         1.8,
         'turret',
@@ -1023,6 +1176,19 @@ export function raycastAllBaseStructures(
       sys.radar.health,
       sys.radar.maxHealth
     );
+    for (let i = 0; i < sys.terminals.length; i++) {
+      const term = sys.terminals[i];
+      testSphere(
+        term.pos.x,
+        term.pos.y + 1.1,
+        term.pos.z,
+        1.5,
+        'terminal',
+        team,
+        term.health,
+        term.maxHealth
+      );
+    }
   }
 
   if (bestT > 1) return null;

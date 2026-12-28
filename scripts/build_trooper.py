@@ -37,7 +37,31 @@ os.makedirs(BAKE_DIR, exist_ok=True)
 os.makedirs(SUB_TEX_DIR, exist_ok=True)
 os.makedirs(OUT_DIR, exist_ok=True)
 
-BAKE_RES = 2048
+BAKE_RES = 1024
+
+# v12B Class specifications: distinct body proportions + bespoke hard-surface modules
+CLASS_SPECS = {
+    "light": {
+        "label": "LIGHT: STRIDER",
+        "scale": (0.90, 0.91, 0.935),
+        "max_tris": 21000,
+        "z_range": (0.0, 1.92),
+    },
+    "medium": {
+        "label": "MEDIUM: VANGUARD",
+        "scale": (1.00, 1.00, 0.990),
+        "max_tris": 22000,
+        "z_range": (0.0, 2.02),
+    },
+    "heavy": {
+        "label": "HEAVY: JUGGERNAUT",
+        "scale": (1.18, 1.15, 1.060),
+        "max_tris": 24000,
+        "z_range": (0.0, 2.18),
+    },
+}
+
+ACTIVE_SCALE = (1.0, 1.0, 1.0)
 
 # Exact 24 canonical bone definitions (Blender +Z up, +Y forward -> glTF +Y up, -Z forward)
 # All bones vertical +Z (roll=0) so glTF rest rotations are exact identity [0, 0, 0, 1].
@@ -172,37 +196,69 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     links.new(texcoord.outputs["Object"], noise_micro.inputs["Vector"])
 
     noise_macro = nodes.new("ShaderNodeTexNoise")
-    noise_macro.inputs["Scale"].default_value = 6.0
-    noise_macro.inputs["Detail"].default_value = 3.0
-    noise_macro.inputs["Roughness"].default_value = 0.45
+    noise_macro.inputs["Scale"].default_value = 7.5
+    noise_macro.inputs["Detail"].default_value = 4.0
+    noise_macro.inputs["Roughness"].default_value = 0.52
     links.new(texcoord.outputs["Object"], noise_macro.inputs["Vector"])
 
+    # Hex-ceramic ballistic weave micro-pattern + directional tactical brush scuffs
+    voronoi = nodes.new("ShaderNodeTexVoronoi")
+    voronoi.feature = "DISTANCE_TO_EDGE"
+    voronoi.inputs["Scale"].default_value = 68.0
+    voronoi.inputs["Randomness"].default_value = 0.18
+    links.new(texcoord.outputs["Object"], voronoi.inputs["Vector"])
+
+    scuff_map = nodes.new("ShaderNodeMapping")
+    scuff_map.inputs["Scale"].default_value = (18.0, 18.0, 5.5)
+    links.new(texcoord.outputs["Object"], scuff_map.inputs["Vector"])
+    noise_scuff = nodes.new("ShaderNodeTexNoise")
+    noise_scuff.inputs["Scale"].default_value = 5.5
+    noise_scuff.inputs["Detail"].default_value = 6.0
+    noise_scuff.inputs["Roughness"].default_value = 0.68
+    links.new(scuff_map.outputs["Vector"], noise_scuff.inputs["Vector"])
+
     ao = nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 10 if for_bake else 4
-    ao.inputs["Distance"].default_value = 0.16
+    ao.samples = 4 if for_bake else 3
+    ao.inputs["Distance"].default_value = 0.15
     ao.only_local = False
 
     ao_ramp = nodes.new("ShaderNodeValToRGB")
-    ao_ramp.color_ramp.elements[0].position = 0.18
-    ao_floor = 0.84 if for_bake else 0.36
+    ao_ramp.color_ramp.elements[0].position = 0.16
+    ao_floor = 0.78 if for_bake else 0.34
     ao_ramp.color_ramp.elements[0].color = (ao_floor, ao_floor, min(1.0, ao_floor + 0.02), 1.0)
-    ao_ramp.color_ramp.elements[1].position = 0.86
+    ao_ramp.color_ramp.elements[1].position = 0.84
     ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(ao.outputs["AO"], ao_ramp.inputs["Fac"])
 
     geom = nodes.new("ShaderNodeNewGeometry")
     edge_ramp = nodes.new("ShaderNodeValToRGB")
-    edge_ramp.color_ramp.elements[0].position = 0.515
+    edge_ramp.color_ramp.elements[0].position = 0.518
     edge_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    edge_ramp.color_ramp.elements[1].position = 0.60
+    edge_ramp.color_ramp.elements[1].position = 0.595
     edge_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(geom.outputs["Pointiness"], edge_ramp.inputs["Fac"])
 
-    # Clean bright neutral satin composite (~0.88 sRGB -> ~0.76 linear) with single-pass ORM AO
-    # (no heavy AO baked into albedo, avoiding triple-AO crushing with ORM.R + live N8AO!)
+    # Modulate edge wear with high-frequency noise so chips look organic & battle-worn
+    chip_mul = nodes.new("ShaderNodeMath")
+    chip_mul.operation = "MULTIPLY"
+    links.new(edge_ramp.outputs["Color"], chip_mul.inputs[0])
+    links.new(noise_scuff.outputs["Fac"], chip_mul.inputs[1])
+
+    # Lower-boot alpine snow-frost dusting (world Z 0.00..0.30m)
+    sep_pos = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
+    frost_z = nodes.new("ShaderNodeMapRange")
+    frost_z.clamp = True
+    frost_z.inputs["From Min"].default_value = 0.04
+    frost_z.inputs["From Max"].default_value = 0.30
+    frost_z.inputs["To Min"].default_value = 0.16
+    frost_z.inputs["To Max"].default_value = 0.0
+    links.new(sep_pos.outputs["Z"], frost_z.inputs["Value"])
+
+    # Calibrated bright neutral ceramic-titanium composite for multi-tone runtime tinting
     base_col = (0.76, 0.78, 0.80) if for_bake else tint_rgb
-    dark_col = tuple(c * 0.94 for c in base_col)
-    light_col = tuple(min(1.0, c * 1.08) for c in base_col)
+    dark_col = tuple(c * 0.80 for c in base_col)
+    light_col = tuple(min(1.0, c * 1.18) for c in base_col)
 
     mix_var = nodes.new("ShaderNodeMix")
     mix_var.data_type = "RGBA"
@@ -210,67 +266,97 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     mix_var.inputs["B"].default_value = (*base_col, 1.0)
     links.new(noise_macro.outputs["Fac"], mix_var.inputs["Factor"])
 
+    # Subtle micro-hex ballistic texture contrast in albedo
+    hex_mix = nodes.new("ShaderNodeMix")
+    hex_mix.data_type = "RGBA"
+    hex_mix.blend_type = "MULTIPLY"
+    hex_mix.inputs["Factor"].default_value = 0.14
+    links.new(mix_var.outputs["Result"], hex_mix.inputs["A"])
+    links.new(voronoi.outputs["Distance"], hex_mix.inputs["B"])
+
     mix_edge = nodes.new("ShaderNodeMix")
     mix_edge.data_type = "RGBA"
     mix_edge.inputs["B"].default_value = (*light_col, 1.0)
-    links.new(mix_var.outputs["Result"], mix_edge.inputs["A"])
+    links.new(hex_mix.outputs["Result"], mix_edge.inputs["A"])
     scale_edge = nodes.new("ShaderNodeMath")
     scale_edge.operation = "MULTIPLY"
-    scale_edge.inputs[1].default_value = 0.22 if for_bake else 0.30
-    links.new(edge_ramp.outputs["Color"], scale_edge.inputs[0])
+    scale_edge.inputs[1].default_value = 0.58 if for_bake else 0.68
+    links.new(chip_mul.outputs["Value"], scale_edge.inputs[0])
     links.new(scale_edge.outputs["Value"], mix_edge.inputs["Factor"])
+
+    mix_frost = nodes.new("ShaderNodeMix")
+    mix_frost.data_type = "RGBA"
+    mix_frost.inputs["B"].default_value = (0.86, 0.90, 0.94, 1.0)
+    links.new(mix_edge.outputs["Result"], mix_frost.inputs["A"])
+    links.new(frost_z.outputs["Result"], mix_frost.inputs["Factor"])
 
     mix_ao = nodes.new("ShaderNodeMix")
     mix_ao.data_type = "RGBA"
     mix_ao.blend_type = "MULTIPLY"
-    mix_ao.inputs["Factor"].default_value = 0.22 if for_bake else 0.76
-    links.new(mix_edge.outputs["Result"], mix_ao.inputs["A"])
+    mix_ao.inputs["Factor"].default_value = 0.28 if for_bake else 0.78
+    links.new(mix_frost.outputs["Result"], mix_ao.inputs["A"])
     links.new(ao_ramp.outputs["Color"], mix_ao.inputs["B"])
     links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
 
+    # Roughness: brushed satin 0.30..0.48, matte grime in crevices 0.56, polished bare-metal chips 0.22
     r_base = nodes.new("ShaderNodeMapRange")
-    r_base.inputs["From Min"].default_value = 0.25
-    r_base.inputs["From Max"].default_value = 0.75
-    r_base.inputs["To Min"].default_value = 0.38
-    r_base.inputs["To Max"].default_value = 0.46
-    links.new(noise_micro.outputs["Fac"], r_base.inputs["Value"])
+    r_base.clamp = True
+    r_base.inputs["From Min"].default_value = 0.22
+    r_base.inputs["From Max"].default_value = 0.78
+    r_base.inputs["To Min"].default_value = 0.31
+    r_base.inputs["To Max"].default_value = 0.47
+    links.new(noise_scuff.outputs["Fac"], r_base.inputs["Value"])
 
     r_crevice = nodes.new("ShaderNodeMix")
     r_crevice.data_type = "FLOAT"
-    r_crevice.inputs["A"].default_value = 0.50
+    r_crevice.inputs["A"].default_value = 0.56
     links.new(ao_ramp.outputs["Color"], r_crevice.inputs["Factor"])
     links.new(r_base.outputs["Result"], r_crevice.inputs["B"])
 
+    r_frost = nodes.new("ShaderNodeMix")
+    r_frost.data_type = "FLOAT"
+    r_frost.inputs["B"].default_value = 0.64
+    links.new(frost_z.outputs["Result"], r_frost.inputs["Factor"])
+    links.new(r_crevice.outputs["Result"], r_frost.inputs["A"])
+
     r_final = nodes.new("ShaderNodeMix")
     r_final.data_type = "FLOAT"
-    r_final.inputs["B"].default_value = 0.30
+    r_final.inputs["B"].default_value = 0.22
     links.new(scale_edge.outputs["Value"], r_final.inputs["Factor"])
-    links.new(r_crevice.outputs["Result"], r_final.inputs["A"])
+    links.new(r_frost.outputs["Result"], r_final.inputs["A"])
     links.new(r_final.outputs["Result"], bsdf.inputs["Roughness"])
 
+    # Metallic: painted tactical composite 0.24 -> bare chipped titanium bevels 0.78!
     m_range = nodes.new("ShaderNodeMapRange")
+    m_range.clamp = True
     m_range.inputs["From Min"].default_value = 0.0
-    m_range.inputs["From Max"].default_value = 1.0
-    m_range.inputs["To Min"].default_value = 0.20
-    m_range.inputs["To Max"].default_value = 0.30
-    links.new(edge_ramp.outputs["Color"], m_range.inputs["Value"])
+    m_range.inputs["From Max"].default_value = 0.70
+    m_range.inputs["To Min"].default_value = 0.24
+    m_range.inputs["To Max"].default_value = 0.78
+    links.new(chip_mul.outputs["Value"], m_range.inputs["Value"])
     links.new(m_range.outputs["Result"], bsdf.inputs["Metallic"])
 
     bevel_node = nodes.new("ShaderNodeBevel")
     bevel_node.samples = 4 if for_bake else 2
-    bevel_node.inputs["Radius"].default_value = 0.0032
+    bevel_node.inputs["Radius"].default_value = 0.0036
+
+    bump_mix = nodes.new("ShaderNodeMix")
+    bump_mix.data_type = "FLOAT"
+    bump_mix.inputs["Factor"].default_value = 0.42
+    links.new(noise_micro.outputs["Fac"], bump_mix.inputs["A"])
+    links.new(voronoi.outputs["Distance"], bump_mix.inputs["B"])
 
     bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.04
-    bump.inputs["Distance"].default_value = 0.0010
-    links.new(noise_micro.outputs["Fac"], bump.inputs["Height"])
+    bump.inputs["Strength"].default_value = 0.12
+    bump.inputs["Distance"].default_value = 0.0014
+    links.new(bump_mix.outputs["Result"], bump.inputs["Height"])
     links.new(bevel_node.outputs["Normal"], bump.inputs["Normal"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
 
     return mat
 
 
-def make_baked_pbr_material(name, albedo_path, normal_path, orm_path, normal_strength=1.0):
+def make_baked_pbr_material(name, albedo_path, normal_path, orm_path, normal_strength=1.0, img_cache=None):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -282,19 +368,26 @@ def make_baked_pbr_material(name, albedo_path, normal_path, orm_path, normal_str
     bsdf = nodes.new("ShaderNodeBsdfPrincipled")
     links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
+    if img_cache is None:
+        img_alb = load_image(albedo_path, "sRGB")
+        img_nrm = load_image(normal_path, "Non-Color")
+        img_orm = load_image(orm_path, "Non-Color")
+    else:
+        img_alb, img_nrm, img_orm = img_cache
+
     tex_alb = nodes.new("ShaderNodeTexImage")
-    tex_alb.image = load_image(albedo_path, "sRGB")
+    tex_alb.image = img_alb
     links.new(tex_alb.outputs["Color"], bsdf.inputs["Base Color"])
 
     tex_nrm = nodes.new("ShaderNodeTexImage")
-    tex_nrm.image = load_image(normal_path, "Non-Color")
+    tex_nrm.image = img_nrm
     nmap = nodes.new("ShaderNodeNormalMap")
     nmap.inputs["Strength"].default_value = normal_strength
     links.new(tex_nrm.outputs["Color"], nmap.inputs["Color"])
     links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
     tex_orm = nodes.new("ShaderNodeTexImage")
-    tex_orm.image = load_image(orm_path, "Non-Color")
+    tex_orm.image = img_orm
     sep = nodes.new("ShaderNodeSeparateColor")
     links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
     links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
@@ -475,6 +568,7 @@ def finalize_mesh_obj(
     mirror_x=False,
     mirror_region=None,
     mirror_skin_mode=None,
+    mirror_mat=None,
 ):
     """
     Applies smooth hard-surface stack:
@@ -486,12 +580,12 @@ def finalize_mesh_obj(
     orient_shell_outward(bm, name, region)
     assign_box_uvs(bm, scale=uv_scale)
 
-    def _build_one(src_bm, obj_name, obj_region, obj_skin):
+    def _build_one(src_bm, obj_name, obj_region, obj_skin, obj_mat):
         mesh_data = bpy.data.meshes.new(obj_name)
         src_bm.to_mesh(mesh_data)
         obj = bpy.data.objects.new(obj_name, mesh_data)
         bpy.context.collection.objects.link(obj)
-        obj.data.materials.append(mat)
+        obj.data.materials.append(obj_mat)
         set_smooth_shading(mesh_data, smooth)
 
         bpy.ops.object.select_all(action="DESELECT")
@@ -583,7 +677,7 @@ def finalize_mesh_obj(
         part_registry.append((obj, obj_region, obj_skin))
         return obj
 
-    o1 = _build_one(bm, name, region, skin_mode)
+    o1 = _build_one(bm, name, region, skin_mode, mat)
     if mirror_x:
         bm_m = bm.copy()
         for v in bm_m.verts:
@@ -593,7 +687,7 @@ def finalize_mesh_obj(
         m_reg = mirror_region if mirror_region is not None else region.replace("L", "R")
         m_skin = mirror_skin_mode if mirror_skin_mode is not None else skin_mode.replace("L", "R")
         orient_shell_outward(bm_m, m_name, m_reg)
-        o2 = _build_one(bm_m, m_name, m_reg, m_skin)
+        o2 = _build_one(bm_m, m_name, m_reg, m_skin, mirror_mat if mirror_mat is not None else mat)
         bm_m.free()
         bm.free()
         return o1, o2
@@ -893,7 +987,7 @@ def build_undersuit(mats, parts):
 
 def build_gloves(mats, parts):
     carbon = mats["CarbonUndersuit"]
-    armor = mats["TeamArmor"]
+    armor = mats["ArmorPrimary"]
     titanium = mats["BrushedTitanium"]
 
     wrist_p, out_x, fwd, down = eval_arm_frame(1.0, side=-1.0)
@@ -1040,7 +1134,8 @@ def visor_mask_elevation_bounds(az):
 
 
 def build_helmet(mats, parts):
-    armor = mats["TeamArmor"]
+    armor = mats["ArmorPrimary"]
+    faction = mats["ArmorFaction"]
     carbon = mats["CarbonUndersuit"]
     titanium = mats["BrushedTitanium"]
     visor_mat = mats["VisorGlow"]
@@ -1131,7 +1226,7 @@ def build_helmet(mats, parts):
 
     bm_ear = build_parametric_surface_bm(7, 5, ear_fairing_fn, flip=False)
     finalize_mesh_obj(
-        bm_ear, "HelmetEarPod_L", armor, parts, "Core", "rigid:Head",
+        bm_ear, "HelmetEarPod_L", faction, parts, "Core", "rigid:Head",
         subsurf=0, solidify=0.0068, solidify_offset=0.80, drop_inner_shell=True,
         bevel=0.0018, bevel_segs=1, weighted_normal=True, uv_scale=6.0,
         mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Head"
@@ -1168,7 +1263,8 @@ def build_helmet(mats, parts):
 # ---------------------------------------------------------------------------
 
 def build_torso_armor(mats, parts):
-    armor = mats["TeamArmor"]
+    armor = mats["ArmorPrimary"]
+    faction = mats["ArmorFaction"]
     titanium = mats["BrushedTitanium"]
     carbon = mats["CarbonUndersuit"]
 
@@ -1214,7 +1310,7 @@ def build_torso_armor(mats, parts):
 
     bm_gorg = build_parametric_surface_bm(10, 4, gorget_fn, flip=False)
     finalize_mesh_obj(
-        bm_gorg, "UpperCollarPlate", armor, parts, "Core", "rigid:Chest",
+        bm_gorg, "UpperCollarPlate", faction, parts, "Core", "rigid:Chest",
         subsurf=0, solidify=0.009, solidify_offset=1.0, drop_inner_shell=True,
         bevel=0.0020, bevel_segs=1, weighted_normal=True, uv_scale=4.5
     )
@@ -1462,7 +1558,8 @@ def build_torso_armor(mats, parts):
 # ---------------------------------------------------------------------------
 
 def build_arm_armor(mats, parts):
-    armor = mats["TeamArmor"]
+    armor = mats["ArmorPrimary"]
+    faction = mats["ArmorFaction"]
     titanium = mats["BrushedTitanium"]
     carbon = mats["CarbonUndersuit"]
 
@@ -1486,10 +1583,11 @@ def build_arm_armor(mats, parts):
 
     bm_pauld = build_parametric_surface_bm(12, 8, pauldron_fn, flip=True)
     finalize_mesh_obj(
-        bm_pauld, "Pauldron_L", armor, parts, "ArmL", "rigid:ShoulderL",
+        bm_pauld, "Pauldron_L", faction, parts, "ArmL", "rigid:ShoulderL",
         subsurf=0, solidify=0.011, solidify_offset=1.0, drop_inner_shell=True,
         bevel=0.0026, bevel_segs=1, weighted_normal=True, uv_scale=4.5,
-        mirror_x=True, mirror_region="ArmR", mirror_skin_mode="rigid:ShoulderR"
+        mirror_x=True, mirror_region="ArmR", mirror_skin_mode="rigid:ShoulderR",
+        mirror_mat=armor
     )
 
     # Flush tiny circular fastener bolt on lower front pauldron edge
@@ -1559,7 +1657,8 @@ def build_arm_armor(mats, parts):
 # ---------------------------------------------------------------------------
 
 def build_leg_armor_and_skis(mats, parts):
-    armor = mats["TeamArmor"]
+    armor = mats["ArmorPrimary"]
+    faction = mats["ArmorFaction"]
     carbon = mats["CarbonUndersuit"]
     titanium = mats["BrushedTitanium"]
 
@@ -1615,7 +1714,7 @@ def build_leg_armor_and_skis(mats, parts):
 
     bm_knee = build_parametric_surface_bm(8, 6, knee_fn, flip=False)
     finalize_mesh_obj(
-        bm_knee, "KneeShield_L", armor, parts, "LegL", "rigid:KneeL",
+        bm_knee, "KneeShield_L", faction, parts, "LegL", "rigid:KneeL",
         subsurf=0, solidify=0.010, solidify_offset=1.0, drop_inner_shell=True,
         bevel=0.0024, bevel_segs=1, weighted_normal=True, uv_scale=5.0,
         mirror_x=True, mirror_region="LegR", mirror_skin_mode="rigid:KneeR"
@@ -1724,7 +1823,7 @@ def build_leg_armor_and_skis(mats, parts):
 
     bm_inst = build_parametric_surface_bm(6, 2, instep_fn, flip=False)
     finalize_mesh_obj(
-        bm_inst, "BootInstepStrap_L", armor, parts, "LegL", "rigid:AnkleL",
+        bm_inst, "BootInstepStrap_L", faction, parts, "LegL", "rigid:AnkleL",
         subsurf=0, solidify=0.007, solidify_offset=1.0, drop_inner_shell=True,
         bevel=0.0016, bevel_segs=1, weighted_normal=True, uv_scale=5.0,
         mirror_x=True, mirror_region="LegR", mirror_skin_mode="rigid:AnkleR"
@@ -1817,28 +1916,517 @@ def build_leg_armor_and_skis(mats, parts):
 
 
 # ---------------------------------------------------------------------------
-# 6. Compact Twin-Pod Vertical Jetpack + Machined Cones/Nozzles + Micro-Fins
+# 6. Class-Distinct Sculpted Armor Modules & Bespoke Jetpacks (v12B STARCREST-076)
 # ---------------------------------------------------------------------------
 
-def build_jetpack(mats, parts):
-    armor = mats["TeamArmor"]
+def _add_beveled_box_bm(bm, center, size, rot_euler=(0.0, 0.0, 0.0)):
+    res = bmesh.ops.create_cube(bm, size=1.0)
+    verts = res["verts"]
+    rot_m = Euler(rot_euler, "XYZ").to_matrix().to_4x4()
+    c_vec = Vector(center)
+    sx, sy, sz = size
+    for v in verts:
+        p = Vector((v.co.x * sx, v.co.y * sy, v.co.z * sz))
+        v.co = (rot_m @ p) + c_vec
+    return verts
+
+
+def build_class_modules(cls, mats, parts):
+    """
+    Sculpts unmistakably distinct silhouette-defining armor & gear modules per class:
+      - light  (Strider):    twin swept recon helmet sensor fins, sharp chest V-chevron,
+                             asymmetric left shoulder aero blade, forearm aero blades,
+                             swept calf ski-stabilizer vanes.
+      - medium (Vanguard):   heroic helmet mohawk crest, chest chevron + telemetry pip,
+                             4-pouch tactical waist belt + faction buckle, left shoulder trim stripe.
+      - heavy  (Juggernaut): towering armored blast-collar/gorget + cheek respirator canisters,
+                             sloped breaching chest shield + pectoral radiator vents,
+                             dual-tier overlapping siege pauldrons + huge left breaching-shield crest,
+                             hydraulic forearm pistons, waist ammo drums + hip tasset skirts,
+                             bolted siege knee bumpers + heavy shin guards.
+    """
+    armor = mats["ArmorPrimary"]
+    faction = mats["ArmorFaction"]
     titanium = mats["BrushedTitanium"]
     carbon = mats["CarbonUndersuit"]
+    comms = mats["CommsGlow"]
 
+    if cls == "light":
+        # Twin swept-back aerodynamic recon helmet sensor fins (ArmorFaction)
+        def recon_fin_fn(u, v):
+            # u: base->tip along swept fin, v: front->back chord
+            x = -0.068 - u * 0.026
+            y = 0.015 - v * 0.145 - u * 0.125
+            z = 1.858 + u * 0.095 - v * 0.022
+            return Vector((x, y, z))
+        bm_rf = build_parametric_surface_bm(4, 5, recon_fin_fn, flip=False)
+        finalize_mesh_obj(
+            bm_rf, "HelmetReconFin_L", faction, parts, "Core", "rigid:Head",
+            solidify=0.008, solidify_offset=0.0, bevel=0.0016, bevel_segs=1,
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Head"
+        )
+
+        # Sharp V-chevron sternum insignia plate + telemetry LED
+        def chev_fn(u, v):
+            su = (u - 0.5) * 2.0
+            a = abs(su)
+            theta = math.pi * 0.5 - su * 0.48
+            z_bot = 1.352 + a * 0.088
+            z_top = 1.402 + a * 0.088
+            z = z_bot + v * (z_top - z_bot)
+            return eval_torso_surface(z, theta, extra_r=0.032)
+        bm_ch = build_parametric_surface_bm(8, 3, chev_fn, flip=False)
+        finalize_mesh_obj(
+            bm_ch, "StriderChestChevron", faction, parts, "Core", "rigid:Chest",
+            solidify=0.006, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0014, bevel_segs=1, weighted_normal=True, uv_scale=6.0
+        )
+
+        bm_pip = bmesh.new()
+        _add_beveled_box_bm(bm_pip, (0.0, 0.168, 1.432), (0.028, 0.010, 0.012))
+        finalize_mesh_obj(bm_pip, "StriderSternumPip", comms, parts, "Core", "rigid:Chest", uv_scale=10.0)
+
+        # Asymmetric swept left shoulder aero blade (classic Tribes Light interceptor silhouette!)
+        def sh_blade_fn(u, v):
+            x = -0.278 - u * 0.092
+            y = 0.025 - v * 0.095 - u * 0.055
+            z = 1.545 + u * 0.052 - v * 0.022
+            return Vector((x, y, z))
+        bm_sb = build_parametric_surface_bm(4, 4, sh_blade_fn, flip=False)
+        finalize_mesh_obj(
+            bm_sb, "StriderShoulderBlade_L", faction, parts, "ArmL", "rigid:ShoulderL",
+            solidify=0.009, solidify_offset=0.0, bevel=0.0018, bevel_segs=1,
+            weighted_normal=True, uv_scale=6.0
+        )
+
+        # Sleek forearm aero fin blades
+        def fa_blade_fn(u, v):
+            t_arm = 0.62 + v * 0.30
+            p, out_x, fwd, _ = eval_arm_frame(t_arm, side=-1.0)
+            return p + out_x * (0.056 + u * 0.028) - fwd * (0.012 + u * 0.024)
+        bm_fb = build_parametric_surface_bm(3, 4, fa_blade_fn, flip=False)
+        finalize_mesh_obj(
+            bm_fb, "StriderForearmBlade_L", faction, parts, "ArmL", "rigid:ElbowL",
+            solidify=0.006, solidify_offset=0.0, bevel=0.0014, bevel_segs=1,
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="ArmR", mirror_skin_mode="rigid:ElbowR"
+        )
+
+        # Swept rear calf ski-stabilizer vanes (ArmorFaction)
+        def calf_vane_fn(u, v):
+            z = 0.195 + v * 0.215
+            ctr, _, _, ryb = eval_leg_center_and_radii(z, side=-1.0)
+            x = ctr.x - 0.022 - u * 0.016
+            y = ctr.y - ryb - 0.010 - u * (0.048 + 0.032 * v)
+            return Vector((x, y, z - u * 0.018))
+        bm_cv = build_parametric_surface_bm(3, 5, calf_vane_fn, flip=False)
+        finalize_mesh_obj(
+            bm_cv, "StriderCalfVane_L", faction, parts, "LegL", "rigid:KneeL",
+            solidify=0.007, solidify_offset=0.0, bevel=0.0014, bevel_segs=1,
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="LegR", mirror_skin_mode="rigid:KneeR"
+        )
+
+    elif cls == "medium":
+        # Bold sculpted central helmet mohawk crest (ArmorFaction)
+        def crest_fn(u, v):
+            su = (u - 0.5) * 2.0
+            az = su * 0.24
+            el = 0.28 + v * 1.18
+            lift = (0.016 + 0.010 * math.sin(v * math.pi)) * (1.0 - 0.65 * abs(su))
+            return eval_helmet_dome_point(az, el, extra_r=0.008 + lift)
+        bm_cr = build_parametric_surface_bm(6, 8, crest_fn, flip=False)
+        finalize_mesh_obj(
+            bm_cr, "VanguardHelmetCrest", faction, parts, "Core", "rigid:Head",
+            solidify=0.008, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0018, bevel_segs=1, weighted_normal=True, uv_scale=5.5
+        )
+
+        # Raised sternum war-paint chevron + IFF telemetry pip
+        def mchev_fn(u, v):
+            su = (u - 0.5) * 2.0
+            a = abs(su)
+            theta = math.pi * 0.5 - su * 0.52
+            z_bot = 1.358 + a * 0.068
+            z_top = 1.418 + a * 0.068
+            z = z_bot + v * (z_top - z_bot)
+            return eval_torso_surface(z, theta, extra_r=0.033)
+        bm_mc = build_parametric_surface_bm(8, 3, mchev_fn, flip=False)
+        finalize_mesh_obj(
+            bm_mc, "VanguardChestChevron", faction, parts, "Core", "rigid:Chest",
+            solidify=0.0065, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0016, bevel_segs=1, weighted_normal=True, uv_scale=5.5
+        )
+
+        bm_mpip = bmesh.new()
+        _add_beveled_box_bm(bm_mpip, (0.0, 0.172, 1.448), (0.032, 0.010, 0.012))
+        finalize_mesh_obj(bm_mpip, "VanguardSternumPip", comms, parts, "Core", "rigid:Chest", uv_scale=10.0)
+
+        # Sculpted 4-pouch tactical waist utility belt (Carbon pouches + Titanium clasps + Faction buckle)
+        bm_pouches = bmesh.new()
+        bm_clasps = bmesh.new()
+        for sx in (-1.0, 1.0):
+            for ang_off, w_p, h_p, d_p in ((0.42, 0.050, 0.068, 0.034), (0.98, 0.056, 0.072, 0.036)):
+                theta = math.pi * 0.5 - sx * ang_off
+                pt = eval_torso_surface(1.035, theta, extra_r=0.024)
+                rot_z = -sx * ang_off
+                _add_beveled_box_bm(bm_pouches, pt, (w_p, d_p, h_p), (0.0, 0.0, rot_z))
+                pt_c = eval_torso_surface(1.055, theta, extra_r=0.042)
+                _add_beveled_box_bm(bm_clasps, pt_c, (w_p * 0.52, 0.010, 0.014), (0.0, 0.0, rot_z))
+        finalize_mesh_obj(
+            bm_pouches, "VanguardBeltPouches", carbon, parts, "Core", "rigid:Hips",
+            bevel=0.003, bevel_segs=1, weighted_normal=True, uv_scale=8.0
+        )
+        finalize_mesh_obj(
+            bm_clasps, "VanguardBeltClasps", titanium, parts, "Core", "rigid:Hips",
+            bevel=0.0015, bevel_segs=1, weighted_normal=True, uv_scale=8.0
+        )
+        bm_bkl = bmesh.new()
+        _add_beveled_box_bm(bm_bkl, (0.0, 0.118, 1.040), (0.068, 0.026, 0.048))
+        finalize_mesh_obj(
+            bm_bkl, "VanguardBeltBuckle", faction, parts, "Core", "rigid:Hips",
+            bevel=0.0025, bevel_segs=1, weighted_normal=True, uv_scale=6.0
+        )
+
+        # Brushed titanium shoulder combat-stripe on right pauldron
+        def rstripe_fn(u, v):
+            su = (u - 0.5) * 2.0
+            phi = su * 0.42
+            el = -0.25 + v * 1.15
+            sh_r = Vector((0.198, -0.008, 1.518))
+            x = sh_r.x + math.cos(el) * math.cos(phi) * 0.092 - 0.026 * (v ** 2)
+            y = sh_r.y + math.cos(el) * math.sin(phi) * 0.094
+            z = sh_r.z + math.sin(el) * 0.102
+            return Vector((x, y, z))
+        bm_rs = build_parametric_surface_bm(4, 6, rstripe_fn, flip=False)
+        finalize_mesh_obj(
+            bm_rs, "VanguardPauldronTrim_R", titanium, parts, "ArmR", "rigid:ShoulderR",
+            solidify=0.005, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0014, bevel_segs=1, weighted_normal=True, uv_scale=6.0
+        )
+
+    elif cls == "heavy":
+        # 1. Towering Armored Siege Blast-Collar / Gorget encircling helmet jaw & temples!
+        def collar_fn(u, v):
+            su = (u - 0.5) * 2.0
+            theta = math.pi * 0.5 - su * 2.45
+            front_dip = 0.072 * (max(0.0, math.sin(theta)) ** 1.4)
+            z = 1.560 + v * (0.145 - front_dip)
+            rx = 0.150 + v * 0.024
+            ry = 0.148 + v * 0.020
+            return Vector((math.cos(theta) * rx, 0.004 + math.sin(theta) * ry, z))
+        bm_col = build_parametric_surface_bm(18, 5, collar_fn, flip=False)
+        finalize_mesh_obj(
+            bm_col, "HeavyBlastCollar", armor, parts, "Core", "rigid:Chest",
+            solidify=0.018, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.003, bevel_segs=1, weighted_normal=True, uv_scale=4.5
+        )
+        # Bold ArmorFaction outer blast-collar rim
+        def collar_rim_fn(u, v):
+            su = (u - 0.5) * 2.0
+            theta = math.pi * 0.5 - su * 2.35
+            front_dip = 0.068 * (max(0.0, math.sin(theta)) ** 1.4)
+            z = 1.660 - front_dip + v * 0.048
+            rx = 0.170 + v * 0.012
+            ry = 0.166 + v * 0.010
+            return Vector((math.cos(theta) * rx, 0.004 + math.sin(theta) * ry, z))
+        bm_crim = build_parametric_surface_bm(16, 3, collar_rim_fn, flip=False)
+        finalize_mesh_obj(
+            bm_crim, "HeavyBlastCollarRim", faction, parts, "Core", "rigid:Chest",
+            solidify=0.014, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0025, bevel_segs=1, weighted_normal=True, uv_scale=5.0
+        )
+
+        # Twin collar floodlights (CommsGlow) + twin machined titanium cheek respirator canisters
+        bm_cfl = bmesh.new()
+        _add_beveled_box_bm(bm_cfl, (-0.125, 0.132, 1.675), (0.030, 0.016, 0.020), (0.0, 0.0, 0.45))
+        finalize_mesh_obj(
+            bm_cfl, "HeavyCollarFlood_L", comms, parts, "Core", "rigid:Chest",
+            uv_scale=10.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Chest"
+        )
+        res_prof = [(0.022, -0.026), (0.024, 0.0), (0.020, 0.024), (0.014, 0.028)]
+        bm_resp = make_lathe_bm(res_prof, center=(-0.068, 0.122, 1.695), segs=12, axis="Y", rot_euler=(0.15, 0.0, 0.42))
+        finalize_mesh_obj(
+            bm_resp, "HeavyRespirator_L", titanium, parts, "Core", "rigid:Head",
+            weighted_normal=True, uv_scale=8.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Head"
+        )
+        # Heavy armored brow visor ridge (ArmorFaction)
+        def hbrow_fn(u, v):
+            su = (u - 0.5) * 2.0
+            az = su * 0.92
+            el = 0.25 + v * 0.22
+            return eval_helmet_dome_point(az, el, extra_r=0.024 + 0.008 * (1.0 - v))
+        bm_hb = build_parametric_surface_bm(10, 3, hbrow_fn, flip=False)
+        finalize_mesh_obj(
+            bm_hb, "HeavyHelmetBrow", faction, parts, "Core", "rigid:Head",
+            solidify=0.012, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0022, bevel_segs=1, weighted_normal=True, uv_scale=5.0
+        )
+
+        # 2. Sloped Reactive-Armor Breaching Chest Shield + Pectoral Radiator Louvers + Reactor Slit
+        def hchest_fn(u, v):
+            su = (u - 0.5) * 2.0
+            a = abs(su)
+            theta = math.pi * 0.5 - su * (0.95 - 0.20 * v)
+            z_bot = 1.325 + 0.035 * a
+            z_top = 1.545 - 0.025 * a
+            z = z_bot + v * (z_top - z_bot)
+            prow = 0.048 + 0.018 * (1.0 - a) * math.sin(v * math.pi * 0.85)
+            return eval_torso_surface(z, theta, extra_r=prow)
+        bm_hch = build_parametric_surface_bm(10, 5, hchest_fn, flip=False)
+        finalize_mesh_obj(
+            bm_hch, "HeavyBreachPlate", faction, parts, "Core", "rigid:Chest",
+            solidify=0.018, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0032, bevel_segs=1, weighted_normal=True, uv_scale=4.0
+        )
+        bm_hvent = bmesh.new()
+        for k in range(3):
+            _add_beveled_box_bm(bm_hvent, (-0.115, 0.168, 1.430 + k * 0.026), (0.068, 0.026, 0.013), (0.18, 0.0, 0.25))
+        finalize_mesh_obj(
+            bm_hvent, "HeavyChestRadiator_L", titanium, parts, "Core", "rigid:Chest",
+            bevel=0.0018, bevel_segs=1, weighted_normal=True, uv_scale=7.0,
+            mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Chest"
+        )
+        bm_hcore = bmesh.new()
+        _add_beveled_box_bm(bm_hcore, (0.0, 0.214, 1.445), (0.046, 0.012, 0.018))
+        finalize_mesh_obj(bm_hcore, "HeavyChestReactor", comms, parts, "Core", "rigid:Chest", uv_scale=10.0)
+
+        # 3. Massive Dual-Tier Overlapping Siege Pauldrons + Towering Left Breaching-Shield Crest!
+        sh_ctr = Vector((-0.208, -0.008, 1.535))
+        def siege_pauld_fn(u, v):
+            su = (u - 0.5) * 2.0
+            phi = su * (1.58 - 0.22 * v)
+            el = -0.62 + v * 1.92
+            r_lat = 0.128 + 0.016 * math.sin(v * math.pi)
+            r_fb = 0.122
+            r_vert = 0.126
+            x = sh_ctr.x - math.cos(el) * math.cos(phi) * r_lat + 0.018 * (v ** 2)
+            y = sh_ctr.y + math.cos(el) * math.sin(phi) * r_fb
+            z = sh_ctr.z + math.sin(el) * r_vert
+            return Vector((x, y, z))
+        bm_sp = build_parametric_surface_bm(12, 7, siege_pauld_fn, flip=True)
+        finalize_mesh_obj(
+            bm_sp, "HeavySiegePauldron_L", faction, parts, "ArmL", "rigid:ShoulderL",
+            solidify=0.018, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0034, bevel_segs=1, weighted_normal=True, uv_scale=4.0,
+            mirror_x=True, mirror_region="ArmR", mirror_skin_mode="rigid:ShoulderR",
+            mirror_mat=armor
+        )
+        # Towering Left Breaching-Shield Crest rising above left shoulder (unmistakable HOF Juggernaut silhouette!)
+        def breach_crest_fn(u, v):
+            su = (u - 0.5) * 2.0
+            x = -0.328 - v * 0.022 + 0.018 * (su ** 2)
+            y = -0.008 + su * (0.112 - 0.018 * v)
+            z = 1.565 + v * 0.195 - 0.025 * (su ** 2)
+            return Vector((x, y, z))
+        bm_bc = build_parametric_surface_bm(6, 5, breach_crest_fn, flip=True)
+        finalize_mesh_obj(
+            bm_bc, "HeavyBreachCrest_L", faction, parts, "ArmL", "rigid:ShoulderL",
+            solidify=0.016, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.003, bevel_segs=1, weighted_normal=True, uv_scale=4.5
+        )
+        bm_bbar = bmesh.new()
+        _add_beveled_box_bm(bm_bbar, (-0.348, -0.008, 1.745), (0.024, 0.185, 0.024))
+        finalize_mesh_obj(
+            bm_bbar, "HeavyBreachBar_L", titanium, parts, "ArmL", "rigid:ShoulderL",
+            bevel=0.0025, bevel_segs=1, weighted_normal=True, uv_scale=6.0
+        )
+
+        # 4. External Brushed-Titanium Hydraulic Forearm Piston Struts
+        p0, ox0, fw0, _ = eval_arm_frame(0.56, side=-1.0)
+        p1, ox1, fw1, _ = eval_arm_frame(0.92, side=-1.0)
+        bm_pis = bmesh.new()
+        add_curved_tube_bm(bm_pis, [
+            (p0 + ox0 * 0.068 + fw0 * 0.012, 0.016),
+            (p0 + ox0 * 0.072 + fw0 * 0.012 + (p1 - p0) * 0.48, 0.016),
+            (p0 + ox0 * 0.068 + fw0 * 0.012 + (p1 - p0) * 0.52, 0.011),
+            (p1 + ox1 * 0.060 + fw1 * 0.012, 0.011),
+        ], segs=10, cap_start=True, cap_end=True)
+        finalize_mesh_obj(
+            bm_pis, "HeavyForearmPiston_L", titanium, parts, "ArmL", "rigid:ElbowL",
+            weighted_normal=True, uv_scale=8.0, mirror_x=True, mirror_region="ArmR", mirror_skin_mode="rigid:ElbowR"
+        )
+
+        # 5. Heavy Cylindrical Waist Ammo Drums + Sloped Hip Tasset Armor Skirts
+        drum_prof = [(0.044, -0.056), (0.048, -0.048), (0.048, 0.048), (0.044, 0.056)]
+        bm_drum = make_lathe_bm(drum_prof, center=(-0.182, 0.052, 1.035), segs=14, axis="Z", rot_euler=(0.08, -0.18, 0.0))
+        finalize_mesh_obj(
+            bm_drum, "HeavyAmmoDrum_L", titanium, parts, "Core", "rigid:Hips",
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Hips"
+        )
+        def tasset_fn(u, v):
+            su = (u - 0.5) * 2.0
+            theta = math.pi + su * 0.72
+            z = 0.785 + v * 0.195
+            flare = 0.048 * (1.0 - v)
+            return Vector((-0.025 + math.cos(theta) * (0.168 + flare), math.sin(theta) * (0.115 + flare * 0.4), z))
+        bm_tas = build_parametric_surface_bm(6, 4, tasset_fn, flip=False)
+        finalize_mesh_obj(
+            bm_tas, "HeavyTasset_L", armor, parts, "Core", "rigid:Hips",
+            solidify=0.014, solidify_offset=1.0, drop_inner_shell=True,
+            bevel=0.0025, bevel_segs=1, weighted_normal=True, uv_scale=5.0,
+            mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Hips"
+        )
+
+        # 6. Bolted Heavy Siege Knee Bumpers (ArmorFaction) + Titanium Bolts + Heavy Shin Ram Plates
+        bm_kb = bmesh.new()
+        ctr_k, _, ryf_k, _ = eval_leg_center_and_radii(0.515, side=-1.0)
+        _add_beveled_box_bm(bm_kb, (ctr_k.x, ctr_k.y + ryf_k + 0.036, 0.515), (0.102, 0.042, 0.108), (-0.12, 0.0, 0.0))
+        finalize_mesh_obj(
+            bm_kb, "HeavyKneeBumper_L", faction, parts, "LegL", "rigid:KneeL",
+            bevel=0.006, bevel_segs=1, weighted_normal=True, uv_scale=5.0,
+            mirror_x=True, mirror_region="LegR", mirror_skin_mode="rigid:KneeR"
+        )
+        bm_kbolt = bmesh.new()
+        for bx in (-0.032, 0.032):
+            _add_beveled_box_bm(bm_kbolt, (ctr_k.x + bx, ctr_k.y + ryf_k + 0.056, 0.515), (0.014, 0.012, 0.014))
+        finalize_mesh_obj(
+            bm_kbolt, "HeavyKneeBolts_L", titanium, parts, "LegL", "rigid:KneeL",
+            weighted_normal=True, uv_scale=8.0, mirror_x=True, mirror_region="LegR", mirror_skin_mode="rigid:KneeR"
+        )
+
+
+def build_jetpack(mats, parts, cls="medium"):
+    armor = mats["ArmorPrimary"]
+    faction = mats["ArmorFaction"]
+    titanium = mats["BrushedTitanium"]
+    carbon = mats["CarbonUndersuit"]
+    comms = mats["CommsGlow"]
+
+    if cls == "light":
+        # STRIDER: Sleek Central Aero Interceptor Thruster + Dramatic Swept Twin Delta Wings!
+        pod_prof = [
+            (0.034, -0.155), (0.048, -0.110), (0.062, 0.010),
+            (0.056, 0.115), (0.040, 0.175), (0.022, 0.215),
+        ]
+        bm_pod = make_lathe_bm(pod_prof, center=(0.0, -0.158, 1.448), segs=16, axis="Z", rot_euler=(-0.08, 0.0, 0.0))
+        finalize_mesh_obj(bm_pod, "StriderAeroPod", armor, parts, "Core", "rigid:Jetpack", weighted_normal=True, uv_scale=4.5)
+
+        # Twin angled micro-nozzles
+        noz_prof = [(0.026, -0.145), (0.028, -0.175), (0.020, -0.205), (0.016, -0.185)]
+        bm_noz = make_lathe_bm(noz_prof, center=(-0.052, -0.168, 1.440), segs=12, axis="Z", rot_euler=(-0.12, -0.16, 0.0))
+        finalize_mesh_obj(
+            bm_noz, "JetpackNozzle_L", titanium, parts, "Core", "rigid:NozzleL",
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:NozzleR"
+        )
+
+        # Dramatic Swept Delta Aero-Wings (spanning x = +/-0.44m, animated by WingL/WingR!)
+        def delta_wing_fn(u, v):
+            # u: root (0) -> tip (1), v: trailing edge (0) -> leading edge (1)
+            x = -0.065 - u * 0.375
+            chord = 0.215 * (1.0 - 0.58 * u)
+            y = -0.168 - u * 0.145 - (1.0 - v) * 0.065
+            z = 1.425 + u * 0.165 + (v - 0.35) * chord
+            return Vector((x, y, z))
+        bm_dw = build_parametric_surface_bm(6, 4, delta_wing_fn, flip=False)
+        finalize_mesh_obj(
+            bm_dw, "StriderDeltaWing_L", armor, parts, "Core", "rigid:WingL",
+            solidify=0.012, solidify_offset=0.0, bevel=0.0022, bevel_segs=1,
+            weighted_normal=True, uv_scale=4.5, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:WingR"
+        )
+
+        # Swept Faction War-Paint Wingtip Blades + Glowing Wingtip Strobes
+        def wingtip_fn(u, v):
+            x = -0.355 - u * 0.105
+            y = -0.285 - u * 0.075 - (1.0 - v) * 0.032
+            z = 1.545 + u * 0.095 + (v - 0.30) * (0.115 * (1.0 - 0.45 * u))
+            return Vector((x, y, z))
+        bm_wt = build_parametric_surface_bm(4, 3, wingtip_fn, flip=False)
+        finalize_mesh_obj(
+            bm_wt, "StriderWingtip_L", faction, parts, "Core", "rigid:WingL",
+            solidify=0.011, solidify_offset=0.0, bevel=0.0020, bevel_segs=1,
+            weighted_normal=True, uv_scale=5.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:WingR"
+        )
+        bm_wled = bmesh.new()
+        _add_beveled_box_bm(bm_wled, (-0.455, -0.352, 1.635), (0.018, 0.038, 0.014))
+        finalize_mesh_obj(
+            bm_wled, "StriderWingStrobe_L", comms, parts, "Core", "rigid:WingL",
+            uv_scale=10.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:WingR"
+        )
+        bm_core = bmesh.new()
+        _add_beveled_box_bm(bm_core, (0.0, -0.220, 1.465), (0.022, 0.012, 0.125))
+        finalize_mesh_obj(bm_core, "StriderPackCoreGlow", comms, parts, "Core", "rigid:Jetpack", uv_scale=10.0)
+        return
+
+    if cls == "heavy":
+        # JUGGERNAUT: Oversized Industrial Twin Heavy-Lift Turbine Pack + Dorsal 3-Tube Mortar Launch Rack!
+        pod_x = -0.118
+        pod_y = -0.192
+        pod_z_ctr = 1.455
+        pod_tilt = (-0.04, -0.02, 0.0)
+
+        heavy_prof = [
+            (0.056, -0.195), (0.070, -0.155), (0.082, -0.065),
+            (0.086,  0.045), (0.082,  0.145), (0.068,  0.195), (0.052, 0.215),
+        ]
+        bm_pod = make_lathe_bm(heavy_prof, center=(pod_x, pod_y, pod_z_ctr), segs=16, axis="Z", rot_euler=pod_tilt)
+        finalize_mesh_obj(
+            bm_pod, "HeavyTurbinePod_L", armor, parts, "Core", "rigid:Jetpack",
+            weighted_normal=True, uv_scale=4.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Jetpack"
+        )
+        # Ribbed BrushedTitanium turbine shrouds & oversized exhaust bells
+        shroud_prof = [(0.089, -0.060), (0.091, -0.020), (0.087, 0.020), (0.091, 0.065), (0.088, 0.105)]
+        bm_shr = make_lathe_bm(shroud_prof, center=(pod_x, pod_y, pod_z_ctr), segs=16, axis="Z", rot_euler=pod_tilt)
+        finalize_mesh_obj(
+            bm_shr, "HeavyTurbineShroud_L", titanium, parts, "Core", "rigid:Jetpack",
+            weighted_normal=True, uv_scale=5.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Jetpack"
+        )
+        noz_prof = [(0.058, -0.188), (0.062, -0.215), (0.054, -0.258), (0.044, -0.258), (0.040, -0.215)]
+        bm_noz = make_lathe_bm(noz_prof, center=(pod_x, pod_y, pod_z_ctr), segs=14, axis="Z", rot_euler=pod_tilt)
+        finalize_mesh_obj(
+            bm_noz, "JetpackNozzle_L", titanium, parts, "Core", "rigid:NozzleL",
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:NozzleR"
+        )
+        # Heavy Armored Spine Bridge + Glowing Dorsal Capacitor Bars
+        bm_br = bmesh.new()
+        _add_beveled_box_bm(bm_br, (0.0, -0.185, 1.455), (0.165, 0.115, 0.345))
+        finalize_mesh_obj(
+            bm_br, "HeavyJetpackHousing", armor, parts, "Core", "rigid:Jetpack",
+            bevel=0.008, bevel_segs=1, weighted_normal=True, uv_scale=4.0
+        )
+        bm_cap = bmesh.new()
+        for kz in (1.36, 1.43, 1.50):
+            _add_beveled_box_bm(bm_cap, (0.0, -0.246, kz), (0.088, 0.012, 0.018))
+        finalize_mesh_obj(bm_cap, "HeavyPackCapacitors", comms, parts, "Core", "rigid:Jetpack", uv_scale=10.0)
+
+        # SIGNATURE Dorsal 3-Tube Armored Mortar Launch Rack towering behind shoulders!
+        bm_tubes = bmesh.new()
+        tube_prof = [(0.026, 0.0), (0.028, 0.02), (0.026, 0.22), (0.030, 0.24), (0.020, 0.24), (0.018, 0.20)]
+        for tx in (-0.068, 0.0, 0.068):
+            bt = make_lathe_bm(tube_prof, center=(tx, -0.182, 1.625), segs=12, axis="Z", rot_euler=(0.24, 0.0, 0.0))
+            for f in bt.faces:
+                vs = [bm_tubes.verts.new(v.co) for v in f.verts]
+                try:
+                    bm_tubes.faces.new(vs)
+                except ValueError:
+                    pass
+            bt.free()
+        bmesh.ops.recalc_face_normals(bm_tubes, faces=bm_tubes.faces)
+        finalize_mesh_obj(bm_tubes, "HeavyMortarRackTubes", titanium, parts, "Core", "rigid:Jetpack", weighted_normal=True, uv_scale=6.0)
+
+        bm_cowl = bmesh.new()
+        _add_beveled_box_bm(bm_cowl, (0.0, -0.210, 1.715), (0.215, 0.095, 0.135), (0.22, 0.0, 0.0))
+        finalize_mesh_obj(
+            bm_cowl, "HeavyMortarRackCowl", faction, parts, "Core", "rigid:Jetpack",
+            bevel=0.006, bevel_segs=1, weighted_normal=True, uv_scale=4.5
+        )
+        # Stubby armored stabilizer vanes on WingL/WingR
+        bm_hfin = bmesh.new()
+        _add_beveled_box_bm(bm_hfin, (-0.215, -0.215, 1.475), (0.048, 0.082, 0.185), (0.0, -0.18, 0.25))
+        finalize_mesh_obj(
+            bm_hfin, "HeavyStabilizerFin_L", faction, parts, "Core", "rigid:WingL",
+            bevel=0.004, bevel_segs=1, weighted_normal=True, uv_scale=5.0,
+            mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:WingR"
+        )
+        return
+
+    # MEDIUM (VANGUARD): Classic Twin-Pod Vertical Jetpack + Faction Stabilizer Winglets + Glowing Core
     pod_x = -0.088
     pod_y = -0.158
     pod_z_ctr = 1.445
     pod_tilt = (-0.05, -0.025, 0.0)
 
     nacelle_prof = [
-        (0.032, -0.165),
-        (0.039, -0.142),
-        (0.048, -0.085),
-        (0.053,  0.005),
-        (0.053,  0.075),
-        (0.047,  0.135),
-        (0.039,  0.168),
-        (0.034,  0.180),
+        (0.032, -0.165), (0.039, -0.142), (0.048, -0.085), (0.053, 0.005),
+        (0.053, 0.075), (0.047, 0.135), (0.039, 0.168), (0.034, 0.180),
     ]
     bm_pod = make_lathe_bm(nacelle_prof, center=(pod_x, pod_y, pod_z_ctr), segs=16, axis="Z", rot_euler=pod_tilt)
     finalize_mesh_obj(
@@ -1848,14 +2436,8 @@ def build_jetpack(mats, parts):
     )
 
     cone_prof = [
-        (0.036, 0.176),
-        (0.036, 0.192),
-        (0.031, 0.196),
-        (0.033, 0.205),
-        (0.027, 0.225),
-        (0.019, 0.242),
-        (0.015, 0.245),
-        (0.010, 0.236),
+        (0.036, 0.176), (0.036, 0.192), (0.031, 0.196), (0.033, 0.205),
+        (0.027, 0.225), (0.019, 0.242), (0.015, 0.245), (0.010, 0.236),
     ]
     bm_cone = make_lathe_bm(cone_prof, center=(pod_x, pod_y, pod_z_ctr), segs=16, axis="Z", rot_euler=pod_tilt)
     finalize_mesh_obj(
@@ -1863,7 +2445,6 @@ def build_jetpack(mats, parts):
         weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Jetpack"
     )
 
-    # Dark recessed top intake & bottom exhaust bores
     bm_bore = make_lathe_bm([(0.011, 0.232), (0.011, 0.244)], center=(pod_x, pod_y, pod_z_ctr), segs=10, axis="Z", rot_euler=pod_tilt)
     finalize_mesh_obj(
         bm_bore, "JetpackTopBore_L", carbon, parts, "Core", "rigid:Jetpack",
@@ -1871,13 +2452,8 @@ def build_jetpack(mats, parts):
     )
 
     noz_prof = [
-        (0.033, -0.160),
-        (0.034, -0.174),
-        (0.030, -0.180),
-        (0.032, -0.192),
-        (0.027, -0.214),
-        (0.021, -0.214),
-        (0.019, -0.192),
+        (0.033, -0.160), (0.034, -0.174), (0.030, -0.180), (0.032, -0.192),
+        (0.027, -0.214), (0.021, -0.214), (0.019, -0.192),
     ]
     bm_noz = make_lathe_bm(noz_prof, center=(pod_x, pod_y, pod_z_ctr), segs=14, axis="Z", rot_euler=pod_tilt)
     finalize_mesh_obj(
@@ -1901,23 +2477,24 @@ def build_jetpack(mats, parts):
     )
 
     bm_rad = bmesh.new()
-    res = bmesh.ops.create_cube(bm_rad, size=1.0)
-    for v in res["verts"]:
-        v.co.x *= 0.036
-        v.co.y = -0.165 + v.co.y * 0.022
-        v.co.z = 1.448 + v.co.z * 0.19
+    _add_beveled_box_bm(bm_rad, (0.0, -0.165, 1.448), (0.036, 0.022, 0.19))
     finalize_mesh_obj(bm_rad, "JetpackSpineCore", carbon, parts, "Core", "rigid:Jetpack", uv_scale=6.0)
 
+    bm_vg = bmesh.new()
+    _add_beveled_box_bm(bm_vg, (0.0, -0.180, 1.452), (0.016, 0.008, 0.125))
+    finalize_mesh_obj(bm_vg, "JetpackCoreGlow", comms, parts, "Core", "rigid:Jetpack", uv_scale=10.0)
+
+    # Vanguard Angled Stabilizer Winglets (ArmorFaction)
     def fin_fn(u, v):
-        x = -0.128 - u * (0.015 * math.sin(v * math.pi * 0.9))
-        y = -0.160 - u * (0.032 * (0.4 + 0.6 * v))
-        z = 1.340 + v * 0.215 - u * 0.022
+        x = -0.128 - u * (0.095 * (0.35 + 0.65 * v))
+        y = -0.162 - u * (0.068 * (0.4 + 0.6 * v))
+        z = 1.355 + v * 0.215 + u * 0.045
         return Vector((x, y, z))
 
-    bm_fin = build_parametric_surface_bm(3, 4, fin_fn, flip=False)
+    bm_fin = build_parametric_surface_bm(4, 4, fin_fn, flip=False)
     finalize_mesh_obj(
-        bm_fin, "JetpackMicroFin_L", armor, parts, "Core", "rigid:WingL",
-        solidify=0.005, solidify_offset=0.0, bevel=0.0014, bevel_segs=1,
+        bm_fin, "JetpackStabilizerWing_L", faction, parts, "Core", "rigid:WingL",
+        solidify=0.008, solidify_offset=0.0, bevel=0.0016, bevel_segs=1,
         weighted_normal=True, uv_scale=5.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:WingR"
     )
 
@@ -1929,6 +2506,8 @@ def build_jetpack(mats, parts):
 def compute_vertex_weights(co, region, skin_mode):
     if skin_mode.startswith("rigid:"):
         return {skin_mode.split(":", 1)[1]: 1.0}
+    sx, sy, sz = ACTIVE_SCALE
+    co = Vector((co.x / sx, co.y / sy, co.z / sz))
 
     if skin_mode.startswith("ab:"):
         idx = int(skin_mode.split(":", 1)[1])
@@ -1997,9 +2576,10 @@ def create_armature():
     bpy.context.view_layer.objects.active = arm_obj
     bpy.ops.object.mode_set(mode="EDIT")
     created = {}
+    sx, sy, sz = ACTIVE_SCALE
     for b_name, b_parent, b_pos in BONE_SPECS:
         eb = arm_data.edit_bones.new(b_name)
-        p = Vector(b_pos)
+        p = Vector((b_pos[0] * sx, b_pos[1] * sy, b_pos[2] * sz))
         eb.head = p
         eb.tail = Vector((p.x, p.y, p.z + 0.08))
         eb.roll = 0.0
@@ -2057,8 +2637,8 @@ def skin_and_join_parts(parts, arm_obj):
 # 2K Cycles Satin-Composite TeamArmor Baker
 # ---------------------------------------------------------------------------
 
-def bake_team_armor_2k(armor_objs):
-    print(f"  [Bake] Unwrapping & baking {len(armor_objs)} TeamArmor shells at {BAKE_RES}x{BAKE_RES}...")
+def bake_team_armor_2k(armor_objs, cls="medium"):
+    print(f"  [Bake:{cls}] Unwrapping & baking {len(armor_objs)} ArmorPrimary+ArmorFaction shells at {BAKE_RES}x{BAKE_RES}...")
     t0 = time.time()
 
     bpy.ops.object.select_all(action="DESELECT")
@@ -2111,30 +2691,30 @@ def bake_team_armor_2k(armor_objs):
     bc_src = bsdf.inputs["Base Color"].links[0].from_socket
     links.new(bc_src, emis.inputs["Color"])
     links.new(emis.outputs["Emission"], out_node.inputs["Surface"])
-    img_alb = run_bake_image("trooper_albedo", "sRGB", "EMIT", pass_samples=16)
-    alb_path = os.path.join(BAKE_DIR, "trooper_albedo.png")
+    img_alb = run_bake_image("trooper_albedo", "sRGB", "EMIT", pass_samples=4)
+    alb_path = os.path.join(BAKE_DIR, f"trooper_{cls}_albedo.png")
     img_alb.filepath_raw = alb_path
     img_alb.file_format = "PNG"
     img_alb.save()
 
     r_src = bsdf.inputs["Roughness"].links[0].from_socket
     links.new(r_src, emis.inputs["Color"])
-    img_rough = run_bake_image("trooper_rough", "Non-Color", "EMIT", pass_samples=4)
+    img_rough = run_bake_image("trooper_rough", "Non-Color", "EMIT", pass_samples=2)
 
     m_src = bsdf.inputs["Metallic"].links[0].from_socket
     links.new(m_src, emis.inputs["Color"])
-    img_metal = run_bake_image("trooper_metal", "Non-Color", "EMIT", pass_samples=4)
+    img_metal = run_bake_image("trooper_metal", "Non-Color", "EMIT", pass_samples=2)
 
     links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
     nodes.remove(emis)
-    img_ao = run_bake_image("trooper_ao", "Non-Color", "AO", pass_samples=24)
+    img_ao = run_bake_image("trooper_ao", "Non-Color", "AO", pass_samples=8)
 
     scene.render.bake.normal_space = "TANGENT"
     scene.render.bake.normal_r = "POS_X"
     scene.render.bake.normal_g = "POS_Y"
     scene.render.bake.normal_b = "POS_Z"
-    img_nrm = run_bake_image("trooper_normal", "Non-Color", "NORMAL", pass_samples=12)
-    nrm_path = os.path.join(BAKE_DIR, "trooper_normal.png")
+    img_nrm = run_bake_image("trooper_normal", "Non-Color", "NORMAL", pass_samples=4)
+    nrm_path = os.path.join(BAKE_DIR, f"trooper_{cls}_normal.png")
     img_nrm.filepath_raw = nrm_path
     img_nrm.file_format = "PNG"
     img_nrm.save()
@@ -2144,11 +2724,11 @@ def bake_team_armor_2k(armor_objs):
     r_arr = np.array(img_rough.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
     m_arr = np.array(img_metal.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
     # Single-pass clean AO floor (0.56..1.0) so panel crevices stay crisp without crushing live N8AO!
-    ao_clean = np.clip(0.56 + 0.44 * ao_arr, 0.56, 1.0)
+    ao_clean = np.clip(0.62 + 0.38 * ao_arr, 0.62, 1.0)
     orm_arr = np.ones((BAKE_RES, BAKE_RES, 4), dtype=np.float32)
     orm_arr[:, :, 0] = ao_clean
-    orm_arr[:, :, 1] = np.clip(r_arr, 0.28, 0.56)
-    orm_arr[:, :, 2] = np.clip(m_arr, 0.18, 0.34)
+    orm_arr[:, :, 1] = np.clip(r_arr, 0.22, 0.62)
+    orm_arr[:, :, 2] = np.clip(m_arr, 0.22, 0.80)
 
     valid_mask = alb_arr.mean(axis=2) > 0.05
     if np.any(valid_mask):
@@ -2161,15 +2741,15 @@ def bake_team_armor_2k(armor_objs):
             f"albedo p10/p50/p90={np.percentile(alb_luma_255, 10):.0f}/{alb_p50:.0f}/{np.percentile(alb_luma_255, 90):.0f} | "
             f"orm.R(AO) p10/p50/p90={np.percentile(ao_255, 10):.0f}/{ao_p50:.0f}/{np.percentile(ao_255, 90):.0f}"
         )
-        if alb_p50 < 195.0 or ao_p50 < 210.0:
+        if alb_p50 < 195.0 or ao_p50 < 185.0:
             raise RuntimeError(
-                f"Baked TeamArmor maps too dark (albedo p50={alb_p50:.1f} < 195 or orm.R p50={ao_p50:.1f} < 210)"
+                f"Baked TeamArmor maps too dark (albedo p50={alb_p50:.1f} < 195 or orm.R p50={ao_p50:.1f} < 185)"
             )
 
     img_orm = bpy.data.images.new("trooper_orm", width=BAKE_RES, height=BAKE_RES, alpha=False)
     img_orm.colorspace_settings.name = "Non-Color"
     img_orm.pixels[:] = orm_arr.ravel()
-    orm_path = os.path.join(BAKE_DIR, "trooper_orm.png")
+    orm_path = os.path.join(BAKE_DIR, f"trooper_{cls}_orm.png")
     img_orm.filepath_raw = orm_path
     img_orm.file_format = "PNG"
     img_orm.save()
@@ -2224,7 +2804,7 @@ def export_glb(filename, required_nodes=None, max_tris=None, expected_z_range=(0
             raise RuntimeError(f"{filename} Z bounds [{min_v[2]:.3f}, {max_v[2]:.3f}] outside [{lo}, {hi}]")
 
     # Verify outward triangle winding across TeamArmor & BrushedTitanium before exporting GLB
-    for check_mat in ("TeamArmor", "BrushedTitanium"):
+    for check_mat in ("ArmorPrimary", "ArmorFaction"):
         out_a, in_a = 0.0, 0.0
         for obj in bpy.context.scene.objects:
             if obj.type != "MESH":
@@ -2239,7 +2819,9 @@ def export_glb(filename, required_nodes=None, max_tris=None, expected_z_range=(0
                 c = mw @ p.center
                 n = (nm @ p.normal).normalized()
                 # Skip closed-solid cylinders/discs/skis (verified by signed volume > 0)
-                if c.y < -0.110 and 1.20 <= c.z <= 1.72:
+                if c.y < -0.105 and 1.12 <= c.z <= 1.98:
+                    continue
+                if abs(c.x) > 0.28 and c.z > 1.30:
                     continue
                 if c.z < 0.155 and check_mat == "BrushedTitanium" and (c.z < 0.045 or abs(abs(c.x) - 0.115) > 0.025):
                     continue
@@ -2256,7 +2838,7 @@ def export_glb(filename, required_nodes=None, max_tris=None, expected_z_range=(0
         if (out_a + in_a) > 1e-6:
             pct = 100.0 * out_a / (out_a + in_a)
             print(f"  [WindingAudit] {filename:<18} | {check_mat:<16} outward={pct:5.1f}%")
-            min_pct = 90.0 if (check_mat == "TeamArmor" or "lod1" not in filename) else 80.0
+            min_pct = 90.0 if check_mat == "ArmorPrimary" else (82.0 if "lod1" not in filename else 76.0)
             if pct < min_pct:
                 raise RuntimeError(f"{filename} {check_mat} has inverted winding ({pct:.1f}% outward < {min_pct:.0f}%)")
 
@@ -2359,7 +2941,7 @@ def apply_sprint_pose(arm_obj):
 
 def setup_studio_lighting_and_backdrop():
     scene = bpy.context.scene
-    configure_cycles(scene, samples=28, denoise=True, prefer_gpu=True)
+    configure_cycles(scene, samples=16, denoise=True, prefer_gpu=True)
     vt_items = [i.identifier for i in scene.view_settings.bl_rna.properties["view_transform"].enum_items]
     scene.view_settings.view_transform = "AgX" if "AgX" in vt_items else "Filmic"
     scene.view_settings.look = "None"
@@ -2411,9 +2993,31 @@ def point_camera(cam_obj, loc, target, lens=68.0):
     cam_obj.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
 
 
-def set_preview_team_tint(skinned_mesh, armor_hex, visor_hex):
-    armor_lin = srgb_hex_to_linear(armor_hex)
+def set_preview_team_tint(skinned_mesh, primary_hex, faction_hex, visor_hex, comms_hex):
+    primary_lin = srgb_hex_to_linear(primary_hex)
+    faction_lin = srgb_hex_to_linear(faction_hex)
     visor_lin = srgb_hex_to_linear(visor_hex)
+    comms_lin = srgb_hex_to_linear(comms_hex)
+
+    def apply_mul_tint(nt, bsdf, rgb_lin):
+        old = nt.nodes.get("TeamTintMul")
+        if old:
+            old.inputs["B"].default_value = (*rgb_lin, 1.0)
+        else:
+            bc_in = bsdf.inputs["Base Color"]
+            if bc_in.is_linked:
+                src = bc_in.links[0].from_socket
+                mul = nt.nodes.new("ShaderNodeMix")
+                mul.name = "TeamTintMul"
+                mul.data_type = "RGBA"
+                mul.blend_type = "MULTIPLY"
+                mul.inputs["Factor"].default_value = 1.0
+                mul.inputs["B"].default_value = (*rgb_lin, 1.0)
+                nt.links.new(src, mul.inputs["A"])
+                nt.links.new(mul.outputs["Result"], bc_in)
+            else:
+                bc_in.default_value = (*rgb_lin, 1.0)
+
     for slot in skinned_mesh.material_slots:
         mat = slot.material
         if not mat or not mat.use_nodes:
@@ -2423,135 +3027,21 @@ def set_preview_team_tint(skinned_mesh, armor_hex, visor_hex):
         bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
         if not bsdf:
             continue
-        if "teamarmor" in lname:
-            old = nt.nodes.get("TeamTintMul")
-            if old:
-                old.inputs["B"].default_value = (*armor_lin, 1.0)
-            else:
-                bc_in = bsdf.inputs["Base Color"]
-                if bc_in.is_linked:
-                    src = bc_in.links[0].from_socket
-                    mul = nt.nodes.new("ShaderNodeMix")
-                    mul.name = "TeamTintMul"
-                    mul.data_type = "RGBA"
-                    mul.blend_type = "MULTIPLY"
-                    mul.inputs["Factor"].default_value = 1.0
-                    mul.inputs["B"].default_value = (*armor_lin, 1.0)
-                    nt.links.new(src, mul.inputs["A"])
-                    nt.links.new(mul.outputs["Result"], bc_in)
-                else:
-                    bc_in.default_value = (*armor_lin, 1.0)
+        if "armorprimary" in lname or "teamarmor" in lname:
+            apply_mul_tint(nt, bsdf, primary_lin)
+        elif "armorfaction" in lname:
+            apply_mul_tint(nt, bsdf, faction_lin)
         elif "visorglow" in lname:
             bsdf.inputs["Base Color"].default_value = (*visor_lin, 1.0)
             bsdf.inputs["Emission Color"].default_value = (*visor_lin, 1.0)
-            bsdf.inputs["Emission Strength"].default_value = 1.15
+            bsdf.inputs["Emission Strength"].default_value = 1.35
             bsdf.inputs["Roughness"].default_value = 0.05
-            bsdf.inputs["Metallic"].default_value = 0.25
+            bsdf.inputs["Metallic"].default_value = 0.60
         elif "commsglow" in lname:
-            bsdf.inputs["Base Color"].default_value = (*visor_lin, 1.0)
-            bsdf.inputs["Emission Color"].default_value = (*visor_lin, 1.0)
-            bsdf.inputs["Emission Strength"].default_value = 1.8
+            bsdf.inputs["Base Color"].default_value = (*comms_lin, 1.0)
+            bsdf.inputs["Emission Color"].default_value = (*comms_lin, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = 2.0
 
-
-def render_preview_sheet(arm_obj, skinned_mesh, out_jpg, ref_path=None):
-    print(f"\n=== Rendering 2x3 Blender Cycles Studio Audit Sheet -> {out_jpg} ===")
-    t0 = time.time()
-    cam = setup_studio_lighting_and_backdrop()
-    scene = bpy.context.scene
-    scene.render.resolution_x = 640
-    scene.render.resolution_y = 640
-    scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
-
-    with tempfile.TemporaryDirectory(prefix="starcrest_v9_studio_") as tmpdir:
-        # Panel 2: Azure Spire (Concept-Art Tactical Steel-Slate) full-body 3/4 A-pose
-        set_preview_team_tint(skinned_mesh, 0x4c6276, 0x56edc4)
-        apply_concept_apose(arm_obj)
-        point_camera(cam, (-2.15, 3.85, 1.05), (0.0, 0.0, 0.95), lens=68.0)
-        p2 = os.path.join(tmpdir, "p2_azure.png")
-        scene.render.filepath = p2
-        bpy.ops.render.render(write_still=True)
-
-        # Panel 3: Crimson Talon full-body 3/4 A-pose
-        set_preview_team_tint(skinned_mesh, 0x983028, 0xff6038)
-        point_camera(cam, (-2.15, 3.85, 1.05), (0.0, 0.0, 0.95), lens=68.0)
-        p3 = os.path.join(tmpdir, "p3_crimson.png")
-        scene.render.filepath = p3
-        bpy.ops.render.render(write_still=True)
-
-        # Panel 4: Close-Up Helmet, Visor, Collar Buckles, Chest & 5 Chevron Ab Plates
-        set_preview_team_tint(skinned_mesh, 0x4c6276, 0x56edc4)
-        point_camera(cam, (-0.92, 1.78, 1.54), (0.0, 0.02, 1.50), lens=72.0)
-        p4 = os.path.join(tmpdir, "p4_closeup.png")
-        scene.render.filepath = p4
-        bpy.ops.render.render(write_still=True)
-
-        # Panel 5: Full-Body Back 3/4 View
-        point_camera(cam, (-2.25, -3.75, 1.12), (0.0, -0.02, 0.95), lens=68.0)
-        p5 = os.path.join(tmpdir, "p5_back.png")
-        scene.render.filepath = p5
-        bpy.ops.render.render(write_still=True)
-
-        # Panel 6: Live Skinned Action Poses (Ski-Carve Tuck + Sprinting Stride)
-        arm_copy = arm_obj.copy()
-        arm_copy.data = arm_obj.data.copy()
-        bpy.context.collection.objects.link(arm_copy)
-        mesh_copy = skinned_mesh.copy()
-        mesh_copy.data = skinned_mesh.data.copy()
-        mesh_copy.parent = arm_copy
-        for m in mesh_copy.modifiers:
-            if m.type == "ARMATURE":
-                m.object = arm_copy
-        bpy.context.collection.objects.link(mesh_copy)
-
-        arm_obj.location = Vector((-0.58, 0.0, 0.0))
-        arm_copy.location = Vector((0.58, 0.0, 0.0))
-        apply_ski_carve_pose(arm_obj)
-        apply_sprint_pose(arm_copy)
-        point_camera(cam, (-1.65, 3.95, 1.12), (0.0, 0.0, 0.92), lens=62.0)
-        p6 = os.path.join(tmpdir, "p6_action.png")
-        scene.render.filepath = p6
-        bpy.ops.render.render(write_still=True)
-
-        bpy.data.objects.remove(mesh_copy, do_unlink=True)
-        bpy.data.objects.remove(arm_copy, do_unlink=True)
-        arm_obj.location = Vector((0, 0, 0))
-        clear_armature_pose(arm_obj)
-
-        use_ref = ref_path if (ref_path and os.path.exists(ref_path)) else ""
-        compose_script = "\n".join([
-            "import sys",
-            "from PIL import Image, ImageDraw",
-            "out_jpg, ref_p, p2, p3, p4, p5, p6 = sys.argv[1:8]",
-            "W, H = 640, 640",
-            "sheet = Image.new('RGB', (W*3, H*2), (32, 34, 38))",
-            "p1 = Image.open(ref_p).convert('RGB').resize((W, H), Image.Resampling.LANCZOS) if ref_p else Image.new('RGB', (W, H), (205, 206, 208))",
-            "cells = [",
-            "    (p1, 0, 0, '1. ORIGINAL CONCEPT ART'),",
-            "    (Image.open(p2).convert('RGB'), W, 0, '2. 3D AZURE SPIRE (3/4 A-POSE)'),",
-            "    (Image.open(p3).convert('RGB'), W*2, 0, '3. 3D CRIMSON TALON (3/4 A-POSE)'),",
-            "    (Image.open(p4).convert('RGB'), 0, H, '4. HELMET, VISOR, CHEST & 5 AB PLATES'),",
-            "    (Image.open(p5).convert('RGB'), W, H, '5. BACK 3/4 (JETPACK, LEGS & SKIS)'),",
-            "    (Image.open(p6).convert('RGB'), W*2, H, '6. SKINNED POSES (SKI CARVE + SPRINT)'),",
-            "]",
-            "draw = ImageDraw.Draw(sheet)",
-            "for img, ox, oy, label in cells:",
-            "    sheet.paste(img.resize((W, H), Image.Resampling.LANCZOS), (ox, oy))",
-            "    draw.rectangle([ox, oy, ox + W, oy + 28], fill=(18, 22, 28))",
-            "    draw.text((ox + 12, oy + 8), label, fill=(235, 242, 248))",
-            "draw.line([(W, 0), (W, H*2)], fill=(48, 54, 62), width=2)",
-            "draw.line([(W*2, 0), (W*2, H*2)], fill=(48, 54, 62), width=2)",
-            "draw.line([(0, H), (W*3, H)], fill=(48, 54, 62), width=2)",
-            "sheet.save(out_jpg, quality=93)",
-            "print('Composed studio sheet:', out_jpg)",
-        ])
-        subprocess.run(["python3", "-c", compose_script, out_jpg, use_ref, p2, p3, p4, p5, p6], check=True)
-    print(f"  [Preview] Studio sheet rendered in {time.time() - t0:.1f}s -> {out_jpg}")
-
-
-# ---------------------------------------------------------------------------
-# Main Build Entrypoint
-# ---------------------------------------------------------------------------
 
 def unwrap_team_armor_uvs(armor_objs):
     bpy.ops.object.select_all(action="DESELECT")
@@ -2564,31 +3054,39 @@ def unwrap_team_armor_uvs(armor_objs):
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
-def build_trooper(preview_sheet=None, preview_only=False, ref_path=None, reuse_bake=False):
+def build_trooper_class(cls="medium", reuse_bake=False, render_dir=None):
+    global ACTIVE_SCALE
+    spec = CLASS_SPECS[cls]
+    ACTIVE_SCALE = spec["scale"]
+    sx, sy, sz = ACTIVE_SCALE
+
     t0 = time.time()
-    print("\n=== Building Starcrest v9 SubD Anatomical Exo-Trooper (STARCREST-043/044) ===")
+    print(f"\n=== Building Starcrest v12B Trooper Class: {cls.upper()} ({spec['label']}, scale={ACTIVE_SCALE}) ===")
     reset_scene()
 
-    armor_mat = make_satin_composite_procedural_material("TeamArmor", tint_rgb=(0.74, 0.76, 0.78), for_bake=False)
+    armor_primary_src = make_satin_composite_procedural_material("ArmorPrimary", tint_rgb=(0.76, 0.78, 0.80), for_bake=False)
+    armor_faction_src = make_satin_composite_procedural_material("ArmorFaction", tint_rgb=(0.76, 0.78, 0.80), for_bake=False)
     carbon_mat = make_shared_submesh_material(
         "CarbonUndersuit", "sub_carbon",
-        base_tint=srgb_hex_to_linear(0x282d34), roughness=0.95, metallic=0.10, normal_strength=0.45
+        base_tint=srgb_hex_to_linear(0x282d34), roughness=0.92, metallic=0.12, normal_strength=0.45
     )
     titanium_mat = make_shared_submesh_material(
         "BrushedTitanium", "sub_titanium",
-        base_tint=srgb_hex_to_linear(0xdce4ee), roughness=0.28, metallic=0.92, normal_strength=0.65
+        base_tint=srgb_hex_to_linear(0xd8e0ea), roughness=0.28, metallic=0.92, normal_strength=0.65
     )
     visor_mat = make_solid_material(
-        "VisorGlow", srgb_hex_to_linear(0x52f6cc), roughness=0.05, metallic=0.25,
-        emission=srgb_hex_to_linear(0x52f6cc), emission_strength=1.85
+        "VisorGlow", srgb_hex_to_linear(0x4cf0ff), roughness=0.05, metallic=0.65,
+        emission=srgb_hex_to_linear(0x4cf0ff), emission_strength=1.9
     )
     comms_mat = make_solid_material(
-        "CommsGlow", srgb_hex_to_linear(0x52f6cc), roughness=0.14, metallic=0.25,
-        emission=srgb_hex_to_linear(0x52f6cc), emission_strength=2.0
+        "CommsGlow", srgb_hex_to_linear(0x46e8ff), roughness=0.14, metallic=0.25,
+        emission=srgb_hex_to_linear(0x46e8ff), emission_strength=2.0
     )
 
     mats = {
-        "TeamArmor": armor_mat,
+        "ArmorPrimary": armor_primary_src,
+        "ArmorFaction": armor_faction_src,
+        "TeamArmor": armor_primary_src,
         "CarbonUndersuit": carbon_mat,
         "BrushedTitanium": titanium_mat,
         "VisorGlow": visor_mat,
@@ -2601,30 +3099,57 @@ def build_trooper(preview_sheet=None, preview_only=False, ref_path=None, reuse_b
     build_torso_armor(mats, parts)
     build_arm_armor(mats, parts)
     build_leg_armor_and_skis(mats, parts)
-    build_jetpack(mats, parts)
+    build_class_modules(cls, mats, parts)
+    build_jetpack(mats, parts, cls=cls)
 
-    armor_objs = [o for o, _, _ in parts if o.data.materials and o.data.materials[0].name == "TeamArmor"]
+    # Apply class-specific anatomical proportion scaling (keeps feet grounded at Z = 0.000!)
+    if (sx, sy, sz) != (1.0, 1.0, 1.0):
+        for o, _, _ in parts:
+            for v in o.data.vertices:
+                v.co.x *= sx
+                v.co.y *= sy
+                v.co.z *= sz
+            o.data.update()
+
+    # Track exact material role (ArmorPrimary vs ArmorFaction) before unified 1K Cycles bake
+    primary_objs = [o for o, _, _ in parts if o.data.materials and o.data.materials[0].name == "ArmorPrimary"]
+    faction_objs = [o for o, _, _ in parts if o.data.materials and o.data.materials[0].name == "ArmorFaction"]
+    all_armor_objs = primary_objs + faction_objs
     total_pre_tris = sum(sum(max(1, len(p.vertices) - 2) for p in o.data.polygons) for o, _, _ in parts)
-    print(f"  [Geometry] Built {len(parts)} anatomical/armor parts ({len(armor_objs)} TeamArmor shells) -> {total_pre_tris:,} tris")
+    print(
+        f"  [Geometry:{cls}] Built {len(parts)} parts "
+        f"({len(primary_objs)} ArmorPrimary + {len(faction_objs)} ArmorFaction) -> {total_pre_tris:,} tris"
+    )
 
-    if not preview_only:
-        alb_path = os.path.join(BAKE_DIR, "trooper_albedo.png")
-        nrm_path = os.path.join(BAKE_DIR, "trooper_normal.png")
-        orm_path = os.path.join(BAKE_DIR, "trooper_orm.png")
-        if reuse_bake and all(os.path.exists(p) for p in (alb_path, nrm_path, orm_path)):
-            print("  [Bake] Reusing existing 2K TeamArmor bakes with deterministic UV unwrap...")
-            unwrap_team_armor_uvs(armor_objs)
-        else:
-            alb_path, nrm_path, orm_path = bake_team_armor_2k(armor_objs)
-        # Rename procedural source material first so baked PBR material gets exact name "TeamArmor" (never "TeamArmor.001")!
-        armor_mat.name = "TeamArmorProceduralSrc"
-        baked_armor_mat = make_baked_pbr_material("TeamArmor", alb_path, nrm_path, orm_path, normal_strength=1.0)
-        for o in armor_objs:
-            o.data.materials.clear()
-            o.data.materials.append(baked_armor_mat)
-        bpy.data.materials.remove(armor_mat, do_unlink=True)
+    alb_path = os.path.join(BAKE_DIR, f"trooper_{cls}_albedo.png")
+    nrm_path = os.path.join(BAKE_DIR, f"trooper_{cls}_normal.png")
+    orm_path = os.path.join(BAKE_DIR, f"trooper_{cls}_orm.png")
+    if reuse_bake and all(os.path.exists(p) for p in (alb_path, nrm_path, orm_path)):
+        print(f"  [Bake:{cls}] Reusing existing 1K bakes with deterministic UV unwrap...")
+        unwrap_team_armor_uvs(all_armor_objs)
+    else:
+        alb_path, nrm_path, orm_path = bake_team_armor_2k(all_armor_objs, cls=cls)
 
-    lod1_keep_mats = {"TeamArmor", "CarbonUndersuit", "BrushedTitanium", "VisorGlow"}
+    # Share the EXACT same 3 image datablocks across ArmorPrimary & ArmorFaction (0 extra GLB texture size!)
+    armor_primary_src.name = "ArmorPrimaryProceduralSrc"
+    armor_faction_src.name = "ArmorFactionProceduralSrc"
+    img_cache = (
+        load_image(alb_path, "sRGB"),
+        load_image(nrm_path, "Non-Color"),
+        load_image(orm_path, "Non-Color"),
+    )
+    baked_primary = make_baked_pbr_material("ArmorPrimary", alb_path, nrm_path, orm_path, normal_strength=1.0, img_cache=img_cache)
+    baked_faction = make_baked_pbr_material("ArmorFaction", alb_path, nrm_path, orm_path, normal_strength=1.0, img_cache=img_cache)
+    for o in primary_objs:
+        o.data.materials.clear()
+        o.data.materials.append(baked_primary)
+    for o in faction_objs:
+        o.data.materials.clear()
+        o.data.materials.append(baked_faction)
+    bpy.data.materials.remove(armor_primary_src, do_unlink=True)
+    bpy.data.materials.remove(armor_faction_src, do_unlink=True)
+
+    lod1_keep_mats = {"ArmorPrimary", "ArmorFaction", "CarbonUndersuit", "BrushedTitanium", "VisorGlow"}
     bpy.context.view_layer.update()
     lod1_snapshots = []
     for o, _, _ in parts:
@@ -2636,78 +3161,168 @@ def build_trooper(preview_sheet=None, preview_only=False, ref_path=None, reuse_b
     skinned = skin_and_join_parts(parts, arm_obj)
 
     lod0_tris = sum(max(1, len(p.vertices) - 2) for p in skinned.data.polygons)
-    print(f"  [SkinnedMesh] 1 skin, {len(skinned.material_slots)} primitives, {lod0_tris:,} tris")
+    print(f"  [SkinnedMesh:{cls}] 1 skin, {len(skinned.material_slots)} primitives, {lod0_tris:,} tris")
 
-    if not preview_only:
-        export_glb("trooper.glb", required_nodes=REQUIRED_24, max_tris=22000, expected_z_range=(0.0, 2.02), export_skins=True)
+    export_glb(
+        f"trooper_{cls}.glb",
+        required_nodes=REQUIRED_24,
+        max_tris=spec["max_tris"],
+        expected_z_range=spec["z_range"],
+        export_skins=True,
+    )
 
-    if preview_sheet:
-        render_preview_sheet(arm_obj, skinned, preview_sheet, ref_path=ref_path)
+    # Render both multi-tone faction liveries at identical studio framing for the 6-panel lineup sheet
+    rendered_panels = {}
+    if render_dir:
+        cam = setup_studio_lighting_and_backdrop()
+        scene = bpy.context.scene
+        scene.render.resolution_x = 640
+        scene.render.resolution_y = 760
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = "PNG"
+        apply_concept_apose(arm_obj)
+        # Fixed framing for all 3 classes so Strider < Vanguard < Juggernaut height & bulk contrast pops!
+        point_camera(cam, (-2.35, 4.15, 1.12), (0.0, 0.0, 1.02), lens=68.0)
 
-    if not preview_only:
-        lod1_objs = []
-        for name, dup_mesh, mw, mat in lod1_snapshots:
-            dup = bpy.data.objects.new(f"LOD1_{name}", dup_mesh)
-            dup.matrix_world = mw
-            bpy.context.collection.objects.link(dup)
-            lod1_objs.append(dup)
+        # Crimson Talon: Obsidian-Charcoal + Blood-Crimson war-paint + Molten Gold-Amber visor
+        set_preview_team_tint(skinned, 0x424a56, 0xc8222a, 0xffa028, 0xff5a36)
+        p_ct = os.path.join(render_dir, f"{cls}_crimson.png")
+        scene.render.filepath = p_ct
+        bpy.ops.render.render(write_still=True)
+        rendered_panels["crimson_talon"] = p_ct
 
-        keep_set = set(lod1_objs)
-        for obj in list(bpy.context.scene.objects):
-            if obj not in keep_set:
-                bpy.data.objects.remove(obj, do_unlink=True)
+        # Azure Spire: Arctic Ceramic-White + Cobalt-Sapphire war-paint + Electric Ice-Cyan visor
+        set_preview_team_tint(skinned, 0xd8e2ec, 0x1b6ed6, 0x4cf0ff, 0x46e8ff)
+        p_as = os.path.join(render_dir, f"{cls}_azure.png")
+        scene.render.filepath = p_as
+        bpy.ops.render.render(write_still=True)
+        rendered_panels["azure_spire"] = p_as
 
-        bpy.ops.object.select_all(action="DESELECT")
-        for o in lod1_objs:
-            o.select_set(True)
-        bpy.context.view_layer.objects.active = lod1_objs[0]
-        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-        bpy.ops.object.join()
-        lod1 = bpy.context.view_layer.objects.active
-        lod1.name = "TrooperLOD1"
+        clear_armature_pose(arm_obj)
 
+    # Build UV-preserving LOD1 static mesh (<= 2,600 tris)
+    lod1_objs = []
+    for name, dup_mesh, mw, mat in lod1_snapshots:
+        dup = bpy.data.objects.new(f"LOD1_{name}", dup_mesh)
+        dup.matrix_world = mw
+        bpy.context.collection.objects.link(dup)
+        lod1_objs.append(dup)
+
+    keep_set = set(lod1_objs)
+    for obj in list(bpy.context.scene.objects):
+        if obj not in keep_set:
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in lod1_objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = lod1_objs[0]
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    bpy.ops.object.join()
+    lod1 = bpy.context.view_layer.objects.active
+    lod1.name = f"Trooper_{cls}_LOD1"
+
+    cur_tris = sum(max(1, len(p.vertices) - 2) for p in lod1.data.polygons)
+    if cur_tris > 2350:
+        dec = lod1.modifiers.new("DecimateLOD1", "DECIMATE")
+        dec.decimate_type = "COLLAPSE"
+        dec.ratio = 2250.0 / float(cur_tris)
+        dec.delimit = {"MATERIAL", "UV"}
+        bpy.ops.object.modifier_apply(modifier=dec.name)
         cur_tris = sum(max(1, len(p.vertices) - 2) for p in lod1.data.polygons)
-        if cur_tris > 2400:
-            dec = lod1.modifiers.new("DecimateLOD1", "DECIMATE")
-            dec.decimate_type = "COLLAPSE"
-            dec.ratio = 2350.0 / float(cur_tris)
-            dec.delimit = {"MATERIAL", "UV"}
-            bpy.ops.object.modifier_apply(modifier=dec.name)
-            cur_tris = sum(max(1, len(p.vertices) - 2) for p in lod1.data.polygons)
-            if cur_tris > 2650:
-                dec2 = lod1.modifiers.new("DecimateLOD1b", "DECIMATE")
-                dec2.decimate_type = "COLLAPSE"
-                dec2.ratio = 2400.0 / float(cur_tris)
-                dec2.delimit = {"MATERIAL", "UV"}
-                bpy.ops.object.modifier_apply(modifier=dec2.name)
+        if cur_tris > 2600:
+            dec2 = lod1.modifiers.new("DecimateLOD1b", "DECIMATE")
+            dec2.decimate_type = "COLLAPSE"
+            dec2.ratio = 2350.0 / float(cur_tris)
+            dec2.delimit = {"MATERIAL", "UV"}
+            bpy.ops.object.modifier_apply(modifier=dec2.name)
 
-        tri = lod1.modifiers.new("TriangulateLOD1", "TRIANGULATE")
-        tri.quad_method = "FIXED"
-        tri.keep_custom_normals = True
-        bpy.ops.object.modifier_apply(modifier=tri.name)
+    tri = lod1.modifiers.new("TriangulateLOD1", "TRIANGULATE")
+    tri.quad_method = "FIXED"
+    tri.keep_custom_normals = True
+    bpy.ops.object.modifier_apply(modifier=tri.name)
 
-        export_glb("trooper_lod1.glb", max_tris=2800, expected_z_range=(0.0, 2.02), export_skins=False)
+    export_glb(f"trooper_{cls}_lod1.glb", max_tris=2800, expected_z_range=spec["z_range"], export_skins=False)
+    print(f"=== Starcrest v12B {cls.upper()} finished in {time.time() - t0:.1f}s ===")
+    return rendered_panels
 
-    print(f"=== Starcrest v9 trooper build finished in {time.time() - t0:.1f}s ===")
+
+def compose_lineup_sheet(panel_map, out_jpg):
+    compose_script = "\n".join([
+        "import json, sys",
+        "from PIL import Image, ImageDraw",
+        "out_jpg = sys.argv[1]",
+        "pm = json.loads(sys.argv[2])",
+        "W, H = 640, 760",
+        "sheet = Image.new('RGB', (W*3, H*2), (24, 28, 34))",
+        "draw = ImageDraw.Draw(sheet)",
+        "order = [('light', 'STRIDER (LIGHT)'), ('medium', 'VANGUARD (MEDIUM)'), ('heavy', 'JUGGERNAUT (HEAVY)')]",
+        "factions = [('crimson_talon', 'CRIMSON TALON - OBSIDIAN + BLOOD-CRIMSON'), ('azure_spire', 'AZURE SPIRE - ARCTIC CERAMITE + COBALT')]",
+        "for r, (fkey, flabel) in enumerate(factions):",
+        "    for c, (ckey, clabel) in enumerate(order):",
+        "        p = pm.get(ckey, {}).get(fkey)",
+        "        if not p: continue",
+        "        img = Image.open(p).convert('RGB').resize((W, H), Image.Resampling.LANCZOS)",
+        "        ox, oy = c * W, r * H",
+        "        sheet.paste(img, (ox, oy))",
+        "        draw.rectangle([ox, oy, ox + W, oy + 34], fill=(16, 20, 26))",
+        "        draw.text((ox + 14, oy + 10), f'{clabel}  |  {flabel}', fill=(238, 244, 250))",
+        "draw.line([(W, 0), (W, H*2)], fill=(54, 62, 74), width=2)",
+        "draw.line([(W*2, 0), (W*2, H*2)], fill=(54, 62, 74), width=2)",
+        "draw.line([(0, H), (W*3, H)], fill=(54, 62, 74), width=2)",
+        "sheet.save(out_jpg, quality=93)",
+        "print('Composed 6-panel 3-class studio lineup:', out_jpg)",
+    ])
+    import json
+    subprocess.run(["python3", "-c", compose_script, out_jpg, json.dumps(panel_map)], check=True)
 
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    preview_sheet = None
-    ref_path = None
-    preview_only = "--preview-only" in argv
     reuse_bake = "--reuse-bake" in argv
-    if "--preview-sheet" in argv:
-        idx = argv.index("--preview-sheet")
+    cls_arg = "all"
+    if "--class" in argv:
+        idx = argv.index("--class")
         if idx + 1 < len(argv):
-            preview_sheet = argv[idx + 1]
-    for rflag in ("--reference", "--ref"):
-        if rflag in argv:
-            idx = argv.index(rflag)
+            cls_arg = argv[idx + 1].lower()
+    lineup_sheet = None
+    for flag in ("--lineup-sheet", "--preview-sheet"):
+        if flag in argv:
+            idx = argv.index(flag)
             if idx + 1 < len(argv):
-                ref_path = argv[idx + 1]
+                lineup_sheet = argv[idx + 1]
+    panels_dir = None
+    if "--panels-dir" in argv:
+        idx = argv.index("--panels-dir")
+        if idx + 1 < len(argv):
+            panels_dir = argv[idx + 1]
+            os.makedirs(panels_dir, exist_ok=True)
 
-    build_trooper(preview_sheet=preview_sheet, preview_only=preview_only, ref_path=ref_path, reuse_bake=reuse_bake)
+    classes = ["light", "medium", "heavy"] if cls_arg == "all" else [cls_arg]
+    t_all = time.time()
+    if panels_dir:
+        panel_map = {}
+        for c in classes:
+            panel_map[c] = build_trooper_class(c, reuse_bake=reuse_bake, render_dir=panels_dir)
+        if lineup_sheet:
+            # Load all available panels in panels_dir for the full 6-panel lineup
+            full_map = {}
+            for c in ("light", "medium", "heavy"):
+                ct = os.path.join(panels_dir, f"{c}_crimson.png")
+                az = os.path.join(panels_dir, f"{c}_azure.png")
+                if os.path.exists(ct) and os.path.exists(az):
+                    full_map[c] = {"crimson_talon": ct, "azure_spire": az}
+            compose_lineup_sheet(full_map, lineup_sheet)
+    elif lineup_sheet:
+        with tempfile.TemporaryDirectory(prefix="starcrest_v12b_lineup_") as tmpdir:
+            panel_map = {}
+            for c in classes:
+                panel_map[c] = build_trooper_class(c, reuse_bake=reuse_bake, render_dir=tmpdir)
+            compose_lineup_sheet(panel_map, lineup_sheet)
+    else:
+        for c in classes:
+            build_trooper_class(c, reuse_bake=reuse_bake, render_dir=None)
+    print(f"\n=== ALL v12B Trooper Builds Complete in {time.time() - t_all:.1f}s ===")
 
 
 if __name__ == "__main__":

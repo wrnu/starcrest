@@ -5,10 +5,12 @@ import {
   createStructureDamageHooks,
   damageGenerator,
   damageRadar,
+  damageTerminal,
   damageTurret,
   GENERATOR_BACKUP_DELAY_SEC,
   GENERATOR_MAX_HP,
   getTeamRadarRange,
+  INDOOR_TURRET_RANGE,
   RADAR_MAX_HP,
   RADAR_ONLINE_THRESHOLD,
   RADAR_RANGE_OFFLINE,
@@ -16,11 +18,14 @@ import {
   repairGenerator,
   stepBaseSystems,
   syncBasePowerFlags,
+  TERMINAL_MAX_HP,
+  TERMINAL_ONLINE_THRESHOLD,
   TURRET_MAX_HP,
   TURRET_ONLINE_THRESHOLD,
   type BaseSystemEvent,
 } from '../baseSystems';
 import { BASES, createBaseColliders, PHYSICS, WEAPONS } from '../config';
+import { isColliderSolidForTeam } from '../physics';
 import { MatchSimulation } from '../sim';
 import type { ProjectileState } from '../types';
 import { stepActorPack, stepProjectiles, type WeaponEvent } from '../weapons';
@@ -316,5 +321,86 @@ describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
     sim.respawnActor(player);
     expect(player.alive).toBe(true);
     expect(player.health).toBe(195);
+  });
+
+  it('supports Indoor Gen-Room Turret (turrets[2]), individually destructible/repairable Inventory Terminals, and clean bunker spawns (STARCREST-074)', () => {
+    const colliders = createBaseColliders();
+    const state = createBaseSystemsState();
+    const events: BaseSystemEvent[] = [];
+
+    for (const team of ['crimson_talon', 'azure_spire'] as const) {
+      const sys = state.teams[team];
+      expect(sys.turrets.length).toBe(3);
+      expect(sys.turrets[2].indoor).toBe(true);
+      expect(sys.turrets[2].id).toBe(`${team}_turret_2`);
+      expect(sys.terminals.length).toBe(2);
+      expect(sys.terminals[0].maxHealth).toBe(TERMINAL_MAX_HP);
+      expect(sys.terminals[0].powered).toBe(true);
+
+      // Zero spawn points may overlap any solid bunker/platform collider!
+      for (const sp of BASES[team].spawns) {
+        for (const box of colliders.boxes) {
+          if (!isColliderSolidForTeam(box, team, { crimson_talon: true, azure_spire: true })) continue;
+          const overlapX = sp.x + PHYSICS.PLAYER_RADIUS > box.minX && sp.x - PHYSICS.PLAYER_RADIUS < box.maxX;
+          const overlapZ = sp.z + PHYSICS.PLAYER_RADIUS > box.minZ && sp.z - PHYSICS.PLAYER_RADIUS < box.maxZ;
+          const overlapY = sp.y + PHYSICS.PLAYER_HEIGHT > box.minY + 0.05 && sp.y < box.maxY - 0.05;
+          expect(overlapX && overlapY && overlapZ, `${team} spawn (${sp.x},${sp.y},${sp.z}) overlaps collider`).toBe(false);
+        }
+      }
+    }
+
+    // Destroying Terminal 0 takes ONLY Terminal 0 offline while Terminal 1 stays usable; Repair Pack restores at 50% threshold
+    const ctSys = state.teams.crimson_talon;
+    const term0Pos = ctSys.terminals[0].pos;
+    const term1Pos = ctSys.terminals[1].pos;
+    expect(damageTerminal(state, ctSys.terminals[0], TERMINAL_MAX_HP, 'enemy', events)).toBe(true);
+    syncBasePowerFlags(state);
+    expect(ctSys.terminals[0].destroyed).toBe(true);
+    expect(ctSys.terminals[0].powered).toBe(false);
+    expect(ctSys.terminals[1].powered).toBe(true);
+    expect(events.some((e) => e.type === 'terminal_down')).toBe(true);
+
+    const sim = new MatchSimulation({ seed: 212, teamSize: 2, botBackfill: false });
+    const eng = sim.addHumanPlayer('eng', 'Engineer', 'crimson_talon');
+    eng.pos = { ...term0Pos };
+    expect(canActorSwapLoadout(state, eng)).toBe(false);
+    eng.pos = { ...term1Pos };
+    expect(canActorSwapLoadout(state, eng)).toBe(true);
+
+    // Repair Terminal 0 via Repair Pack
+    eng.pos = { x: term0Pos.x + 2.5, y: term0Pos.y, z: term0Pos.z };
+    eng.pack = 'repair';
+    const hooks = createStructureDamageHooks(state, events);
+    const lookAtTerm0 = { x: -1, y: 0.25, z: 0 };
+    const wev: WeaponEvent[] = [];
+    for (let tick = 0; tick < 220; tick++) {
+      eng.energy = 100;
+      eng.packActive = true;
+      stepActorPack(eng, false, lookAtTerm0, [], PHYSICS.FIXED_DT, wev, hooks);
+      syncBasePowerFlags(state);
+    }
+    expect(ctSys.terminals[0].health).toBeGreaterThanOrEqual(TERMINAL_ONLINE_THRESHOLD);
+    expect(ctSys.terminals[0].destroyed).toBe(false);
+    expect(ctSys.terminals[0].powered).toBe(true);
+    expect(events.some((e) => e.type === 'terminal_up')).toBe(true);
+
+    // Indoor Gen-Room Turret piloting via Command Circuit + auto-engagement inside chamber
+    expect(sim.setTurretControl(eng.id, 'crimson_talon_turret_2')).toBe(true);
+    expect(eng.controlledTurretId).toBe('crimson_talon_turret_2');
+    expect(sim.setTurretControl(eng.id, null)).toBe(true);
+
+    const indoorTur = state.teams.crimson_talon.turrets[2];
+    const raider = sim.addHumanPlayer('raider', 'Raider', 'azure_spire');
+    raider.pos = { x: 0, y: 18.0, z: BASES.crimson_talon.center.z + 32.0 };
+    const distToTurret = Math.hypot(raider.pos.x - indoorTur.pos.x, raider.pos.z - indoorTur.pos.z);
+    expect(distToTurret).toBeLessThan(INDOOR_TURRET_RANGE);
+    const proj: ProjectileState[] = [];
+    const nextProjId = { value: 1 };
+    const turWev: WeaponEvent[] = [];
+    for (let tick = 0; tick < 120; tick++) {
+      stepBaseSystems(state, [raider], proj, nextProjId, colliders, PHYSICS.FIXED_DT, turWev);
+    }
+    expect(indoorTur.targetId).toBe(raider.id);
+    expect(proj.length).toBeGreaterThan(0);
   });
 });

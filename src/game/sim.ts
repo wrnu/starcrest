@@ -3,6 +3,7 @@ import {
   createBaseSystemsState,
   createStructureDamageHooks,
   findActorTerminal,
+  getActiveForceFields,
   stepBaseSystems,
   TURRET_BOLT_DAMAGE,
   TURRET_BOLT_SPEED,
@@ -832,7 +833,7 @@ export class MatchSimulation {
         return {
           kind: 'base',
           id: t.id,
-          label: `BASE TURRET ${i + 1}`,
+          label: t.indoor ? 'INDOOR TURRET' : `BASE TURRET ${i + 1}`,
           pos: t.pos,
           yaw: t.yaw,
           pitch: t.pitch,
@@ -846,7 +847,7 @@ export class MatchSimulation {
           boltSpeed: TURRET_BOLT_SPEED,
           boltDamage: TURRET_BOLT_DAMAGE,
           fireCooldown: TURRET_FIRE_COOLDOWN,
-          muzzleYOffset: 1.85,
+          muzzleYOffset: t.indoor ? -0.45 : 1.85,
         };
       }
     }
@@ -1295,6 +1296,7 @@ export class MatchSimulation {
     const leadEvents: WeaponEvent[] = [];
     const baseEvents: BaseSystemEvent[] = [];
     const actionCtfEvents: CtfEvent[] = [];
+    const activeForceFields = getActiveForceFields(this.baseSystems);
 
     const structureHooks = createStructureDamageHooks(this.baseSystems, baseEvents, {
       deployables: this.deployables,
@@ -1311,7 +1313,8 @@ export class MatchSimulation {
           this.actors,
           this.colliders,
           structureHooks,
-          evs
+          evs,
+          getActiveForceFields(this.baseSystems)
         ),
       getBeaconDamageMult: (victim, attackerTeam) =>
         isActorTaggedByBeacon(victim, attackerTeam, this.beacons) ? BEACON.damageBonusMult : 1.0,
@@ -1374,7 +1377,14 @@ export class MatchSimulation {
                 pitch: actor.pitch,
                 fire: false,
               };
-              stepActorPhysics(actor, frozenInput, dt, this.colliders, this.scratchPhysicsResult);
+              stepActorPhysics(
+                actor,
+                frozenInput,
+                dt,
+                this.colliders,
+                this.scratchPhysicsResult,
+                activeForceFields
+              );
               this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
               updateWeaponCooldowns(actor, false, dt);
               this.stepActorRepairKit(actor, Boolean(rawInput.useRepairKit), dt, fireEvents);
@@ -1392,10 +1402,11 @@ export class MatchSimulation {
                   y: tur.pos.y + tur.muzzleYOffset,
                   z: tur.pos.z,
                 };
+                const barrelLead = tur.muzzleYOffset < 0 ? 1.35 : 2.1;
                 const spawnPos: Vec3 = {
-                  x: muzzleOrigin.x + fx * 2.1,
-                  y: muzzleOrigin.y + fy * 2.1,
-                  z: muzzleOrigin.z + fz * 2.1,
+                  x: muzzleOrigin.x + fx * barrelLead,
+                  y: muzzleOrigin.y + fy * barrelLead,
+                  z: muzzleOrigin.z + fz * barrelLead,
                 };
                 const vel: Vec3 = {
                   x: fx * tur.boltSpeed,
@@ -1432,7 +1443,14 @@ export class MatchSimulation {
             }
           }
 
-          stepActorPhysics(actor, rawInput, dt, this.colliders, this.scratchPhysicsResult);
+          stepActorPhysics(
+            actor,
+            rawInput,
+            dt,
+            this.colliders,
+            this.scratchPhysicsResult,
+            activeForceFields
+          );
           this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
           if (!actor.alive) break;
 
@@ -1464,7 +1482,14 @@ export class MatchSimulation {
           }
 
           if (rawInput.passFlag) {
-            passFlagForActor(this.ctf, actor, lookDir, actionCtfEvents, this.colliders);
+            passFlagForActor(
+              this.ctf,
+              actor,
+              lookDir,
+              actionCtfEvents,
+              this.colliders,
+              activeForceFields
+            );
           }
           if (rawInput.throwGrenade) {
             tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
@@ -1478,7 +1503,17 @@ export class MatchSimulation {
 
           if (rawInput.fire) {
             if (actor.weapon === 'elf') {
-              stepElfBeam(actor, true, lookDir, this.actors, this.colliders, dt, fireEvents, structureHooks);
+              stepElfBeam(
+                actor,
+                true,
+                lookDir,
+                this.actors,
+                this.colliders,
+                dt,
+                fireEvents,
+                structureHooks,
+                activeForceFields
+              );
             } else if (actor.weapon === 'targeter') {
               stepTargeterBeam(
                 actor,
@@ -1488,7 +1523,8 @@ export class MatchSimulation {
                 this.colliders,
                 this.paintedTargets,
                 fireEvents,
-                structureHooks
+                structureHooks,
+                activeForceFields
               );
             } else {
               let rewoundForShot: ReadonlyMap<string, RewoundActorPose> | undefined;
@@ -1508,7 +1544,8 @@ export class MatchSimulation {
                 this.actors,
                 this.colliders,
                 structureHooks,
-                rewoundForShot
+                rewoundForShot,
+                activeForceFields
               );
 
               if (proj) {
@@ -1520,7 +1557,14 @@ export class MatchSimulation {
                   : 0;
                 if (leadSec > 1e-4) {
                   const single = [proj];
-                  const evs = stepProjectiles(single, this.actors, this.colliders, leadSec, structureHooks);
+                  const evs = stepProjectiles(
+                    single,
+                    this.actors,
+                    this.colliders,
+                    leadSec,
+                    structureHooks,
+                    activeForceFields
+                  );
                   for (let k = 0; k < evs.length; k++) {
                     leadEvents.push(evs[k]);
                   }
@@ -1543,7 +1587,14 @@ export class MatchSimulation {
           this.teamOrders[actor.team],
           this.deployables
         );
-        stepActorPhysics(actor, input, dt, this.colliders, this.scratchPhysicsResult);
+        stepActorPhysics(
+          actor,
+          input,
+          dt,
+          this.colliders,
+          this.scratchPhysicsResult,
+          activeForceFields
+        );
         this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
         if (!actor.alive) continue;
 
@@ -1554,7 +1605,14 @@ export class MatchSimulation {
         stepActorPack(actor, Boolean(input.packToggle), lookDir, this.actors, dt, fireEvents, structureHooks);
 
         if (input.passFlag) {
-          passFlagForActor(this.ctf, actor, lookDir, actionCtfEvents, this.colliders);
+          passFlagForActor(
+            this.ctf,
+            actor,
+            lookDir,
+            actionCtfEvents,
+            this.colliders,
+            activeForceFields
+          );
         }
         if (input.throwGrenade) {
           tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
@@ -1565,7 +1623,17 @@ export class MatchSimulation {
 
         if (input.fire) {
           if (actor.weapon === 'elf') {
-            stepElfBeam(actor, true, lookDir, this.actors, this.colliders, dt, fireEvents, structureHooks);
+            stepElfBeam(
+              actor,
+              true,
+              lookDir,
+              this.actors,
+              this.colliders,
+              dt,
+              fireEvents,
+              structureHooks,
+              activeForceFields
+            );
           } else if (actor.weapon === 'targeter') {
             stepTargeterBeam(
               actor,
@@ -1575,7 +1643,8 @@ export class MatchSimulation {
               this.colliders,
               this.paintedTargets,
               fireEvents,
-              structureHooks
+              structureHooks,
+              activeForceFields
             );
           } else {
             tryFireWeapon(
@@ -1587,7 +1656,9 @@ export class MatchSimulation {
               this.rng,
               this.actors,
               this.colliders,
-              structureHooks
+              structureHooks,
+              undefined,
+              activeForceFields
             );
           }
         }
@@ -1620,7 +1691,8 @@ export class MatchSimulation {
       fireEvents,
       this.pilotedTurretScratch
     );
-    stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents);
+    const postBaseFF = getActiveForceFields(this.baseSystems);
+    stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents, postBaseFF);
     stepBeacons(this.beacons, dt);
     stepPaintedTargets(this.paintedTargets, dt);
 
@@ -1629,7 +1701,8 @@ export class MatchSimulation {
       this.actors,
       this.colliders,
       dt,
-      structureHooks
+      structureHooks,
+      postBaseFF
     );
 
     const allWeaponEvents: WeaponEvent[] = [...fireEvents, ...leadEvents, ...projEvents];
@@ -1646,13 +1719,13 @@ export class MatchSimulation {
         if (victim) {
           victim.repairKitTimer = 0;
           victim.controlledTurretId = null;
-          dropFlagForActor(this.ctf, victim, killDropEvents, this.colliders);
+          dropFlagForActor(this.ctf, victim, killDropEvents, this.colliders, postBaseFF);
           this.spawnDeathDrop(victim);
         }
       } else if (ev.type === 'flag_concuss') {
         const victim = this.getActorById(ev.victimId);
         if (victim) {
-          concussFlagForActor(this.ctf, victim, killDropEvents, this.colliders);
+          concussFlagForActor(this.ctf, victim, killDropEvents, this.colliders, postBaseFF);
         }
       }
       outEvents.push({
@@ -1699,7 +1772,14 @@ export class MatchSimulation {
       });
     }
 
-    const ctfEvents = stepCtf(this.ctf, this.actors, dt, this.colliders, false);
+    const ctfEvents = stepCtf(
+      this.ctf,
+      this.actors,
+      dt,
+      this.colliders,
+      false,
+      getActiveForceFields(this.baseSystems)
+    );
     for (let i = 0; i < ctfEvents.length; i++) {
       outEvents.push({
         ...this.nextEventBase(),

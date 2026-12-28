@@ -17,6 +17,7 @@ import {
   cloneTeamModel,
   disposeGameAssets,
   type GameAssets,
+  type ModelKey,
 } from './assets';
 import { ARMOR_CLASSES, BASE_GEOMETRY, BASES, createBaseColliders, MAP, MIDFIELD_STATION } from './config';
 import type { BaseSystemsState } from './baseSystems';
@@ -62,6 +63,7 @@ import {
 } from './trooperAnim';
 import type {
   ActorState,
+  ArmorClassId,
   BeaconState,
   DeployableState,
   DroppedPackState,
@@ -183,6 +185,7 @@ function createTerrainMesh(material: THREE.Material): THREE.Mesh {
 
 interface ActorVisual {
   team: Team;
+  renderedArmorClass: ArmorClassId;
   group: THREE.Group;
   lod0Root: THREE.Group;
   rig: TrooperRigNodes;
@@ -388,7 +391,10 @@ export class GameWorld {
     tipLocal: THREE.Matrix4;
   }> = [];
   private readonly beaconBeams: THREE.Mesh[] = [];
-  private readonly terminalStatusMats: Array<{ team: Team | 'neutral'; mat: THREE.MeshStandardMaterial }> = [];
+  private readonly terminalStatusMats: Array<{ team: Team | 'neutral'; index: number; mat: THREE.MeshStandardMaterial }> = [];
+  private readonly forceFieldVisuals: Partial<
+    Record<Team, { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; opacity: number }>
+  > = {};
   private readonly generatorVisuals: Partial<
     Record<
       Team,
@@ -428,11 +434,19 @@ export class GameWorld {
   private readonly tmpBankQuat = new THREE.Quaternion();
   private readonly tmpZAxis = new THREE.Vector3(0, 0, 1);
 
-  // GPU-instanced Trooper LOD1 batches (<= 6 draw calls TOTAL for all distant troopers across both teams!)
-  private readonly lod1SharedMeshes: Array<{ inst: THREE.InstancedMesh; localMat: THREE.Matrix4 }> = [];
-  private readonly lod1TeamMeshes: Record<Team, Array<{ inst: THREE.InstancedMesh; localMat: THREE.Matrix4 }>> = {
-    crimson_talon: [],
-    azure_spire: [],
+  // GPU-instanced per-class Trooper LOD1 batches (visible only when class/team has distant actors!)
+  private readonly lod1SharedMeshes: Record<ArmorClassId, Array<{ inst: THREE.InstancedMesh; localMat: THREE.Matrix4 }>> = {
+    light: [],
+    medium: [],
+    heavy: [],
+  };
+  private readonly lod1TeamMeshes: Record<
+    ArmorClassId,
+    Record<Team, Array<{ inst: THREE.InstancedMesh; localMat: THREE.Matrix4 }>>
+  > = {
+    light: { crimson_talon: [], azure_spire: [] },
+    medium: { crimson_talon: [], azure_spire: [] },
+    heavy: { crimson_talon: [], azure_spire: [] },
   };
 
   private readonly tmpMuzzlePos = new THREE.Vector3();
@@ -1394,22 +1408,158 @@ export class GameWorld {
         pos: { x: gen.x, y: baseY + 2.2, z: gen.z },
       };
 
-      // Merge bunker blast-wall baffles directly into the base's primary BaseTrimSheet mesh!
+      // 5. Fortified Multi-Room Command & Generator Bunker (merged into staticBuckets: 0 extra shadow casters!)
       const zSign = team === 'crimson_talon' ? 1 : -1;
-      const fWallGeo = new THREE.BoxGeometry(BASE_GEOMETRY.GEN_WALL_WIDTH * 2, BASE_GEOMETRY.GEN_WALL_HEIGHT, BASE_GEOMETRY.GEN_WALL_THICK);
-      fWallGeo.translate(gen.x, baseY + BASE_GEOMETRY.GEN_WALL_HEIGHT * 0.5, gen.z - zSign * 5.2);
-      const bWallGeo = new THREE.BoxGeometry(BASE_GEOMETRY.GEN_WALL_WIDTH * 2.3, BASE_GEOMETRY.GEN_WALL_HEIGHT, BASE_GEOMETRY.GEN_WALL_THICK);
-      bWallGeo.translate(gen.x, baseY + BASE_GEOMETRY.GEN_WALL_HEIGHT * 0.5, gen.z + zSign * 5.2);
-      const idMat = new THREE.Matrix4();
-      const trimBucket = staticBuckets.get('basetrimsheet');
-      if (trimBucket) {
-        const nf = normalizeGeometryForMerge(fWallGeo, idMat);
-        const nb = normalizeGeometryForMerge(bWallGeo, idMat);
-        if (nf) trimBucket.geos.push(nf);
-        if (nb) trimBucket.geos.push(nb);
+      const bunkerCenterZOff = (BASE_GEOMETRY.BUNKER_Z_START + BASE_GEOMETRY.BUNKER_Z_END) * 0.5;
+      const bunkerRotY = team === 'crimson_talon' ? 0 : Math.PI;
+      const bunkerQuat = new THREE.Quaternion().setFromAxisAngle(upAxis, bunkerRotY);
+      const bunkerProto = cloneTeamModel(this.assets.models.base_bunker, team, true, true);
+      collectStaticGroup(
+        bunkerProto,
+        new THREE.Matrix4().compose(
+          new THREE.Vector3(cx, baseY, cz + zSign * bunkerCenterZOff),
+          bunkerQuat,
+          unitScale
+        )
+      );
+
+      // 5b. Indoor Gen-Room Ceiling-Suspended Auto-Defense Turret (cfg.turrets[2], pilotable via [O])
+      const indoorTurPos = cfg.turrets[2];
+      if (indoorTurPos) {
+        const iTurret = cloneTeamModel(this.assets.models.base_turret, team, false, true);
+        const iYawNode = iTurret.getObjectByName('TurretYaw') ?? null;
+        // Drop ground pedestal since base_bunker.glb provides the armored overhead ceiling mount bracket
+        for (const child of [...iTurret.children]) {
+          if (child instanceof THREE.Mesh && child !== iYawNode) {
+            iTurret.remove(child);
+          }
+        }
+        // Barrel pivot sits at local y=+1.29, so y = indoorTurPos.y - 1.55 aligns muzzles at 22.09m cleanly below the 22.35m ceiling stanchion
+        iTurret.position.set(indoorTurPos.x, indoorTurPos.y - 1.55, indoorTurPos.z);
+        const iSensorMats: THREE.MeshStandardMaterial[] = [];
+        iTurret.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          obj.castShadow = false;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+            const m = mats[mIdx];
+            if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('sensorglow')) {
+              const cm = m.clone();
+              this.extraDisposables.push(cm);
+              if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+              else obj.material = cm;
+              iSensorMats.push(cm);
+            }
+          }
+        });
+        this.setupCsmForObject(iTurret);
+        this.scene.add(iTurret);
+        if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
+        this.turretVisuals[team]!.push({
+          yawNode: iYawNode,
+          barrelNode: iTurret.getObjectByName('TurretBarrel') ?? null,
+          sensorMats: iSensorMats,
+        });
       }
-      fWallGeo.dispose();
-      bWallGeo.dispose();
+
+      // 5c. Bunker Rooftop Radar Sensor Array (reuses existing instanced RadarDish = 0 extra draw calls!)
+      const roofRadar = cfg.radarSensor;
+      if (this.radarDishSlots.length > 0) {
+        const refSlot = this.radarDishSlots.find((s) => s.team === team);
+        if (refSlot) {
+          this.radarDishSlots.push({
+            team,
+            teamSlotIdx: teamRadarIdx++,
+            pos: new THREE.Vector3(roofRadar.x, roofRadar.y + 0.35, roofRadar.z),
+            baseQuat: bunkerQuat.clone(),
+            scale: new THREE.Vector3(1.15, 1.15, 1.15),
+            yaw: 0.9,
+            speed: 0.72,
+            dishLocal: refSlot.dishLocal,
+            tipLocal: refSlot.tipLocal,
+          });
+        }
+      }
+
+      // 5d. Animated Hexagonal Fresnel Team Force-Field Portals (East & West Armory gates: 1 merged mesh = 1 DC/team!)
+      const ffColor = team === 'crimson_talon' ? new THREE.Color(0xff4636) : new THREE.Color(0x28c8ff);
+      const ffMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uColor: { value: ffColor },
+          uOpacity: { value: 1.0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalW;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vNormalW = normalize(mat3(modelMatrix) * normal);
+            vViewDir = normalize(cameraPosition - wp.xyz);
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          varying vec3 vNormalW;
+          varying vec3 vViewDir;
+
+          float hexDist(vec2 p) {
+            p = abs(p);
+            return max(dot(p, normalize(vec2(1.0, 1.7320508))), p.x);
+          }
+
+          void main() {
+            vec2 g = vec2(vUv.x * 11.0, vUv.y * 9.5 + uTime * 0.35);
+            vec2 r = vec2(1.0, 1.7320508);
+            vec2 h = r * 0.5;
+            vec2 a = mod(g, r) - h;
+            vec2 b = mod(g - h, r) - h;
+            vec2 gv = dot(a, a) < dot(b, b) ? a : b;
+            float hd = hexDist(gv);
+            float hexEdge = smoothstep(0.42, 0.49, hd);
+
+            float scan = 0.5 + 0.5 * sin(vUv.y * 28.0 - uTime * 4.5);
+            float borderX = smoothstep(0.0, 0.10, vUv.x) * smoothstep(0.0, 0.10, 1.0 - vUv.x);
+            float borderY = smoothstep(0.0, 0.10, vUv.y) * smoothstep(0.0, 0.10, 1.0 - vUv.y);
+            float frameGlow = 1.0 - borderX * borderY;
+            float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 1.7);
+
+            float alpha = (0.16 + hexEdge * 0.36 + frameGlow * 0.44 + fresnel * 0.25 + scan * 0.08) * uOpacity;
+            vec3 col = uColor * (1.25 + hexEdge * 0.95 + frameGlow * 1.15 + scan * 0.28);
+            gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.85));
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      this.extraDisposables.push(ffMat);
+
+      const ffGeos: THREE.BufferGeometry[] = [];
+      for (const side of [-1, 1] as const) {
+        const plane = new THREE.PlaneGeometry(4.4, 4.0);
+        plane.rotateY(Math.PI * 0.5);
+        plane.translate(cx + side * 17.4, baseY + 2.0, cz + zSign * 32.0);
+        ffGeos.push(plane);
+      }
+      const mergedFf = mergeGeometries(ffGeos, false);
+      for (const g of ffGeos) g.dispose();
+      if (mergedFf) {
+        this.extraDisposables.push(mergedFf);
+        const ffMesh = new THREE.Mesh(mergedFf, ffMat);
+        ffMesh.castShadow = false;
+        ffMesh.receiveShadow = false;
+        ffMesh.renderOrder = 2;
+        this.scene.add(ffMesh);
+        this.forceFieldVisuals[team] = { mesh: ffMesh, mat: ffMat, opacity: 1.0 };
+      }
 
       // Emit merged static meshes per base (only 1 castShadow mesh per base!)
       for (const bucket of staticBuckets.values()) {
@@ -1499,19 +1649,29 @@ export class GameWorld {
   }
 
   private buildMidfieldStation(): void {
-    // Batch all 5 Inventory Terminals (2 CT + 2 AS + 1 neutral midfield):
-    // 1 InstancedMesh for all 5 chassis + 1 InstancedMesh per team for power-reactive status strips (4 draw calls vs 10).
-    const placements: Array<{ pos: Vec3; rotY: number; team: Team | 'neutral' }> = [];
+    // Place architectural Midfield Relay Outpost canopy around the neutral resupply station
+    const midY = getHeight(MIDFIELD_STATION.x, MIDFIELD_STATION.z);
+    const outpost = cloneAssetScene(this.assets.models.midfield_outpost, false, true);
+    outpost.position.set(MIDFIELD_STATION.x, midY, MIDFIELD_STATION.z);
+    this.setupCsmForObject(outpost);
+    this.scene.add(outpost);
+
+    // Batch all 5 Inventory Terminals (2 CT indoor Armory + 2 AS indoor Armory + 1 neutral midfield):
+    // 1 InstancedMesh for all 5 chassis + per-terminal status strips for individual destructibility!
+    const placements: Array<{ pos: Vec3; rotY: number; team: Team | 'neutral'; index: number }> = [];
     for (const team of ['crimson_talon', 'azure_spire'] as const) {
       const cfg = BASES[team];
-      for (const st of cfg.inventoryStations) {
-        placements.push({ pos: st, rotY: Math.atan2(cfg.center.x - st.x, cfg.center.z - st.z), team });
+      for (let idx = 0; idx < cfg.inventoryStations.length; idx++) {
+        const st = cfg.inventoryStations[idx];
+        // Face inward toward the central bunker corridor (x=0)
+        placements.push({ pos: st, rotY: st.x < 0 ? Math.PI * 0.5 : -Math.PI * 0.5, team, index: idx });
       }
     }
     placements.push({
-      pos: { x: MIDFIELD_STATION.x, y: getHeight(MIDFIELD_STATION.x, MIDFIELD_STATION.z), z: MIDFIELD_STATION.z },
+      pos: { x: MIDFIELD_STATION.x, y: midY, z: MIDFIELD_STATION.z },
       rotY: 0,
       team: 'neutral',
+      index: 0,
     });
 
     const src = this.assets.models.inventory_terminal;
@@ -1553,23 +1713,18 @@ export class GameWorld {
     if (glowMesh) {
       const gm = glowMesh as THREE.Mesh;
       const baseGlowMat = Array.isArray(gm.material) ? gm.material[0] : gm.material;
-      for (const team of ['crimson_talon', 'azure_spire', 'neutral'] as const) {
-        const subset = placements.filter((p) => p.team === team);
-        if (subset.length === 0) continue;
+      for (let i = 0; i < placements.length; i++) {
+        const p = placements[i];
         const clonedMat = baseGlowMat instanceof THREE.MeshStandardMaterial ? baseGlowMat.clone() : baseGlowMat;
         if (clonedMat instanceof THREE.MeshStandardMaterial) {
           this.extraDisposables.push(clonedMat);
-          this.terminalStatusMats.push({ team, mat: clonedMat });
+          this.terminalStatusMats.push({ team: p.team, index: p.index, mat: clonedMat });
         }
-        const inst = new THREE.InstancedMesh(gm.geometry, clonedMat, subset.length);
-        inst.castShadow = false;
-        inst.receiveShadow = false;
-        for (let i = 0; i < subset.length; i++) {
-          inst.setMatrixAt(i, makeMat(subset[i], gm.matrixWorld));
-        }
-        inst.instanceMatrix.needsUpdate = true;
-        inst.computeBoundingSphere();
-        this.scene.add(inst);
+        const m = new THREE.Mesh(gm.geometry, clonedMat);
+        m.applyMatrix4(makeMat(p, gm.matrixWorld));
+        m.castShadow = false;
+        m.receiveShadow = false;
+        this.scene.add(m);
       }
     }
   }
@@ -1710,19 +1865,24 @@ export class GameWorld {
 
   private createActorVisual(actor: ActorState): ActorVisual {
     const group = new THREE.Group();
-    const lod0Root = cloneTeamModel(this.assets.models.trooper, actor.team, true, true);
+    const cls: ArmorClassId = actor.armorClass ?? 'medium';
+    const modelKey = `trooper_${cls}` as ModelKey;
+    const lod0Root = cloneTeamModel(this.assets.models[modelKey], actor.team, true, true);
 
     const rig = bindTrooperRig(lod0Root);
 
-    // Cast CSM shadows ONLY from the primary TeamArmor SkinnedMesh primitive (1 shadow draw call per cascade!)
+    // Cast CSM shadows ONLY from the primary ArmorPrimary/TeamArmor SkinnedMesh primitive (1 shadow draw call per cascade!)
     const legacyShadowParts = new Set(['hipsarmor', 'chestarmor', 'headarmor', 'thigharmorl', 'thigharmorr', 'shinarmorl', 'shinarmorr']);
     lod0Root.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      const isTeamArmor = mats.some((m) => (m?.name || '').toLowerCase().includes('teamarmor'));
+      const isPrimaryArmor = mats.some((m) => {
+        const n = (m?.name || '').toLowerCase();
+        return n.includes('armorprimary') || n.includes('teamarmor');
+      });
       if (obj instanceof THREE.SkinnedMesh) {
-        obj.castShadow = isTeamArmor;
-      } else if (!isTeamArmor && !legacyShadowParts.has((obj.name || '').toLowerCase())) {
+        obj.castShadow = isPrimaryArmor;
+      } else if (!isPrimaryArmor && !legacyShadowParts.has((obj.name || '').toLowerCase())) {
         obj.castShadow = false;
       }
     });
@@ -1813,6 +1973,7 @@ export class GameWorld {
     this.scene.add(group);
     return {
       team: actor.team,
+      renderedArmorClass: cls,
       group,
       lod0Root,
       rig,
@@ -2091,59 +2252,70 @@ export class GameWorld {
     });
     this.blasterInst = makeProjInst(blasterGeo, blasterMat, 48, 'ProjBlasterBolts');
 
-    // GPU-instanced Trooper LOD1 batches (2 shared + 2 per team = max 6 draw calls for all 10 troopers!)
+    // GPU-instanced per-class Trooper LOD1 batches (invisible when count === 0 -> minimal draw calls!)
     const isTeamLodMat = (mat: THREE.Material): boolean => {
       const n = (mat.name || '').toLowerCase();
-      return n.includes('teamarmor') || n.includes('teamaccent') || n.includes('teambeacon') || n.includes('visor');
+      return (
+        n.includes('armorprimary') ||
+        n.includes('armorfaction') ||
+        n.includes('teamarmor') ||
+        n.includes('teamaccent') ||
+        n.includes('teambeacon') ||
+        n.includes('visor') ||
+        n.includes('commsglow')
+      );
     };
-    const ctLod1 = cloneTeamModel(this.assets.models.trooper_lod1, 'crimson_talon', false, true);
-    ctLod1.updateMatrixWorld(true);
-    ctLod1.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-      if (!mat) return;
-      this.setupCsmForMaterial(mat);
-      const localMat = obj.matrixWorld.clone();
-      if (!isTeamLodMat(mat)) {
-        const inst = new THREE.InstancedMesh(obj.geometry, mat, 12);
-        inst.count = 0;
-        inst.visible = false;
-        inst.castShadow = false;
-        inst.receiveShadow = true;
-        inst.frustumCulled = false;
-        inst.name = `TrooperLOD1Shared_${mat.name}`;
-        this.scene.add(inst);
-        this.lod1SharedMeshes.push({ inst, localMat });
-      } else {
+    for (const cls of ['light', 'medium', 'heavy'] as const) {
+      const lod1Key = `trooper_${cls}_lod1` as ModelKey;
+      const ctLod1 = cloneTeamModel(this.assets.models[lod1Key], 'crimson_talon', false, true);
+      ctLod1.updateMatrixWorld(true);
+      ctLod1.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+        const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        if (!mat) return;
+        this.setupCsmForMaterial(mat);
+        const localMat = obj.matrixWorld.clone();
+        if (!isTeamLodMat(mat)) {
+          const inst = new THREE.InstancedMesh(obj.geometry, mat, 12);
+          inst.count = 0;
+          inst.visible = false;
+          inst.castShadow = false;
+          inst.receiveShadow = true;
+          inst.frustumCulled = false;
+          inst.name = `TrooperLOD1Shared_${cls}_${mat.name}`;
+          this.scene.add(inst);
+          this.lod1SharedMeshes[cls].push({ inst, localMat });
+        } else {
+          const inst = new THREE.InstancedMesh(obj.geometry, mat, 8);
+          inst.count = 0;
+          inst.visible = false;
+          inst.castShadow = false;
+          inst.receiveShadow = true;
+          inst.frustumCulled = false;
+          inst.name = `TrooperLOD1_${cls}_crimson_${mat.name}`;
+          this.scene.add(inst);
+          this.lod1TeamMeshes[cls].crimson_talon.push({ inst, localMat });
+        }
+      });
+      const asLod1 = cloneTeamModel(this.assets.models[lod1Key], 'azure_spire', false, true);
+      asLod1.updateMatrixWorld(true);
+      asLod1.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+        const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        if (!mat || !isTeamLodMat(mat)) return;
+        this.setupCsmForMaterial(mat);
+        const localMat = obj.matrixWorld.clone();
         const inst = new THREE.InstancedMesh(obj.geometry, mat, 8);
         inst.count = 0;
         inst.visible = false;
         inst.castShadow = false;
         inst.receiveShadow = true;
         inst.frustumCulled = false;
-        inst.name = `TrooperLOD1_crimson_${mat.name}`;
+        inst.name = `TrooperLOD1_${cls}_azure_${mat.name}`;
         this.scene.add(inst);
-        this.lod1TeamMeshes.crimson_talon.push({ inst, localMat });
-      }
-    });
-    const asLod1 = cloneTeamModel(this.assets.models.trooper_lod1, 'azure_spire', false, true);
-    asLod1.updateMatrixWorld(true);
-    asLod1.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
-      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-      if (!mat || !isTeamLodMat(mat)) return;
-      this.setupCsmForMaterial(mat);
-      const localMat = obj.matrixWorld.clone();
-      const inst = new THREE.InstancedMesh(obj.geometry, mat, 8);
-      inst.count = 0;
-      inst.visible = false;
-      inst.castShadow = false;
-      inst.receiveShadow = true;
-      inst.frustumCulled = false;
-      inst.name = `TrooperLOD1_azure_${mat.name}`;
-      this.scene.add(inst);
-      this.lod1TeamMeshes.azure_spire.push({ inst, localMat });
-    });
+        this.lod1TeamMeshes[cls].azure_spire.push({ inst, localMat });
+      });
+    }
   }
 
   setQuality(quality: GraphicsQuality): void {
@@ -2229,15 +2401,18 @@ export class GameWorld {
       this.disposeActorVisual(vis);
     }
     this.actorVisuals.clear();
-    for (let i = 0; i < this.lod1SharedMeshes.length; i++) {
-      this.lod1SharedMeshes[i].inst.count = 0;
-      this.lod1SharedMeshes[i].inst.visible = false;
-    }
-    for (const team of ['crimson_talon', 'azure_spire'] as const) {
-      const list = this.lod1TeamMeshes[team];
-      for (let i = 0; i < list.length; i++) {
-        list[i].inst.count = 0;
-        list[i].inst.visible = false;
+    for (const cls of ['light', 'medium', 'heavy'] as const) {
+      const sList = this.lod1SharedMeshes[cls];
+      for (let i = 0; i < sList.length; i++) {
+        sList[i].inst.count = 0;
+        sList[i].inst.visible = false;
+      }
+      for (const team of ['crimson_talon', 'azure_spire'] as const) {
+        const list = this.lod1TeamMeshes[cls][team];
+        for (let i = 0; i < list.length; i++) {
+          list[i].inst.count = 0;
+          list[i].inst.visible = false;
+        }
       }
     }
   }
@@ -2252,16 +2427,21 @@ export class GameWorld {
     const t = performance.now() * 0.02;
     const camPos = this.camera.position;
     this.activeActorIds.clear();
-    let lod1SharedCount = 0;
-    const lod1TeamCount: Record<Team, number> = { crimson_talon: 0, azure_spire: 0 };
+    const lod1SharedCount: Record<ArmorClassId, number> = { light: 0, medium: 0, heavy: 0 };
+    const lod1TeamCount: Record<ArmorClassId, Record<Team, number>> = {
+      light: { crimson_talon: 0, azure_spire: 0 },
+      medium: { crimson_talon: 0, azure_spire: 0 },
+      heavy: { crimson_talon: 0, azure_spire: 0 },
+    };
 
     for (let i = 0; i < actors.length; i++) {
       const actor = actors[i];
       if (actor.id === localPlayerId && !showLocalActor) continue;
       this.activeActorIds.add(actor.id);
+      const actorCls: ArmorClassId = actor.armorClass ?? 'medium';
 
       let vis = this.actorVisuals.get(actor.id);
-      if (vis && vis.team !== actor.team) {
+      if (vis && (vis.team !== actor.team || vis.renderedArmorClass !== actorCls)) {
         this.disposeActorVisual(vis);
         this.actorVisuals.delete(actor.id);
         vis = undefined;
@@ -2328,28 +2508,30 @@ export class GameWorld {
         vis.flameL.visible = false;
         vis.flameR.visible = false;
         vis.shieldMesh.visible = false;
-        if (lod1SharedCount < 12) {
+        const sc = lod1SharedCount[actorCls];
+        if (sc < 12) {
           this.tmpPos.set(actor.pos.x, actor.pos.y, actor.pos.z);
           this.tmpQuat.setFromAxisAngle(this.tmpUp, actor.yaw);
           this.tmpBankQuat.setFromAxisAngle(this.tmpZAxis, vis.anim.bankAngle);
           this.tmpQuat.multiply(this.tmpBankQuat);
           this.tmpScale.set(clsScale[0], clsScale[1], clsScale[2]);
           this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-          for (let s = 0; s < this.lod1SharedMeshes.length; s++) {
-            const entry = this.lod1SharedMeshes[s];
+          const sList = this.lod1SharedMeshes[actorCls];
+          for (let s = 0; s < sList.length; s++) {
+            const entry = sList[s];
             this.tmpLod1Final.multiplyMatrices(this.tmpMat4, entry.localMat);
-            entry.inst.setMatrixAt(lod1SharedCount, this.tmpLod1Final);
+            entry.inst.setMatrixAt(sc, this.tmpLod1Final);
           }
-          lod1SharedCount++;
-          const tc = lod1TeamCount[actor.team];
+          lod1SharedCount[actorCls] = sc + 1;
+          const tc = lod1TeamCount[actorCls][actor.team];
           if (tc < 8) {
-            const tList = this.lod1TeamMeshes[actor.team];
+            const tList = this.lod1TeamMeshes[actorCls][actor.team];
             for (let s = 0; s < tList.length; s++) {
               const entry = tList[s];
               this.tmpLod1Final.multiplyMatrices(this.tmpMat4, entry.localMat);
               entry.inst.setMatrixAt(tc, this.tmpLod1Final);
             }
-            lod1TeamCount[actor.team] = tc + 1;
+            lod1TeamCount[actorCls][actor.team] = tc + 1;
           }
         }
         continue;
@@ -2407,21 +2589,25 @@ export class GameWorld {
       vis.weapons.plasma.visible = actor.weapon === 'plasma' || actor.weapon === 'elf' || actor.weapon === 'blaster';
     }
 
-    // Commit instanced Trooper LOD1 batches
-    for (let s = 0; s < this.lod1SharedMeshes.length; s++) {
-      const inst = this.lod1SharedMeshes[s].inst;
-      inst.count = lod1SharedCount;
-      inst.visible = lod1SharedCount > 0;
-      if (lod1SharedCount > 0) inst.instanceMatrix.needsUpdate = true;
-    }
-    for (const team of ['crimson_talon', 'azure_spire'] as const) {
-      const count = lod1TeamCount[team];
-      const list = this.lod1TeamMeshes[team];
-      for (let s = 0; s < list.length; s++) {
-        const inst = list[s].inst;
-        inst.count = count;
-        inst.visible = count > 0;
-        if (count > 0) inst.instanceMatrix.needsUpdate = true;
+    // Commit per-class instanced Trooper LOD1 batches
+    for (const cls of ['light', 'medium', 'heavy'] as const) {
+      const sc = lod1SharedCount[cls];
+      const sList = this.lod1SharedMeshes[cls];
+      for (let s = 0; s < sList.length; s++) {
+        const inst = sList[s].inst;
+        inst.count = sc;
+        inst.visible = sc > 0;
+        if (sc > 0) inst.instanceMatrix.needsUpdate = true;
+      }
+      for (const team of ['crimson_talon', 'azure_spire'] as const) {
+        const count = lod1TeamCount[cls][team];
+        const list = this.lod1TeamMeshes[cls][team];
+        for (let s = 0; s < list.length; s++) {
+          const inst = list[s].inst;
+          inst.count = count;
+          inst.visible = count > 0;
+          if (count > 0) inst.instanceMatrix.needsUpdate = true;
+        }
       }
     }
 
@@ -2485,10 +2671,13 @@ export class GameWorld {
     const t = performance.now() * 0.006;
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
 
-    // Update terminal status strips (emerald when powered, pulsing crimson when offline)
+    // Update per-terminal status strips (emerald when powered & intact, pulsing crimson when damaged/unpowered)
     for (let i = 0; i < this.terminalStatusMats.length; i++) {
       const entry = this.terminalStatusMats[i];
-      const powered = entry.team === 'neutral' ? true : state.teams[entry.team].generator.online;
+      const powered =
+        entry.team === 'neutral'
+          ? true
+          : Boolean(state.teams[entry.team].terminals[entry.index]?.powered);
       if (powered) {
         entry.mat.color.setHex(0x34ff9e);
         entry.mat.emissive.setHex(0x34ff9e);
@@ -2549,6 +2738,16 @@ export class GameWorld {
             }
           }
         }
+      }
+
+      // Animate & dissolve hexagonal Fresnel Team Force Fields based on Generator power
+      const ff = this.forceFieldVisuals[team];
+      if (ff) {
+        const targetOp = sys.generator.online ? 1.0 : 0.0;
+        ff.opacity += (targetOp - ff.opacity) * Math.min(1, dt * 6.5);
+        ff.mat.uniforms.uTime.value += dt;
+        ff.mat.uniforms.uOpacity.value = ff.opacity;
+        ff.mesh.visible = ff.opacity > 0.02;
       }
 
       // Rotate instanced radar dishes only while radar is online

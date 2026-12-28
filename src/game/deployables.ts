@@ -12,6 +12,7 @@ import type { BaseSystemsState } from './baseSystems';
 import { applyRadialImpulse } from './physics';
 import { getHeight, getNormal } from './terrain';
 import type {
+  ActiveForceFields,
   ActorState,
   BeaconState,
   DeployableKind,
@@ -107,13 +108,20 @@ function wrapAngle(a: number): number {
   return out;
 }
 
-function hasDeployableLos(from: Vec3, to: Vec3, colliders: WorldColliders): boolean {
+function hasDeployableLos(
+  from: Vec3,
+  to: Vec3,
+  colliders: WorldColliders,
+  team?: Team,
+  activeForceFields?: ActiveForceFields
+): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 1.0) return true;
-  if (segmentBoxHit(from, to, colliders)) return false;
+  if (segmentBoxHit(from, to, colliders, team, activeForceFields)) return false;
+  if (segmentRampHit(from, to, colliders)) return false;
   const steps = Math.max(3, Math.min(12, Math.ceil(dist / 8)));
   for (let s = 1; s < steps; s++) {
     const t = s / steps;
@@ -304,7 +312,8 @@ export function stepMines(
   colliders: WorldColliders,
   dt: number,
   hooks: StructureDamageHooks | undefined,
-  events: WeaponEvent[]
+  events: WeaponEvent[],
+  activeForceFields?: ActiveForceFields
 ): void {
   if (mines.length === 0) return;
 
@@ -334,7 +343,7 @@ export function stepMines(
         m.vel.z *= -0.3;
       }
 
-      const bHit = segmentBoxHit(prev, m.pos, colliders);
+      const bHit = segmentBoxHit(prev, m.pos, colliders, m.team, activeForceFields);
       const rHit = segmentRampHit(prev, m.pos, colliders);
       const hit = bHit && (!rHit || bHit.t <= rHit.t) ? bHit : rHit;
       if (hit) {
@@ -419,7 +428,8 @@ export function checkMineShotDetonation(
   actors: ActorState[],
   colliders: WorldColliders,
   hooks: StructureDamageHooks | undefined,
-  events: WeaponEvent[]
+  events: WeaponEvent[],
+  activeForceFields?: ActiveForceFields
 ): { t: number; point: Vec3 } | null {
   let bestMine: MineState | null = null;
   let bestT = Infinity;
@@ -430,7 +440,7 @@ export function checkMineShotDetonation(
     if (!m.active) continue;
     const hit = segmentSphereHit(from, to, m.pos, MINE.shotHitRadius);
     if (hit.hit && hit.t < bestT) {
-      if (segmentBoxHit(from, m.pos, colliders)) continue;
+      if (segmentBoxHit(from, m.pos, colliders, shooterTeam, activeForceFields)) continue;
       bestT = hit.t;
       bestMine = m;
       bestPoint = hit.point;
@@ -893,7 +903,11 @@ export function stepDeployables(
           tPos.z - muzzleOrigin.z
         );
         if (dist >= bestDist) continue;
-        if (!hasDeployableLos(muzzleOrigin, tPos, colliders)) continue;
+        const activeFF: ActiveForceFields = {
+          crimson_talon: baseSystems.teams.crimson_talon.generator.online,
+          azure_spire: baseSystems.teams.azure_spire.generator.online,
+        };
+        if (!hasDeployableLos(muzzleOrigin, tPos, colliders, d.team, activeFF)) continue;
         bestDist = dist;
         bestTarget = enemy;
       }

@@ -96,6 +96,13 @@ export interface AABBCollider {
   maxY: number;
   minZ: number;
   maxZ: number;
+  /** When set, acts as an energy force field that blocks enemy actors/projectiles ONLY while that team's generator is online. */
+  teamGate?: Team;
+}
+
+export interface ActiveForceFields {
+  crimson_talon: boolean;
+  azure_spire: boolean;
 }
 
 export interface RampCollider {

@@ -1,20 +1,9 @@
 #!/usr/bin/env node
 /**
- * Starcrest v3 — glTF Meshopt + KTX2 (Basis Universal) Asset Optimizer (STARCREST-010/011/012)
+ * Starcrest v12B — Self-Contained glTF Meshopt + KTX2 (Basis Universal) Asset Optimizer
  *
- * 1. Encodes shared environment PBR atlases ONCE into public/textures/*.ktx2
- *    (zero duplicate texture payload on disk or in GPU VRAM):
- *      - base_trim_{albedo,normal,orm}.ktx2   (1024x1024, shared by all 5 base models)
- *      - rock_shared_{albedo,normal,orm}.ktx2 (1024x1024, shared by alpine_rock_0..2 BatchedMesh)
- *      - pine_bough_{albedo,normal,orm}.ktx2  (1024x1024 RGBA alpha-tested bough card)
- *      - pine_bark_{albedo,normal,orm}.ktx2   (512x512 CC0 pine bark)
- * 2. Optimizes every raw Blender export in assets_raw/baked_glb/*.glb -> public/models/*.glb:
- *      prune -> dedup -> weld -> quantize -> meshopt (EXT_meshopt_compression)
- *      + KHR_texture_basisu (UASTC+Zstd for normal/ORM/occlusion, ETC1S for albedo/emissive)
- *    Shared-material environment models strip their redundant embedded atlas PNGs (wired at
- *    runtime in assets.ts from public/textures/*.ktx2 so every instance shares 1 GPU texture set),
- *    while hero models (trooper, weapons) keep self-contained KHR_texture_basisu KTX2 maps.
- * 3. Prints a complete size/triangle/extension audit and enforces the <= 18 MB total budget.
+ * Uses installed `ktx2-encoder` (Node WASM Basis Universal) by default when `.tools/ktx/bin/toktx`
+ * is not present — zero external binary downloads and zero `.tools/` clutter left behind!
  */
 
 import fs from 'node:fs';
@@ -23,6 +12,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { encodeToKTX2 } from 'ktx2-encoder';
 import { NodeIO, PropertyType } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import {
@@ -43,6 +33,7 @@ const OUT_DIR = path.join(PROJECT_ROOT, 'public', 'models');
 const TEX_DIR = path.join(PROJECT_ROOT, 'public', 'textures');
 const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
+const HAS_TOKTX = fs.existsSync(KTX_BIN);
 
 const MAX_BUDGET_BYTES = 44 * 1024 * 1024;
 const SHARED_MATERIAL_NAMES = new Set([
@@ -69,38 +60,78 @@ function runToktx(args) {
   execFileSync(KTX_BIN, args, { stdio: 'pipe', env });
 }
 
+async function sharpImageDecoder(buffer) {
+  const { data, info } = await sharp(Buffer.from(buffer))
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return {
+    width: info.width,
+    height: info.height,
+    data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+  };
+}
+
 function nextPow2Down(n, min = 128, max = 1024) {
   let p = min;
   while (p * 2 <= n && p * 2 <= max) p *= 2;
   return p;
 }
 
-async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false, keepAlpha = false, rdo = 2.2, qlevel = 240 } = {}) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'starcrest-atlas-'));
-  try {
-    const tmpPng = path.join(tmpDir, 'in.png');
-    let pipe = sharp(srcPath).resize(size, size, { kernel: 'lanczos3' });
-    if (!keepAlpha) pipe = pipe.removeAlpha();
-    await pipe.png({ compressionLevel: 6 }).toFile(tmpPng);
-
-    if (linear) {
-      runToktx([
-        '--t2', '--genmipmap',
-        '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', String(rdo), '--zcmp', '19',
-        '--assign_oetf', 'linear',
-        dstPath, tmpPng,
-      ]);
-    } else {
-      runToktx([
-        '--t2', '--genmipmap',
-        '--encode', 'etc1s', '--clevel', '3', '--qlevel', String(qlevel),
-        '--assign_oetf', 'srgb',
-        dstPath, tmpPng,
-      ]);
+async function encodePngBufferToKtx2(
+  pngBuffer,
+  { linear = false, rdo = 2.2, qlevel = 240, isNormal = false } = {}
+) {
+  if (HAS_TOKTX) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'starcrest-ktx-'));
+    try {
+      const srcPng = path.join(tmpDir, 'in.png');
+      const dstKtx = path.join(tmpDir, 'out.ktx2');
+      fs.writeFileSync(srcPng, pngBuffer);
+      if (linear) {
+        runToktx([
+          '--t2', '--genmipmap',
+          '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', String(rdo), '--zcmp', '19',
+          '--assign_oetf', 'linear',
+          dstKtx, srcPng,
+        ]);
+      } else {
+        runToktx([
+          '--t2', '--genmipmap',
+          '--encode', 'etc1s', '--clevel', '3', '--qlevel', String(qlevel),
+          '--assign_oetf', 'srgb',
+          dstKtx, srcPng,
+        ]);
+      }
+      return new Uint8Array(fs.readFileSync(dstKtx));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+
+  return await encodeToKTX2(new Uint8Array(pngBuffer), {
+    isKTX2File: true,
+    generateMipmap: true,
+    isUASTC: linear,
+    needSupercompression: linear,
+    enableRDO: linear,
+    rdoQualityLevel: rdo,
+    uastcLDRQualityLevel: 1,
+    qualityLevel: qlevel,
+    compressionLevel: 3,
+    isNormalMap: false, // keep full 3-channel XYZ normal compatible with standard glTF normalMap shader
+    isPerceptual: !linear,
+    isSetKTX2SRGBTransferFunc: !linear,
+    imageDecoder: sharpImageDecoder,
+  });
+}
+
+async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false, keepAlpha = false, rdo = 2.2, qlevel = 240, isNormal = false } = {}) {
+  let pipe = sharp(srcPath).resize(size, size, { kernel: 'lanczos3' });
+  if (!keepAlpha) pipe = pipe.removeAlpha();
+  const pngBuffer = await pipe.png({ compressionLevel: 6 }).toBuffer();
+  const ktxBytes = await encodePngBufferToKtx2(pngBuffer, { linear, rdo, qlevel, isNormal });
+  fs.writeFileSync(dstPath, ktxBytes);
 }
 
 async function buildSharedEnvironmentKtx2() {
@@ -113,37 +144,37 @@ async function buildSharedEnvironmentKtx2() {
   };
 
   const jobs = [
-    // Base Trim Sheet (2048x2048 — 4x v5 resolution for razor-sharp sci-fi outposts!)
+    // Base Trim Sheet (2048x2048 — 6 architectural bands incl. interior wall & coffered ceiling)
     { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 2048, linear: false, qlevel: 245 },
-    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 2048, linear: true, rdo: 1.9 },
-    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 2048, linear: true, rdo: 2.4 },
+    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 2048, linear: true, rdo: 2.5, isNormal: true },
+    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 2048, linear: true, rdo: 3.2 },
     // Shared Sculpted Granite Rock Atlas (1024x1024)
     { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 1.9 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 1.9, isNormal: true },
     { src: path.join(RAW_DIR, 'rock', 'rock_shared_orm.png'),    dst: path.join(TEX_DIR, 'rock_shared_orm.ktx2'),    size: 1024, linear: true, rdo: 2.2 },
-    // Pine Bough Alpha Card Atlas (1024x1024 RGBA for crisp needles)
+    // Pine Bough Alpha Card Atlas (1024x1024 RGBA)
     { src: path.join(RAW_DIR, 'foliage', 'pine_bough_albedo.png'), dst: path.join(TEX_DIR, 'pine_bough_albedo.ktx2'), size: 1024, linear: false, keepAlpha: true, qlevel: 240 },
-    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_normal.png'), dst: path.join(TEX_DIR, 'pine_bough_normal.ktx2'), size: 1024, linear: true, rdo: 2.6 },
+    { src: path.join(RAW_DIR, 'foliage', 'pine_bough_normal.png'), dst: path.join(TEX_DIR, 'pine_bough_normal.ktx2'), size: 1024, linear: true, rdo: 2.6, isNormal: true },
     { src: path.join(RAW_DIR, 'foliage', 'pine_bough_orm.png'),    dst: path.join(TEX_DIR, 'pine_bough_orm.ktx2'),    size: 1024, linear: true, rdo: 2.8 },
     // Pine Bark CC0 (1024x1024)
     { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'Diffuse'), dst: path.join(TEX_DIR, 'pine_bark_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 1024, linear: true, rdo: 2.2 },
+    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 1024, linear: true, rdo: 2.2, isNormal: true },
     { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'arm'),     dst: path.join(TEX_DIR, 'pine_bark_orm.ktx2'),    size: 1024, linear: true, rdo: 2.4 },
-    // Shared Mechanical Brushed Steel / Gunmetal CC0 (1024x1024)
+    // Shared Mechanical Brushed Steel / Gunmetal (1024x1024)
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_albedo.png'), dst: path.join(TEX_DIR, 'mech_steel_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_normal.png'), dst: path.join(TEX_DIR, 'mech_steel_normal.ktx2'), size: 1024, linear: true, rdo: 1.8 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_normal.png'), dst: path.join(TEX_DIR, 'mech_steel_normal.ktx2'), size: 1024, linear: true, rdo: 1.8, isNormal: true },
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_orm.png'),    dst: path.join(TEX_DIR, 'mech_steel_orm.ktx2'),    size: 1024, linear: true, rdo: 2.0 },
-    // Shared Ballistic Polymer / Knurled Rubber CC0 (1024x1024)
+    // Shared Ballistic Polymer / Knurled Rubber (1024x1024)
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_albedo.png'), dst: path.join(TEX_DIR, 'mech_rubber_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_normal.png'), dst: path.join(TEX_DIR, 'mech_rubber_normal.ktx2'), size: 1024, linear: true, rdo: 2.0 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_normal.png'), dst: path.join(TEX_DIR, 'mech_rubber_normal.ktx2'), size: 1024, linear: true, rdo: 2.0, isNormal: true },
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_rubber_dark_orm.png'),    dst: path.join(TEX_DIR, 'mech_rubber_orm.ktx2'),    size: 1024, linear: true, rdo: 2.2 },
-    // Shared Woven Carbon-Fiber Atlas (1024x1024, trooper joints/undersuit & CNC weapon grips)
+    // Shared Woven Carbon-Fiber Atlas (1024x1024)
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_albedo.png'), dst: path.join(TEX_DIR, 'mech_carbon_albedo.ktx2'), size: 1024, linear: false, qlevel: 245 },
-    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_normal.png'), dst: path.join(TEX_DIR, 'mech_carbon_normal.ktx2'), size: 1024, linear: true, rdo: 1.8 },
+    { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_normal.png'), dst: path.join(TEX_DIR, 'mech_carbon_normal.ktx2'), size: 1024, linear: true, rdo: 1.8, isNormal: true },
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_carbon_orm.png'),    dst: path.join(TEX_DIR, 'mech_carbon_orm.ktx2'),    size: 1024, linear: true, rdo: 2.0 },
   ];
 
-  console.log('=== Encoding Shared Environment PBR KTX2 Atlases -> public/textures/ ===');
+  console.log(`=== Encoding Shared Environment PBR KTX2 Atlases -> public/textures/ (${HAS_TOKTX ? 'toktx' : 'ktx2-encoder'}) ===`);
   for (const job of jobs) {
     if (!job.src || !fs.existsSync(job.src)) continue;
     await encodeImageToKtx2(job.src, job.dst, job);
@@ -174,57 +205,40 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
   if (textures.length === 0) return 0;
 
   const roles = classifyTextures(document);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'starcrest-ktx-'));
   let converted = 0;
 
-  try {
-    document.createExtension(KHRTextureBasisu).setRequired(true);
+  document.createExtension(KHRTextureBasisu).setRequired(true);
 
-    for (let i = 0; i < textures.length; i++) {
-      const tex = textures[i];
-      if (tex.getMimeType() === 'image/ktx2') continue;
-      const img = tex.getImage();
-      if (!img) continue;
+  for (let i = 0; i < textures.length; i++) {
+    const tex = textures[i];
+    if (tex.getMimeType() === 'image/ktx2') continue;
+    const img = tex.getImage();
+    if (!img) continue;
 
-      const role = roles.get(tex) || 'srgb';
-      const srcPng = path.join(tmpDir, `tex_${i}.png`);
-      const dstKtx = path.join(tmpDir, `tex_${i}.ktx2`);
+    const role = roles.get(tex) || 'srgb';
+    const meta = await sharp(Buffer.from(img)).metadata();
+    const capSize = role === 'orm' ? Math.min(maxTexSize, 512) : (role === 'srgb' ? Math.max(maxTexSize, 1024) : maxTexSize);
+    const targetW = nextPow2Down(Math.min(meta.width || 512, capSize), 128, capSize);
+    const targetH = nextPow2Down(Math.min(meta.height || 512, capSize), 128, capSize);
 
-      const meta = await sharp(Buffer.from(img)).metadata();
-      const capSize = role === 'srgb' ? Math.max(maxTexSize, 2048) : maxTexSize;
-      const targetW = nextPow2Down(Math.min(meta.width || 512, capSize), 128, capSize);
-      const targetH = nextPow2Down(Math.min(meta.height || 512, capSize), 128, capSize);
+    const hasAlpha = Boolean(meta.hasAlpha);
+    let pipeline = sharp(Buffer.from(img)).resize(targetW, targetH, { kernel: 'lanczos3' });
+    if (!hasAlpha) pipeline = pipeline.removeAlpha();
+    const pngBuffer = await pipeline.png({ compressionLevel: 6 }).toBuffer();
 
-      const hasAlpha = Boolean(meta.hasAlpha);
-      let pipeline = sharp(Buffer.from(img)).resize(targetW, targetH, { kernel: 'lanczos3' });
-      if (!hasAlpha) pipeline = pipeline.removeAlpha();
-      await pipeline.png({ compressionLevel: 6 }).toFile(srcPng);
+    const linear = role === 'normal' || role === 'orm';
+    const rdo = role === 'normal' ? 3.4 : 4.2;
+    const ktxBytes = await encodePngBufferToKtx2(pngBuffer, {
+      linear,
+      rdo,
+      qlevel: 242,
+      isNormal: role === 'normal',
+    });
 
-      if (role === 'normal' || role === 'orm') {
-        const rdo = role === 'normal' ? '1.6' : '1.8';
-        runToktx([
-          '--t2', '--genmipmap',
-          '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', rdo, '--zcmp', '19',
-          '--assign_oetf', 'linear',
-          dstKtx, srcPng,
-        ]);
-      } else {
-        runToktx([
-          '--t2', '--genmipmap',
-          '--encode', 'etc1s', '--clevel', '3', '--qlevel', '245',
-          '--assign_oetf', 'srgb',
-          dstKtx, srcPng,
-        ]);
-      }
-
-      const ktxBytes = fs.readFileSync(dstKtx);
-      tex.setImage(new Uint8Array(ktxBytes));
-      tex.setURI(`tex_${i}.ktx2`);
-      tex.setMimeType('image/ktx2');
-      converted++;
-    }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    tex.setImage(ktxBytes);
+    tex.setURI(`tex_${i}.ktx2`);
+    tex.setMimeType('image/ktx2');
+    converted++;
   }
   return converted;
 }
@@ -279,15 +293,18 @@ function inspectAndAssertUVs(document, fileName) {
   let totalPrims = 0;
   let uvPrims = 0;
   const missing = [];
+  const isTrooperLod1 = fileName.startsWith('trooper') && fileName.endsWith('_lod1.glb');
   for (const mesh of document.getRoot().listMeshes()) {
     for (const prim of mesh.listPrimitives()) {
       totalPrims++;
       const hasUv = prim.getAttribute('TEXCOORD_0') !== null;
       if (hasUv) uvPrims++;
       const matName = prim.getMaterial()?.getName() || '';
+      const lower = matName.toLowerCase();
       const needsSharedUv = SHARED_MATERIAL_NAMES.has(matName);
       const needsTrooperLod1Uv =
-        fileName === 'trooper_lod1.glb' && matName.toLowerCase().includes('teamarmor');
+        isTrooperLod1 &&
+        (lower.includes('teamarmor') || lower.includes('armorprimary') || lower.includes('armorfaction'));
       if ((needsSharedUv || needsTrooperLod1Uv) && !hasUv) {
         missing.push(`${mesh.getName() || 'mesh'}[${matName}]`);
       }
@@ -300,7 +317,7 @@ function inspectAndAssertUVs(document, fileName) {
     if (mat.getName() === 'PineFoliage') {
       if (mat.getAlphaMode() !== 'MASK' || !(mat.getAlphaCutoff() > 0)) {
         throw new Error(
-          `Material regression in ${fileName}: PineFoliage must use alphaMode=MASK with alphaCutoff>0 (got ${mat.getAlphaMode()}, cutoff=${mat.getAlphaCutoff()})`
+          `Material regression in ${fileName}: PineFoliage must use alphaMode=MASK with alphaCutoff>0`
         );
       }
     }
@@ -378,24 +395,19 @@ async function main() {
     .filter((f) => !filterName || f === filterName || f === `${filterName}.glb`)
     .sort();
 
-  console.log('\n=== Starcrest v3 — Optimizing GLB Assets (Meshopt + KTX2) ===');
+  console.log('\n=== Starcrest v12B — Optimizing GLB Assets (Meshopt + KTX2) ===');
   console.log('| Asset | Tris | UV0 | Embedded KTX2 | Size (KB) | Extensions |');
   console.log('| :--- | ---: | ---: | ---: | ---: | :--- |');
 
   for (const file of files) {
     const src = path.join(IN_DIR, file);
     const dst = path.join(OUT_DIR, file);
-    // trooper_lod1 shares trooper.glb's runtime material textures in assets.ts
-    const stripAll = file === 'trooper_lod1.glb';
+    // trooper*_lod1 shares its matching LOD0 runtime material textures in assets.ts
+    const stripAll = file.startsWith('trooper') && file.endsWith('_lod1.glb');
     const res = await optimizeGlb(io, src, dst, { maxTexSize: 1024, stripAllTextures: stripAll });
     console.log(
       `| ${file} | ${res.tris} | ${res.uvPrims}/${res.totalPrims} | ${res.ktxCount} | ${(res.bytes / 1024).toFixed(1)} | ${res.exts.join(', ')} |`
     );
-  }
-
-  // Remove obsolete v2 single alpine_rock.glb if alpine_rock_0..2 are present
-  if (fs.existsSync(path.join(OUT_DIR, 'alpine_rock_0.glb')) && fs.existsSync(path.join(OUT_DIR, 'alpine_rock.glb'))) {
-    fs.rmSync(path.join(OUT_DIR, 'alpine_rock.glb'));
   }
 
   const modelsBytes = dirTotalBytes(OUT_DIR);

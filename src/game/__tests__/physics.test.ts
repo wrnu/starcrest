@@ -9,8 +9,11 @@ import {
 } from '../physics';
 import { getHeight, getNormal } from '../terrain';
 import type { ActorState, MoveInput, ProjectileState } from '../types';
+import { createCtfState, dropFlagForActor, stepCtf } from '../ctf';
 import {
   computeInheritedVelocity,
+  segmentBoxHit,
+  segmentRampHit,
   stepProjectiles,
   tryFireWeapon,
   type WeaponEvent,
@@ -708,5 +711,152 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
 
     expect(halfCarve.vel.x).toBeGreaterThan(0);
     expect(halfCarve.vel.x).toBeCloseTo(fullCarve.vel.x * 0.5, 4);
+  });
+
+  it('blocks players walking into elevated base ramp side walls while keeping low-end ramp ski entry snag-free (STARCREST-073)', () => {
+    const colliders = createBaseColliders();
+    const ramp = colliders.ramps.find((r) => r.minZ > 430 && r.maxZ < 455)!;
+    expect(ramp).toBeDefined();
+
+    // 1. Walking sideways directly into tall eastern flank wall (z=446 where rampY ~ 19.9m, actor at y=18.0)
+    const flankWalker = makeActor(ramp.maxX + 1.4, 446.0);
+    flankWalker.pos.y = 18.0;
+    flankWalker.grounded = true;
+    for (let i = 0; i < 60; i++) {
+      stepActorPhysics(
+        flankWalker,
+        { forward: 0, right: -1, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT,
+        colliders
+      );
+    }
+    expect(flankWalker.pos.x).toBeGreaterThanOrEqual(ramp.maxX + PHYSICS.PLAYER_RADIUS - 0.03);
+
+    // 2. Walking/skiing straight onto the low lip (z=ramp.minZ - 1.5 -> ramp.maxZ) climbs cleanly onto the bastion deck without snagging
+    const climber = makeActor(0, ramp.minZ - 1.5);
+    climber.pos.y = 18.0;
+    climber.vel.z = 16;
+    climber.grounded = true;
+    for (let i = 0; i < 160; i++) {
+      stepActorPhysics(
+        climber,
+        { forward: -1, right: 0, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT,
+        colliders
+      );
+    }
+    expect(climber.pos.z).toBeGreaterThan(453.0);
+    expect(climber.pos.y).toBeGreaterThanOrEqual(22.2);
+
+    // 3. Projectile segment hits the solid ramp wedge flank cleanly
+    expect(
+      segmentRampHit(
+        { x: ramp.maxX + 2.0, y: 18.8, z: 446.0 },
+        { x: ramp.minX - 2.0, y: 18.8, z: 446.0 },
+        colliders
+      )
+    ).not.toBeNull();
+  });
+
+  it('clamps upward jetting cleanly against indoor bunker ceiling without clipping or lateral ejection (STARCREST-073)', () => {
+    const colliders = createBaseColliders();
+    const raider = makeActor(0, 496.0);
+    raider.pos.y = 18.0;
+    raider.grounded = true;
+    raider.energy = 100;
+
+    for (let i = 0; i < 90; i++) {
+      raider.energy = 100;
+      stepActorPhysics(
+        raider,
+        { forward: 0, right: 0, jumpPressed: i === 0, jet: true, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT,
+        colliders
+      );
+    }
+    expect(raider.pos.y + PHYSICS.PLAYER_HEIGHT).toBeLessThanOrEqual(23.62);
+    expect(Math.abs(raider.pos.x)).toBeLessThan(0.5);
+    expect(Math.abs(raider.pos.z - 496.0)).toBeLessThan(0.5);
+  });
+
+  it('enforces power-linked Team Force-Field portals for players, projectiles & dropped flags (STARCREST-073)', () => {
+    const colliders = createBaseColliders();
+    const ctBase = BASES.crimson_talon;
+    const ffOnline = { crimson_talon: true, azure_spire: true };
+    const ffOffline = { crimson_talon: false, azure_spire: true };
+
+    // 1. Enemy player (azure_spire) is blocked from walking west through Crimson Talon's active Force Field
+    const enemy = makeActor(19.0, ctBase.center.z + 32.0);
+    enemy.team = 'azure_spire';
+    enemy.pos.y = 18.0;
+    enemy.grounded = true;
+    for (let i = 0; i < 60; i++) {
+      stepActorPhysics(
+        enemy,
+        { forward: 0, right: -1, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT,
+        colliders,
+        undefined,
+        ffOnline
+      );
+    }
+    expect(enemy.pos.x).toBeGreaterThanOrEqual(17.4);
+
+    // 2. Friendly player (crimson_talon) passes right through own active Force Field
+    const friendly = makeActor(19.0, ctBase.center.z + 32.0);
+    friendly.team = 'crimson_talon';
+    friendly.pos.y = 18.0;
+    friendly.grounded = true;
+    for (let i = 0; i < 60; i++) {
+      stepActorPhysics(
+        friendly,
+        { forward: 0, right: -1, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT,
+        colliders,
+        undefined,
+        ffOnline
+      );
+    }
+    expect(friendly.pos.x).toBeLessThan(15.5);
+
+    // 3. When Crimson Talon generator goes offline, enemy walks straight through the deactivated portal!
+    const enemyAfterDown = makeActor(19.0, ctBase.center.z + 32.0);
+    enemyAfterDown.team = 'azure_spire';
+    enemyAfterDown.pos.y = 18.0;
+    enemyAfterDown.grounded = true;
+    for (let i = 0; i < 60; i++) {
+      stepActorPhysics(
+        enemyAfterDown,
+        { forward: 0, right: -1, jumpPressed: false, jet: false, yaw: 0, pitch: 0, fire: false },
+        PHYSICS.FIXED_DT,
+        colliders,
+        undefined,
+        ffOffline
+      );
+    }
+    expect(enemyAfterDown.pos.x).toBeLessThan(15.5);
+
+    // 4. Projectile LOS: enemy shot blocked by active Force Field, friendly shot passes, enemy passes when offline
+    const segA = { x: 19.5, y: 19.5, z: ctBase.center.z + 32.0 };
+    const segB = { x: 15.0, y: 19.5, z: ctBase.center.z + 32.0 };
+    expect(segmentBoxHit(segA, segB, colliders, 'azure_spire', ffOnline)).not.toBeNull();
+    expect(segmentBoxHit(segA, segB, colliders, 'crimson_talon', ffOnline)).toBeNull();
+    expect(segmentBoxHit(segA, segB, colliders, 'azure_spire', ffOffline)).toBeNull();
+
+    // 5. Dropped flag beneath solid bunker roof (Armory wing x=12, z=492) settles cleanly onto indoor floor (y=18.0) instead of teleporting onto roof (y=24.8)
+    const ctf = createCtfState();
+    const carrier = makeActor(12.0, ctBase.center.z + 32.0);
+    carrier.pos.y = 18.0;
+    carrier.vel = { x: 0, y: 0, z: 0 };
+    ctf.flags.azure_spire.status = 'CARRIED';
+    ctf.flags.azure_spire.carrierId = carrier.id;
+    dropFlagForActor(ctf, carrier, [], colliders, ffOnline);
+    // Move carrier away so it doesn't immediately re-pick the flag while it falls
+    carrier.pos = { x: 0, y: 18.0, z: 0 };
+    for (let i = 0; i < 180; i++) {
+      stepCtf(ctf, [carrier], PHYSICS.FIXED_DT, colliders, false, ffOnline);
+    }
+    expect(ctf.flags.azure_spire.pos.y).toBeGreaterThanOrEqual(17.9);
+    expect(ctf.flags.azure_spire.pos.y).toBeLessThan(19.0);
   });
 });

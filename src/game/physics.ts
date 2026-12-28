@@ -1,6 +1,6 @@
 import { ARMOR_CLASSES, getActorMaxEnergy, MAP, PACKS, PHYSICS } from './config';
 import { getHeight, getNormal } from './terrain';
-import type { ActorState, MoveInput, Vec3, WorldColliders } from './types';
+import type { AABBCollider, ActiveForceFields, ActorState, MoveInput, Team, Vec3, WorldColliders } from './types';
 
 export const EMPTY_COLLIDERS: WorldColliders = { boxes: [], ramps: [] };
 
@@ -104,11 +104,24 @@ export function computeCraterDamage(
   return Math.round((impactSpeed - threshold) * PHYSICS.CRATER_DAMAGE_SCALE * Math.sqrt(m));
 }
 
+export function isColliderSolidForTeam(
+  box: AABBCollider,
+  actorTeam: Team | null | undefined,
+  activeForceFields?: ActiveForceFields
+): boolean {
+  if (!box.teamGate) return true;
+  if (!activeForceFields || !activeForceFields[box.teamGate]) return false;
+  if (actorTeam === box.teamGate) return false;
+  return true;
+}
+
 export function sampleSupportSurface(
   x: number,
   y: number,
   z: number,
-  colliders: WorldColliders
+  colliders: WorldColliders,
+  actorTeam?: Team | null,
+  activeForceFields?: ActiveForceFields
 ): SurfaceHit {
   let bestY = getHeight(x, z);
   let bestNormal = getNormal(x, z);
@@ -143,6 +156,7 @@ export function sampleSupportSurface(
   const rad = PHYSICS.PLAYER_RADIUS;
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
+    if (!isColliderSolidForTeam(b, actorTeam, activeForceFields)) continue;
     if (x + rad > b.minX && x - rad < b.maxX && z + rad > b.minZ && z - rad < b.maxZ) {
       if (b.maxY >= bestY && y >= b.maxY - 0.85) {
         bestY = b.maxY;
@@ -154,16 +168,59 @@ export function sampleSupportSurface(
   return { y: bestY, normal: bestNormal };
 }
 
-function resolveBoxSideCollisions(
+function resolveBoxCeilingCollisions(
   actor: ActorState,
+  prevY: number,
   colliders: WorldColliders,
+  activeForceFields?: ActiveForceFields,
   outResult?: PhysicsStepResult
 ): void {
   const rad = PHYSICS.PLAYER_RADIUS;
   const h = PHYSICS.PLAYER_HEIGHT;
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
-    if (actor.pos.y >= b.maxY - 0.25 || actor.pos.y + h <= b.minY) {
+    if (!isColliderSolidForTeam(b, actor.team, activeForceFields)) continue;
+    if (
+      actor.pos.x + rad <= b.minX ||
+      actor.pos.x - rad >= b.maxX ||
+      actor.pos.z + rad <= b.minZ ||
+      actor.pos.z - rad >= b.maxZ
+    ) {
+      continue;
+    }
+    if (prevY + h <= b.minY + 0.22 && actor.pos.y + h > b.minY) {
+      actor.pos.y = b.minY - h;
+      if (actor.vel.y > 0) {
+        const ceilingImpact = actor.vel.y;
+        actor.vel.y = 0;
+        if (
+          outResult &&
+          ceilingImpact > PHYSICS.CRATER_WALL_THRESHOLD &&
+          ceilingImpact > outResult.impactSpeed
+        ) {
+          outResult.impactSpeed = ceilingImpact;
+          outResult.impactKind = 'wall';
+          outResult.impactX = actor.pos.x;
+          outResult.impactY = b.minY;
+          outResult.impactZ = actor.pos.z;
+        }
+      }
+    }
+  }
+}
+
+function resolveBoxSideCollisions(
+  actor: ActorState,
+  colliders: WorldColliders,
+  activeForceFields?: ActiveForceFields,
+  outResult?: PhysicsStepResult
+): void {
+  const rad = PHYSICS.PLAYER_RADIUS;
+  const h = PHYSICS.PLAYER_HEIGHT;
+  for (let i = 0; i < colliders.boxes.length; i++) {
+    const b = colliders.boxes[i];
+    if (!isColliderSolidForTeam(b, actor.team, activeForceFields)) continue;
+    if (actor.pos.y >= b.maxY - 0.25 || actor.pos.y + h <= b.minY + 0.02) {
       continue;
     }
     const overlapX1 = actor.pos.x + rad - b.minX;
@@ -198,6 +255,80 @@ function resolveBoxSideCollisions(
           }
         } else {
           actor.pos.z = b.maxZ + rad;
+          if (actor.vel.z < 0) {
+            wallImpact = -actor.vel.z;
+            actor.vel.z = 0;
+          }
+        }
+      }
+      if (outResult && wallImpact > PHYSICS.CRATER_WALL_THRESHOLD && wallImpact > outResult.impactSpeed) {
+        outResult.impactSpeed = wallImpact;
+        outResult.impactKind = 'wall';
+        outResult.impactX = actor.pos.x;
+        outResult.impactY = actor.pos.y;
+        outResult.impactZ = actor.pos.z;
+      }
+    }
+  }
+}
+
+function resolveRampSideCollisions(
+  actor: ActorState,
+  colliders: WorldColliders,
+  outResult?: PhysicsStepResult
+): void {
+  const rad = PHYSICS.PLAYER_RADIUS;
+  const h = PHYSICS.PLAYER_HEIGHT;
+  for (let i = 0; i < colliders.ramps.length; i++) {
+    const r = colliders.ramps[i];
+    const rampMinY = Math.min(r.yStart, r.yEnd);
+    if (actor.pos.y + h <= rampMinY) continue;
+
+    const overlapX1 = actor.pos.x + rad - r.minX;
+    const overlapX2 = r.maxX - (actor.pos.x - rad);
+    const overlapZ1 = actor.pos.z + rad - r.minZ;
+    const overlapZ2 = r.maxZ - (actor.pos.z - rad);
+
+    if (overlapX1 > 0 && overlapX2 > 0 && overlapZ1 > 0 && overlapZ2 > 0) {
+      const cx = Math.max(r.minX, Math.min(r.maxX, actor.pos.x));
+      const cz = Math.max(r.minZ, Math.min(r.maxZ, actor.pos.z));
+      const t =
+        r.axis === 'z'
+          ? Math.max(0, Math.min(1, (cz - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
+          : Math.max(0, Math.min(1, (cx - r.minX) / Math.max(0.001, r.maxX - r.minX)));
+      const rampY = r.yStart + (r.yEnd - r.yStart) * t;
+
+      // Walkable deck grace: allow smooth entry onto low ramp lip or riding on sloped deck
+      if (actor.pos.y >= rampY - 0.70) {
+        continue;
+      }
+
+      const minXOverlap = Math.min(overlapX1, overlapX2);
+      const minZOverlap = Math.min(overlapZ1, overlapZ2);
+      let wallImpact = 0;
+      if (minXOverlap < minZOverlap) {
+        if (overlapX1 < overlapX2) {
+          actor.pos.x = r.minX - rad;
+          if (actor.vel.x > 0) {
+            wallImpact = actor.vel.x;
+            actor.vel.x = 0;
+          }
+        } else {
+          actor.pos.x = r.maxX + rad;
+          if (actor.vel.x < 0) {
+            wallImpact = -actor.vel.x;
+            actor.vel.x = 0;
+          }
+        }
+      } else {
+        if (overlapZ1 < overlapZ2) {
+          actor.pos.z = r.minZ - rad;
+          if (actor.vel.z > 0) {
+            wallImpact = actor.vel.z;
+            actor.vel.z = 0;
+          }
+        } else {
+          actor.pos.z = r.maxZ + rad;
           if (actor.vel.z < 0) {
             wallImpact = -actor.vel.z;
             actor.vel.z = 0;
@@ -334,7 +465,8 @@ export function stepActorPhysics(
   input: MoveInput,
   dt: number,
   colliders: WorldColliders = EMPTY_COLLIDERS,
-  outResult?: PhysicsStepResult
+  outResult?: PhysicsStepResult,
+  activeForceFields?: ActiveForceFields
 ): void {
   if (outResult) {
     outResult.impactSpeed = 0;
@@ -399,7 +531,14 @@ export function stepActorPhysics(
   }
 
   // Sample surface directly beneath actor & update coyote time
-  const preSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
+  const preSurface = sampleSupportSurface(
+    actor.pos.x,
+    actor.pos.y,
+    actor.pos.z,
+    colliders,
+    actor.team,
+    activeForceFields
+  );
   const wasGrounded = actor.grounded && actor.pos.y <= preSurface.y + PHYSICS.GROUND_SNAP_DIST;
   if (wasGrounded) {
     actor.coyoteTimer = PHYSICS.COYOTE_TIME_SEC;
@@ -553,6 +692,7 @@ export function stepActorPhysics(
   clampHorizontalSpeed(actor.vel, maxSkiSpeed);
 
   // Integrate position
+  const prevY = actor.pos.y;
   actor.pos.x += actor.vel.x * dt;
   actor.pos.y += actor.vel.y * dt;
   actor.pos.z += actor.vel.z * dt;
@@ -573,11 +713,20 @@ export function stepActorPhysics(
     if (actor.vel.z < 0) actor.vel.z *= -0.35;
   }
 
-  // Resolve solid side collisions with base structures
-  resolveBoxSideCollisions(actor, colliders, outResult);
+  // Resolve indoor ceiling head-bumps before lateral walls, then solid box & ramp flank walls
+  resolveBoxCeilingCollisions(actor, prevY, colliders, activeForceFields, outResult);
+  resolveBoxSideCollisions(actor, colliders, activeForceFields, outResult);
+  resolveRampSideCollisions(actor, colliders, outResult);
 
   // Post-integration ground / slope collision & touchdown catch
-  const postSurface = sampleSupportSurface(actor.pos.x, actor.pos.y, actor.pos.z, colliders);
+  const postSurface = sampleSupportSurface(
+    actor.pos.x,
+    actor.pos.y,
+    actor.pos.z,
+    colliders,
+    actor.team,
+    activeForceFields
+  );
   const n = postSurface.normal;
   const distAbove = actor.pos.y - postSurface.y;
 
@@ -651,7 +800,9 @@ export function getAltitudeAboveTerrain(pos: Vec3): number {
 
 export function getAltitudeAboveSupport(
   pos: Vec3,
-  colliders: WorldColliders = EMPTY_COLLIDERS
+  colliders: WorldColliders = EMPTY_COLLIDERS,
+  actorTeam?: Team | null,
+  activeForceFields?: ActiveForceFields
 ): number {
   let supportY = getHeight(pos.x, pos.z);
 
@@ -677,6 +828,7 @@ export function getAltitudeAboveSupport(
   const rad = PHYSICS.PLAYER_RADIUS;
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
+    if (!isColliderSolidForTeam(b, actorTeam, activeForceFields)) continue;
     if (
       pos.x + rad > b.minX &&
       pos.x - rad < b.maxX &&

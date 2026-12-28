@@ -83,10 +83,16 @@ export const BASE_GEOMETRY = {
   TOWER_OFFSET_X: 16,
   TOWER_SIZE: 5.5,
   TOWER_HEIGHT: 14,
-  GEN_OFFSET_Z: 32,
-  GEN_WALL_WIDTH: 5.5,
-  GEN_WALL_HEIGHT: 4.6,
-  GEN_WALL_THICK: 1.6,
+  GEN_OFFSET_Z: 36,
+  BUNKER_WIDTH: 36,
+  BUNKER_DEPTH: 22,
+  BUNKER_HEIGHT: 6.8,
+  BUNKER_CEILING_HEIGHT: 5.6,
+  BUNKER_WALL_THICK: 1.2,
+  BUNKER_Z_START: 21.0,
+  BUNKER_Z_END: 43.0,
+  INDOOR_TURRET_Z_LOCAL: 26.2,
+  INDOOR_TURRET_Y_OFF: 4.35,
 } as const;
 
 export const MIDFIELD_STATION: Vec3 = {
@@ -108,7 +114,7 @@ export const BASES: Record<
     repairPad: Vec3;
     inventoryStations: [Vec3, Vec3];
     generator: Vec3;
-    turrets: [Vec3, Vec3];
+    turrets: [Vec3, Vec3, Vec3];
     radarSensor: Vec3;
     spawns: Vec3[];
   }
@@ -123,22 +129,31 @@ export const BASES: Record<
     flagStand: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.PLATFORM_HEIGHT, z: MAP.BASE_Z },
     repairPad: { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z - 14 },
     inventoryStations: [
-      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z - 14 },
-      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z + 10 },
+      { x: -13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z + 32.0 },
+      { x: 13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z + 32.0 },
     ],
     generator: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z + BASE_GEOMETRY.GEN_OFFSET_Z },
     turrets: [
       { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: MAP.BASE_Z },
       { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: MAP.BASE_Z },
+      {
+        x: 0,
+        y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.INDOOR_TURRET_Y_OFF,
+        z: MAP.BASE_Z + BASE_GEOMETRY.INDOOR_TURRET_Z_LOCAL,
+      },
     ],
-    radarSensor: { x: -28, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z + 24 },
+    radarSensor: {
+      x: -11.0,
+      y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.BUNKER_HEIGHT,
+      z: MAP.BASE_Z + 38.0,
+    },
     spawns: [
       { x: -14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 24 },
       { x: 14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 24 },
-      { x: -32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 10 },
-      { x: 32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 10 },
-      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 12 },
-      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 12 },
+      { x: -28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 8 },
+      { x: 28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 8 },
+      { x: -12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 25.5 },
+      { x: 12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 25.5 },
     ],
   },
   azure_spire: {
@@ -151,22 +166,31 @@ export const BASES: Record<
     flagStand: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.PLATFORM_HEIGHT, z: -MAP.BASE_Z },
     repairPad: { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z + 14 },
     inventoryStations: [
-      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z + 14 },
-      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z - 10 },
+      { x: -13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z - 32.0 },
+      { x: 13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z - 32.0 },
     ],
     generator: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z - BASE_GEOMETRY.GEN_OFFSET_Z },
     turrets: [
       { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: -MAP.BASE_Z },
       { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: -MAP.BASE_Z },
+      {
+        x: 0,
+        y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.INDOOR_TURRET_Y_OFF,
+        z: -MAP.BASE_Z - BASE_GEOMETRY.INDOOR_TURRET_Z_LOCAL,
+      },
     ],
-    radarSensor: { x: 28, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z - 24 },
+    radarSensor: {
+      x: 11.0,
+      y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.BUNKER_HEIGHT,
+      z: -MAP.BASE_Z - 38.0,
+    },
     spawns: [
       { x: 14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 24 },
       { x: -14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 24 },
-      { x: 32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 10 },
-      { x: -32, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 10 },
-      { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 12 },
-      { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 12 },
+      { x: 28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 8 },
+      { x: -28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 8 },
+      { x: 12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 25.5 },
+      { x: -12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 25.5 },
     ],
   },
 };
@@ -237,32 +261,72 @@ export function createBaseColliders(): WorldColliders {
       });
     }
 
-    // Armored generator bunker blast-wall baffles (wide side entryways for smooth flanks)
-    const gen = cfg.generator;
+    // Fortified Multi-Room Command & Generator Bunker (36m wide x 22m deep x 6.8m tall, 5.6m clear interior ceiling)
     const zSign = team === 'crimson_talon' ? 1 : -1;
-    const gw = BASE_GEOMETRY.GEN_WALL_WIDTH;
-    const gh = BASE_GEOMETRY.GEN_WALL_HEIGHT;
-    const gt = BASE_GEOMETRY.GEN_WALL_THICK;
-    // Valley-facing blast shield with side entrances at x = ±6..±11
-    colliders.boxes.push({
-      id: `${team}_gen_shield_front`,
-      minX: gen.x - gw,
-      maxX: gen.x + gw,
-      minY: baseY,
-      maxY: baseY + gh,
-      minZ: gen.z - zSign * 5.2 - gt * 0.5,
-      maxZ: gen.z - zSign * 5.2 + gt * 0.5,
-    });
-    // Rear bunker backstop
-    colliders.boxes.push({
-      id: `${team}_gen_shield_back`,
-      minX: gen.x - gw * 1.15,
-      maxX: gen.x + gw * 1.15,
-      minY: baseY,
-      maxY: baseY + gh,
-      minZ: gen.z + zSign * 5.2 - gt * 0.5,
-      maxZ: gen.z + zSign * 5.2 + gt * 0.5,
-    });
+    const addLocalBox = (
+      id: string,
+      x0: number,
+      x1: number,
+      yOff0: number,
+      yOff1: number,
+      zl0: number,
+      zl1: number,
+      teamGate?: Team
+    ): void => {
+      const zA = cz + zSign * zl0;
+      const zB = cz + zSign * zl1;
+      colliders.boxes.push({
+        id: `${team}_${id}`,
+        minX: cx + Math.min(x0, x1),
+        maxX: cx + Math.max(x0, x1),
+        minY: baseY + yOff0,
+        maxY: baseY + yOff1,
+        minZ: Math.min(zA, zB),
+        maxZ: Math.max(zA, zB),
+        ...(teamGate ? { teamGate } : {}),
+      });
+    };
+
+    const ceilH = BASE_GEOMETRY.BUNKER_CEILING_HEIGHT; // 5.6m
+    const roofH = BASE_GEOMETRY.BUNKER_HEIGHT; // 6.8m
+
+    // 1. Front outer wall (z_local 21.0..22.2) with twin ALWAYS-OPEN 5.0m x 4.2m Front Airlocks
+    addLocalBox('bunker_front_l', -18.0, -8.5, 0, ceilH, 21.0, 22.2);
+    addLocalBox('bunker_front_hdr_l', -8.5, -3.5, 4.2, ceilH, 21.0, 22.2);
+    addLocalBox('bunker_front_pier', -3.5, 3.5, 0, ceilH, 21.0, 22.2);
+    addLocalBox('bunker_front_hdr_r', 3.5, 8.5, 4.2, ceilH, 21.0, 22.2);
+    addLocalBox('bunker_front_r', 8.5, 18.0, 0, ceilH, 21.0, 22.2);
+
+    // 2. Rear outer wall (z_local 41.8..43.0) with ALWAYS-OPEN 5.0m x 4.0m Rear Flank Tunnel
+    addLocalBox('bunker_rear_l', -18.0, -2.5, 0, ceilH, 41.8, 43.0);
+    addLocalBox('bunker_rear_hdr', -2.5, 2.5, 4.0, ceilH, 41.8, 43.0);
+    addLocalBox('bunker_rear_r', 2.5, 18.0, 0, ceilH, 41.8, 43.0);
+
+    // 3. West & East outer Armory walls with power-linked Team Force-Field Portals (z_local 29.8..34.2)
+    addLocalBox('bunker_west_front', -18.0, -16.8, 0, ceilH, 22.2, 29.8);
+    addLocalBox('bunker_west_hdr', -18.0, -16.8, 4.0, ceilH, 29.8, 34.2);
+    addLocalBox('bunker_west_rear', -18.0, -16.8, 0, ceilH, 34.2, 41.8);
+    addLocalBox('bunker_forcefield_w', -17.8, -17.0, 0, 4.0, 29.8, 34.2, team);
+
+    addLocalBox('bunker_east_front', 16.8, 18.0, 0, ceilH, 22.2, 29.8);
+    addLocalBox('bunker_east_hdr', 16.8, 18.0, 4.0, ceilH, 29.8, 34.2);
+    addLocalBox('bunker_east_rear', 16.8, 18.0, 0, ceilH, 34.2, 41.8);
+    addLocalBox('bunker_forcefield_e', 17.0, 17.8, 0, 4.0, 29.8, 34.2, team);
+
+    // 4. Interior partition bulkheads separating Generator Core Chamber from Armory Wings (8.8m x 4.2m wide archways)
+    addLocalBox('bunker_part_w_front', -9.6, -8.6, 0, ceilH, 22.2, 27.6);
+    addLocalBox('bunker_part_w_hdr', -9.6, -8.6, 4.2, ceilH, 27.6, 36.4);
+    addLocalBox('bunker_part_w_rear', -9.6, -8.6, 0, ceilH, 36.4, 41.8);
+
+    addLocalBox('bunker_part_e_front', 8.6, 9.6, 0, ceilH, 22.2, 27.6);
+    addLocalBox('bunker_part_e_hdr', 8.6, 9.6, 4.2, ceilH, 27.6, 36.4);
+    addLocalBox('bunker_part_e_rear', 8.6, 9.6, 0, ceilH, 36.4, 41.8);
+
+    // 5. Walkable Roof Deck (y_off 5.6..6.8) split into 4 slabs framing central 4.8m x 4.8m Skylight Drop-Shaft
+    addLocalBox('bunker_roof_front', -18.0, 18.0, ceilH, roofH, 21.0, 27.6);
+    addLocalBox('bunker_roof_rear', -18.0, 18.0, ceilH, roofH, 32.4, 43.0);
+    addLocalBox('bunker_roof_west', -18.0, -2.4, ceilH, roofH, 27.6, 32.4);
+    addLocalBox('bunker_roof_east', 2.4, 18.0, ceilH, roofH, 27.6, 32.4);
   }
 
   return colliders;
@@ -304,7 +368,7 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     mass: 0.82,
     impulseScale: 1.22,
     airDragCoeff: 0.0016,
-    visualScale: [0.90, 0.96, 0.90],
+    visualScale: [1.0, 1.0, 1.0],
     maxWeaponSlots: 3,
     defaultWeapons: ['discus', 'chaingun', 'laser'],
     allowedWeapons: ['discus', 'chaingun', 'grenade', 'laser', 'plasma', 'elf', 'blaster', 'targeter'],
@@ -346,7 +410,7 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     mass: 1.55,
     impulseScale: 0.65,
     airDragCoeff: 0.0031,
-    visualScale: [1.18, 1.08, 1.16],
+    visualScale: [1.0, 1.0, 1.0],
     maxWeaponSlots: 5,
     defaultWeapons: ['discus', 'plasma', 'mortar', 'chaingun', 'elf'],
     allowedWeapons: ['discus', 'chaingun', 'grenade', 'mortar', 'plasma', 'elf', 'blaster', 'targeter'],
