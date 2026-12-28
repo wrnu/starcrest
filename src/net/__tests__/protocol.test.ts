@@ -171,7 +171,8 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(bytes[0]).toBe(PACKET_SERVER_SNAPSHOT);
     // <= 1,750 bytes guarantees <= 35 KB/s @ 20 Hz
     expect(bytes.byteLength).toBeLessThanOrEqual(1750);
-    expect(bytes.byteLength).toBe(28 + 56 + 56 + 10 * 56 + 16 * 28 + 32 + 6);
+    // Protocol v5: 32B hdr + 56B flags + 64B baseSys + 16B outpost + 10*60B actors + 16*30B proj + 32B painted + 6B mode = 1286B
+    expect(bytes.byteLength).toBe(32 + 56 + 64 + 16 + 10 * 60 + 16 * 30 + 32 + 6);
 
     const decoded = decodeServerSnapshot(bytes);
     expect(decoded).not.toBeNull();
@@ -430,9 +431,9 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(ordMsg?.type).toBe('team_order');
   });
 
-  it('preserves 28-byte base-system struct under PROTOCOL_VERSION=4 while syncing turrets[2] & terminals[0..1] with backwards-compatible extFlag=0 decode (STARCREST-074)', () => {
-    expect(PROTOCOL_VERSION).toBe(4);
-    expect(SNAPSHOT_BASE_SYSTEM_BYTES).toBe(28);
+  it('preserves 32-byte base-system struct under PROTOCOL_VERSION=5 while syncing turrets[2], terminals[0..1] & vehiclePad with backwards-compatible extFlag=0 decode (STARCREST-074/090)', () => {
+    expect(PROTOCOL_VERSION).toBe(5);
+    expect(SNAPSHOT_BASE_SYSTEM_BYTES).toBe(32);
 
     const bytes = encodeServerSnapshot({
       serverTick: 77,
@@ -508,8 +509,8 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(decLegacy!.baseSystems!.crimson_talon.terminals?.[0]).toEqual({ hp: 220, destroyed: false });
   });
 
-  it('STARCREST-080 Protocol v4 round-trips 16-bit team scores, modeState (C&H control points / Rabbit carrier), room settings, sanitized chat, and spectate_toggle', () => {
-    expect(PROTOCOL_VERSION).toBe(4);
+  it('STARCREST-080 Protocol v4/v5 round-trips 16-bit team scores, modeState (C&H control points / Rabbit carrier), room settings, sanitized chat, and spectate_toggle', () => {
+    expect(PROTOCOL_VERSION).toBe(5);
     const bytes = encodeServerSnapshot({
       serverTick: 999,
       ackInputSeq: 42,
@@ -535,8 +536,8 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
         ],
       },
     });
-    // Base empty snapshot + 6B mode header + 3 * 2B control points = 12B mode block
-    expect(bytes.byteLength).toBe(28 + 56 + 56 + 32 + 6 + 6);
+    // Base empty v5 snapshot (32 hdr + 56 flags + 64 baseSys + 16 outpost + 32 painted) + 6B mode header + 3 * 2B control points
+    expect(bytes.byteLength).toBe(32 + 56 + 64 + 16 + 32 + 6 + 6);
     const dec = decodeServerSnapshot(bytes);
     expect(dec).not.toBeNull();
     expect(dec!.score.crimson_talon).toBe(400);
@@ -594,5 +595,172 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     if (joinSpec?.type === 'room_join') {
       expect(joinSpec.spectator).toBe(true);
     }
+  });
+
+  it('STARCREST-090 Protocol v5 round-trips vehicles, midfield outpost, vehicle pads, sensor_jammer pack, turretKind/vehicleKind projectiles & vehicle/outpost control messages', () => {
+    expect(PROTOCOL_VERSION).toBe(5);
+    const bytes = encodeServerSnapshot({
+      serverTick: 1414,
+      ackInputSeq: 88,
+      matchTimeRemaining: 410.25,
+      matchEnded: false,
+      rematchCountdownSec: 0,
+      winner: null,
+      score: { crimson_talon: 2, azure_spire: 1 },
+      flags: {
+        crimson_talon: { team: 'crimson_talon', status: 'AT_BASE', carrierSlotId: -1, dropTimer: 0, pos: { x: 0, y: 20, z: 320 }, vel: { x: 0, y: 0, z: 0 } },
+        azure_spire: { team: 'azure_spire', status: 'AT_BASE', carrierSlotId: -1, dropTimer: 0, pos: { x: 0, y: 20, z: -320 }, vel: { x: 0, y: 0, z: 0 } },
+      },
+      baseSystems: {
+        crimson_talon: {
+          generatorHp: 400,
+          generatorOnline: true,
+          radarHp: 200,
+          radarOnline: true,
+          turrets: [
+            { hp: 250, online: true, yaw: 0.2, pitch: 0.1 },
+            { hp: 250, online: true, yaw: -0.2, pitch: 0.05 },
+            { hp: 220, online: true, yaw: 1.0, pitch: -0.2 },
+          ],
+          terminals: [
+            { hp: 220, destroyed: false },
+            { hp: 220, destroyed: false },
+          ],
+          vehiclePad: { hp: 215, online: true, destroyed: false, spawnCooldown: 14.5 },
+        },
+        azure_spire: {
+          generatorHp: 0,
+          generatorOnline: false,
+          radarHp: 120,
+          radarOnline: false,
+          turrets: [
+            { hp: 250, online: false, yaw: 0, pitch: 0 },
+            { hp: 250, online: false, yaw: 0, pitch: 0 },
+            { hp: 220, online: false, yaw: 0, pitch: 0 },
+          ],
+          terminals: [
+            { hp: 220, destroyed: false },
+            { hp: 220, destroyed: false },
+          ],
+          vehiclePad: { hp: 0, online: false, destroyed: true, spawnCooldown: 0 },
+        },
+      },
+      midfieldOutpost: {
+        owner: 'crimson_talon',
+        flipCooldown: 2.35,
+        turretHp: 265,
+        turretOnline: true,
+        turretDestroyed: false,
+        turretYaw: 1.42,
+        turretPitch: 0.31,
+      },
+      vehicles: [
+        {
+          id: 7,
+          kind: 'lpc',
+          team: 'crimson_talon',
+          pos: { x: 42.5, y: 55.25, z: -18.75 },
+          vel: { x: 18.2, y: 3.4, z: -34.6 },
+          yaw: 0.65,
+          pitch: -0.18,
+          roll: 0.24,
+          health: 410,
+          energy: 74,
+          weaponCooldown: 0.22,
+          pilotSlotId: 0,
+          passengerSlotIds: [1, 2, -1, -1],
+        },
+        {
+          id: 12,
+          kind: 'hpc',
+          team: 'azure_spire',
+          pos: { x: -80, y: 40, z: 12 },
+          vel: { x: -12, y: 0, z: 15 },
+          yaw: -1.2,
+          pitch: 0.1,
+          roll: -0.15,
+          health: 700,
+          energy: 100,
+          weaponCooldown: 0,
+          pilotSlotId: -1,
+          passengerSlotIds: [-1, -1, -1, -1],
+        },
+      ],
+      actors: [
+        {
+          ...makeActorSnap(0),
+          pack: 'sensor_jammer',
+          packActive: true,
+          vehicleId: 7,
+          vehicleSeat: 0,
+        },
+        {
+          ...makeActorSnap(1),
+          controlledTurretSlot: 27,
+          vehicleId: null,
+          vehicleSeat: -1,
+        },
+      ],
+      projectiles: [
+        { ...makeProjSnap(101), weapon: 'discus', turretKind: 'rocket' },
+        { ...makeProjSnap(102), weapon: 'mortar', turretKind: 'mortar' },
+        { ...makeProjSnap(103), weapon: 'blaster', turretKind: 'blaster' },
+        { ...makeProjSnap(104), weapon: 'plasma', fromVehicle: true, vehicleKind: 'lpc' },
+      ],
+    });
+
+    const dec = decodeServerSnapshot(bytes);
+    expect(dec).not.toBeNull();
+    expect(dec!.baseSystems!.crimson_talon.vehiclePad?.hp).toBe(215);
+    expect(dec!.baseSystems!.crimson_talon.vehiclePad?.online).toBe(true);
+    expect(dec!.baseSystems!.crimson_talon.vehiclePad?.spawnCooldown).toBeCloseTo(14.5, 1);
+    expect(dec!.baseSystems!.azure_spire.vehiclePad?.online).toBe(false);
+    expect(dec!.baseSystems!.azure_spire.vehiclePad?.destroyed).toBe(true);
+
+    expect(dec!.midfieldOutpost?.owner).toBe('crimson_talon');
+    expect(dec!.midfieldOutpost?.flipCooldown).toBeCloseTo(2.35, 1);
+    expect(dec!.midfieldOutpost?.turretHp).toBe(265);
+    expect(dec!.midfieldOutpost?.turretOnline).toBe(true);
+    expect(dec!.midfieldOutpost?.turretYaw).toBeCloseTo(1.42, 2);
+    expect(dec!.midfieldOutpost?.turretPitch).toBeCloseTo(0.31, 2);
+
+    expect(dec!.vehicles?.length).toBe(2);
+    const v0 = dec!.vehicles![0];
+    expect(v0.id).toBe(7);
+    expect(v0.kind).toBe('lpc');
+    expect(v0.team).toBe('crimson_talon');
+    expect(v0.pos.x).toBeCloseTo(42.5, 2);
+    expect(v0.vel.z).toBeCloseTo(-34.6, 1);
+    expect(v0.roll).toBeCloseTo(0.24, 2);
+    expect(v0.health).toBe(410);
+    expect(v0.energy).toBe(74);
+    expect(v0.pilotSlotId).toBe(0);
+    expect(v0.passengerSlotIds).toEqual([1, 2, -1, -1]);
+
+    expect(dec!.actors[0].pack).toBe('sensor_jammer');
+    expect(dec!.actors[0].packActive).toBe(true);
+    expect(dec!.actors[0].vehicleId).toBe(7);
+    expect(dec!.actors[0].vehicleSeat).toBe(0);
+    expect(dec!.actors[1].controlledTurretSlot).toBe(27);
+    expect(dec!.actors[1].vehicleId).toBeNull();
+
+    expect(dec!.projectiles[0].turretKind).toBe('rocket');
+    expect(dec!.projectiles[1].turretKind).toBe('mortar');
+    expect(dec!.projectiles[2].turretKind).toBe('blaster');
+    expect(dec!.projectiles[3].fromVehicle).toBe(true);
+    expect(dec!.projectiles[3].vehicleKind).toBe('lpc');
+
+    // Protocol v5 JSON control messages
+    expect(parseClientControlMessage(JSON.stringify({ type: 'vehicle_spawn', kind: 'lpc' }))).toEqual({
+      type: 'vehicle_spawn',
+      kind: 'lpc',
+    });
+    expect(parseClientControlMessage(JSON.stringify({ type: 'vehicle_spawn', kind: 'tank' }))).toBeNull();
+    expect(parseClientControlMessage(JSON.stringify({ type: 'vehicle_interact' }))).toEqual({
+      type: 'vehicle_interact',
+    });
+    expect(parseClientControlMessage(JSON.stringify({ type: 'outpost_interact' }))).toEqual({
+      type: 'outpost_interact',
+    });
   });
 });

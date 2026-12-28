@@ -8,10 +8,12 @@ import {
   type SnapshotBeacon,
   type SnapshotDeployable,
   type SnapshotDroppedPack,
+  type SnapshotMidfieldOutpost,
   type SnapshotMine,
   type SnapshotPaintedTarget,
   type SnapshotProjectile,
   type SnapshotTeamBaseSystems,
+  type SnapshotVehicle,
 } from './protocol';
 
 const MAX_BUFFERED_SNAPSHOTS = 16;
@@ -36,6 +38,8 @@ export interface InterpolatedWorldState {
   rematchCountdownSec: number;
   flags: Record<Team, SnapshotFlag>;
   baseSystems?: Record<Team, SnapshotTeamBaseSystems>;
+  midfieldOutpost?: SnapshotMidfieldOutpost;
+  vehicles?: SnapshotVehicle[];
   actors: SnapshotActor[];
   projectiles: SnapshotProjectile[];
   mines?: SnapshotMine[];
@@ -255,6 +259,31 @@ export class SnapshotInterpolator {
       };
     };
 
+    const v0ById = new Map<number, SnapshotVehicle>();
+    const s0Vehs = s0.snapshot.vehicles ?? [];
+    for (let i = 0; i < s0Vehs.length; i++) {
+      v0ById.set(s0Vehs[i].id, s0Vehs[i]);
+    }
+    const vehicles: SnapshotVehicle[] = (s1.snapshot.vehicles ?? []).map((v1) => {
+      const v0 = v0ById.get(v1.id);
+      if (!v0 || v0.kind !== v1.kind) {
+        return { ...v1, pos: { ...v1.pos }, vel: { ...v1.vel }, passengerSlotIds: [...v1.passengerSlotIds] };
+      }
+      const dx = v1.pos.x - v0.pos.x;
+      const dy = v1.pos.y - v0.pos.y;
+      const dz = v1.pos.z - v0.pos.z;
+      const snapVeh = dx * dx + dy * dy + dz * dz > TELEPORT_SNAP_DIST_SQ * 4;
+      return {
+        ...v1,
+        pos: snapVeh ? { ...v1.pos } : hermiteVec3(v0.pos, v0.vel, v1.pos, v1.vel, dtSec, u),
+        vel: snapVeh ? { ...v1.vel } : lerpVec3(v0.vel, v1.vel, u),
+        yaw: lerpAngle(v0.yaw, v1.yaw, u),
+        pitch: v0.pitch + (v1.pitch - v0.pitch) * u,
+        roll: v0.roll + (v1.roll - v0.roll) * u,
+        passengerSlotIds: [...v1.passengerSlotIds],
+      };
+    });
+
     return {
       serverTick: s1.snapshot.serverTick,
       matchTimeRemaining:
@@ -272,6 +301,8 @@ export class SnapshotInterpolator {
         azure_spire: interpolateFlag(s0.snapshot.flags.azure_spire, s1.snapshot.flags.azure_spire),
       },
       baseSystems: s1.snapshot.baseSystems,
+      midfieldOutpost: s1.snapshot.midfieldOutpost,
+      vehicles,
       actors,
       projectiles,
       mines: s1.snapshot.mines,
@@ -334,6 +365,17 @@ export class SnapshotInterpolator {
         azure_spire: extrapFlag(s.flags.azure_spire),
       },
       baseSystems: s.baseSystems,
+      midfieldOutpost: s.midfieldOutpost,
+      vehicles: (s.vehicles ?? []).map((v) => ({
+        ...v,
+        pos: {
+          x: v.pos.x + v.vel.x * extraSec,
+          y: v.pos.y + v.vel.y * extraSec,
+          z: v.pos.z + v.vel.z * extraSec,
+        },
+        vel: { ...v.vel },
+        passengerSlotIds: [...v.passengerSlotIds],
+      })),
       actors,
       projectiles,
       mines: s.mines,

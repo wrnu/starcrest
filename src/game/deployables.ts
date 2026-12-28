@@ -3,10 +3,11 @@ import {
   getActorMaxAmmo,
   getActorMaxBeltGrenades,
   getActorMaxMines,
+  PACKS,
   PHYSICS,
   WEAPON_ORDER,
 } from './config';
-import type { BaseSystemsState } from './baseSystems';
+import { isActorSensorJammed, type BaseSystemsState } from './baseSystems';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, canDamageActor, type CombatRulesContext } from './modes';
 import { applyRadialImpulse } from './physics';
@@ -809,7 +810,9 @@ export function stepDeployables(
   events: WeaponEvent[],
   pilotedTurretIds?: ReadonlySet<string>,
   map: MapDefinition = DEFAULT_MAP,
-  rules?: CombatRulesContext
+  rules?: CombatRulesContext,
+  beacons?: readonly BeaconState[],
+  flagCarrierIds?: ReadonlySet<string>
 ): void {
   if (deployables.length === 0) return;
 
@@ -919,6 +922,12 @@ export function stepDeployables(
           tPos.z - muzzleOrigin.z
         );
         if (dist >= bestDist) continue;
+        if (isActorSensorJammed(enemy, actors, beacons, d.team)) {
+          const maxJamDist = flagCarrierIds?.has(enemy.id)
+            ? PACKS.sensor_jammer.jammedFlagTurretDetectRange
+            : PACKS.sensor_jammer.jammedTurretDetectRange;
+          if (dist > maxJamDist) continue;
+        }
         const activeFF: ActiveForceFields = {
           crimson_talon: baseSystems.teams.crimson_talon.generator.online,
           azure_spire: baseSystems.teams.azure_spire.generator.online,

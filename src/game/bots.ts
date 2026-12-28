@@ -9,6 +9,7 @@ import {
   WEAPONS,
 } from './config';
 import type { BaseSystemsState } from './baseSystems';
+import type { VehicleState } from './vehicles';
 import { getEnemyTeam, type CtfState } from './ctf';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, getBotDifficultyTuning } from './modes';
@@ -99,6 +100,8 @@ export function createSingleBot(
     beacons: 3,
     beaconCooldown: 0,
     controlledTurretId: null,
+    vehicleId: null,
+    vehicleSeat: -1,
     loadoutSlots: [...cls.defaultWeapons],
     pos: { x: spawn.x, y: Math.max(spawn.y, groundY), z: spawn.z },
     vel: { x: 0, y: 0, z: 0 },
@@ -293,7 +296,8 @@ export function computeBotInput(
   teamOrder?: TeamOrderState | null,
   deployables?: readonly DeployableState[],
   map: MapDefinition = DEFAULT_MAP,
-  modeCtx?: BotModeContext
+  modeCtx?: BotModeContext,
+  vehicles?: readonly VehicleState[]
 ): MoveInput {
   bot.botTimer += dt;
   const ownTeam = bot.team;
@@ -611,6 +615,26 @@ export function computeBotInput(
     const dStand = Math.hypot(bot.pos.x - stand.x, bot.pos.z - stand.z);
     if (dStand < 14 && Math.sin(bot.botTimer * 0.8) > 0.94) {
       dropMine = true;
+    }
+  }
+
+  // Engage occupied enemy vehicles as priority combat targets (Discus/Rail/Chaingun/Mortar)
+  if (!siegeTargetPos && vehicles && vehicles.length > 0) {
+    let bestVehDist = 165;
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (!v.active || v.team === ownTeam) continue;
+      if (!v.pilotId && v.passengerIds.every((p) => p === null)) continue;
+      const d = Math.hypot(v.pos.x - bot.pos.x, v.pos.y - bot.pos.y, v.pos.z - bot.pos.z);
+      if (d < bestVehDist) {
+        bestVehDist = d;
+        const tLead = Math.min(1.1, d / 95);
+        siegeTargetPos = {
+          x: v.pos.x + v.vel.x * tLead * 0.65,
+          y: v.pos.y + v.vel.y * tLead * 0.45,
+          z: v.pos.z + v.vel.z * tLead * 0.65,
+        };
+      }
     }
   }
 

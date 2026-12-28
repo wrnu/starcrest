@@ -1597,7 +1597,7 @@ export class SoundEngine {
     });
   }
 
-  playPackCue(kind: 'energy' | 'shield' | 'shield_hit' | 'repair' | 'terminal', pos?: Vec3): void {
+  playPackCue(kind: 'energy' | 'shield' | 'shield_hit' | 'repair' | 'terminal' | 'sensor_jammer', pos?: Vec3): void {
     if (kind === 'shield_hit') {
       if (pos) {
         const d = Math.hypot(
@@ -1630,6 +1630,10 @@ export class SoundEngine {
     }
     if (kind === 'terminal') {
       this.playLocalBuffer('discus_ready', 0.36, 1.25, 'ui', 0.015);
+      return;
+    }
+    if (kind === 'sensor_jammer') {
+      this.playLocalBuffer('pack_shield_activate', 0.34, 1.48, 'ui', 0.02);
       return;
     }
     this.playLocalBuffer('weapon_switch_discus', 0.30, 1.15, 'ui', 0.02);
@@ -1700,6 +1704,37 @@ export class SoundEngine {
             ? 'weapon_switch_chaingun'
             : 'weapon_switch_grenade';
     this.playLocalBuffer(key, 0.34, 1.0, 'ui', 0.02);
+  }
+
+  playVehicleCue(
+    kind: 'spawn' | 'board' | 'eject' | 'impact' | 'destroyed' | 'outpost_flip',
+    pos?: Vec3
+  ): void {
+    if (kind === 'destroyed') {
+      if (pos) {
+        this.playExplosion(pos, this.listenerPos, 'mortar');
+      } else {
+        this.playLocalBuffer('explode_mortar', 0.72, 0.92, 'sfx', 0.03);
+      }
+      return;
+    }
+    if (kind === 'impact') {
+      this.playLocalBuffer('land_metal', 0.55, 0.78, 'sfx', 0.04);
+      return;
+    }
+    if (kind === 'outpost_flip') {
+      this.playLocalBuffer('flag_capture', 0.50, 1.18, 'ui', 0.01);
+      return;
+    }
+    if (kind === 'spawn') {
+      this.playLocalBuffer('pack_energy_surge', 0.45, 0.85, 'ui', 0.02);
+      return;
+    }
+    if (kind === 'board') {
+      this.playLocalBuffer('discus_ready', 0.40, 0.95, 'ui', 0.02);
+      return;
+    }
+    this.playLocalBuffer('jet_ignite', 0.42, 1.25, 'ui', 0.02);
   }
 
   playDryFire(): void {

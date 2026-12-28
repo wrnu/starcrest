@@ -1,6 +1,7 @@
 import { ARMOR_CLASSES, getActorMaxEnergy, isEnergyOnlyWeapon, PHYSICS, sanitizeLoadoutWeapons, WEAPON_ORDER, WEAPONS } from '../game/config';
 import { DEFAULT_MAP, type MapDefinition } from '../game/maps';
 import { getLookDirection, stepActorPhysics } from '../game/physics';
+import { getVehicleSeatWorldPos, stepVehiclePhysics, type VehicleState } from '../game/vehicles';
 import type {
   ActiveForceFields,
   ActorState,
@@ -11,7 +12,7 @@ import type {
   WorldColliders,
 } from '../game/types';
 import { computeInheritedVelocity, stepActorPack, updateWeaponCooldowns } from '../game/weapons';
-import type { SnapshotActor, SnapshotProjectile } from './protocol';
+import type { SnapshotActor, SnapshotProjectile, SnapshotVehicle } from './protocol';
 
 const RING_CAPACITY = 128;
 const SMALL_ERROR_THRESHOLD_M = 0.05;
@@ -84,7 +85,8 @@ export class ClientPredictor {
     dt: number,
     colliders: WorldColliders,
     nowMs = 0,
-    activeForceFields?: ActiveForceFields
+    activeForceFields?: ActiveForceFields,
+    pilotedVehicle?: VehicleState | null
   ): { cmd: PlayerCommand; bundle: PlayerCommand[]; firedCosmetic: ProjectileState | null } {
     const seq = this.nextSeq++;
     const tick = ++this.localTick;
@@ -110,7 +112,30 @@ export class ClientPredictor {
     };
 
     if (actor.alive) {
-      if (actor.controlledTurretId) {
+      if (actor.vehicleId != null) {
+        if (actor.vehicleSeat === 0 && pilotedVehicle && pilotedVehicle.id === actor.vehicleId) {
+          actor.yaw = cmd.yaw;
+          actor.pitch = cmd.pitch;
+          stepVehiclePhysics(pilotedVehicle, cmd, dt, this.map, colliders, activeForceFields);
+          const sp = getVehicleSeatWorldPos(pilotedVehicle, 0);
+          actor.pos.x = sp.x;
+          actor.pos.y = sp.y;
+          actor.pos.z = sp.z;
+          actor.vel.x = pilotedVehicle.vel.x;
+          actor.vel.y = pilotedVehicle.vel.y;
+          actor.vel.z = pilotedVehicle.vel.z;
+          actor.grounded = false;
+          actor.skiing = false;
+          actor.jetting = false;
+          updateWeaponCooldowns(actor, false, dt);
+        } else {
+          actor.yaw = cmd.yaw;
+          actor.pitch = cmd.pitch;
+          updateWeaponCooldowns(actor, cmd.fire, dt);
+          const lookDir = getLookDirection(actor.yaw, actor.pitch);
+          stepActorPack(actor, Boolean(cmd.packToggle), lookDir, [], dt, []);
+        }
+      } else if (actor.controlledTurretId) {
         stepActorPhysics(
           actor,
           { forward: 0, right: 0, jumpPressed: false, jet: false, yaw: actor.yaw, pitch: actor.pitch, fire: false },
@@ -130,7 +155,7 @@ export class ClientPredictor {
     }
 
     let firedCosmetic: ProjectileState | null = null;
-    if (cmd.fire && actor.alive && !actor.controlledTurretId) {
+    if (cmd.fire && actor.alive && !actor.controlledTurretId && !(actor.vehicleId != null && actor.vehicleSeat === 0)) {
       const cfg = WEAPONS[actor.weapon];
       if (cfg.isContinuousBeam || cfg.isTargeter) {
         // continuous beam weapons have no projectile
@@ -270,7 +295,9 @@ export class ClientPredictor {
     auth: SnapshotActor,
     ackInputSeq: number,
     colliders: WorldColliders,
-    activeForceFields?: ActiveForceFields
+    activeForceFields?: ActiveForceFields,
+    authVehicle?: SnapshotVehicle | null,
+    pilotedVehicle?: VehicleState | null
   ): ReconcileResult {
     this.lastAckSeq = ackInputSeq;
 
@@ -330,8 +357,11 @@ export class ClientPredictor {
     localActor.kills = auth.kills;
     localActor.deaths = auth.deaths;
     localActor.caps = auth.caps;
+    const vehicleChanged = (localActor.vehicleId ?? null) !== (auth.vehicleId ?? null) || (localActor.vehicleSeat ?? -1) !== (auth.vehicleSeat ?? -1);
+    localActor.vehicleId = auth.vehicleId ?? null;
+    localActor.vehicleSeat = auth.vehicleSeat ?? -1;
 
-    const respawnedOrSwapped = (!prevAlive && auth.alive) || prevTeam !== auth.team || clsChanged;
+    const respawnedOrSwapped = (!prevAlive && auth.alive) || prevTeam !== auth.team || clsChanged || vehicleChanged;
     if (respawnedOrSwapped || !auth.alive) {
       localActor.yaw = auth.yaw;
       localActor.pitch = auth.pitch;
@@ -355,11 +385,44 @@ export class ClientPredictor {
 
     // 3. Replay all unacknowledged buffered commands on top of authoritative state
     let replayedCount = 0;
-    if (localActor.alive && !respawnedOrSwapped) {
+    if (localActor.alive && !respawnedOrSwapped && localActor.vehicleId != null && localActor.vehicleSeat === 0 && authVehicle && pilotedVehicle) {
+      pilotedVehicle.pos.x = authVehicle.pos.x;
+      pilotedVehicle.pos.y = authVehicle.pos.y;
+      pilotedVehicle.pos.z = authVehicle.pos.z;
+      pilotedVehicle.vel.x = authVehicle.vel.x;
+      pilotedVehicle.vel.y = authVehicle.vel.y;
+      pilotedVehicle.vel.z = authVehicle.vel.z;
+      pilotedVehicle.yaw = authVehicle.yaw;
+      pilotedVehicle.pitch = authVehicle.pitch;
+      pilotedVehicle.roll = authVehicle.roll;
+      pilotedVehicle.energy = authVehicle.energy;
+      pilotedVehicle.health = authVehicle.health;
+      pilotedVehicle.weaponCooldown = authVehicle.weaponCooldown;
+      for (let i = 0; i < this.history.length; i++) {
+        const entry = this.history[i];
+        stepVehiclePhysics(pilotedVehicle, entry.cmd, PHYSICS.FIXED_DT, this.map, colliders, activeForceFields);
+        const sp = getVehicleSeatWorldPos(pilotedVehicle, 0);
+        localActor.pos.x = sp.x;
+        localActor.pos.y = sp.y;
+        localActor.pos.z = sp.z;
+        localActor.vel.x = pilotedVehicle.vel.x;
+        localActor.vel.y = pilotedVehicle.vel.y;
+        localActor.vel.z = pilotedVehicle.vel.z;
+        entry.pos.x = localActor.pos.x;
+        entry.pos.y = localActor.pos.y;
+        entry.pos.z = localActor.pos.z;
+        entry.vel.x = localActor.vel.x;
+        entry.vel.y = localActor.vel.y;
+        entry.vel.z = localActor.vel.z;
+        replayedCount++;
+      }
+      localActor.yaw = savedYaw;
+      localActor.pitch = savedPitch;
+    } else if (localActor.alive && !respawnedOrSwapped && localActor.vehicleId == null) {
       for (let i = 0; i < this.history.length; i++) {
         const entry = this.history[i];
         localActor.weapon = entry.cmd.weapon;
-        stepActorPhysics(localActor, entry.cmd, PHYSICS.FIXED_DT, colliders, undefined, activeForceFields);
+        stepActorPhysics(localActor, entry.cmd, PHYSICS.FIXED_DT, colliders, undefined, activeForceFields, this.map);
         updateWeaponCooldowns(localActor, entry.cmd.fire, PHYSICS.FIXED_DT);
         const lookDir = getLookDirection(localActor.yaw, localActor.pitch);
         stepActorPack(localActor, Boolean(entry.cmd.packToggle), lookDir, [], PHYSICS.FIXED_DT, []);

@@ -21,6 +21,7 @@ export interface BaseLayoutConfig {
   center: Vec3;
   flagStand: Vec3;
   repairPad: Vec3;
+  vehiclePad: Vec3;
   inventoryStations: [Vec3, Vec3];
   generator: Vec3;
   turrets: [Vec3, Vec3, Vec3];
@@ -170,7 +171,12 @@ export type PackId =
   | 'ammo_pack'
   | 'deploy_turret'
   | 'deploy_inv'
-  | 'deploy_sensor';
+  | 'deploy_sensor'
+  | 'sensor_jammer';
+
+export type VehicleKind = 'scout' | 'lpc' | 'hpc';
+export type VehicleWeaponKind = 'scout_laser' | 'lpc_plasma' | 'hpc_mortar';
+export type TurretKind = 'rocket' | 'plasma' | 'blaster' | 'mortar';
 
 export type DeployableKind = 'turret' | 'inv' | 'sensor' | 'ammo_crate';
 
@@ -312,6 +318,8 @@ export interface ActorState {
   beacons: number;
   beaconCooldown: number;
   controlledTurretId?: string | null;
+  vehicleId?: number | null;
+  vehicleSeat?: number;
   loadoutSlots: WeaponId[];
   atTerminal?: boolean;
   atTerminalPowered?: boolean;
@@ -369,7 +377,23 @@ export interface ProjectileState {
   active: boolean;
   beltKind?: BeltGrenadeKind;
   fromTurret?: boolean;
+  turretKind?: TurretKind;
   turretDamage?: number;
+  turretSplashMin?: number;
+  turretSplashRadius?: number;
+  turretGravity?: number;
+  turretRestitution?: number;
+  homingTargetId?: string | null;
+  homingTargetVehicleId?: number | null;
+  homingTurnRate?: number;
+  fromVehicle?: boolean;
+  vehicleKind?: VehicleKind;
+  vehicleWeaponKind?: VehicleWeaponKind;
+  vehicleDamage?: number;
+  vehicleSplashMin?: number;
+  vehicleSplashRadius?: number;
+  vehicleGravity?: number;
+  vehicleStructureMult?: number;
   originPos?: Vec3;
 }
 
@@ -565,7 +589,12 @@ export interface MinimapBlip {
     | 'painted'
     | 'waypoint'
     | 'control_point'
-    | 'rabbit_flag';
+    | 'rabbit_flag'
+    | 'vehicle_crimson'
+    | 'vehicle_azure'
+    | 'vehicle_neutral'
+    | 'vehicle_pad'
+    | 'outpost_switch';
   online?: boolean;
   team?: Team;
   label?: string;
@@ -615,7 +644,8 @@ export interface MortarArcHint {
 export interface CommandCircuitTurretEntry {
   id: string;
   label: string;
-  kind: 'base' | 'deploy';
+  kind: 'base' | 'deploy' | 'outpost';
+  turretKind?: TurretKind;
   online: boolean;
   hpPct: number;
   pilotedBy: string | null;
@@ -688,6 +718,41 @@ export interface HudSnapshot {
   vgsBranch?: '' | 'root' | 'G' | 'F' | 'A' | 'R';
   cameraMode: '1p' | '3p';
   terminalPrompt?: { visible: boolean; powered: boolean; menuOpen: boolean };
+  interactPrompt?: {
+    visible: boolean;
+    kind: 'terminal' | 'vehicle_pad' | 'vehicle_board' | 'outpost_switch';
+    label: string;
+    powered: boolean;
+    menuOpen: boolean;
+  } | null;
+  vehicleHud?: {
+    id: number;
+    kind: VehicleKind;
+    name: string;
+    seatLabel: string;
+    isPilot: boolean;
+    health: number;
+    maxHealth: number;
+    energy: number;
+    maxEnergy: number;
+    speedMs: number;
+    seats: Array<{ occupied: boolean; isLocal: boolean; name?: string }>;
+  } | null;
+  vehiclePadHud?: {
+    open: boolean;
+    powered: boolean;
+    cooldownSec: number;
+    armorClass: ArmorClassId;
+    teamTotal: number;
+    maxPerTeam: number;
+    countsByKind: Record<VehicleKind, number>;
+    padBlocked: boolean;
+  } | null;
+  outpostHud?: {
+    owner: Team | null;
+    turretOnline: boolean;
+  } | null;
+  sensorJammed?: boolean;
   basePower?: BasePowerHudState;
   minimap?: MinimapSnapshot;
   outOfBounds: boolean;

@@ -20,8 +20,10 @@ import type {
   Team,
   TeamOrderKind,
   Vec3,
+  VehicleKind,
   WeaponId,
 } from '../game/types';
+import { VEHICLE_CONFIGS, VEHICLE_KIND_ORDER } from '../game/vehicles';
 
 const MOBILE_WEAPON_LABELS: Record<WeaponId, string> = {
   discus: 'Discus',
@@ -48,6 +50,8 @@ export interface HudCallbacks {
   onOpenTerminal?: () => void;
   onSubmitChat?: (text: string) => void;
   onCloseChat?: () => void;
+  onSpawnVehicle?: (kind: VehicleKind) => void;
+  onCloseVehiclePad?: () => void;
 }
 
 interface SavedLoadoutFavorite {
@@ -251,6 +255,19 @@ export class HudRenderer {
   private readonly badgeJetEl: HTMLElement;
   private readonly badgeAirEl: HTMLElement;
   private readonly badgeFlagEl: HTMLElement;
+  private readonly badgeEcmEl: HTMLElement;
+  private readonly vehicleHudEl: HTMLElement;
+  private readonly vehicleNameEl: HTMLElement;
+  private readonly vehicleSeatEl: HTMLElement;
+  private readonly vehicleHpValEl: HTMLElement;
+  private readonly vehicleHpFillEl: HTMLElement;
+  private readonly vehicleEnValEl: HTMLElement;
+  private readonly vehicleEnFillEl: HTMLElement;
+  private readonly vehicleSeatsEl: HTMLElement;
+  private readonly vehiclePadMenuEl: HTMLElement;
+  private readonly vehiclePadStatusEl: HTMLElement;
+  private readonly vehiclePadGridEl: HTMLElement;
+  private readonly outpostPillEl: HTMLElement;
   private readonly badgeCamEl: HTMLElement;
   private readonly classBadgeEl: HTMLElement;
   private readonly packRowEl: HTMLElement;
@@ -452,7 +469,40 @@ export class HudRenderer {
           <span class="badge" id="badge-jet">JET</span>
           <span class="badge" id="badge-air">AIR</span>
           <span class="badge" id="badge-flag" style="display:none">FLAG</span>
+          <span class="badge" id="badge-ecm" style="display:none">ECM</span>
         </div>
+      </div>
+
+      <div class="hud-panel hud-outpost-pill" id="hud-outpost-pill"></div>
+
+      <div class="hud-panel hud-vehicle" id="hud-vehicle">
+        <div class="veh-header">
+          <span class="veh-name" id="hud-veh-name">SHRIKE SCOUT</span>
+          <span class="veh-seat" id="hud-veh-seat">PILOT</span>
+        </div>
+        <div class="veh-bars">
+          <div class="bar-group">
+            <div class="bar-label"><span>HULL</span><span id="hud-veh-hp-val">280</span></div>
+            <div class="bar-track"><div class="bar-fill health" id="hud-veh-hp-fill" style="width:100%"></div></div>
+          </div>
+          <div class="bar-group">
+            <div class="bar-label"><span>BOOST</span><span id="hud-veh-en-val">100</span></div>
+            <div class="bar-track"><div class="bar-fill energy" id="hud-veh-en-fill" style="width:100%"></div></div>
+          </div>
+        </div>
+        <div class="veh-footer">
+          <div class="veh-seats" id="hud-veh-seats"></div>
+          <div class="veh-hint">[E] EJECT &bull; [C] CAM &bull; [SHIFT] BOOST</div>
+        </div>
+      </div>
+
+      <div class="hud-panel hud-vehicle-pad-menu" id="hud-vehicle-pad-menu">
+        <div class="term-header">
+          <span>VEHICLE PAD // AERIAL DROPSHIP FABRICATOR</span>
+          <button type="button" class="mini-btn" id="vpad-close-btn">CLOSE [E]</button>
+        </div>
+        <div class="vpad-status" id="vpad-status">PAD ONLINE — READY</div>
+        <div class="vpad-grid" id="vpad-grid"></div>
       </div>
 
       <div class="hud-panel hud-weapons" id="hud-weapons"></div>
@@ -578,6 +628,19 @@ export class HudRenderer {
     this.badgeJetEl = this.root.querySelector('#badge-jet') as HTMLElement;
     this.badgeAirEl = this.root.querySelector('#badge-air') as HTMLElement;
     this.badgeFlagEl = this.root.querySelector('#badge-flag') as HTMLElement;
+    this.badgeEcmEl = this.root.querySelector('#badge-ecm') as HTMLElement;
+    this.vehicleHudEl = this.root.querySelector('#hud-vehicle') as HTMLElement;
+    this.vehicleNameEl = this.root.querySelector('#hud-veh-name') as HTMLElement;
+    this.vehicleSeatEl = this.root.querySelector('#hud-veh-seat') as HTMLElement;
+    this.vehicleHpValEl = this.root.querySelector('#hud-veh-hp-val') as HTMLElement;
+    this.vehicleHpFillEl = this.root.querySelector('#hud-veh-hp-fill') as HTMLElement;
+    this.vehicleEnValEl = this.root.querySelector('#hud-veh-en-val') as HTMLElement;
+    this.vehicleEnFillEl = this.root.querySelector('#hud-veh-en-fill') as HTMLElement;
+    this.vehicleSeatsEl = this.root.querySelector('#hud-veh-seats') as HTMLElement;
+    this.vehiclePadMenuEl = this.root.querySelector('#hud-vehicle-pad-menu') as HTMLElement;
+    this.vehiclePadStatusEl = this.root.querySelector('#vpad-status') as HTMLElement;
+    this.vehiclePadGridEl = this.root.querySelector('#vpad-grid') as HTMLElement;
+    this.outpostPillEl = this.root.querySelector('#hud-outpost-pill') as HTMLElement;
     this.badgeCamEl = this.root.querySelector('#badge-cam') as HTMLElement;
     this.classBadgeEl = this.root.querySelector('#hud-class-badge') as HTMLElement;
     this.packRowEl = this.root.querySelector('#hud-pack-row') as HTMLElement;
@@ -656,6 +719,7 @@ export class HudRenderer {
     });
 
     this.buildTerminalMenuDom();
+    this.buildVehiclePadMenuDom();
     this.buildCommandCircuitDom();
     this.renderCommsMenu('');
 
@@ -883,6 +947,50 @@ export class HudRenderer {
       this.callbacks.onCloseTerminal?.();
     });
     this.refreshTerminalMenuDom();
+  }
+
+
+  private buildVehiclePadMenuDom(): void {
+    const closeBtn = this.root.querySelector('#vpad-close-btn') as HTMLButtonElement | null;
+    closeBtn?.addEventListener('click', () => {
+      this.callbacks.onCloseVehiclePad?.();
+    });
+    this.vehiclePadGridEl.textContent = '';
+    for (let i = 0; i < VEHICLE_KIND_ORDER.length; i++) {
+      const kind = VEHICLE_KIND_ORDER[i];
+      const cfg = VEHICLE_CONFIGS[kind];
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'vpad-card';
+      card.dataset.vehicleKind = kind;
+
+      const hdr = document.createElement('div');
+      hdr.className = 'vpad-card-title';
+      hdr.textContent = `[${i + 1}] ${cfg.name.toUpperCase()}`;
+      card.appendChild(hdr);
+
+      const meta = document.createElement('div');
+      meta.className = 'vpad-card-meta';
+      const wepLabel =
+        cfg.weaponKind === 'scout_laser'
+          ? 'Twin Pulse Laser'
+          : cfg.weaponKind === 'lpc_plasma'
+            ? 'Twin Plasma'
+            : 'Chin Heavy Mortar';
+      meta.textContent = `${cfg.maxSeats} SEAT${cfg.maxSeats === 1 ? '' : 'S'} • ${cfg.maxHealth} HP • ${cfg.maxSpeed} m/s • ${wepLabel}`;
+      card.appendChild(meta);
+
+      const req = document.createElement('div');
+      req.className = 'vpad-card-req';
+      req.dataset.vpadReq = kind;
+      req.textContent = `PILOT: ${cfg.allowedPilotArmor.map((a) => a.toUpperCase()).join(' / ')}`;
+      card.appendChild(req);
+
+      card.addEventListener('click', () => {
+        this.callbacks.onSpawnVehicle?.(kind);
+      });
+      this.vehiclePadGridEl.appendChild(card);
+    }
   }
 
   private buildCommandCircuitDom(): void {
@@ -1188,6 +1296,28 @@ export class HudRenderer {
         ctx.beginPath();
         ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (b.kind === 'vehicle_crimson' || b.kind === 'vehicle_azure' || b.kind === 'vehicle_neutral') {
+        ctx.fillStyle = b.kind === 'vehicle_crimson' ? '#ff5a6e' : b.kind === 'vehicle_azure' ? '#4ad4ff' : '#dbe7f0';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 4.2);
+        ctx.lineTo(sx + 3.6, sy + 1.2);
+        ctx.lineTo(sx, sy + 3.6);
+        ctx.lineTo(sx - 3.6, sy + 1.2);
+        ctx.closePath();
+        ctx.fill();
+      } else if (b.kind === 'vehicle_pad') {
+        ctx.strokeStyle = b.online ? '#52e5ff' : '#803038';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(sx - 2.8, sy - 2.8, 5.6, 5.6);
+      } else if (b.kind === 'outpost_switch') {
+        ctx.fillStyle = b.team === 'crimson_talon' ? '#ff4d5e' : b.team === 'azure_spire' ? '#4aa8ff' : '#98f5ff';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 4.5);
+        ctx.lineTo(sx + 4.5, sy);
+        ctx.lineTo(sx, sy + 4.5);
+        ctx.lineTo(sx - 4.5, sy);
+        ctx.closePath();
+        ctx.fill();
       }
     }
 
@@ -1673,6 +1803,8 @@ export class HudRenderer {
     this.badgeAirEl.className = snap.airborne ? 'badge air-active' : 'badge';
     this.badgeFlagEl.style.display = snap.carryingEnemyFlag ? 'inline-block' : 'none';
     this.badgeFlagEl.className = 'badge flag-active';
+    this.badgeEcmEl.style.display = snap.sensorJammed ? 'inline-block' : 'none';
+    this.badgeEcmEl.className = 'badge ecm-active';
     this.badgeCamEl.textContent = snap.cameraMode === '3p' ? '3P CAM' : '1P CAM';
 
     // Vitals, Armor Class, Pack, Belt Grenades, Repair Kit, Mines, Beacons
@@ -1688,7 +1820,7 @@ export class HudRenderer {
 
     const packName = PACKS[snap.pack]?.name.toUpperCase() ?? 'PACK';
     const packStatus = snap.packActive
-      ? 'ACTIVE'
+      ? (snap.pack === 'sensor_jammer' ? 'ECM ACTIVE' : 'ACTIVE')
       : snap.packCooldown > 0.1
         ? `${Math.ceil(snap.packCooldown)}s`
         : 'READY';
@@ -1706,16 +1838,93 @@ export class HudRenderer {
     this.mineRowEl.textContent = `[${formatKeyCode(kb.mine)}] MINE x${snap.mines}`;
     this.beaconRowEl.textContent = `[${formatKeyCode(kb.beacon)}] BCN x${snap.beacons}`;
 
-    // Inventory Terminal prompt & interactive Loadout Menu
-    if (snap.terminalPrompt?.visible && !snap.terminalPrompt.menuOpen) {
+    // Contextual [E] Interact Prompt (Vehicle Board / Vehicle Pad / Outpost Switch / Inventory Terminal)
+    const ip = snap.interactPrompt;
+    if (ip && ip.visible && !ip.menuOpen) {
+      this.terminalPromptEl.className = ip.powered
+        ? 'terminal-prompt visible powered'
+        : 'terminal-prompt visible offline';
+      this.terminalPromptEl.textContent = ip.label;
+    } else if (snap.terminalPrompt?.visible && !snap.terminalPrompt.menuOpen) {
       this.terminalPromptEl.className = snap.terminalPrompt.powered
         ? 'terminal-prompt visible powered'
         : 'terminal-prompt visible offline';
       this.terminalPromptEl.textContent = snap.terminalPrompt.powered
-        ? '[E] INVENTORY TERMINAL — CONFIGURE LOADOUT & FAVORITES'
+        ? `[${formatKeyCode(kb.interact)}] INVENTORY TERMINAL — CONFIGURE LOADOUT & FAVORITES`
         : 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
     } else {
       this.terminalPromptEl.className = 'terminal-prompt';
+    }
+
+    // Midfield Outpost ownership pill
+    if (snap.outpostHud && !spectating) {
+      const owner = snap.outpostHud.owner;
+      const ownerText =
+        owner === 'crimson_talon'
+          ? 'OUTPOST: CRIMSON'
+          : owner === 'azure_spire'
+            ? 'OUTPOST: AZURE'
+            : 'OUTPOST: NEUTRAL';
+      this.outpostPillEl.textContent = snap.outpostHud.turretOnline ? `${ownerText} • MORTAR ONLINE` : ownerText;
+      this.outpostPillEl.className = `hud-panel hud-outpost-pill visible ${owner ?? 'neutral'}`;
+    } else {
+      this.outpostPillEl.className = 'hud-panel hud-outpost-pill';
+    }
+
+    // Vehicle HUD Bar (visible while seated in Scout / LPC / HPC)
+    if (snap.vehicleHud && !spectating) {
+      const vh = snap.vehicleHud;
+      this.vehicleHudEl.className = 'hud-panel hud-vehicle visible';
+      this.vehicleNameEl.textContent = vh.name.toUpperCase();
+      this.vehicleSeatEl.textContent = vh.seatLabel;
+      const vHpPct = Math.max(0, Math.min(100, (vh.health / Math.max(1, vh.maxHealth)) * 100));
+      const vEnPct = Math.max(0, Math.min(100, (vh.energy / Math.max(1, vh.maxEnergy)) * 100));
+      this.vehicleHpValEl.textContent = `${Math.ceil(vh.health)}/${vh.maxHealth}`;
+      this.vehicleHpFillEl.style.width = `${vHpPct}%`;
+      this.vehicleEnValEl.textContent = String(Math.round(vh.energy));
+      this.vehicleEnFillEl.style.width = `${vEnPct}%`;
+      this.vehicleSeatsEl.textContent = vh.seats
+        .map((s) => (s.isLocal ? '[★]' : s.occupied ? '[●]' : '[○]'))
+        .join(' ');
+    } else {
+      this.vehicleHudEl.className = 'hud-panel hud-vehicle';
+    }
+
+    // Vehicle Pad 3-Card Modal
+    const vpad = snap.vehiclePadHud;
+    if (vpad && vpad.open && !spectating) {
+      this.vehiclePadMenuEl.className = 'hud-panel hud-vehicle-pad-menu visible';
+      if (!vpad.powered) {
+        this.vehiclePadStatusEl.textContent = 'OFFLINE — GENERATOR DOWN';
+        this.vehiclePadStatusEl.className = 'vpad-status offline';
+      } else if (vpad.padBlocked) {
+        this.vehiclePadStatusEl.textContent = 'CLEAR VEHICLE PAD BEFORE SPAWNING';
+        this.vehiclePadStatusEl.className = 'vpad-status warn';
+      } else if (vpad.cooldownSec > 0.1) {
+        this.vehiclePadStatusEl.textContent = `PAD RECHARGING — ${Math.ceil(vpad.cooldownSec)}s`;
+        this.vehiclePadStatusEl.className = 'vpad-status warn';
+      } else {
+        this.vehiclePadStatusEl.textContent = `PAD ONLINE • TEAM FLEET ${vpad.teamTotal}/${vpad.maxPerTeam}`;
+        this.vehiclePadStatusEl.className = 'vpad-status online';
+      }
+      this.vehiclePadGridEl.querySelectorAll<HTMLButtonElement>('.vpad-card').forEach((card) => {
+        const kind = card.dataset.vehicleKind as VehicleKind;
+        const cfg = VEHICLE_CONFIGS[kind];
+        const armorOk = cfg.allowedPilotArmor.includes(vpad.armorClass);
+        const count = vpad.countsByKind[kind] ?? 0;
+        const capOk = count < cfg.maxPerTeam && vpad.teamTotal < vpad.maxPerTeam;
+        card.disabled = !vpad.powered || vpad.padBlocked || vpad.cooldownSec > 0.1 || !armorOk;
+        const reqEl = card.querySelector('[data-vpad-req]') as HTMLElement | null;
+        if (reqEl) {
+          if (!armorOk) {
+            reqEl.textContent = `REQUIRES ${cfg.allowedPilotArmor.map((a) => a.toUpperCase()).join('/')} ARMOR`;
+          } else {
+            reqEl.textContent = `ACTIVE: ${count}/${cfg.maxPerTeam} • CD ${cfg.padCooldownSec}s${capOk ? '' : ' (AT CAP)'}`;
+          }
+        }
+      });
+    } else {
+      this.vehiclePadMenuEl.className = 'hud-panel hud-vehicle-pad-menu';
     }
 
     const menuOpen = Boolean(snap.terminalPrompt?.menuOpen);

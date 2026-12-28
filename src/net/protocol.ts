@@ -26,11 +26,13 @@ import type {
   RosterEntry,
   Team,
   TeamOrderKind,
+  TurretKind,
   Vec3,
+  VehicleKind,
   WeaponId,
 } from '../game/types';
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export const PACKET_CLIENT_INPUT = 0x01;
 export const PACKET_SERVER_SNAPSHOT = 0x02;
@@ -39,11 +41,13 @@ export const INPUT_HEADER_BYTES = 2;
 export const INPUT_CMD_BYTES = 20;
 export const MAX_REDUNDANT_INPUTS = 3;
 
-export const SNAPSHOT_HEADER_BYTES = 28;
+export const SNAPSHOT_HEADER_BYTES = 32;
 export const SNAPSHOT_FLAG_BYTES = 28;
-export const SNAPSHOT_BASE_SYSTEM_BYTES = 28;
-export const SNAPSHOT_ACTOR_BYTES = 56;
-export const SNAPSHOT_PROJ_BYTES = 28;
+export const SNAPSHOT_BASE_SYSTEM_BYTES = 32;
+export const SNAPSHOT_OUTPOST_BYTES = 16;
+export const SNAPSHOT_VEHICLE_BYTES = 40;
+export const SNAPSHOT_ACTOR_BYTES = 60;
+export const SNAPSHOT_PROJ_BYTES = 30;
 export const SNAPSHOT_MINE_BYTES = 16;
 export const SNAPSHOT_BEACON_BYTES = 16;
 export const SNAPSHOT_DEPLOYABLE_BYTES = 20;
@@ -54,6 +58,7 @@ export const SNAPSHOT_CP_BYTES = 2;
 export const MAX_SNAPSHOT_CONTROL_POINTS = 8;
 
 export const MAX_SNAPSHOT_ACTORS = 32;
+export const MAX_SNAPSHOT_VEHICLES = 8;
 export const MAX_SNAPSHOT_PROJECTILES = 128;
 export const MAX_SNAPSHOT_MINES = 24;
 export const MAX_SNAPSHOT_BEACONS = 12;
@@ -81,6 +86,15 @@ const PACKS_BY_INDEX: readonly PackId[] = [
   'deploy_turret',
   'deploy_inv',
   'deploy_sensor',
+  'sensor_jammer',
+];
+const VEHICLE_KINDS_BY_INDEX: readonly VehicleKind[] = ['scout', 'lpc', 'hpc'];
+const TURRET_KINDS_BY_INDEX: readonly (TurretKind | undefined)[] = [
+  undefined,
+  'rocket',
+  'plasma',
+  'blaster',
+  'mortar',
 ];
 const DEPLOYABLE_KINDS_BY_INDEX: readonly DeployableKind[] = [
   'turret',
@@ -113,6 +127,38 @@ export interface SnapshotTeamBaseSystems {
     { hp: number; destroyed: boolean },
     { hp: number; destroyed: boolean },
   ];
+  vehiclePad?: {
+    hp: number;
+    online: boolean;
+    destroyed: boolean;
+    spawnCooldown: number;
+  };
+}
+
+export interface SnapshotMidfieldOutpost {
+  owner: Team | null;
+  flipCooldown: number;
+  turretHp: number;
+  turretOnline: boolean;
+  turretDestroyed: boolean;
+  turretYaw: number;
+  turretPitch: number;
+}
+
+export interface SnapshotVehicle {
+  id: number;
+  kind: VehicleKind;
+  team: Team;
+  pos: Vec3;
+  vel: Vec3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  health: number;
+  energy: number;
+  weaponCooldown: number;
+  pilotSlotId: number;
+  passengerSlotIds: number[];
 }
 
 export interface SnapshotMine {
@@ -187,7 +233,9 @@ export interface SnapshotActor {
   beacons?: number;
   repairKits?: number;
   repairKitActive?: boolean;
-  controlledTurretSlot?: number; // -1 none, 0..2 base turrets (2=indoor), 3..26 deployable index+3
+  controlledTurretSlot?: number; // -1 none, 0..2 base turrets (2=indoor), 3..26 deployable index+3, 27=midfield_turret
+  vehicleId?: number | null;
+  vehicleSeat?: number;
   loadoutSlots?: WeaponId[];
   maxHealth: number;
   maxEnergy: number;
@@ -224,6 +272,9 @@ export interface SnapshotProjectile {
   pos: Vec3;
   vel: Vec3;
   age: number;
+  turretKind?: TurretKind;
+  fromVehicle?: boolean;
+  vehicleKind?: VehicleKind;
 }
 
 export interface ServerSnapshot {
@@ -236,6 +287,8 @@ export interface ServerSnapshot {
   rematchCountdownSec: number;
   flags: Record<Team, SnapshotFlag>;
   baseSystems?: Record<Team, SnapshotTeamBaseSystems>;
+  midfieldOutpost?: SnapshotMidfieldOutpost;
+  vehicles?: SnapshotVehicle[];
   actors: SnapshotActor[];
   projectiles: SnapshotProjectile[];
   mines?: SnapshotMine[];
@@ -274,6 +327,9 @@ export type ClientControlMessage =
   | { type: 'quick_comms'; key: QuickCommKey }
   | { type: 'select_loadout'; armorClass: ArmorClassId; pack: PackId; weapons?: WeaponId[] }
   | { type: 'turret_control'; turretId: string | null }
+  | { type: 'vehicle_spawn'; kind: VehicleKind }
+  | { type: 'vehicle_interact' }
+  | { type: 'outpost_interact' }
   | { type: 'team_order'; kind: TeamOrderKind | null; waypoint?: Vec3 | null }
   | { type: 'k_out' }
   | { type: 'chat'; scope: 'all' | 'team'; text: string }
@@ -360,6 +416,30 @@ function modeToIndex(m: GameModeId | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
+function vehicleKindToIndex(k: VehicleKind | undefined): number {
+  if (!k) return 0;
+  const idx = VEHICLE_KINDS_BY_INDEX.indexOf(k);
+  return idx >= 0 ? idx : 0;
+}
+
+function turretKindToIndex(k: TurretKind | undefined): number {
+  if (!k) return 0;
+  const idx = TURRET_KINDS_BY_INDEX.indexOf(k);
+  return idx >= 0 ? idx : 0;
+}
+
+function defaultOutpost(): SnapshotMidfieldOutpost {
+  return {
+    owner: null,
+    flipCooldown: 0,
+    turretHp: 220,
+    turretOnline: false,
+    turretDestroyed: false,
+    turretYaw: 0,
+    turretPitch: 0.25,
+  };
+}
+
 function ownerToByte(owner: Team | null): number {
   if (owner === 'crimson_talon') return 1;
   if (owner === 'azure_spire') return 2;
@@ -397,6 +477,7 @@ function defaultBaseSys(): SnapshotTeamBaseSystems {
       { hp: 220, destroyed: false },
       { hp: 220, destroyed: false },
     ],
+    vehiclePad: { hp: 260, online: true, destroyed: false, spawnCooldown: 0 },
   };
 }
 
@@ -518,6 +599,7 @@ export function encodeServerSnapshot(
   scratch?: ArrayBuffer
 ): Uint8Array {
   const actorCount = Math.min(MAX_SNAPSHOT_ACTORS, snap.actors.length);
+  const vehicleCount = Math.min(MAX_SNAPSHOT_VEHICLES, snap.vehicles?.length ?? 0);
   const projCount = Math.min(MAX_SNAPSHOT_PROJECTILES, snap.projectiles.length);
   const mineCount = Math.min(MAX_SNAPSHOT_MINES, snap.mines?.length ?? 0);
   const beaconCount = Math.min(MAX_SNAPSHOT_BEACONS, snap.beacons?.length ?? 0);
@@ -530,6 +612,8 @@ export function encodeServerSnapshot(
     SNAPSHOT_HEADER_BYTES +
     2 * SNAPSHOT_FLAG_BYTES +
     2 * SNAPSHOT_BASE_SYSTEM_BYTES +
+    SNAPSHOT_OUTPOST_BYTES +
+    vehicleCount * SNAPSHOT_VEHICLE_BYTES +
     actorCount * SNAPSHOT_ACTOR_BYTES +
     projCount * SNAPSHOT_PROJ_BYTES +
     mineCount * SNAPSHOT_MINE_BYTES +
@@ -570,6 +654,17 @@ export function encodeServerSnapshot(
   view.setUint8(25, beaconCount);
   view.setUint8(26, deployCount);
   view.setUint8(27, dropCount);
+  view.setUint8(28, vehicleCount);
+  const outSnap = snap.midfieldOutpost ?? defaultOutpost();
+  const ctPadOnline = snap.baseSystems?.crimson_talon?.vehiclePad?.online ?? true;
+  const asPadOnline = snap.baseSystems?.azure_spire?.vehiclePad?.online ?? true;
+  const outpostHeaderBits =
+    (ownerToByte(outSnap.owner) & 0x3) |
+    (outSnap.turretOnline ? 4 : 0) |
+    (ctPadOnline ? 8 : 0) |
+    (asPadOnline ? 16 : 0);
+  view.setUint8(29, outpostHeaderBits);
+  view.setUint16(30, 0, true);
 
   let off = SNAPSHOT_HEADER_BYTES;
   const flagList: SnapshotFlag[] = [snap.flags.crimson_talon, snap.flags.azure_spire];
@@ -598,6 +693,7 @@ export function encodeServerSnapshot(
     const t2 = bs.turrets[2] ?? { hp: 220, online: bs.generatorOnline, yaw: 0, pitch: -0.18 };
     const term0 = bs.terminals?.[0] ?? { hp: 220, destroyed: false };
     const term1 = bs.terminals?.[1] ?? { hp: 220, destroyed: false };
+    const vPad = bs.vehiclePad ?? { hp: 260, online: bs.generatorOnline, destroyed: false, spawnCooldown: 0 };
     view.setUint16(off, Math.round(clamp(bs.generatorHp, 0, 65535)), true);
     view.setUint16(off + 2, Math.round(clamp(bs.radarHp, 0, 65535)), true);
     const pBits =
@@ -607,9 +703,10 @@ export function encodeServerSnapshot(
       (bs.turrets[1].online ? 8 : 0) |
       (t2.online ? 16 : 0) |
       (term0.destroyed ? 32 : 0) |
-      (term1.destroyed ? 64 : 0);
+      (term1.destroyed ? 64 : 0) |
+      (vPad.destroyed ? 128 : 0);
     view.setUint8(off + 4, pBits);
-    view.setUint8(off + 5, 0x01); // v12B extended fields present in bytes 18..27
+    view.setUint8(off + 5, 0x01 | (vPad.online ? 0x02 : 0));
     view.setUint16(off + 6, Math.round(clamp(bs.turrets[0].hp, 0, 65535)), true);
     view.setInt16(off + 8, Math.round(clamp(wrapAnglePi(bs.turrets[0].yaw) * 10000, -32767, 32767)), true);
     view.setInt16(off + 10, Math.round(clamp(bs.turrets[0].pitch, -1.55, 1.55) * 10000), true);
@@ -621,7 +718,48 @@ export function encodeServerSnapshot(
     view.setInt16(off + 22, Math.round(clamp(t2.pitch, -1.55, 1.55) * 10000), true);
     view.setUint16(off + 24, Math.round(clamp(term0.hp, 0, 65535)), true);
     view.setUint16(off + 26, Math.round(clamp(term1.hp, 0, 65535)), true);
+    view.setUint16(off + 28, Math.round(clamp(vPad.hp, 0, 65535)), true);
+    view.setUint16(off + 30, Math.round(clamp(vPad.spawnCooldown, 0, 655) * 100), true);
     off += SNAPSHOT_BASE_SYSTEM_BYTES;
+  }
+
+  // Midfield Outpost Block (16B)
+  view.setUint8(off, ownerToByte(outSnap.owner));
+  view.setUint8(off + 1, (outSnap.turretOnline ? 1 : 0) | (outSnap.turretDestroyed ? 2 : 0));
+  view.setUint16(off + 2, Math.round(clamp(outSnap.flipCooldown, 0, 655) * 100), true);
+  view.setUint16(off + 4, Math.round(clamp(outSnap.turretHp, 0, 65535)), true);
+  view.setInt16(off + 6, Math.round(clamp(wrapAnglePi(outSnap.turretYaw) * 10000, -32767, 32767)), true);
+  view.setInt16(off + 8, Math.round(clamp(outSnap.turretPitch, -1.55, 1.55) * 10000), true);
+  view.setUint16(off + 10, 0, true);
+  view.setUint32(off + 12, 0, true);
+  off += SNAPSHOT_OUTPOST_BYTES;
+
+  // Vehicles Block (40B each)
+  const vehicles = snap.vehicles ?? [];
+  for (let i = 0; i < vehicleCount; i++) {
+    const v = vehicles[i];
+    view.setUint16(off, clamp(Math.round(v.id), 0, 65535), true);
+    view.setUint8(off + 2, vehicleKindToIndex(v.kind));
+    view.setUint8(off + 3, v.team === 'azure_spire' ? 1 : 0);
+    view.setUint16(off + 4, Math.round(clamp(v.health, 0, 65535)), true);
+    view.setUint8(off + 6, Math.round(clamp(v.energy, 0, 255)));
+    view.setUint8(off + 7, 0);
+    view.setFloat32(off + 8, Number.isFinite(v.pos.x) ? v.pos.x : 0, true);
+    view.setFloat32(off + 12, Number.isFinite(v.pos.y) ? v.pos.y : 0, true);
+    view.setFloat32(off + 16, Number.isFinite(v.pos.z) ? v.pos.z : 0, true);
+    view.setInt16(off + 20, Math.round(clamp(v.vel.x * 100, -32767, 32767)), true);
+    view.setInt16(off + 22, Math.round(clamp(v.vel.y * 100, -32767, 32767)), true);
+    view.setInt16(off + 24, Math.round(clamp(v.vel.z * 100, -32767, 32767)), true);
+    view.setInt16(off + 26, Math.round(clamp(wrapAnglePi(v.yaw) * 10000, -32767, 32767)), true);
+    view.setInt16(off + 28, Math.round(clamp(v.pitch, -1.55, 1.55) * 10000), true);
+    view.setInt16(off + 30, Math.round(clamp(v.roll, -1.55, 1.55) * 10000), true);
+    view.setInt8(off + 32, clamp(Math.round(v.pilotSlotId), -1, 127));
+    for (let s = 0; s < 4; s++) {
+      view.setInt8(off + 33 + s, clamp(Math.round(v.passengerSlotIds[s] ?? -1), -1, 127));
+    }
+    view.setUint16(off + 37, Math.round(clamp(v.weaponCooldown, 0, 65) * 1000), true);
+    view.setUint8(off + 39, 0);
+    off += SNAPSHOT_VEHICLE_BYTES;
   }
 
   for (let i = 0; i < actorCount; i++) {
@@ -702,6 +840,9 @@ export function encodeServerSnapshot(
     view.setUint8(off + 53, 0);
     view.setUint8(off + 54, 0);
     view.setUint8(off + 55, 0);
+    view.setInt16(off + 56, a.vehicleId != null ? clamp(Math.round(a.vehicleId), -1, 32767) : -1, true);
+    view.setInt8(off + 58, clamp(Math.round(a.vehicleSeat ?? -1), -1, 127));
+    view.setUint8(off + 59, 0);
     off += SNAPSHOT_ACTOR_BYTES;
   }
 
@@ -719,6 +860,12 @@ export function encodeServerSnapshot(
     view.setInt16(off + 22, Math.round(clamp(p.vel.y * 100, -32767, 32767)), true);
     view.setInt16(off + 24, Math.round(clamp(p.vel.z * 100, -32767, 32767)), true);
     view.setUint16(off + 26, Math.round(clamp(p.age * 100, 0, 65535)), true);
+    const projMeta =
+      (turretKindToIndex(p.turretKind) & 0x7) |
+      (p.fromVehicle ? 8 : 0) |
+      ((vehicleKindToIndex(p.vehicleKind) & 0x3) << 4);
+    view.setUint8(off + 28, projMeta);
+    view.setUint8(off + 29, 0);
     off += SNAPSHOT_PROJ_BYTES;
   }
 
@@ -821,6 +968,7 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     SNAPSHOT_HEADER_BYTES +
     2 * SNAPSHOT_FLAG_BYTES +
     2 * SNAPSHOT_BASE_SYSTEM_BYTES +
+    SNAPSHOT_OUTPOST_BYTES +
     2 * SNAPSHOT_PAINTED_BYTES +
     SNAPSHOT_MODE_HEADER_BYTES;
   if (!view || view.byteLength < minBytes) return null;
@@ -848,17 +996,20 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
   const beaconCount = view.getUint8(25);
   const deployCount = view.getUint8(26);
   const dropCount = view.getUint8(27);
+  const vehicleCount = view.getUint8(28);
   if (
     mineCount > MAX_SNAPSHOT_MINES ||
     beaconCount > MAX_SNAPSHOT_BEACONS ||
     deployCount > MAX_SNAPSHOT_DEPLOYABLES ||
-    dropCount > MAX_SNAPSHOT_DROPS
+    dropCount > MAX_SNAPSHOT_DROPS ||
+    vehicleCount > MAX_SNAPSHOT_VEHICLES
   ) {
     return null;
   }
 
   const baseBytes =
     minBytes +
+    vehicleCount * SNAPSHOT_VEHICLE_BYTES +
     actorCount * SNAPSHOT_ACTOR_BYTES +
     projCount * SNAPSHOT_PROJ_BYTES +
     mineCount * SNAPSHOT_MINE_BYTES +
@@ -926,6 +1077,8 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     const t2Pitch = hasExt ? clamp(view.getInt16(off + 22, true) / 10000, -1.55, 1.55) : -0.18;
     const term0Hp = hasExt ? view.getUint16(off + 24, true) : 220;
     const term1Hp = hasExt ? view.getUint16(off + 26, true) : 220;
+    const vPadHp = view.getUint16(off + 28, true);
+    const vPadCd = view.getUint16(off + 30, true) / 100;
     decodedBase[teams[i]] = {
       generatorHp,
       generatorOnline: genOnline,
@@ -940,8 +1093,74 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
         { hp: term0Hp, destroyed: hasExt ? (pBits & 32) !== 0 : false },
         { hp: term1Hp, destroyed: hasExt ? (pBits & 64) !== 0 : false },
       ],
+      vehiclePad: {
+        hp: vPadHp,
+        online: (extFlag & 0x02) !== 0,
+        destroyed: (pBits & 128) !== 0,
+        spawnCooldown: vPadCd,
+      },
     };
     off += SNAPSHOT_BASE_SYSTEM_BYTES;
+  }
+
+  // Decode Midfield Outpost Block (16B)
+  const outOwner = byteToOwner(view.getUint8(off));
+  const outFlags = view.getUint8(off + 1);
+  const midfieldOutpost: SnapshotMidfieldOutpost = {
+    owner: outOwner,
+    flipCooldown: view.getUint16(off + 2, true) / 100,
+    turretHp: view.getUint16(off + 4, true),
+    turretOnline: (outFlags & 1) !== 0,
+    turretDestroyed: (outFlags & 2) !== 0,
+    turretYaw: wrapAnglePi(view.getInt16(off + 6, true) / 10000),
+    turretPitch: clamp(view.getInt16(off + 8, true) / 10000, -1.55, 1.55),
+  };
+  off += SNAPSHOT_OUTPOST_BYTES;
+
+  // Decode Vehicles Block (40B each)
+  const vehicles: SnapshotVehicle[] = [];
+  for (let i = 0; i < vehicleCount; i++) {
+    const id = view.getUint16(off, true);
+    const kindIdx = view.getUint8(off + 2);
+    if (kindIdx >= VEHICLE_KINDS_BY_INDEX.length) return null;
+    const teamByte = view.getUint8(off + 3);
+    if (teamByte > 1) return null;
+    const health = view.getUint16(off + 4, true);
+    const energy = view.getUint8(off + 6);
+    const px = view.getFloat32(off + 8, true);
+    const py = view.getFloat32(off + 12, true);
+    const pz = view.getFloat32(off + 16, true);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return null;
+    const vx = view.getInt16(off + 20, true) / 100;
+    const vy = view.getInt16(off + 22, true) / 100;
+    const vz = view.getInt16(off + 24, true) / 100;
+    const yaw = wrapAnglePi(view.getInt16(off + 26, true) / 10000);
+    const pitch = clamp(view.getInt16(off + 28, true) / 10000, -1.55, 1.55);
+    const roll = clamp(view.getInt16(off + 30, true) / 10000, -1.55, 1.55);
+    const pilotSlotId = view.getInt8(off + 32);
+    const passengerSlotIds = [
+      view.getInt8(off + 33),
+      view.getInt8(off + 34),
+      view.getInt8(off + 35),
+      view.getInt8(off + 36),
+    ];
+    const weaponCooldown = view.getUint16(off + 37, true) / 1000;
+    vehicles.push({
+      id,
+      kind: VEHICLE_KINDS_BY_INDEX[kindIdx],
+      team: teamByte === 1 ? 'azure_spire' : 'crimson_talon',
+      pos: { x: px, y: py, z: pz },
+      vel: { x: vx, y: vy, z: vz },
+      yaw,
+      pitch,
+      roll,
+      health,
+      energy,
+      weaponCooldown,
+      pilotSlotId,
+      passengerSlotIds,
+    });
+    off += SNAPSHOT_VEHICLE_BYTES;
   }
 
   const actors: SnapshotActor[] = [];
@@ -1007,6 +1226,8 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       repairKits: view.getUint8(off + 48),
       repairKitActive: (stateBits & (1 << 15)) !== 0,
       controlledTurretSlot: view.getInt8(off + 49),
+      vehicleId: (() => { const vid = view.getInt16(off + 56, true); return vid >= 0 ? vid : null; })(),
+      vehicleSeat: view.getInt8(off + 58),
       loadoutSlots,
       maxHealth: view.getUint16(off + 42, true) || clsCfg.maxHealth,
       maxEnergy: getActorMaxEnergy(armorClass, pack),
@@ -1053,6 +1274,12 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     const vy = view.getInt16(off + 22, true) / 100;
     const vz = view.getInt16(off + 24, true) / 100;
     const age = view.getUint16(off + 26, true) / 100;
+    const projMeta = view.getUint8(off + 28);
+    const tkIdx = projMeta & 0x7;
+    const fromVehicle = (projMeta & 8) !== 0;
+    const vkIdx = (projMeta >> 4) & 0x3;
+    const turretKind = tkIdx < TURRET_KINDS_BY_INDEX.length ? TURRET_KINDS_BY_INDEX[tkIdx] : undefined;
+    const vehicleKind = fromVehicle && vkIdx < VEHICLE_KINDS_BY_INDEX.length ? VEHICLE_KINDS_BY_INDEX[vkIdx] : undefined;
 
     projectiles.push({
       id,
@@ -1063,6 +1290,8 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       pos: { x: px, y: py, z: pz },
       vel: { x: vx, y: vy, z: vz },
       age,
+      ...(turretKind ? { turretKind } : {}),
+      ...(fromVehicle ? { fromVehicle: true, vehicleKind } : {}),
     });
     off += SNAPSHOT_PROJ_BYTES;
   }
@@ -1209,6 +1438,8 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       crimson_talon: decodedBase.crimson_talon!,
       azure_spire: decodedBase.azure_spire!,
     },
+    midfieldOutpost,
+    vehicles,
     actors,
     projectiles,
     mines,
@@ -1374,6 +1605,14 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
       const tid = typeof rec.turretId === 'string' ? rec.turretId.slice(0, 64) : null;
       return { type: 'turret_control', turretId: tid };
     }
+    case 'vehicle_spawn': {
+      if (rec.kind !== 'scout' && rec.kind !== 'lpc' && rec.kind !== 'hpc') return null;
+      return { type: 'vehicle_spawn', kind: rec.kind };
+    }
+    case 'vehicle_interact':
+      return { type: 'vehicle_interact' };
+    case 'outpost_interact':
+      return { type: 'outpost_interact' };
     case 'team_order': {
       if (rec.kind !== null && (typeof rec.kind !== 'string' || !VALID_ORDERS.has(rec.kind))) {
         return null;

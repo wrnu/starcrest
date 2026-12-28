@@ -1337,6 +1337,34 @@ export class VfxSystem {
   }
 
   /** Surface-aware ski carve rooster-tail spray behind skiing troopers. */
+  spawnLandingDust(pos: Vec3, impactSpeed: number, surface: SurfaceType = 'snow'): void {
+    const count = Math.min(8, Math.max(3, Math.round(impactSpeed * 0.45 * this.burstScale())));
+    const isDust = surface === 'rock' || surface === 'metal';
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.6;
+      const spd = 1.8 + Math.random() * Math.min(6.0, impactSpeed * 0.32);
+      this.emitParticle(this.alphaBatch, {
+        x: pos.x + Math.cos(ang) * 0.35,
+        y: pos.y + 0.14,
+        z: pos.z + Math.sin(ang) * 0.35,
+        vx: Math.cos(ang) * spd,
+        vy: 1.2 + Math.random() * 2.2,
+        vz: Math.sin(ang) * spd,
+        r: isDust ? 0.78 : 0.88,
+        g: isDust ? 0.68 : 0.91,
+        b: isDust ? 0.56 : 0.96,
+        a: 0.52,
+        startSize: 0.38,
+        endSize: 1.35,
+        lifetime: 0.45 + Math.random() * 0.28,
+        cell: 4,
+        gravity: -3.5,
+        drag: 2.8,
+        stretch: 0,
+      });
+    }
+  }
+
   spawnSkiSpray(pos: Vec3, vel: Vec3, surface: SurfaceType, carveIntensity: number): void {
     const speed = Math.hypot(vel.x, vel.z);
     if (speed < 12) return;

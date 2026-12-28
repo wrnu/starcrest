@@ -6,12 +6,28 @@ import {
   findActorTerminal,
   getActiveForceFields,
   getTeamRadarRange,
+  isActorNearMidfieldSwitch,
+  isActorSensorJammed,
+  isEnemyVisibleOnRadar,
   raycastAllBaseStructures,
   syncBasePowerFlags,
+  syncOutpostOwner,
+  TURRET_SPECS,
   type BaseSystemEvent,
   type BaseSystemsState,
   type ScopeStructureHit,
 } from './baseSystems';
+import {
+  findNearestBoardableVehicle,
+  getVehicleById,
+  getVehicleForward,
+  getVehicleSeatWorldPos,
+  isActorNearVehiclePad,
+  isPadClearOfVehicles,
+  MAX_VEHICLES_PER_TEAM,
+  VEHICLE_CONFIGS,
+  type VehicleState,
+} from './vehicles';
 import {
   ARMOR_CLASSES,
   createDefaultAmmo,
@@ -27,7 +43,7 @@ import {
   WEAPON_ORDER,
   WEAPONS,
 } from './config';
-import { DEPLOYABLES, isEnemySpottedByTeam, packToDeployableKind } from './deployables';
+import { DEPLOYABLES, packToDeployableKind } from './deployables';
 import {
   createCtfState,
   getEnemyTeam,
@@ -92,6 +108,7 @@ import type {
   TeamOrderKind,
   TeamOrderState,
   Vec3,
+  VehicleKind,
   WeaponId,
 } from './types';
 import {
@@ -257,6 +274,7 @@ export class GameEngine {
     confidence: 0,
   };
   private terminalMenuOpen = false;
+  private vehiclePadMenuOpen = false;
   private pendingMpLoadout: {
     armorClass: ArmorClassId;
     pack: PackId;
@@ -315,6 +333,7 @@ export class GameEngine {
   private localSlotId = -1;
   private player!: ActorState;
   private actors: ActorState[] = [];
+  private vehicles: VehicleState[] = [];
   private projectiles: ProjectileState[] = [];
   private ctf: CtfState = createCtfState();
   private baseSystems: BaseSystemsState = createBaseSystemsState();
@@ -417,10 +436,12 @@ export class GameEngine {
       },
       onOpenTerminal: () => {
         if (this.paused || this.matchOver || this.commandCircuitOpen) return;
-        this.toggleTerminal();
+        this.handleInteract();
       },
       onSubmitChat: (text: string) => this.submitChat(text),
       onCloseChat: () => this.closeChat(),
+      onSpawnVehicle: (kind: VehicleKind) => this.spawnVehicleAction(kind),
+      onCloseVehiclePad: () => this.closeVehiclePadMenu(),
     });
     const touchRoot =
       typeof document !== 'undefined' ? document.getElementById('touch-controls-root') : null;
@@ -534,7 +555,9 @@ export class GameEngine {
         this.netClient.sendSpectateToggle(enabled);
       }
       if (enabled) {
+        if (this.player.vehicleId != null) this.netClient.sendVehicleInteract();
         if (this.terminalMenuOpen) this.closeTerminalMenu();
+        if (this.vehiclePadMenuOpen) this.closeVehiclePadMenu();
         this.world.setViewmodelVisible(false);
         this.ensureSpectatorTarget();
       }
@@ -555,6 +578,8 @@ export class GameEngine {
     this.localSpectating = enabled;
     this.world.setViewmodelVisible(!enabled);
     if (enabled) {
+      if (this.player.vehicleId != null) this.sim.interactVehicle(this.player.id);
+      if (this.vehiclePadMenuOpen) this.closeVehiclePadMenu();
       const prevPos = { ...this.player.pos };
       const prevYaw = this.player.yaw;
       this.offlineSpectatorSavedTeam = this.player.team;
@@ -774,6 +799,47 @@ export class GameEngine {
         this.player.vel.y = vy;
         this.player.vel.z = vz;
         this.player.skiing = Math.hypot(vx, vz) > 25;
+      },
+      spawnVehicle: (kind: VehicleKind) => this.spawnVehicleAction(kind),
+      interact: () => this.handleInteract(),
+      flipOutpost: () => {
+        if (this.mode === 'offline') {
+          const sw = this.baseSystems.midfieldOutpost.switchPos;
+          this.player.pos.x = sw.x;
+          this.player.pos.y = sw.y - 1.1;
+          this.player.pos.z = sw.z;
+          const ok = this.sim.interactOutpost(this.player.id);
+          this.handleSimEvents(this.sim.drainPendingEvents(), false);
+          return ok;
+        }
+        this.netClient?.sendOutpostInteract();
+        return true;
+      },
+      getVehicles: () => this.vehicles.map((v) => ({ id: v.id, kind: v.kind, team: v.team, pos: { ...v.pos }, vel: { ...v.vel }, health: v.health, energy: v.energy, pilotId: v.pilotId, passengerIds: [...v.passengerIds] })),
+      getVehiclePadPos: (team?: Team) => ({ ...this.baseSystems.teams[team ?? this.player.team].vehiclePad.pos }),
+      equipPack: (pack: PackId, active = false) => {
+        if (this.mode === 'offline') {
+          this.player.pack = pack;
+          this.player.packActive = active;
+          return true;
+        }
+        return false;
+      },
+      getOutpost: () => ({ owner: this.baseSystems.midfieldOutpost.owner, turretOnline: this.baseSystems.midfieldOutpost.turret.online, turretHp: this.baseSystems.midfieldOutpost.turret.health, switchPos: { ...this.baseSystems.midfieldOutpost.switchPos } }),
+      getRagdollState: (actorId?: string) => this.world.getActorRagdollDebug(actorId ?? this.localPlayerId),
+      triggerRagdollDeathTest: (vx = 60, vy = 8, vz = 0) => {
+        const killer = this.actors.find((a) => a.alive && a.id !== this.localPlayerId);
+        this.player.vel.x = vx;
+        this.player.vel.y = vy;
+        this.player.vel.z = vz;
+        this.player.alive = false;
+        this.player.health = 0;
+        this.player.respawnTimer = 4.0;
+        this.killcamTimer = 2.5;
+        this.killcamKillerId = killer ? killer.id : null;
+        this.killcamWeapon = 'discus';
+        this.killcamDistM = killer ? Math.round(Math.hypot(killer.pos.x - this.player.pos.x, killer.pos.z - this.player.pos.z)) : 40;
+        return true;
       },
       forceMatchEnd: () => {
         const summary = this.getMatchSummary();
@@ -1149,7 +1215,9 @@ export class GameEngine {
     this.sim.drainPendingEvents();
 
     this.actors = this.sim.actors;
+    this.vehicles = this.sim.vehicles;
     this.projectiles = this.sim.projectiles;
+    this.vehiclePadMenuOpen = false;
     this.ctf = this.sim.ctf;
     this.baseSystems = this.sim.baseSystems;
     this.modeState = this.sim.modeState;
@@ -1417,6 +1485,7 @@ export class GameEngine {
         this.applyRoster(payload.roster, payload.room);
         if (this.localSpectating) {
           if (this.terminalMenuOpen) this.closeTerminalMenu();
+          if (this.vehiclePadMenuOpen) this.closeVehiclePadMenu();
           this.player = this.createActorShellFromRoster({
             slotId: -1,
             actorId: '__spectator__',
@@ -1526,11 +1595,50 @@ export class GameEngine {
       }
     }
 
-    // Reconcile local player via ClientPredictor
+    // Reconcile local player (and piloted vehicle) via ClientPredictor
     const authLocal = snap.actors.find((a) => a.slotId === this.localSlotId);
     if (authLocal) {
       const prevAlive = this.player.alive;
-      this.predictor.reconcile(this.player, authLocal, snap.ackInputSeq, this.world.colliders, getActiveForceFields(this.baseSystems));
+      const authVehicle =
+        authLocal.vehicleId != null && authLocal.vehicleSeat === 0
+          ? (snap.vehicles?.find((v) => v.id === authLocal.vehicleId) ?? null)
+          : null;
+      let pilotedVehicle =
+        authLocal.vehicleId != null && authLocal.vehicleSeat === 0
+          ? getVehicleById(this.vehicles, authLocal.vehicleId)
+          : null;
+      if (authVehicle && !pilotedVehicle) {
+        const cfg = VEHICLE_CONFIGS[authVehicle.kind];
+        pilotedVehicle = {
+          id: authVehicle.id,
+          kind: authVehicle.kind,
+          team: authVehicle.team,
+          pos: { ...authVehicle.pos },
+          vel: { ...authVehicle.vel },
+          yaw: authVehicle.yaw,
+          pitch: authVehicle.pitch,
+          roll: authVehicle.roll,
+          health: authVehicle.health,
+          maxHealth: cfg.maxHealth,
+          energy: authVehicle.energy,
+          maxEnergy: cfg.maxEnergy,
+          weaponCooldown: authVehicle.weaponCooldown,
+          pilotId: this.localPlayerId,
+          passengerIds: Array.from({ length: Math.max(0, cfg.maxSeats - 1) }, () => null),
+          abandonTimer: 0,
+          active: true,
+        };
+        this.vehicles.push(pilotedVehicle);
+      }
+      this.predictor.reconcile(
+        this.player,
+        authLocal,
+        snap.ackInputSeq,
+        this.world.colliders,
+        getActiveForceFields(this.baseSystems, this.activeSettings.mode),
+        authVehicle,
+        pilotedVehicle
+      );
       this.player.controlledTurretId = this.resolveTurretIdFromSlot(
         this.player.team,
         authLocal.controlledTurretSlot ?? -1
@@ -1645,8 +1753,70 @@ export class GameEngine {
             dst.terminals[tm].destroyed = termSrc.destroyed || termSrc.hp <= 0;
           }
         }
+        if (src.vehiclePad) {
+          dst.vehiclePad.health = src.vehiclePad.hp;
+          dst.vehiclePad.online = src.vehiclePad.online;
+          dst.vehiclePad.destroyed = src.vehiclePad.destroyed || src.vehiclePad.hp <= 0;
+          dst.vehiclePad.spawnCooldown = src.vehiclePad.spawnCooldown;
+        }
+      }
+      if (sample.midfieldOutpost) {
+        const mo = sample.midfieldOutpost;
+        syncOutpostOwner(this.baseSystems, mo.owner, false);
+        this.baseSystems.midfieldOutpost.flipCooldown = mo.flipCooldown;
+        this.baseSystems.midfieldOutpost.turret.health = mo.turretHp;
+        this.baseSystems.midfieldOutpost.turret.online = mo.turretOnline;
+        this.baseSystems.midfieldOutpost.turret.destroyed = mo.turretDestroyed;
+        this.baseSystems.midfieldOutpost.turret.yaw = mo.turretYaw;
+        this.baseSystems.midfieldOutpost.turret.pitch = mo.turretPitch;
       }
       syncBasePowerFlags(this.baseSystems);
+    }
+
+    // Sync interpolated remote vehicles (preserving local predicted piloted vehicle transform)
+    if (sample.vehicles) {
+      const localPilotedId =
+        this.player.vehicleId != null && this.player.vehicleSeat === 0 ? this.player.vehicleId : null;
+      const nextVehs: VehicleState[] = [];
+      for (let i = 0; i < sample.vehicles.length; i++) {
+        const sv = sample.vehicles[i];
+        const cfg = VEHICLE_CONFIGS[sv.kind];
+        const pilotId = sv.pilotSlotId >= 0 ? (this.rosterBySlot.get(sv.pilotSlotId)?.actorId ?? null) : null;
+        const paxIds: (string | null)[] = [];
+        for (let s = 0; s < Math.max(0, cfg.maxSeats - 1); s++) {
+          const pSlot = sv.passengerSlotIds[s] ?? -1;
+          paxIds.push(pSlot >= 0 ? (this.rosterBySlot.get(pSlot)?.actorId ?? null) : null);
+        }
+        const existing = getVehicleById(this.vehicles, sv.id);
+        if (existing && localPilotedId === sv.id) {
+          existing.team = sv.team;
+          existing.health = sv.health;
+          existing.pilotId = pilotId;
+          existing.passengerIds = paxIds;
+          nextVehs.push(existing);
+        } else {
+          nextVehs.push({
+            id: sv.id,
+            kind: sv.kind,
+            team: sv.team,
+            pos: { ...sv.pos },
+            vel: { ...sv.vel },
+            yaw: sv.yaw,
+            pitch: sv.pitch,
+            roll: sv.roll,
+            health: sv.health,
+            maxHealth: cfg.maxHealth,
+            energy: sv.energy,
+            maxEnergy: cfg.maxEnergy,
+            weaponCooldown: sv.weaponCooldown,
+            pilotId,
+            passengerIds: paxIds,
+            abandonTimer: 0,
+            active: true,
+          });
+        }
+      }
+      this.vehicles = nextVehs;
     }
 
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
@@ -1702,6 +1872,21 @@ export class GameEngine {
     if (!activeActors.includes(this.player)) {
       activeActors.unshift(this.player);
     }
+    for (let i = 0; i < activeActors.length; i++) {
+      const a = activeActors[i];
+      if (a.alive && a.vehicleId != null) {
+        const v = getVehicleById(this.vehicles, a.vehicleId);
+        if (v) {
+          const sp = getVehicleSeatWorldPos(v, Math.max(0, a.vehicleSeat ?? 0));
+          a.pos.x = sp.x;
+          a.pos.y = sp.y;
+          a.pos.z = sp.z;
+          a.vel.x = v.vel.x;
+          a.vel.y = v.vel.y;
+          a.vel.z = v.vel.z;
+        }
+      }
+    }
     this.actors = activeActors;
 
     // Combine interpolated authoritative projectiles + local cosmetic projectiles
@@ -1722,6 +1907,8 @@ export class GameEngine {
         maxAge: cfg.maxAge,
         bouncesLeft: sp.bouncesLeft,
         active: true,
+        ...(sp.turretKind ? { fromTurret: true, turretKind: sp.turretKind } : {}),
+        ...(sp.fromVehicle ? { fromVehicle: true, vehicleKind: sp.vehicleKind } : {}),
       });
     }
     const cosmetics = this.predictor.getCosmeticProjectiles();
@@ -1736,6 +1923,7 @@ export class GameEngine {
     if (slot === 0) return this.baseSystems.teams[team].turrets[0].id;
     if (slot === 1) return this.baseSystems.teams[team].turrets[1].id;
     if (slot === 2) return this.baseSystems.teams[team].turrets[2].id;
+    if (slot === 27) return this.baseSystems.midfieldOutpost.turret.id;
     const dep = this.deployables[slot - 3];
     if (dep && dep.active && dep.kind === 'turret' && dep.team === team) {
       return dep.id;
@@ -1870,6 +2058,8 @@ export class GameEngine {
       sa.team,
       sa.controlledTurretSlot ?? -1
     );
+    actor.vehicleId = sa.vehicleId ?? null;
+    actor.vehicleSeat = sa.vehicleSeat ?? -1;
     actor.health = sa.health;
     actor.energy = sa.energy;
     actor.weapon = sa.weapon;
@@ -2090,6 +2280,98 @@ export class GameEngine {
     if (this.terminalMenuOpen || this.commandCircuitOpen || this.player.controlledTurretId) return;
     this.cameraMode = this.cameraMode === '1p' ? '3p' : '1p';
     this.resetScopeZoom();
+  }
+
+
+  private closeVehiclePadMenu(): void {
+    this.vehiclePadMenuOpen = false;
+    this.refreshTouchControlsMode();
+  }
+
+  private spawnVehicleAction(kind: VehicleKind): boolean {
+    if (this.localSpectating || !this.player.alive) return false;
+    if (this.mode === 'offline') {
+      const res = this.sim.spawnVehicle(this.player.id, kind);
+      this.handleSimEvents(this.sim.drainPendingEvents(), false);
+      if (!res.ok) {
+        this.bannerText = (res.reason ?? 'CANNOT SPAWN VEHICLE').toUpperCase();
+        this.bannerTimer = 2.0;
+        this.sound.playDryFire();
+        return false;
+      }
+      this.vehiclePadMenuOpen = false;
+      this.cameraMode = '3p';
+      this.refreshTouchControlsMode();
+      return true;
+    }
+    this.netClient?.sendVehicleSpawn(kind);
+    this.vehiclePadMenuOpen = false;
+    this.cameraMode = '3p';
+    this.refreshTouchControlsMode();
+    return true;
+  }
+
+  private handleInteract(): void {
+    if (this.localSpectating || this.commandCircuitOpen) return;
+    if (this.terminalMenuOpen) {
+      this.closeTerminalMenu();
+      return;
+    }
+    if (this.vehiclePadMenuOpen) {
+      this.closeVehiclePadMenu();
+      return;
+    }
+    // 1. Seated in vehicle -> Eject with momentum!
+    if (this.player.alive && this.player.vehicleId != null) {
+      if (this.mode === 'offline') {
+        this.sim.interactVehicle(this.player.id);
+        this.handleSimEvents(this.sim.drainPendingEvents(), false);
+      } else {
+        this.netClient?.sendVehicleInteract();
+      }
+      return;
+    }
+    // 2. Near boardable vehicle -> Board!
+    if (this.player.alive && MODE_META[this.activeSettings.mode].usesBaseSystems) {
+      const nearestVeh = findNearestBoardableVehicle(this.player, this.vehicles);
+      if (nearestVeh) {
+        if (this.mode === 'offline') {
+          const res = this.sim.interactVehicle(this.player.id);
+          this.handleSimEvents(this.sim.drainPendingEvents(), false);
+          if (res.ok && this.player.vehicleSeat === 0) {
+            this.cameraMode = '3p';
+          }
+        } else {
+          this.netClient?.sendVehicleInteract();
+        }
+        return;
+      }
+      // 3. Near friendly Vehicle Pad -> Open 3-card Vehicle Pad modal!
+      const pad = this.baseSystems.teams[this.player.team].vehiclePad;
+      if (isActorNearVehiclePad(this.player, pad.pos)) {
+        this.vehiclePadMenuOpen = true;
+        this.resetScopeZoom();
+        this.exitPointerLockSafe();
+        this.refreshTouchControlsMode();
+        return;
+      }
+      // 4. Near Midfield Outpost Control Switch -> Flip!
+      if (
+        this.activeSettings.mode !== 'cnh' &&
+        this.baseSystems.midfieldOutpost.owner !== this.player.team &&
+        isActorNearMidfieldSwitch(this.baseSystems, this.player)
+      ) {
+        if (this.mode === 'offline') {
+          this.sim.interactOutpost(this.player.id);
+          this.handleSimEvents(this.sim.drainPendingEvents(), false);
+        } else {
+          this.netClient?.sendOutpostInteract();
+        }
+        return;
+      }
+    }
+    // 5. Fallback -> Inventory Terminal
+    this.toggleTerminal();
   }
 
   private toggleTerminal(): void {
@@ -2428,6 +2710,10 @@ export class GameEngine {
         this.vgsBranch = '';
         return;
       }
+      if (this.vehiclePadMenuOpen) {
+        this.closeVehiclePadMenu();
+        return;
+      }
       if (this.commandCircuitOpen) {
         this.closeCommandCircuit();
         return;
@@ -2543,7 +2829,14 @@ export class GameEngine {
       if (e.code === kb.jumpSki) {
         this.triggerJumpTap();
       }
-      const uiBlocked = this.terminalMenuOpen || this.commandCircuitOpen;
+      if (this.vehiclePadMenuOpen) {
+        if (e.code === 'Digit1') { this.spawnVehicleAction('scout'); return; }
+        if (e.code === 'Digit2') { this.spawnVehicleAction('lpc'); return; }
+        if (e.code === 'Digit3') { this.spawnVehicleAction('hpc'); return; }
+        if (e.code === kb.interact) { this.closeVehiclePadMenu(); return; }
+        return;
+      }
+      const uiBlocked = this.terminalMenuOpen || this.commandCircuitOpen || this.vehiclePadMenuOpen;
       if (e.code === kb.pack) {
         this.triggerPackAction();
       }
@@ -2582,7 +2875,7 @@ export class GameEngine {
         }
       }
       if (e.code === kb.interact && !this.commandCircuitOpen) {
-        this.toggleTerminal();
+        this.handleInteract();
       }
     }
 
@@ -2965,6 +3258,37 @@ export class GameEngine {
         ctfEvents.push(ev.event);
       } else if (ev.kind === 'base') {
         baseEvents.push(ev.event);
+      } else if (ev.kind === 'vehicle') {
+        const vev = ev.event;
+        const vName = VEHICLE_CONFIGS[vev.kind].name;
+        if (vev.type === 'vehicle_spawn') {
+          if (vev.pilotId === this.localPlayerId) {
+            this.sound.playVehicleCue('spawn');
+            this.bannerText = `LAUNCHING ${vName.toUpperCase()}`;
+            this.bannerTimer = 1.8;
+          }
+        } else if (vev.type === 'vehicle_board') {
+          if (vev.actorId === this.localPlayerId) {
+            this.sound.playVehicleCue('board');
+            this.bannerText = vev.hijacked
+              ? `HIJACKED ${vName.toUpperCase()}!`
+              : vev.seatIndex === 0
+                ? `PILOTING ${vName.toUpperCase()}`
+                : `BOARDED ${vName.toUpperCase()} (PAX ${vev.seatIndex})`;
+            this.bannerTimer = 1.8;
+          }
+        } else if (vev.type === 'vehicle_eject') {
+          if (vev.actorId === this.localPlayerId) {
+            this.sound.playVehicleCue('eject');
+          }
+        } else if (vev.type === 'vehicle_impact') {
+          this.sound.playVehicleCue('impact', vev.pos);
+        } else if (vev.type === 'vehicle_destroyed') {
+          this.sound.playVehicleCue('destroyed', vev.pos);
+          this.world.spawnExplosion(vev.pos, 11.0, 'mortar');
+          const teamName = this.activeMap.bases[vev.team].name;
+          this.pushFeed(`${teamName} ${vName} DESTROYED!`, 'alert');
+        }
       } else if (ev.kind === 'mode') {
         const mev = ev.event;
         if (mev.type === 'control_point_captured') {
@@ -3067,7 +3391,19 @@ export class GameEngine {
   private handleBaseEvents(events: BaseSystemEvent[]): void {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
-      if (ev.type === 'generator_down') {
+      if (ev.type === 'outpost_captured') {
+        const teamName = this.activeMap.bases[ev.team].name;
+        this.pushFeed(`${ev.actorName} captured the Midfield Outpost for ${teamName}!`, 'airshot');
+        this.bannerText = `${teamName.toUpperCase()} CONTROLS MIDFIELD OUTPOST`;
+        this.bannerTimer = 2.6;
+        this.sound.playVehicleCue('outpost_flip');
+      } else if (ev.type === 'vehicle_pad_down') {
+        const teamName = this.activeMap.bases[ev.team].name;
+        this.pushFeed(`${teamName} Vehicle Pad DESTROYED!`, 'alert');
+      } else if (ev.type === 'vehicle_pad_up') {
+        const teamName = this.activeMap.bases[ev.team].name;
+        this.pushFeed(`${teamName} Vehicle Pad REPAIRED!`, 'normal');
+      } else if (ev.type === 'generator_down') {
         const teamName = this.activeMap.bases[ev.team].name;
         const genPos = this.activeMap.bases[ev.team].generator;
         const isOwn = ev.team === this.player.team;
@@ -3794,6 +4130,7 @@ export class GameEngine {
 
       const events = this.sim.step(dt, inputs);
       this.actors = this.sim.actors;
+      this.vehicles = this.sim.vehicles;
       this.projectiles = this.sim.projectiles;
       this.ctf = this.sim.ctf;
       this.baseSystems = this.sim.baseSystems;
@@ -3807,13 +4144,18 @@ export class GameEngine {
     this.voice.setLocalTeam(this.player.team);
       this.handleSimEvents(events, false);
     } else if (!this.localSpectating) {
+      const localPilotedVeh =
+        this.player.vehicleId != null && this.player.vehicleSeat === 0
+          ? getVehicleById(this.vehicles, this.player.vehicleId)
+          : null;
       const { bundle, firedCosmetic } = this.predictor.recordAndPredict(
         this.player,
         input,
         dt,
         this.world.colliders,
         nowMs,
-        getActiveForceFields(this.baseSystems, this.activeSettings.mode)
+        getActiveForceFields(this.baseSystems, this.activeSettings.mode),
+        localPilotedVeh
       );
       this.predictor.stepCosmeticProjectiles(dt);
       this.netClient?.sendInputPacket(bundle);
@@ -3914,6 +4256,12 @@ export class GameEngine {
     if (this.killcamTimer > 0) {
       this.killcamTimer = Math.max(0, this.killcamTimer - dt);
       if (this.player.alive) this.killcamTimer = 0;
+    }
+    if (this.vehiclePadMenuOpen) {
+      const pad = this.baseSystems.teams[this.player.team].vehiclePad;
+      if (!this.player.alive || this.localSpectating || this.player.vehicleId != null || !isActorNearVehiclePad(this.player, pad.pos)) {
+        this.closeVehiclePadMenu();
+      }
     }
     if (this.localSpectating && this.spectatorCamMode === 'freecam' && !this.paused && !this.chatOpen) {
       const kb = this.keybinds;
@@ -4092,6 +4440,11 @@ export class GameEngine {
       this.player.controlledTurretId,
       this.activeSettings.mode
     );
+    const hideVehId =
+      this.player.alive && this.player.vehicleId != null && this.player.vehicleSeat === 0 && this.cameraMode === '1p'
+        ? this.player.vehicleId
+        : null;
+    this.world.syncVehicles(this.vehicles, dt, hideVehId);
     this.world.syncProjectiles(this.projectiles);
     this.world.syncTacticalObjects(
       this.mines,
@@ -4108,7 +4461,7 @@ export class GameEngine {
       speedMs,
       this.player.alive,
       this.player.chaingunSpin,
-      this.localSpectating || effectiveThirdPerson || this.zoomLevel > 1 || Boolean(this.player.controlledTurretId)
+      this.localSpectating || effectiveThirdPerson || this.zoomLevel > 1 || Boolean(this.player.controlledTurretId) || (this.player.vehicleId != null && this.player.vehicleSeat === 0)
     );
 
     const renT0 = performance.now();
@@ -4166,12 +4519,17 @@ export class GameEngine {
     for (let i = 0; i < sys.turrets.length; i++) {
       const t = sys.turrets[i];
       if (t.id === tid && t.online && !t.destroyed) {
+        const spec = TURRET_SPECS[t.turretKind ?? 'plasma'];
         if (t.indoor) {
-          return { pos: t.pos, label: 'INDOOR TURRET', yOff: -0.45, fwdOff: 0.45 };
+          return { pos: t.pos, label: spec.label, yOff: -0.45, fwdOff: 0.45 };
         }
-        // Offset cleanly above watchtower radar dish (y+1.0..2.5) and turret head (y+1.05..1.72)
-        return { pos: t.pos, label: `BASE TURRET ${i + 1}`, yOff: 2.95, fwdOff: 1.55 };
+        const prefix = i === 0 ? 'WEST ' : i === 1 ? 'EAST ' : '';
+        return { pos: t.pos, label: `${prefix}${spec.label}`, yOff: 2.95, fwdOff: 1.55 };
       }
+    }
+    const out = this.baseSystems.midfieldOutpost;
+    if (out.owner === this.player.team && out.turret.id === tid && out.turret.online && !out.turret.destroyed) {
+      return { pos: out.turret.pos, label: TURRET_SPECS.mortar.label, yOff: 2.85, fwdOff: 1.55 };
     }
     for (let i = 0; i < this.deployables.length; i++) {
       const d = this.deployables[i];
@@ -4217,11 +4575,25 @@ export class GameEngine {
       }
     }
 
-    // 2. Death Killcam (smoothly tracks killer for up to 2.5s during respawn)
-    if (!this.player.alive && this.killcamTimer > 0 && this.killcamKillerId) {
-      const killer = this.findActorById(this.killcamKillerId);
+    // 2. Death Killcam: 0.65s Ragdoll Body-Watch lead-in -> smooth Killer orbit (STARCREST-089)
+    if (!this.player.alive && this.killcamTimer > 0) {
+      const elapsedDeath = 2.5 - this.killcamTimer;
+      const bodyPos = this.world.getActorDeathPos(this.localPlayerId);
+      if (bodyPos && (elapsedDeath < 0.65 || !this.killcamKillerId)) {
+        const look = getLookDirection(this.player.yaw, -0.15);
+        let cx = bodyPos.x - look.x * 6.0;
+        let cy = bodyPos.y + 2.8;
+        let cz = bodyPos.z - look.z * 6.0;
+        const minY = this.activeMap.getHeight(cx, cz) + 0.7;
+        if (cy < minY) cy = minY;
+        this.world.camera.position.set(cx, cy, cz);
+        this.world.camera.lookAt(bodyPos.x, bodyPos.y + 0.7, bodyPos.z);
+        this.world.camera.updateMatrixWorld();
+        return;
+      }
+      const killer = this.killcamKillerId ? this.findActorById(this.killcamKillerId) : null;
       if (killer) {
-        const angle = (2.5 - this.killcamTimer) * 0.55;
+        const angle = Math.max(0, elapsedDeath - 0.65) * 0.55;
         const dist = 6.5;
         let cx = killer.pos.x + Math.sin(angle) * dist;
         let cz = killer.pos.z + Math.cos(angle) * dist;
@@ -4230,6 +4602,37 @@ export class GameEngine {
         if (cy < minY) cy = minY;
         this.world.camera.position.set(cx, cy, cz);
         this.world.camera.lookAt(killer.pos.x, killer.pos.y + 1.4, killer.pos.z);
+        this.world.camera.updateMatrixWorld();
+        return;
+      }
+    }
+
+    // 2b. Vehicle Pilot Camera (smooth 3P aerospace chase or crisp 1P nose cockpit)
+    if (this.player.alive && this.player.vehicleId != null && this.player.vehicleSeat === 0) {
+      const v = getVehicleById(this.vehicles, this.player.vehicleId);
+      if (v) {
+        const cfg = VEHICLE_CONFIGS[v.kind];
+        const fwd = getVehicleForward(v);
+        if (this.cameraMode === '1p') {
+          this.world.camera.position.set(
+            v.pos.x + fwd.x * (cfg.radius * 0.65),
+            v.pos.y + cfg.halfHeight * 0.55,
+            v.pos.z + fwd.z * (cfg.radius * 0.65)
+          );
+          this.world.camera.rotation.order = 'YXZ';
+          this.world.camera.rotation.y = v.yaw;
+          this.world.camera.rotation.x = v.pitch;
+          this.world.camera.rotation.z = v.roll * 0.45;
+        } else {
+          const backDist = cfg.radius * 2.5 + 4.8;
+          let cx = v.pos.x - fwd.x * backDist;
+          let cy = v.pos.y - fwd.y * backDist + cfg.halfHeight + 2.2;
+          let cz = v.pos.z - fwd.z * backDist;
+          const minY = this.activeMap.getHeight(cx, cz) + 0.9;
+          if (cy < minY) cy = minY;
+          this.world.camera.position.set(cx, cy, cz);
+          this.world.camera.lookAt(v.pos.x + fwd.x * 12, v.pos.y + fwd.y * 12 + 0.4, v.pos.z + fwd.z * 12);
+        }
         this.world.camera.updateMatrixWorld();
         return;
       }
@@ -4377,6 +4780,13 @@ export class GameEngine {
       );
       const radarLimit = a.team === this.player.team ? 700 : getTeamRadarRange(this.baseSystems, this.player.team);
       if (dist > radarLimit) continue;
+      if (
+        a.team !== this.player.team &&
+        dist > PACKS.sensor_jammer.jammedIffVisualRange &&
+        isActorSensorJammed(a, this.actors, this.beacons, this.player.team)
+      ) {
+        continue;
+      }
       const headPos = { x: a.pos.x, y: a.pos.y + 2.6, z: a.pos.z };
       const proj = this.world.projectToScreen(headPos);
       if (proj.visible) {
@@ -4678,14 +5088,32 @@ export class GameEngine {
     for (let i = 0; i < ownSys.turrets.length; i++) {
       const t = ownSys.turrets[i];
       const pilot = this.actors.find((a) => a.alive && a.controlledTurretId === t.id);
+      const spec = TURRET_SPECS[t.turretKind ?? 'plasma'];
+      const prefix = i === 0 ? 'WEST ' : i === 1 ? 'EAST ' : '';
       turrets.push({
         id: t.id,
-        label: t.indoor ? 'INDOOR TURRET' : `BASE TURRET ${i + 1}`,
+        label: `${prefix}${spec.label}`,
         kind: 'base',
+        turretKind: t.turretKind,
         online: t.online && !t.destroyed,
         hpPct: Math.round((t.health / Math.max(1, t.maxHealth)) * 100),
         pilotedBy: pilot ? pilot.name : null,
         pos: t.pos,
+      });
+    }
+    const out = this.baseSystems.midfieldOutpost;
+    if (MODE_META[this.activeSettings.mode].usesBaseSystems && out.owner === team) {
+      const ot = out.turret;
+      const pilot = this.actors.find((a) => a.alive && a.controlledTurretId === ot.id);
+      turrets.push({
+        id: ot.id,
+        label: TURRET_SPECS.mortar.label,
+        kind: 'outpost',
+        turretKind: 'mortar',
+        online: ot.online && !ot.destroyed,
+        hpPct: Math.round((ot.health / Math.max(1, ot.maxHealth)) * 100),
+        pilotedBy: pilot ? pilot.name : null,
+        pos: ot.pos,
       });
     }
     for (let i = 0; i < this.deployables.length; i++) {
@@ -4703,6 +5131,13 @@ export class GameEngine {
       });
     }
     const sensorBubbles: Array<{ x: number; z: number; radius: number }> = [];
+    if (MODE_META[this.activeSettings.mode].usesBaseSystems && out.owner === team) {
+      sensorBubbles.push({
+        x: this.activeMap.midfieldStation.x,
+        z: this.activeMap.midfieldStation.z,
+        radius: out.radarRadius,
+      });
+    }
     for (let i = 0; i < this.deployables.length; i++) {
       const d = this.deployables[i];
       if (d.active && d.online && d.kind === 'sensor' && d.team === team) {
@@ -4826,12 +5261,37 @@ export class GameEngine {
       if (a.team === this.player.team) {
         blips.push({ x: a.pos.x, z: a.pos.z, kind: 'ally' });
       } else if (
-        isEnemySpottedByTeam(a, this.player.pos, this.player.team, radarRange, this.deployables, this.beacons)
+        isEnemyVisibleOnRadar(a, this.player.pos, this.player.team, this.baseSystems, this.actors, this.deployables, this.beacons)
       ) {
         blips.push({ x: a.pos.x, z: a.pos.z, kind: 'enemy' });
       }
     }
 
+    if (MODE_META[this.activeSettings.mode].usesBaseSystems) {
+      blips.push({
+        x: ownSys.vehiclePad.pos.x,
+        z: ownSys.vehiclePad.pos.z,
+        kind: 'vehicle_pad',
+        online: ownSys.vehiclePad.online,
+      });
+      blips.push({
+        x: this.baseSystems.midfieldOutpost.switchPos.x,
+        z: this.baseSystems.midfieldOutpost.switchPos.z,
+        kind: 'outpost_switch',
+        team: this.baseSystems.midfieldOutpost.owner ?? undefined,
+      });
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const v = this.vehicles[vi];
+        if (!v.active) continue;
+        const vKind =
+          !v.pilotId && v.passengerIds.every((p) => p === null)
+            ? 'vehicle_neutral'
+            : v.team === 'crimson_talon'
+              ? 'vehicle_crimson'
+              : 'vehicle_azure';
+        blips.push({ x: v.pos.x, z: v.pos.z, kind: vKind });
+      }
+    }
     return {
       playerX: this.player.pos.x,
       playerZ: this.player.pos.z,
@@ -4839,6 +5299,103 @@ export class GameEngine {
       radarRange,
       radarOnline: ownSys.radar.online,
       blips,
+    };
+  }
+
+
+  private buildInteractPrompt(): HudSnapshot['interactPrompt'] {
+    if (this.localSpectating || this.commandCircuitOpen) return null;
+    if (this.player.vehicleId != null) return null;
+    const usesBase = MODE_META[this.activeSettings.mode].usesBaseSystems;
+    if (this.player.alive && usesBase) {
+      const nearestVeh = findNearestBoardableVehicle(this.player, this.vehicles);
+      if (nearestVeh) {
+        const cfg = VEHICLE_CONFIGS[nearestVeh.kind];
+        const occ = (nearestVeh.pilotId ? 1 : 0) + nearestVeh.passengerIds.filter((p) => p !== null).length;
+        return {
+          visible: true,
+          kind: 'vehicle_board',
+          label: `[E] BOARD ${cfg.name.toUpperCase()} (${occ}/${cfg.maxSeats})`,
+          powered: true,
+          menuOpen: false,
+        };
+      }
+      const pad = this.baseSystems.teams[this.player.team].vehiclePad;
+      if (isActorNearVehiclePad(this.player, pad.pos)) {
+        return {
+          visible: true,
+          kind: 'vehicle_pad',
+          label: pad.online
+            ? '[E] VEHICLE PAD — LAUNCH SCOUT / LPC / HPC'
+            : 'VEHICLE PAD OFFLINE — REPAIR GENERATOR',
+          powered: pad.online,
+          menuOpen: this.vehiclePadMenuOpen,
+        };
+      }
+      if (
+        this.activeSettings.mode !== 'cnh' &&
+        this.baseSystems.midfieldOutpost.owner !== this.player.team &&
+        isActorNearMidfieldSwitch(this.baseSystems, this.player)
+      ) {
+        return {
+          visible: true,
+          kind: 'outpost_switch',
+          label: '[E] CLAIM MIDFIELD OUTPOST (SPAWN + RADAR + MORTAR)',
+          powered: true,
+          menuOpen: false,
+        };
+      }
+    }
+    return null;
+  }
+
+  private buildVehicleHud(): HudSnapshot['vehicleHud'] {
+    if (this.localSpectating || !this.player.alive || this.player.vehicleId == null) return null;
+    const v = getVehicleById(this.vehicles, this.player.vehicleId);
+    if (!v) return null;
+    const cfg = VEHICLE_CONFIGS[v.kind];
+    const seatIdx = Math.max(0, this.player.vehicleSeat ?? 0);
+    const seats: Array<{ occupied: boolean; isLocal: boolean; name?: string }> = [
+      { occupied: v.pilotId !== null, isLocal: seatIdx === 0 },
+    ];
+    for (let i = 0; i < v.passengerIds.length; i++) {
+      seats.push({ occupied: v.passengerIds[i] !== null, isLocal: seatIdx === i + 1 });
+    }
+    return {
+      id: v.id,
+      kind: v.kind,
+      name: cfg.name,
+      seatLabel: seatIdx === 0 ? 'PILOT' : `PAX ${seatIdx}`,
+      isPilot: seatIdx === 0,
+      health: v.health,
+      maxHealth: v.maxHealth,
+      energy: v.energy,
+      maxEnergy: v.maxEnergy,
+      speedMs: Math.hypot(v.vel.x, v.vel.y, v.vel.z),
+      seats,
+    };
+  }
+
+  private buildVehiclePadHud(): HudSnapshot['vehiclePadHud'] {
+    if (!this.vehiclePadMenuOpen || this.localSpectating) return null;
+    const pad = this.baseSystems.teams[this.player.team].vehiclePad;
+    const countsByKind: Record<VehicleKind, number> = { scout: 0, lpc: 0, hpc: 0 };
+    let teamTotal = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v.active || v.team !== this.player.team) continue;
+      teamTotal++;
+      countsByKind[v.kind] += 1;
+    }
+    return {
+      open: true,
+      powered: pad.online && !pad.destroyed,
+      cooldownSec: pad.spawnCooldown,
+      armorClass: this.player.armorClass,
+      teamTotal,
+      maxPerTeam: MAX_VEHICLES_PER_TEAM,
+      countsByKind,
+      padBlocked: !isPadClearOfVehicles(pad.pos, this.vehicles),
     };
   }
 
@@ -4905,6 +5462,16 @@ export class GameEngine {
       vgsBranch: this.vgsBranch,
       cameraMode: this.cameraMode === '3p' && this.zoomLevel === 1 ? '3p' : '1p',
       terminalPrompt: this.buildTerminalPrompt(),
+      interactPrompt: this.buildInteractPrompt(),
+      vehicleHud: this.buildVehicleHud(),
+      vehiclePadHud: this.buildVehiclePadHud(),
+      outpostHud: MODE_META[this.activeSettings.mode].usesBaseSystems
+        ? {
+            owner: this.baseSystems.midfieldOutpost.owner,
+            turretOnline: this.baseSystems.midfieldOutpost.turret.online,
+          }
+        : null,
+      sensorJammed: !this.localSpectating && isActorSensorJammed(this.player, this.actors, this.beacons),
       basePower: {
         crimsonGeneratorOnline: this.baseSystems.teams.crimson_talon.generator.online,
         crimsonGeneratorHpPct: Math.round((this.baseSystems.teams.crimson_talon.generator.health / this.baseSystems.teams.crimson_talon.generator.maxHealth) * 100),

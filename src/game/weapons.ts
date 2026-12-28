@@ -6,6 +6,7 @@ import { areActorsHostile, canDamageActor, type CombatRulesContext } from './mod
 import type {
   ActiveForceFields,
   ActorState,
+  BeaconState,
   BeltGrenadeKind,
   DeployableKind,
   PackId,
@@ -182,7 +183,7 @@ export interface StructureHitResult {
   t: number;
   point: Vec3;
   normal: Vec3;
-  targetKind: 'generator' | 'turret' | 'radar' | 'terminal' | 'deployable' | 'beacon';
+  targetKind: 'generator' | 'turret' | 'outpost_turret' | 'radar' | 'terminal' | 'vehicle_pad' | 'deployable' | 'beacon';
   team: Team;
   turretIndex?: number;
   terminalIndex?: number;
@@ -235,6 +236,41 @@ export interface StructureDamageHooks {
     events: WeaponEvent[]
   ) => { t: number; point: Vec3 } | null;
   getBeaconDamageMult?: (victim: ActorState, attackerTeam: Team) => number;
+  queryVehicleHit?: (
+    from: Vec3,
+    to: Vec3,
+    attackerTeam: Team,
+    ignoreVehicleId?: number | null
+  ) => { vehicleId: number; t: number; point: Vec3 } | null;
+  applyVehicleHit?: (
+    vehicleId: number,
+    damage: number,
+    attackerId: string,
+    attackerTeam: Team
+  ) => void;
+  onVehicleExplosion?: (
+    pos: Vec3,
+    radius: number,
+    baseDamage: number,
+    attackerId: string,
+    attackerTeam: Team
+  ) => void;
+  onVehicleRepairBeam?: (
+    actor: ActorState,
+    origin: Vec3,
+    dir: Vec3,
+    range: number,
+    healAmount: number
+  ) => Vec3 | null;
+  onVehicleElfDrain?: (
+    actor: ActorState,
+    origin: Vec3,
+    dir: Vec3,
+    range: number,
+    dt: number
+  ) => { vehicleId: number; point: Vec3 } | null;
+  getVehicleTargetPos?: (vehicleId: number) => Vec3 | null;
+  beacons?: readonly BeaconState[];
 }
 
 export interface RewoundActorPose {
@@ -871,6 +907,15 @@ export function stepActorPack(
       actor.packActive = !actor.packActive && actor.energy > 1;
     } else if (actor.pack === 'repair') {
       actor.packActive = !actor.packActive && actor.energy > PACKS.repair.minEnergyToActivate;
+    } else if (actor.pack === 'sensor_jammer') {
+      actor.packActive = !actor.packActive && actor.energy > PACKS.sensor_jammer.minEnergyToActivate;
+      events.push({
+        type: 'pack_burst',
+        actorId: actor.id,
+        pack: 'sensor_jammer',
+        pos: { ...actor.pos },
+        team: actor.team,
+      });
     }
   }
 
@@ -882,6 +927,12 @@ export function stepActorPack(
     actor.energy = Math.max(0, actor.energy - PACKS.shield.passiveDrainPerSec * dt);
     actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, 0.12);
     if (actor.energy <= 0.05) {
+      actor.packActive = false;
+    }
+  } else if (actor.pack === 'sensor_jammer' && actor.packActive) {
+    actor.energy = Math.max(0, actor.energy - PACKS.sensor_jammer.drainPerSec * dt);
+    actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, 0.12);
+    if (actor.energy <= 0.1) {
       actor.packActive = false;
     }
   } else if (actor.pack === 'repair' && actor.packActive) {
@@ -1110,6 +1161,25 @@ export function stepElfBeam(
       });
     }
     return true;
+  }
+
+  // Check enemy vehicles within ELF range (drains vehicle energy & slows velocity)
+  if (structureHooks?.onVehicleElfDrain) {
+    const vehHit = structureHooks.onVehicleElfDrain(actor, muzzlePos, { x: lx, y: ly, z: lz }, maxRange, dt);
+    if (vehHit) {
+      if (actor.weaponCooldown <= 0) {
+        actor.weaponCooldown = cfg.cooldown;
+        events.push({
+          type: 'elf_beam',
+          shooterId: actor.id,
+          targetId: `veh_${vehHit.vehicleId}`,
+          from: muzzlePos,
+          to: vehHit.point,
+          team: actor.team,
+        });
+      }
+      return true;
+    }
   }
 
   // Fallback: damage enemy structures within ELF range (clipped against world walls/ramps/terrain)
@@ -1379,6 +1449,18 @@ export function tryFireWeapon(
       }
     }
 
+    // Check enemy vehicles along the beam
+    let hitVehicleId: number | null = null;
+    if (structureHooks?.queryVehicleHit) {
+      const vHit = structureHooks.queryVehicleHit(muzzlePos, endPos, actor.team, actor.vehicleId);
+      if (vHit && vHit.t < bestT) {
+        bestT = vHit.t;
+        bestHitPos = vHit.point;
+        hitVehicleId = vHit.vehicleId;
+        hitStructure = null;
+      }
+    }
+
     // Check enemy actors along the beam (supports authoritative server hitscan lag rewind)
     let hitVictim: ActorState | null = null;
     let hitVictimPose: RewoundActorPose | null = null;
@@ -1405,6 +1487,7 @@ export function tryFireWeapon(
           ? rewound!
           : { x: other.pos.x, y: other.pos.y, z: other.pos.z, alive: other.alive, grounded: other.grounded };
         hitStructure = null;
+        hitVehicleId = null;
       }
     }
 
@@ -1419,6 +1502,7 @@ export function tryFireWeapon(
       bestHitPos = mineHit.point;
       hitVictim = null;
       hitStructure = null;
+      hitVehicleId = null;
     }
 
     if (hitVictim) {
@@ -1454,6 +1538,14 @@ export function tryFireWeapon(
         false,
         rules
       );
+      if (cfg.knockback > 0) {
+        const impScale = (ARMOR_CLASSES[hitVictim.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
+        hitVictim.vel.x += dir.x * cfg.knockback * impScale;
+        hitVictim.vel.y += Math.max(0.8, dir.y * cfg.knockback * impScale);
+        hitVictim.vel.z += dir.z * cfg.knockback * impScale;
+      }
+    } else if (hitVehicleId !== null && structureHooks?.applyVehicleHit) {
+      structureHooks.applyVehicleHit(hitVehicleId, cfg.directDamage * energyScale, actor.id, actor.team);
     } else if (hitStructure && structureHooks?.applyStructureHit) {
       structureHooks.applyStructureHit(
         hitStructure,
@@ -1682,7 +1774,8 @@ function detonateProjectile(
   structureHooks?: StructureDamageHooks,
   directStructureHit: StructureHitResult | null = null,
   map: MapDefinition = DEFAULT_MAP,
-  rules?: CombatRulesContext
+  rules?: CombatRulesContext,
+  directVehicleId: number | null = null
 ): void {
   proj.active = false;
   const baseCfg = WEAPONS[proj.weapon];
@@ -1691,13 +1784,30 @@ function detonateProjectile(
     ? {
         ...baseCfg,
         directDamage: proj.turretDamage ?? 16,
-        splashDamageMin: 6,
-        splashRadius: 2.5,
-        knockback: 4,
+        splashDamageMin: proj.turretSplashMin ?? (proj.turretKind === 'blaster' ? 0 : 6),
+        splashRadius: proj.turretSplashRadius ?? (proj.turretKind === 'blaster' ? 0 : 2.5),
+        knockback:
+          proj.turretKind === 'mortar'
+            ? 24
+            : proj.turretKind === 'rocket'
+              ? 16
+              : proj.turretKind === 'blaster'
+                ? 3
+                : 5,
         selfDamageCap: 0,
-        structureDamageMult: 0,
+        structureDamageMult: proj.turretKind === 'mortar' ? 0.65 : 0,
       }
-    : beltCfg
+    : proj.fromVehicle
+      ? {
+          ...baseCfg,
+          directDamage: proj.vehicleDamage ?? baseCfg.directDamage,
+          splashDamageMin: proj.vehicleSplashMin ?? baseCfg.splashDamageMin,
+          splashRadius: proj.vehicleSplashRadius ?? baseCfg.splashRadius,
+          knockback: proj.vehicleKind === 'hpc' ? 24 : 10,
+          selfDamageCap: 16,
+          structureDamageMult: proj.vehicleStructureMult ?? 1.0,
+        }
+      : beltCfg
       ? {
           ...baseCfg,
           directDamage: beltCfg.directDamage,
@@ -1823,8 +1933,15 @@ function detonateProjectile(
     }
   }
 
+  if (directVehicleId !== null && structureHooks?.applyVehicleHit) {
+    structureHooks.applyVehicleHit(directVehicleId, cfg.directDamage, proj.ownerId, proj.team);
+  }
+  if (cfg.splashRadius > 0 && structureHooks?.onVehicleExplosion) {
+    structureHooks.onVehicleExplosion(impactPos, cfg.splashRadius, cfg.directDamage, proj.ownerId, proj.team);
+  }
+
   const structMult = cfg.structureDamageMult ?? 1.0;
-  if (!proj.fromTurret && structMult > 0) {
+  if ((!proj.fromTurret || proj.turretKind === 'mortar') && structMult > 0) {
     if (cfg.splashRadius > 0) {
       if (structureHooks?.onExplosion) {
         structureHooks.onExplosion(
@@ -1844,6 +1961,37 @@ function detonateProjectile(
       );
     }
   }
+}
+
+
+function isActorJammedForHoming(
+  target: ActorState,
+  actors: readonly ActorState[],
+  beacons?: readonly BeaconState[],
+  attackerTeam?: Team
+): boolean {
+  if (!target.alive) return false;
+  if (beacons && beacons.length > 0) {
+    for (let i = 0; i < beacons.length; i++) {
+      const b = beacons[i];
+      if (!b.active || b.health <= 0) continue;
+      if (attackerTeam ? b.team !== attackerTeam : b.team === target.team) continue;
+      if (Math.hypot(target.pos.x - b.pos.x, target.pos.y - b.pos.y, target.pos.z - b.pos.z) <= 18.0) {
+        return false;
+      }
+    }
+  }
+  if (target.pack === 'sensor_jammer' && target.packActive) return true;
+  const rSq = PACKS.sensor_jammer.jamRadius * PACKS.sensor_jammer.jamRadius;
+  for (let i = 0; i < actors.length; i++) {
+    const o = actors[i];
+    if (!o.alive || o.team !== target.team || o.pack !== 'sensor_jammer' || !o.packActive) continue;
+    const dx = target.pos.x - o.pos.x;
+    const dy = target.pos.y - o.pos.y;
+    const dz = target.pos.z - o.pos.z;
+    if (dx * dx + dy * dy + dz * dz <= rSq) return true;
+  }
+  return false;
 }
 
 export function stepProjectiles(
@@ -1867,7 +2015,57 @@ export function stepProjectiles(
     p.prevPos.y = p.pos.y;
     p.prevPos.z = p.pos.z;
 
-    p.vel.y -= cfg.gravity * dt;
+    // Gentle Rocket Turret Homing (up to 2.2s, broken immediately by Sensor Jammer)
+    if (p.turretKind === 'rocket' && p.age <= 2.2 && (p.homingTargetId || p.homingTargetVehicleId != null)) {
+      let targetPos: Vec3 | null = null;
+      if (p.homingTargetVehicleId != null && structureHooks?.getVehicleTargetPos) {
+        targetPos = structureHooks.getVehicleTargetPos(p.homingTargetVehicleId);
+      } else if (p.homingTargetId) {
+        for (let a = 0; a < actors.length; a++) {
+          const cand = actors[a];
+          if (cand.id !== p.homingTargetId) continue;
+          if (cand.alive && !isActorJammedForHoming(cand, actors, structureHooks?.beacons, p.team)) {
+            targetPos = { x: cand.pos.x, y: cand.pos.y + 1.1, z: cand.pos.z };
+          } else {
+            p.homingTargetId = null;
+          }
+          break;
+        }
+      }
+      if (targetPos) {
+        const speed = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+        if (speed > 1e-3) {
+          const curX = p.vel.x / speed;
+          const curY = p.vel.y / speed;
+          const curZ = p.vel.z / speed;
+          const tx = targetPos.x - p.pos.x;
+          const ty = targetPos.y - p.pos.y;
+          const tz = targetPos.z - p.pos.z;
+          const tLen = Math.hypot(tx, ty, tz);
+          if (tLen > 0.5) {
+            const desX = tx / tLen;
+            const desY = ty / tLen;
+            const desZ = tz / tLen;
+            const dot = Math.max(-1, Math.min(1, curX * desX + curY * desY + curZ * desZ));
+            const ang = Math.acos(dot);
+            const maxTurn = (p.homingTurnRate ?? 1.45) * dt;
+            if (ang > 1e-4) {
+              const frac = Math.min(1, maxTurn / ang);
+              const nx = curX + (desX - curX) * frac;
+              const ny = curY + (desY - curY) * frac;
+              const nz = curZ + (desZ - curZ) * frac;
+              const nLen = Math.hypot(nx, ny, nz) || 1;
+              p.vel.x = (nx / nLen) * speed;
+              p.vel.y = (ny / nLen) * speed;
+              p.vel.z = (nz / nLen) * speed;
+            }
+          }
+        }
+      }
+    }
+
+    const projGravity = p.vehicleGravity ?? p.turretGravity ?? cfg.gravity;
+    p.vel.y -= projGravity * dt;
     p.pos.x += p.vel.x * dt;
     p.pos.y += p.vel.y * dt;
     p.pos.z += p.vel.z * dt;
@@ -1942,6 +2140,21 @@ export function stepProjectiles(
       }
     }
 
+    // 2a. Check swept segment-vs-vehicle hitbox
+    let bestVehicleId: number | null = null;
+    let bestVehicleT = Infinity;
+    let bestVehiclePoint: Vec3 | null = null;
+    if (structureHooks?.queryVehicleHit) {
+      const shooter = actors.find((a) => a.id === p.ownerId);
+      const ignoreVid = p.age < 0.25 ? (shooter?.vehicleId ?? null) : null;
+      const vHit = structureHooks.queryVehicleHit(p.prevPos, p.pos, p.team, ignoreVid);
+      if (vHit) {
+        bestVehicleId = vHit.vehicleId;
+        bestVehicleT = vHit.t;
+        bestVehiclePoint = vHit.point;
+      }
+    }
+
     // 2b. Check Mine-Discing (shooting airborne or grounded mines with projectiles),
     // clipped to earliest wall/ramp/structure/terrain/actor impact to prevent wallbangs & double explosions.
     if (!p.fromTurret && structureHooks?.checkMineShot) {
@@ -1962,6 +2175,15 @@ export function stepProjectiles(
     }
 
     // 3. Resolve whichever impact occurred first along the swept segment
+    if (
+      bestVehicleId !== null &&
+      bestVehiclePoint &&
+      (!bestWorldHit || bestVehicleT <= bestWorldHit.t) &&
+      (!bestVictim || bestVehicleT <= bestActorT)
+    ) {
+      detonateProjectile(p, bestVehiclePoint, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules, bestVehicleId);
+      continue;
+    }
     if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
       detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules);
       continue;
@@ -1972,7 +2194,7 @@ export function stepProjectiles(
         p.bouncesLeft -= 1;
         const n = bestWorldHit.normal;
         const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
-        const rest = p.beltKind ? BELT_GRENADES[p.beltKind].restitution : cfg.restitution;
+        const rest = p.turretRestitution ?? (p.beltKind ? BELT_GRENADES[p.beltKind].restitution : cfg.restitution);
         p.vel.x = (p.vel.x - 2 * vn * n.x) * rest;
         p.vel.y = (p.vel.y - 2 * vn * n.y) * rest;
         p.vel.z = (p.vel.z - 2 * vn * n.z) * rest;
@@ -1988,7 +2210,8 @@ export function stepProjectiles(
 
     // 4. Fuse / max age expiry
     if (p.age >= p.maxAge) {
-      if (cfg.splashRadius > 0) {
+      const effSplash = p.vehicleSplashRadius ?? p.turretSplashRadius ?? cfg.splashRadius;
+      if (effSplash > 0) {
         detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules);
       } else {
         p.active = false;

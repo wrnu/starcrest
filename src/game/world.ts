@@ -79,10 +79,13 @@ import type {
   ProjectileState,
   SurfaceType,
   Team,
+  TurretKind,
   Vec3,
+  VehicleKind,
   WeaponId,
   WorldColliders,
 } from './types';
+import type { VehicleState } from './vehicles';
 
 export interface RenderStats {
   calls: number;
@@ -203,6 +206,8 @@ interface ActorVisual {
   weapons: Record<WeaponId, THREE.Group>;
   shieldMesh: THREE.Mesh;
   shieldMat: THREE.MeshBasicMaterial;
+  jammerMesh: THREE.Mesh;
+  jammerMat: THREE.MeshBasicMaterial;
   muzzleFlash: THREE.Group;
   muzzleGeo: THREE.BufferGeometry;
   muzzleMat: THREE.ShaderMaterial;
@@ -306,6 +311,20 @@ export function normalizeGeometryForMerge(
   return clean;
 }
 
+interface VehicleVisual {
+  id: number;
+  kind: VehicleKind;
+  team: Team;
+  group: THREE.Group;
+  hullGeo: THREE.BufferGeometry;
+  hullMat: THREE.MeshStandardMaterial;
+  glowGeo: THREE.BufferGeometry;
+  glowMat: THREE.MeshBasicMaterial;
+  thrusterGroup: THREE.Group;
+  thrusterGeo: THREE.BufferGeometry;
+  thrusterMat: THREE.MeshBasicMaterial;
+}
+
 export class GameWorld {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
@@ -382,6 +401,17 @@ export class GameWorld {
 
   // Actor, flag, base animated parts
   private readonly actorVisuals = new Map<string, ActorVisual>();
+  private readonly vehicleVisuals = new Map<number, VehicleVisual>();
+  private readonly vehiclePadGlows: Partial<Record<Team, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>> = {};
+  private outpostSwitchVisual: { group: THREE.Group; crystal: THREE.Mesh; mat: THREE.MeshStandardMaterial } | null = null;
+  private outpostTurretVisual: {
+    id: string;
+    root: THREE.Object3D;
+    yawNode: THREE.Object3D | null;
+    barrelNode: THREE.Object3D | null;
+    sensorMats: THREE.MeshStandardMaterial[];
+    teamAccentMats: THREE.MeshStandardMaterial[];
+  } | null = null;
   private readonly flagVisuals: Record<Team, FlagVisual>;
   private readonly repairEmitters: THREE.Object3D[] = [];
   private radarDishInst: THREE.InstancedMesh | null = null;
@@ -955,6 +985,11 @@ export class GameWorld {
     this.generatorVisuals.azure_spire = undefined;
     this.turretVisuals.crimson_talon = undefined;
     this.turretVisuals.azure_spire = undefined;
+    this.vehiclePadGlows.crimson_talon = undefined;
+    this.vehiclePadGlows.azure_spire = undefined;
+    this.outpostSwitchVisual = null;
+    this.outpostTurretVisual = null;
+    this.clearVehicles();
     this.cpPylonInst = null;
     this.cpRingInst = null;
     this.skiGateInst = null;
@@ -1752,11 +1787,13 @@ export class GameWorld {
         this.setupCsmForObject(turret);
         this.mapRoot.add(turret);
         if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
+        const barrelNode = turret.getObjectByName('TurretBarrel') ?? null;
+        this.attachTurretArchetypeBarrel(barrelNode, i === 0 ? 'rocket' : 'plasma', team);
         this.turretVisuals[team]!.push({
           id: `${team}_turret_${i}`,
           root: turret,
           yawNode,
-          barrelNode: turret.getObjectByName('TurretBarrel') ?? null,
+          barrelNode,
           sensorMats,
         });
       }
@@ -1847,14 +1884,49 @@ export class GameWorld {
         this.setupCsmForObject(iTurret);
         this.mapRoot.add(iTurret);
         if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
+        const iBarrel = iTurret.getObjectByName('TurretBarrel') ?? null;
+        this.attachTurretArchetypeBarrel(iBarrel, 'blaster', team);
         this.turretVisuals[team]!.push({
           id: `${team}_turret_2`,
           root: iTurret,
           yawNode: iYawNode,
-          barrelNode: iTurret.getObjectByName('TurretBarrel') ?? null,
+          barrelNode: iBarrel,
           sensorMats: iSensorMats,
         });
       }
+
+      // 5c. Base Vehicle Pad Apron + Glowing Octagonal Landing Ring (STARCREST-085)
+      const vPad = cfg.vehiclePad;
+      const padDeckGeo = new THREE.CylinderGeometry(5.6, 6.2, 0.28, 8);
+      const padPedGeo = new THREE.BoxGeometry(1.1, 1.35, 0.75);
+      padPedGeo.translate(team === 'crimson_talon' ? -5.1 : 5.1, 0.75, 0);
+      const padMat = new THREE.MeshStandardMaterial({ color: 0x3b4450, metalness: 0.62, roughness: 0.42 });
+      this.setupCsmForMaterial(padMat);
+      const mergedPadGeo = mergeGeometries([padDeckGeo, padPedGeo], false);
+      padDeckGeo.dispose();
+      padPedGeo.dispose();
+      if (mergedPadGeo) {
+        const padMesh = new THREE.Mesh(mergedPadGeo, padMat);
+        padMesh.position.set(vPad.x, baseY + 0.08, vPad.z);
+        padMesh.receiveShadow = true;
+        this.mapRoot.add(padMesh);
+        this.mapOwnedDisposables.push(mergedPadGeo, padMat);
+      } else {
+        padMat.dispose();
+      }
+      const padRingGeo = new THREE.RingGeometry(4.1, 4.9, 8);
+      padRingGeo.rotateX(-Math.PI * 0.5);
+      const padRingMat = new THREE.MeshBasicMaterial({
+        color: team === 'crimson_talon' ? 0xff5a6e : 0x4ad4ff,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+      });
+      const padRingMesh = new THREE.Mesh(padRingGeo, padRingMat);
+      padRingMesh.position.set(vPad.x, baseY + 0.26, vPad.z);
+      this.mapRoot.add(padRingMesh);
+      this.mapOwnedDisposables.push(padRingGeo, padRingMat);
+      this.vehiclePadGlows[team] = { mesh: padRingMesh, mat: padRingMat };
 
       // 5c. Bunker Rooftop Radar Sensor Array (reuses existing instanced RadarDish = 0 extra draw calls!)
       const roofRadar = cfg.radarSensor;
@@ -2043,6 +2115,85 @@ export class GameWorld {
     }
   }
 
+
+  private attachTurretArchetypeBarrel(barrelNode: THREE.Object3D | null, kind: TurretKind, team: Team): void {
+    if (!barrelNode) return;
+    const teamHex = team === 'crimson_talon' ? 0xd93848 : 0x2b8ae6;
+    const accentHex =
+      kind === 'rocket'
+        ? 0xffaa28
+        : kind === 'plasma'
+          ? 0xff6a24
+          : kind === 'blaster'
+            ? 0x48f0ff
+            : 0x3cff7a;
+    const metalParts: THREE.BufferGeometry[] = [];
+    const addBox = (sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
+      const g = new THREE.BoxGeometry(sx, sy, sz);
+      g.translate(x, y, z);
+      metalParts.push(g);
+    };
+    const addCyl = (rt: number, rb: number, h: number, x: number, y: number, z: number, rx = Math.PI * 0.5) => {
+      const g = new THREE.CylinderGeometry(rt, rb, h, 10);
+      g.rotateX(rx);
+      g.translate(x, y, z);
+      metalParts.push(g);
+    };
+
+    let glowGeo: THREE.BufferGeometry;
+    if (kind === 'rocket') {
+      // Quad missile launcher pod
+      addBox(0.92, 0.56, 1.35, 0, 0.08, -1.25);
+      addBox(0.14, 0.62, 1.4, -0.46, 0.08, -1.22);
+      addBox(0.14, 0.62, 1.4, 0.46, 0.08, -1.22);
+      glowGeo = new THREE.TorusGeometry(0.28, 0.05, 6, 14);
+      glowGeo.translate(0, 0.08, -1.94);
+    } else if (kind === 'plasma') {
+      // Flared orange-amber thermal plasma shroud coils
+      addCyl(0.22, 0.28, 1.55, -0.22, 0.04, -1.35);
+      addCyl(0.22, 0.28, 1.55, 0.22, 0.04, -1.35);
+      addBox(0.68, 0.22, 0.85, 0, 0.04, -1.1);
+      glowGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.9, 8);
+      glowGeo.rotateX(Math.PI * 0.5);
+      glowGeo.translate(0, 0.04, -1.75);
+    } else if (kind === 'blaster') {
+      // Twin sleek ricochet blaster rails
+      addBox(0.12, 0.14, 1.45, -0.18, 0.0, -1.15);
+      addBox(0.12, 0.14, 1.45, 0.18, 0.0, -1.15);
+      glowGeo = new THREE.BoxGeometry(0.22, 0.08, 1.25);
+      glowGeo.translate(0, 0.0, -1.25);
+    } else {
+      // Wide short heavy mortar barrel + glowing emerald muzzle ring
+      addCyl(0.42, 0.48, 1.35, 0, 0.12, -1.15);
+      addBox(0.92, 0.42, 0.65, 0, 0.05, -0.65);
+      glowGeo = new THREE.TorusGeometry(0.38, 0.065, 8, 16);
+      glowGeo.translate(0, 0.12, -1.84);
+    }
+
+    const mergedMetal = mergeGeometries(metalParts, false);
+    for (let i = 0; i < metalParts.length; i++) metalParts[i].dispose();
+    if (mergedMetal) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: teamHex,
+        metalness: 0.68,
+        roughness: 0.34,
+      });
+      this.setupCsmForMaterial(mat);
+      const mesh = new THREE.Mesh(mergedMetal, mat);
+      mesh.castShadow = false;
+      barrelNode.add(mesh);
+      this.mapOwnedDisposables.push(mergedMetal, mat);
+    }
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+    barrelNode.add(glowMesh);
+    this.mapOwnedDisposables.push(glowGeo, glowMat);
+  }
+
   private buildMidfieldStation(): void {
     const midPos = this.currentMap.midfieldStation;
     const midY = midPos.y;
@@ -2050,6 +2201,75 @@ export class GameWorld {
     outpost.position.set(midPos.x, midY, midPos.z);
     this.setupCsmForObject(outpost);
     this.mapRoot.add(outpost);
+
+    // Capturable Midfield Outpost Control Switch Pylon (STARCREST-086)
+    const swGroup = new THREE.Group();
+    swGroup.position.set(midPos.x, midY, midPos.z + 3.4);
+    const swBaseGeo = new THREE.CylinderGeometry(0.55, 0.75, 1.15, 8);
+    swBaseGeo.translate(0, 0.575, 0);
+    const swBaseMat = new THREE.MeshStandardMaterial({ color: 0x3d4654, metalness: 0.65, roughness: 0.38 });
+    this.setupCsmForMaterial(swBaseMat);
+    const swBaseMesh = new THREE.Mesh(swBaseGeo, swBaseMat);
+    swGroup.add(swBaseMesh);
+    const swCrystalGeo = new THREE.OctahedronGeometry(0.48, 0);
+    const swCrystalMat = new THREE.MeshStandardMaterial({
+      color: 0x98f5ff,
+      emissive: 0x52e5ff,
+      emissiveIntensity: 2.2,
+      metalness: 0.2,
+      roughness: 0.15,
+    });
+    const swCrystal = new THREE.Mesh(swCrystalGeo, swCrystalMat);
+    swCrystal.position.set(0, 1.85, 0);
+    swGroup.add(swCrystal);
+    this.mapRoot.add(swGroup);
+    this.mapOwnedDisposables.push(swBaseGeo, swBaseMat, swCrystalGeo, swCrystalMat);
+    this.outpostSwitchVisual = { group: swGroup, crystal: swCrystal, mat: swCrystalMat };
+
+    // Midfield Outpost Heavy Mortar Defense Turret (STARCREST-086 + STARCREST-088)
+    const outTurPos: Vec3 = this.currentMap.hasSkybridge
+      ? { x: midPos.x + 5.6, y: midY + 0.1, z: midPos.z - 4.2 }
+      : { x: midPos.x, y: midY + 5.1, z: midPos.z - 2.4 };
+    const outTurret = cloneTeamModel(this.assets.models.base_turret, 'crimson_talon', false, true);
+    outTurret.position.set(outTurPos.x, outTurPos.y, outTurPos.z);
+    const outSensorMats: THREE.MeshStandardMaterial[] = [];
+    const outTeamAccentMats: THREE.MeshStandardMaterial[] = [];
+    outTurret.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.castShadow = false;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+        const m = mats[mIdx];
+        if (m instanceof THREE.MeshStandardMaterial) {
+          const n = (m.name || '').toLowerCase();
+          if (n.includes('sensorglow')) {
+            const cm = m.clone();
+            this.mapOwnedDisposables.push(cm);
+            if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+            else obj.material = cm;
+            outSensorMats.push(cm);
+          } else if (n.includes('crimson') || n.includes('accent') || n.includes('team')) {
+            const cm = m.clone();
+            this.mapOwnedDisposables.push(cm);
+            if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+            else obj.material = cm;
+            outTeamAccentMats.push(cm);
+          }
+        }
+      }
+    });
+    const outBarrel = outTurret.getObjectByName('TurretBarrel') ?? null;
+    this.attachTurretArchetypeBarrel(outBarrel, 'mortar', 'crimson_talon');
+    this.setupCsmForObject(outTurret);
+    this.mapRoot.add(outTurret);
+    this.outpostTurretVisual = {
+      id: 'midfield_turret',
+      root: outTurret,
+      yawNode: outTurret.getObjectByName('TurretYaw') ?? null,
+      barrelNode: outBarrel,
+      sensorMats: outSensorMats,
+      teamAccentMats: outTeamAccentMats,
+    };
 
     const placements: Array<{ pos: Vec3; rotY: number; team: Team | 'neutral'; index: number }> = [];
     for (const team of ['crimson_talon', 'azure_spire'] as const) {
@@ -2354,6 +2574,21 @@ export class GameWorld {
     shieldMesh.visible = false;
     group.add(shieldMesh);
 
+    // Translucent violet-cyan ECM ripple ring for active Sensor Jammer Pack (STARCREST-087)
+    const jammerGeo = new THREE.TorusGeometry(1.05, 0.055, 8, 22);
+    jammerGeo.rotateX(Math.PI * 0.5);
+    const jammerMat = new THREE.MeshBasicMaterial({
+      color: 0x9b66ff,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const jammerMesh = new THREE.Mesh(jammerGeo, jammerMat);
+    jammerMesh.position.set(0, 1.05, 0);
+    jammerMesh.visible = false;
+    group.add(jammerMesh);
+
     // 3rd-person directional 3D multi-fin muzzle flash cone for cinematic alpine firefights
     const { group: muzzleFlash, geo: muzzleGeo, mat: muzzleMat } = this.createMuzzleStarGroup(
       0xffc048,
@@ -2383,6 +2618,8 @@ export class GameWorld {
       weapons: { discus: wDiscus, chaingun: wChaingun, grenade: wGrenade, laser: wLaser, mortar: wMortar, plasma: wPlasma, elf: wPlasma, blaster: wPlasma, targeter: wLaser },
       shieldMesh,
       shieldMat,
+      jammerMesh,
+      jammerMat,
       muzzleFlash,
       muzzleGeo,
       muzzleMat,
@@ -2793,6 +3030,8 @@ export class GameWorld {
     vis.muzzleMat.dispose();
     vis.shieldMesh.geometry.dispose();
     vis.shieldMat.dispose();
+    vis.jammerMesh.geometry.dispose();
+    vis.jammerMat.dispose();
   }
 
   clearActors(): void {
@@ -2894,7 +3133,9 @@ export class GameWorld {
           pitch: actor.pitch,
           voicePulse,
         },
-        dt
+        dt,
+        this.currentMap,
+        this.colliders
       );
 
       vis.group.visible = shouldShow;
@@ -2914,13 +3155,29 @@ export class GameWorld {
         vis.shieldMat.opacity = 0.28 + 0.14 * Math.sin(t * 0.25);
       }
 
+      const jammerOn = actor.alive && actor.pack === 'sensor_jammer' && actor.packActive;
+      vis.jammerMesh.visible = jammerOn;
+      if (jammerOn) {
+        const pulse = 0.88 + 0.24 * Math.sin(t * 0.45 + i);
+        vis.jammerMesh.scale.set(pulse, 1, pulse);
+        vis.jammerMesh.position.y = 0.85 + 0.35 * Math.sin(t * 0.32 + i);
+        vis.jammerMat.opacity = 0.30 + 0.22 * Math.sin(t * 0.5 + i);
+      }
+
       if (actor.alive) {
         vis.group.position.set(actor.pos.x, actor.pos.y, actor.pos.z);
         vis.group.rotation.y = actor.yaw;
       } else {
-        // Freeze position & yaw at death point during 1.35s collapse
+        // Live momentum-preserving ragdoll tumble position + dust puffs on hard bounces (STARCREST-089)
         vis.group.position.set(vis.anim.deathPos.x, vis.anim.deathPos.y, vis.anim.deathPos.z);
         vis.group.rotation.y = vis.anim.deathDirYaw;
+        if (vis.anim.lastDeathBounceSpeed > 2.2) {
+          this.vfx.spawnLandingDust(
+            vis.anim.deathPos,
+            vis.anim.lastDeathBounceSpeed,
+            getSurfaceType(vis.anim.deathPos, this.colliders, this.currentMap)
+          );
+        }
       }
 
       // Distance + budget capped LOD0 / LOD1 swap (keep LOD0 for local 3P, death collapses & showcase camera)
@@ -2942,6 +3199,7 @@ export class GameWorld {
         vis.flameL.visible = false;
         vis.flameR.visible = false;
         vis.shieldMesh.visible = false;
+        vis.jammerMesh.visible = false;
         const sc = lod1SharedCount[actorCls];
         if (sc < 12) {
           this.tmpPos.set(actor.pos.x, actor.pos.y, actor.pos.z);
@@ -3054,6 +3312,231 @@ export class GameWorld {
     }
   }
 
+
+  getActorDeathPos(actorId: string): Vec3 | null {
+    const vis = this.actorVisuals.get(actorId);
+    if (!vis || vis.anim.wasAlive) return null;
+    return { ...vis.anim.deathPos };
+  }
+
+  getActorRagdollDebug(actorId: string): {
+    deathPos: Vec3;
+    deathVel: Vec3;
+    deathTimer: number;
+    deathDuration: number;
+    deathBounces: number;
+    deathSettled: boolean;
+  } | null {
+    const vis = this.actorVisuals.get(actorId);
+    if (!vis) return null;
+    return {
+      deathPos: { ...vis.anim.deathPos },
+      deathVel: { ...vis.anim.deathVel },
+      deathTimer: vis.anim.deathTimer,
+      deathDuration: vis.anim.deathDuration,
+      deathBounces: vis.anim.deathBounces,
+      deathSettled: vis.anim.deathSettled,
+    };
+  }
+
+  private buildVehicleVisual(v: VehicleState): VehicleVisual {
+    const group = new THREE.Group();
+    group.rotation.order = 'YXZ';
+
+    const teamHex = v.team === 'crimson_talon' ? 0xd93848 : 0x2b8ae6;
+    const accentHex = v.team === 'crimson_talon' ? 0xff7048 : 0x48e8ff;
+    const hullParts: THREE.BufferGeometry[] = [];
+    const glowParts: THREE.BufferGeometry[] = [];
+    const thrusterParts: THREE.BufferGeometry[] = [];
+
+    const addBox = (
+      list: THREE.BufferGeometry[],
+      sx: number,
+      sy: number,
+      sz: number,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => {
+      const g = new THREE.BoxGeometry(sx, sy, sz);
+      if (rx) g.rotateX(rx);
+      if (ry) g.rotateY(ry);
+      if (rz) g.rotateZ(rz);
+      g.translate(x, y, z);
+      list.push(g);
+    };
+    const addCyl = (
+      list: THREE.BufferGeometry[],
+      rt: number,
+      rb: number,
+      h: number,
+      x: number,
+      y: number,
+      z: number,
+      rx = Math.PI * 0.5
+    ) => {
+      const g = new THREE.CylinderGeometry(rt, rb, h, 8);
+      if (rx) g.rotateX(rx);
+      g.translate(x, y, z);
+      list.push(g);
+    };
+
+    if (v.kind === 'scout') {
+      // Shrike Scout: sleek swept-forward interceptor fuselage + canted twin fins + nose lasers
+      addBox(hullParts, 1.35, 0.72, 4.4, 0, 0, 0);
+      addBox(hullParts, 0.82, 0.48, 1.6, 0, -0.05, -2.55); // nose cone
+      addBox(hullParts, 1.85, 0.16, 1.65, -1.35, -0.05, -0.45, 0, 0.32, -0.14); // left forward wing
+      addBox(hullParts, 1.85, 0.16, 1.65, 1.35, -0.05, -0.45, 0, -0.32, 0.14); // right forward wing
+      addBox(hullParts, 0.16, 1.05, 1.35, -0.82, 0.45, 1.55, 0, 0, -0.28); // left canted tail fin
+      addBox(hullParts, 0.16, 1.05, 1.35, 0.82, 0.45, 1.55, 0, 0, 0.28); // right canted tail fin
+      addCyl(hullParts, 0.1, 0.12, 1.3, -0.45, -0.28, -2.6); // under-nose pulse laser L
+      addCyl(hullParts, 0.1, 0.12, 1.3, 0.45, -0.28, -2.6); // under-nose pulse laser R
+      addBox(glowParts, 0.92, 0.42, 1.75, 0, 0.42, -0.65); // glowing cockpit canopy
+      addCyl(thrusterParts, 0.24, 0.08, 1.25, -0.48, 0.0, 2.7);
+      addCyl(thrusterParts, 0.24, 0.08, 1.25, 0.48, 0.0, 2.7);
+    } else if (v.kind === 'lpc') {
+      // Valkyrie LPC: angular 3-seat troop dropship with side skids & twin VTOL nacelles
+      addBox(hullParts, 2.45, 1.15, 5.6, 0, 0.1, 0);
+      addBox(hullParts, 1.85, 0.82, 1.65, 0, -0.05, -3.15); // armored nose
+      addBox(hullParts, 0.95, 0.24, 3.2, -1.75, -0.25, 0.55); // left boarding skid
+      addBox(hullParts, 0.95, 0.24, 3.2, 1.75, -0.25, 0.55); // right boarding skid
+      addBox(hullParts, 0.72, 0.65, 2.4, -1.95, 0.68, 1.15); // left VTOL nacelle
+      addBox(hullParts, 0.72, 0.65, 2.4, 1.95, 0.68, 1.15); // right VTOL nacelle
+      addCyl(hullParts, 0.14, 0.16, 1.4, -0.52, -0.32, -3.55); // twin plasma L
+      addCyl(hullParts, 0.14, 0.16, 1.4, 0.52, -0.32, -3.55); // twin plasma R
+      addBox(glowParts, 1.45, 0.52, 1.75, 0, 0.58, -1.85); // wide cockpit glass
+      addCyl(thrusterParts, 0.34, 0.12, 1.5, -1.95, 0.62, 2.85);
+      addCyl(thrusterParts, 0.34, 0.12, 1.5, 1.95, 0.62, 2.85);
+    } else {
+      // Goliath HPC: heavy twin-boom 5-seat armored gunship carrier + chin mortar
+      addBox(hullParts, 3.2, 1.65, 6.8, 0, 0.2, 0);
+      addBox(hullParts, 2.35, 1.15, 2.0, 0, 0.05, -3.8); // heavy armored nose
+      addBox(hullParts, 1.15, 0.34, 4.8, -2.3, -0.1, 0.5); // left 2-seat gunwale bay
+      addBox(hullParts, 1.15, 0.34, 4.8, 2.3, -0.1, 0.5); // right 2-seat gunwale bay
+      addBox(hullParts, 0.9, 1.05, 4.4, -2.75, 0.75, 1.4); // left twin boom
+      addBox(hullParts, 0.9, 1.05, 4.4, 2.75, 0.75, 1.4); // right twin boom
+      addBox(hullParts, 5.4, 0.32, 1.1, 0, 1.15, 3.3); // rear bridge stabilizer
+      addCyl(hullParts, 0.34, 0.4, 1.8, 0, -0.68, -4.35); // chin heavy mortar cannon
+      addBox(glowParts, 1.95, 0.62, 1.85, 0, 0.85, -2.55); // armored bridge canopy
+      addCyl(thrusterParts, 0.42, 0.14, 1.8, -2.75, 0.68, 4.1);
+      addCyl(thrusterParts, 0.42, 0.14, 1.8, 2.75, 0.68, 4.1);
+      addCyl(thrusterParts, 0.32, 0.1, 1.2, -1.2, -0.35, 3.9);
+      addCyl(thrusterParts, 0.32, 0.1, 1.2, 1.2, -0.35, 3.9);
+    }
+
+    const hullGeo = mergeGeometries(hullParts, false) ?? new THREE.BoxGeometry(2, 1, 4);
+    for (let i = 0; i < hullParts.length; i++) hullParts[i].dispose();
+    const glowGeo = mergeGeometries(glowParts, false) ?? new THREE.BoxGeometry(1, 0.4, 1);
+    for (let i = 0; i < glowParts.length; i++) glowParts[i].dispose();
+    const thrusterGeo = mergeGeometries(thrusterParts, false) ?? new THREE.CylinderGeometry(0.25, 0.1, 1, 8);
+    for (let i = 0; i < thrusterParts.length; i++) thrusterParts[i].dispose();
+
+    const hullMat = new THREE.MeshStandardMaterial({
+      color: teamHex,
+      metalness: 0.72,
+      roughness: 0.32,
+    });
+    this.setupCsmForMaterial(hullMat);
+    const hullMesh = new THREE.Mesh(hullGeo, hullMat);
+    hullMesh.castShadow = false;
+    hullMesh.receiveShadow = true;
+    group.add(hullMesh);
+
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+    group.add(glowMesh);
+
+    const thrusterMat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const thrusterGroup = new THREE.Group();
+    thrusterGroup.add(new THREE.Mesh(thrusterGeo, thrusterMat));
+    group.add(thrusterGroup);
+
+    this.scene.add(group);
+    return {
+      id: v.id,
+      kind: v.kind,
+      team: v.team,
+      group,
+      hullGeo,
+      hullMat,
+      glowGeo,
+      glowMat,
+      thrusterGroup,
+      thrusterGeo,
+      thrusterMat,
+    };
+  }
+
+  private disposeVehicleVisual(vis: VehicleVisual): void {
+    this.scene.remove(vis.group);
+    vis.hullGeo.dispose();
+    vis.hullMat.dispose();
+    vis.glowGeo.dispose();
+    vis.glowMat.dispose();
+    vis.thrusterGeo.dispose();
+    vis.thrusterMat.dispose();
+  }
+
+  clearVehicles(): void {
+    for (const vis of this.vehicleVisuals.values()) {
+      this.disposeVehicleVisual(vis);
+    }
+    this.vehicleVisuals.clear();
+  }
+
+  syncVehicles(vehicles: readonly VehicleState[], dt: number, hideVehicleId?: number | null): void {
+    const activeIds = new Set<number>();
+    const pulse = 0.85 + 0.25 * Math.sin(performance.now() * 0.018);
+
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (!v.active) continue;
+      activeIds.add(v.id);
+
+      let vis = this.vehicleVisuals.get(v.id);
+      if (vis && (vis.kind !== v.kind || vis.team !== v.team)) {
+        this.disposeVehicleVisual(vis);
+        this.vehicleVisuals.delete(v.id);
+        vis = undefined;
+      }
+      if (!vis) {
+        vis = this.buildVehicleVisual(v);
+        this.vehicleVisuals.set(v.id, vis);
+      }
+
+      vis.group.visible = hideVehicleId == null || v.id !== hideVehicleId;
+      vis.group.position.set(v.pos.x, v.pos.y, v.pos.z);
+      vis.group.rotation.set(v.pitch, v.yaw, v.roll);
+
+      const spd = Math.hypot(v.vel.x, v.vel.y, v.vel.z);
+      const thrustScale = v.pilotId ? Math.min(2.2, 0.75 + spd / 32) * pulse : 0.35;
+      vis.thrusterGroup.visible = v.pilotId !== null || spd > 2.0;
+      vis.thrusterGroup.scale.set(1, 1, thrustScale);
+      vis.thrusterMat.opacity = v.pilotId ? 0.82 : 0.35;
+    }
+
+    for (const [id, vis] of this.vehicleVisuals) {
+      if (!activeIds.has(id)) {
+        this.disposeVehicleVisual(vis);
+        this.vehicleVisuals.delete(id);
+      }
+    }
+    void dt;
+  }
+
   syncFlags(flags: Record<Team, FlagState>, dt = 1 / 60, mode: GameModeId = 'ctf'): void {
     const t = performance.now() * 0.0055;
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
@@ -3131,7 +3614,7 @@ export class GameWorld {
         const entry = this.terminalStatusEntries[i];
         const powered =
           entry.team === 'neutral'
-            ? true
+            ? state.midfieldTerminal.powered
             : Boolean(state.teams[entry.team].terminals[entry.index]?.powered);
         if (powered) {
           this.tmpTermColor.setRGB(0.24 * emGlow, 1.05 * emGlow, 0.62 * emGlow);
@@ -3232,6 +3715,77 @@ export class GameWorld {
         }
       }
     }
+    // Sync Base Vehicle Pad glow rings
+    for (let ti = 0; ti < teams.length; ti++) {
+      const team = teams[ti];
+      const padVis = this.vehiclePadGlows[team];
+      if (!padVis) continue;
+      padVis.mesh.visible = usesBase;
+      if (!usesBase) continue;
+      const pad = state.teams[team].vehiclePad;
+      if (pad.online) {
+        const baseHex = team === 'crimson_talon' ? 0xff5a6e : 0x4ad4ff;
+        padVis.mat.color.setHex(pad.spawnCooldown > 0 ? 0xffc048 : baseHex);
+        padVis.mat.opacity = 0.55 + 0.25 * Math.sin(t * 1.4);
+      } else {
+        padVis.mat.color.setHex(0x661a1e);
+        padVis.mat.opacity = 0.30 + 0.15 * Math.sin(t * 3.0);
+      }
+    }
+
+    // Sync Midfield Outpost Control Switch Pylon
+    if (this.outpostSwitchVisual) {
+      this.outpostSwitchVisual.group.visible = usesBase;
+      if (usesBase) {
+        const owner = state.midfieldOutpost.owner;
+        this.outpostSwitchVisual.crystal.rotation.y += dt * 1.6;
+        this.outpostSwitchVisual.crystal.position.y = 1.85 + Math.sin(t * 1.1) * 0.14;
+        const colHex =
+          owner === 'crimson_talon'
+            ? 0xff4d5e
+            : owner === 'azure_spire'
+              ? 0x4aa8ff
+              : 0x98f5ff;
+        this.outpostSwitchVisual.mat.color.setHex(colHex);
+        this.outpostSwitchVisual.mat.emissive.setHex(colHex);
+        this.outpostSwitchVisual.mat.emissiveIntensity = 1.9 + 0.5 * Math.sin(t * 1.8);
+      }
+    }
+
+    // Sync Midfield Outpost Heavy Mortar Defense Turret
+    if (this.outpostTurretVisual) {
+      const out = state.midfieldOutpost;
+      const tur = out.turret;
+      const otv = this.outpostTurretVisual;
+      const oDx = tur.pos.x - camPos.x;
+      const oDz = tur.pos.z - camPos.z;
+      otv.root.visible =
+        usesBase &&
+        !(pilotedTurretId && tur.id === pilotedTurretId) &&
+        oDx * oDx + oDz * oDz < 420 * 420;
+      if (otv.yawNode) otv.yawNode.rotation.y = tur.yaw;
+      if (otv.barrelNode) otv.barrelNode.rotation.x = tur.pitch;
+      const ownerHex =
+        out.owner === 'crimson_talon'
+          ? 0xd93848
+          : out.owner === 'azure_spire'
+            ? 0x2b8ae6
+            : 0x7b8896;
+      for (let m = 0; m < otv.teamAccentMats.length; m++) {
+        otv.teamAccentMats[m].color.setHex(ownerHex);
+      }
+      for (let m = 0; m < otv.sensorMats.length; m++) {
+        const sm = otv.sensorMats[m];
+        if (tur.online && out.owner !== null) {
+          sm.emissive.setHex(tur.targetId ? 0x3cff7a : 0x24d862);
+          sm.emissiveIntensity = tur.targetId ? 3.4 : 1.9;
+        } else {
+          sm.emissive.setHex(0x202428);
+          sm.emissiveIntensity = 0.12;
+        }
+      }
+    }
+
     this.syncRadarDishMatrices();
   }
 
@@ -3662,6 +4216,7 @@ export class GameWorld {
     this.composer.dispose();
 
     this.clearActors();
+    this.clearVehicles();
 
     for (let i = 0; i < this.extraDisposables.length; i++) {
       this.extraDisposables[i].dispose();

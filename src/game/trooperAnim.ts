@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import type { Vec3 } from './types';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { sampleSupportSurface } from './physics';
+import { getSurfaceType } from './surface';
+import type { Vec3, WorldColliders } from './types';
 
 export const DEATH_COLLAPSE_DURATION = 1.35;
 
@@ -65,13 +68,20 @@ export interface TrooperAnimState {
   celebrateTimer: number;
   voicePulse: number;
 
-  // Edge detection & cinematic death collapse
+  // Edge detection & momentum-preserving ragdoll / death tumble
   wasGrounded: boolean;
   lastVelY: number;
   wasAlive: boolean;
   deathTimer: number;
+  deathDuration: number;
   deathDirYaw: number;
   deathPos: Vec3;
+  deathVel: Vec3;
+  deathRot: Vec3;
+  deathAngVel: Vec3;
+  deathBounces: number;
+  deathSettled: boolean;
+  lastDeathBounceSpeed: number;
 
   // Smoothed joint angles (prevents any snap on state transitions)
   hipsY: number;
@@ -213,8 +223,15 @@ export function createTrooperAnimState(seed = 0, hipsRestY = 0.96): TrooperAnimS
     lastVelY: 0,
     wasAlive: true,
     deathTimer: 0,
+    deathDuration: DEATH_COLLAPSE_DURATION,
     deathDirYaw: 0,
     deathPos: { x: 0, y: 0, z: 0 },
+    deathVel: { x: 0, y: 0, z: 0 },
+    deathRot: { x: 0, y: 0, z: 0 },
+    deathAngVel: { x: 0, y: 0, z: 0 },
+    deathBounces: 0,
+    deathSettled: false,
+    lastDeathBounceSpeed: 0,
     hipsY: hipsRestY,
     hipsPitch: 0,
     hipsYaw: 0,
@@ -274,16 +291,231 @@ export function triggerTrooperCelebrate(state: TrooperAnimState): void {
  * Updates damped multi-layer kinematic pose synthesis for one articulated 19-node exo-trooper.
  * Returns `true` if the trooper should remain visible (alive OR still playing cinematic death collapse).
  */
+
+export interface DeathTumbleStepResult {
+  bounced: boolean;
+  impactSpeed: number;
+  pos: Vec3;
+}
+
+/**
+ * Pure deterministic momentum-preserving ragdoll / death tumble physics (STARCREST-089).
+ * Carries high-speed ski/jet/blast velocity into terrain/collider bounces, downhill slope
+ * skidding, and angular cartwheeling, while keeping stationary deaths as a clean collapse.
+ */
+export function stepDeathTumble(
+  state: TrooperAnimState,
+  dtRaw: number,
+  map: MapDefinition = DEFAULT_MAP,
+  colliders?: WorldColliders
+): DeathTumbleStepResult {
+  const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0, 0, 0.08);
+  state.lastDeathBounceSpeed = 0;
+  if (dt <= 0) {
+    return { bounced: false, impactSpeed: 0, pos: { ...state.deathPos } };
+  }
+
+  // Sanitize any non-finite inputs
+  if (!Number.isFinite(state.deathPos.x)) state.deathPos.x = 0;
+  if (!Number.isFinite(state.deathPos.y)) state.deathPos.y = map.getHeight(0, 0) + 0.3;
+  if (!Number.isFinite(state.deathPos.z)) state.deathPos.z = 0;
+  if (!Number.isFinite(state.deathVel.x)) state.deathVel.x = 0;
+  if (!Number.isFinite(state.deathVel.y)) state.deathVel.y = 0;
+  if (!Number.isFinite(state.deathVel.z)) state.deathVel.z = 0;
+
+  let bounced = false;
+  let impactSpeed = 0;
+
+  if (!state.deathSettled) {
+    const airDrag = Math.exp(-0.12 * dt);
+    state.deathVel.x *= airDrag;
+    state.deathVel.z *= airDrag;
+    state.deathVel.y -= 19.6 * dt;
+
+    state.deathPos.x += state.deathVel.x * dt;
+    state.deathPos.y += state.deathVel.y * dt;
+    state.deathPos.z += state.deathVel.z * dt;
+
+    state.deathRot.x += state.deathAngVel.x * dt;
+    state.deathRot.y += state.deathAngVel.y * dt;
+    state.deathRot.z += state.deathAngVel.z * dt;
+
+    // Horizontal wall/box pushout against solid structure colliders (excluding team gates)
+    if (colliders) {
+      const r = 0.55;
+      for (let i = 0; i < colliders.boxes.length; i++) {
+        const box = colliders.boxes[i];
+        if (box.teamGate) continue;
+        if (
+          state.deathPos.x + r > box.minX &&
+          state.deathPos.x - r < box.maxX &&
+          state.deathPos.y + 0.9 > box.minY &&
+          state.deathPos.y < box.maxY &&
+          state.deathPos.z + r > box.minZ &&
+          state.deathPos.z - r < box.maxZ
+        ) {
+          const penL = state.deathPos.x + r - box.minX;
+          const penR = box.maxX - (state.deathPos.x - r);
+          const penF = state.deathPos.z + r - box.minZ;
+          const penB = box.maxZ - (state.deathPos.z - r);
+          const penT = box.maxY - state.deathPos.y;
+          const minPen = Math.min(penL, penR, penF, penB, penT);
+          if (minPen === penT) {
+            state.deathPos.y = box.maxY + 0.05;
+            if (state.deathVel.y < -2.2) {
+              impactSpeed = Math.max(impactSpeed, -state.deathVel.y);
+              state.deathVel.y = -state.deathVel.y * 0.42;
+              bounced = true;
+            } else if (state.deathVel.y < 0) {
+              state.deathVel.y = 0;
+            }
+          } else if (minPen === penL) {
+            state.deathPos.x = box.minX - r - 0.02;
+            if (state.deathVel.x > 0) {
+              impactSpeed = Math.max(impactSpeed, state.deathVel.x);
+              state.deathVel.x *= -0.45;
+              bounced = true;
+            }
+          } else if (minPen === penR) {
+            state.deathPos.x = box.maxX + r + 0.02;
+            if (state.deathVel.x < 0) {
+              impactSpeed = Math.max(impactSpeed, -state.deathVel.x);
+              state.deathVel.x *= -0.45;
+              bounced = true;
+            }
+          } else if (minPen === penF) {
+            state.deathPos.z = box.minZ - r - 0.02;
+            if (state.deathVel.z > 0) {
+              impactSpeed = Math.max(impactSpeed, state.deathVel.z);
+              state.deathVel.z *= -0.45;
+              bounced = true;
+            }
+          } else {
+            state.deathPos.z = box.maxZ + r + 0.02;
+            if (state.deathVel.z < 0) {
+              impactSpeed = Math.max(impactSpeed, -state.deathVel.z);
+              state.deathVel.z *= -0.45;
+              bounced = true;
+            }
+          }
+        }
+      }
+    }
+
+    // Hard map boundary clamp
+    const bound = map.hardBoundary - 1.0;
+    if (Math.abs(state.deathPos.x) > bound) {
+      state.deathPos.x = Math.sign(state.deathPos.x) * bound;
+      state.deathVel.x *= -0.35;
+    }
+    if (Math.abs(state.deathPos.z) > bound) {
+      state.deathPos.z = Math.sign(state.deathPos.z) * bound;
+      state.deathVel.z *= -0.35;
+    }
+
+    // Terrain & support surface contact, bounce, and downhill slope skid
+    const support = colliders
+      ? sampleSupportSurface(
+          state.deathPos.x,
+          state.deathPos.y + 0.45,
+          state.deathPos.z,
+          colliders,
+          null,
+          undefined,
+          map
+        )
+      : {
+          y: map.getHeight(state.deathPos.x, state.deathPos.z),
+          normal: map.getNormal(state.deathPos.x, state.deathPos.z),
+        };
+    const n = support.normal;
+    const minY = support.y + 0.28;
+    if (state.deathPos.y <= minY) {
+      state.deathPos.y = minY;
+      const vn = state.deathVel.x * n.x + state.deathVel.y * n.y + state.deathVel.z * n.z;
+      const surface = colliders
+        ? getSurfaceType(state.deathPos, colliders, map)
+        : map.getSurfaceType(state.deathPos.x, state.deathPos.z, state.deathPos.y);
+      const restitution = surface === 'rock' || surface === 'metal' ? 0.46 : 0.36;
+
+      if (vn < -2.2) {
+        const imp = -vn;
+        impactSpeed = Math.max(impactSpeed, imp);
+        bounced = true;
+        state.deathBounces += 1;
+
+        // Reflect normal velocity and apply tangential skid friction (0.58)
+        const vtx = state.deathVel.x - vn * n.x;
+        const vty = state.deathVel.y - vn * n.y;
+        const vtz = state.deathVel.z - vn * n.z;
+        const bounceN = imp * restitution;
+        state.deathVel.x = vtx * 0.58 + n.x * bounceN;
+        state.deathVel.y = vty * 0.58 + n.y * bounceN;
+        state.deathVel.z = vtz * 0.58 + n.z * bounceN;
+
+        state.deathAngVel.x *= 0.65;
+        state.deathAngVel.y *= 0.65;
+        state.deathAngVel.z *= 0.65;
+      } else {
+        // Project onto surface plane & apply downhill slope sliding or settle friction
+        if (vn < 0) {
+          state.deathVel.x -= vn * n.x;
+          state.deathVel.y -= vn * n.y;
+          state.deathVel.z -= vn * n.z;
+        }
+        const speed = Math.hypot(state.deathVel.x, state.deathVel.y, state.deathVel.z);
+        const steepSlope = n.y < 0.92;
+        if (steepSlope && speed > 1.5) {
+          // Downhill gravity component along slope + low ski-ragdoll friction (0.22)
+          const gDotN = -19.6 * n.y;
+          state.deathVel.x += (0 - gDotN * n.x) * dt;
+          state.deathVel.y += (-19.6 - gDotN * n.y) * dt;
+          state.deathVel.z += (0 - gDotN * n.z) * dt;
+          const skidDamp = Math.exp(-0.22 * dt * 4.0);
+          state.deathVel.x *= skidDamp;
+          state.deathVel.y *= skidDamp;
+          state.deathVel.z *= skidDamp;
+          state.deathAngVel.x *= Math.exp(-2.8 * dt);
+          state.deathAngVel.y *= Math.exp(-2.8 * dt);
+          state.deathAngVel.z *= Math.exp(-2.8 * dt);
+        } else {
+          const groundFriction = Math.exp(-5.5 * dt);
+          state.deathVel.x *= groundFriction;
+          state.deathVel.y *= groundFriction;
+          state.deathVel.z *= groundFriction;
+          state.deathAngVel.x *= Math.exp(-6.5 * dt);
+          state.deathAngVel.y *= Math.exp(-6.5 * dt);
+          state.deathAngVel.z *= Math.exp(-6.5 * dt);
+          if (speed < 0.45 && n.y >= 0.92) {
+            state.deathVel.x = 0;
+            state.deathVel.y = 0;
+            state.deathVel.z = 0;
+            state.deathAngVel.x = 0;
+            state.deathAngVel.y = 0;
+            state.deathAngVel.z = 0;
+            state.deathSettled = true;
+          }
+        }
+      }
+    }
+  }
+
+  state.lastDeathBounceSpeed = bounced ? impactSpeed : 0;
+  return { bounced, impactSpeed, pos: { ...state.deathPos } };
+}
+
 export function updateTrooperAnimation(
   rig: TrooperRigNodes,
   state: TrooperAnimState,
   input: TrooperAnimInput,
-  dtRaw: number
+  dtRaw: number,
+  map: MapDefinition = DEFAULT_MAP,
+  colliders?: WorldColliders
 ): boolean {
   const dt = clamp(dtRaw, 0, 0.08);
   const restY = rig.hipsRestY;
 
-  // Handle alive -> dead transition (cinematic 1.35s directional collapse!)
+  // Handle alive -> dead transition (momentum-preserving ragdoll / death tumble!)
   if (state.wasAlive && !input.alive) {
     state.wasAlive = false;
     state.deathTimer = 0.001;
@@ -291,11 +523,37 @@ export function updateTrooperAnimation(
     state.deathPos.x = input.pos.x;
     state.deathPos.y = input.pos.y;
     state.deathPos.z = input.pos.z;
+    const speed = Math.hypot(input.vel.x, input.vel.y, input.vel.z);
+    state.deathVel.x = Number.isFinite(input.vel.x) ? input.vel.x : 0;
+    state.deathVel.y = (Number.isFinite(input.vel.y) ? input.vel.y : 0) + (speed > 12 ? 2.4 : 0.6);
+    state.deathVel.z = Number.isFinite(input.vel.z) ? input.vel.z : 0;
+    state.deathDuration = clamp(DEATH_COLLAPSE_DURATION + speed * 0.032, DEATH_COLLAPSE_DURATION, 3.2);
+    state.deathRot.x = 0;
+    state.deathRot.y = 0;
+    state.deathRot.z = 0;
+    state.deathBounces = 0;
+    state.deathSettled = false;
+    state.lastDeathBounceSpeed = 0;
+    if (speed >= 5.0) {
+      const spinScale = clamp((speed - 4.0) / 56.0, 0.15, 1.35);
+      const dirSign = Math.sin(input.yaw * 1.7) >= 0 ? 1 : -1;
+      state.deathAngVel.x = 5.5 * spinScale;
+      state.deathAngVel.y = 2.1 * spinScale * dirSign;
+      state.deathAngVel.z = 3.2 * spinScale * -dirSign;
+    } else {
+      state.deathAngVel.x = 0;
+      state.deathAngVel.y = 0;
+      state.deathAngVel.z = 0;
+    }
     state.voicePulse = 0;
   } else if (!state.wasAlive && input.alive) {
     // Respawn: reset cleanly to athletic ready pose
     state.wasAlive = true;
     state.deathTimer = 0;
+    state.deathDuration = DEATH_COLLAPSE_DURATION;
+    state.deathBounces = 0;
+    state.deathSettled = false;
+    state.lastDeathBounceSpeed = 0;
     state.landingCompression = 0;
     state.landingVel = 0;
     state.hitFlinch = 0;
@@ -306,39 +564,73 @@ export function updateTrooperAnimation(
     state.hipsRoll = 0;
   }
 
-  // Cinematic Death Collapse (0..1.35s)
+  // Momentum-Preserving Death Tumble (1.35s stationary -> up to 3.2s high-speed ragdoll)
   if (!input.alive) {
-    if (state.deathTimer <= 0 || state.deathTimer >= DEATH_COLLAPSE_DURATION) {
+    const dur = Math.max(DEATH_COLLAPSE_DURATION, state.deathDuration);
+    if (state.deathTimer <= 0 || state.deathTimer >= dur) {
       return false;
     }
-    state.deathTimer = Math.min(DEATH_COLLAPSE_DURATION, state.deathTimer + dt);
-    const p = clamp(state.deathTimer / DEATH_COLLAPSE_DURATION, 0, 1);
-    // Stage 1 (0..0.28): dramatic upper-body stagger + knee buckle
-    // Stage 2 (0.28..0.85): twisting gravity drop to snow/deck with organic limb splay
-    const buckle = Math.sin(clamp(p / 0.35, 0, 1) * Math.PI * 0.5);
-    const fall = clamp((p - 0.16) / 0.72, 0, 1);
-    const fallEase = fall * fall * (3 - 2 * fall);
+    state.deathTimer = Math.min(dur, state.deathTimer + dt);
+    const p = clamp(state.deathTimer / dur, 0, 1);
+    const tumble = stepDeathTumble(state, dt, map, colliders);
+    const curSpeed = Math.hypot(state.deathVel.x, state.deathVel.y, state.deathVel.z);
+    const angSpeed = Math.hypot(state.deathAngVel.x, state.deathAngVel.y, state.deathAngVel.z);
+    const isHighSpeedTumble = state.deathDuration > DEATH_COLLAPSE_DURATION + 0.16;
 
-    state.hipsY = restY - buckle * 0.16 - fallEase * (restY - 0.22);
-    state.hipsPitch = -buckle * 0.22 + fallEase * 1.42; // pitch backward onto back/side
-    state.hipsRoll = fallEase * 0.42;
-    state.hipsYaw = fallEase * 0.35;
-    state.spinePitch = buckle * 0.28 - fallEase * 0.15;
-    state.chestPitch = buckle * 0.22;
-    state.headPitch = -0.35 * fallEase;
-    state.headRoll = 0.38 * fallEase;
-    state.hipLPitch = 0.45 * buckle - 0.25 * fallEase;
-    state.kneeLPitch = -0.95 * buckle + 0.55 * fallEase;
-    state.hipRPitch = 0.25 * buckle + 0.15 * fallEase;
-    state.kneeRPitch = -0.75 * buckle + 0.40 * fallEase;
-    state.shLPitch = 0.30 - 0.65 * fallEase;
-    state.shLRoll = -0.25 - 0.68 * fallEase;
-    state.shRPitch = 0.45 - 0.55 * fallEase;
-    state.shRRoll = 0.15 + 0.62 * fallEase;
-    state.wingSpread = damp(state.wingSpread, 0, 8, dt);
+    if (isHighSpeedTumble) {
+      const flailAmp = clamp((curSpeed / 38.0) + (angSpeed / 8.0), 0, 1.2);
+      const bounceJolt = tumble.bounced ? clamp(tumble.impactSpeed / 16.0, 0.25, 1.0) : 0;
+      const tPh = state.deathTimer * (5.5 + flailAmp * 4.5);
+      const settleBlend = state.deathSettled ? clamp((p - 0.55) / 0.45, 0, 1) : 0;
+
+      const targetHipsY = state.deathSettled ? 0.24 : 0.44 + Math.abs(Math.sin(state.deathRot.x)) * 0.22;
+      state.hipsY = damp(state.hipsY, targetHipsY, 12, dt);
+      state.hipsPitch = state.deathRot.x * (1 - settleBlend) + 1.48 * settleBlend;
+      state.hipsYaw = state.deathRot.y * (1 - settleBlend) + 0.35 * settleBlend;
+      state.hipsRoll = state.deathRot.z * (1 - settleBlend) + 0.32 * settleBlend;
+
+      state.spinePitch = Math.sin(tPh) * 0.34 * flailAmp + bounceJolt * 0.35;
+      state.chestPitch = Math.cos(tPh * 1.15) * 0.28 * flailAmp;
+      state.headPitch = -0.3 + Math.sin(tPh * 1.4) * 0.42 * flailAmp;
+      state.headRoll = Math.cos(tPh * 1.2) * 0.48 * flailAmp + 0.28 * settleBlend;
+      state.hipLPitch = Math.sin(tPh) * 0.82 * flailAmp - 0.18 * settleBlend;
+      state.kneeLPitch = -0.45 - Math.abs(Math.cos(tPh)) * 0.95 * flailAmp;
+      state.hipRPitch = Math.sin(tPh + 2.3) * 0.82 * flailAmp + 0.14 * settleBlend;
+      state.kneeRPitch = -0.40 - Math.abs(Math.sin(tPh + 1.1)) * 0.92 * flailAmp;
+      state.shLPitch = -0.35 + Math.cos(tPh * 1.1) * 1.15 * flailAmp;
+      state.shLRoll = -0.78 - Math.sin(tPh) * 0.52 * flailAmp;
+      state.elLPitch = 0.45 + Math.abs(Math.sin(tPh * 1.3)) * 0.65 * flailAmp;
+      state.shRPitch = -0.25 + Math.sin(tPh * 1.2 + 1.4) * 1.12 * flailAmp;
+      state.shRRoll = 0.72 + Math.cos(tPh) * 0.52 * flailAmp;
+      state.elRPitch = 0.45 + Math.abs(Math.cos(tPh * 1.25)) * 0.65 * flailAmp;
+      state.wingSpread = damp(state.wingSpread, 0, 8, dt);
+    } else {
+      // Stationary / low-speed collapse (< 5 m/s)
+      const buckle = Math.sin(clamp(p / 0.35, 0, 1) * Math.PI * 0.5);
+      const fall = clamp((p - 0.16) / 0.72, 0, 1);
+      const fallEase = fall * fall * (3 - 2 * fall);
+
+      state.hipsY = restY - buckle * 0.16 - fallEase * (restY - 0.22);
+      state.hipsPitch = -buckle * 0.22 + fallEase * 1.42;
+      state.hipsRoll = fallEase * 0.42;
+      state.hipsYaw = fallEase * 0.35;
+      state.spinePitch = buckle * 0.28 - fallEase * 0.15;
+      state.chestPitch = buckle * 0.22;
+      state.headPitch = -0.35 * fallEase;
+      state.headRoll = 0.38 * fallEase;
+      state.hipLPitch = 0.45 * buckle - 0.25 * fallEase;
+      state.kneeLPitch = -0.95 * buckle + 0.55 * fallEase;
+      state.hipRPitch = 0.25 * buckle + 0.15 * fallEase;
+      state.kneeRPitch = -0.75 * buckle + 0.40 * fallEase;
+      state.shLPitch = 0.30 - 0.65 * fallEase;
+      state.shLRoll = -0.25 - 0.68 * fallEase;
+      state.shRPitch = 0.45 - 0.55 * fallEase;
+      state.shRRoll = 0.15 + 0.62 * fallEase;
+      state.wingSpread = damp(state.wingSpread, 0, 8, dt);
+    }
 
     applyRigTransforms(rig, state, 0, true, p);
-    return state.deathTimer < DEATH_COLLAPSE_DURATION;
+    return state.deathTimer < dur;
   }
 
   // --- ALIVE MULTI-LAYER PROCEDURAL ANIMATION ---

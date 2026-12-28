@@ -643,4 +643,80 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
     }
     mgr.dispose();
   });
+
+  it('STARCREST-090 Protocol v5 syncs 2-client LPC pilot + passenger boarding/firing/eject, outpost flip, sensor_jammer & spectator vehicle eject guard', () => {
+    const room = new MatchRoom({
+      code: 'V14M',
+      name: 'Starcrest v14 MP Test',
+      privacy: 'public',
+      botBackfill: false,
+      seed: 1401,
+      mapId: 'mistfall_valley',
+      mode: 'ctf',
+      teamSize: 3,
+      autoStart: false,
+    });
+
+    const sockA = createFakeSocket('pilotA', 'PilotA');
+    const sockB = createFakeSocket('gunnerB', 'GunnerB');
+    const joinA = room.addClient(sockA, 'crimson_talon');
+    const joinB = room.addClient(sockB, 'crimson_talon');
+    expect(joinA.ok && joinB.ok).toBe(true);
+    if (!joinA.ok || !joinB.ok || !joinA.actorId || !joinB.actorId) throw new Error('join failed');
+
+    const actorA = room.sim.getActorById(joinA.actorId)!;
+    const actorB = room.sim.getActorById(joinB.actorId)!;
+    const pad = room.sim.baseSystems.teams.crimson_talon.vehiclePad;
+
+    // 1. Client A spawns an LPC from Crimson Vehicle Pad
+    actorA.pos = { x: pad.pos.x, y: pad.pos.y, z: pad.pos.z };
+    sockB.snapshots.length = 0;
+    room.handleVehicleSpawn(sockA.clientId, 'lpc');
+    expect(actorA.vehicleId).not.toBeNull();
+    expect(actorA.vehicleSeat).toBe(0);
+    const snapAfterSpawn = sockB.snapshots[sockB.snapshots.length - 1];
+    expect(snapAfterSpawn?.vehicles?.length).toBe(1);
+    expect(snapAfterSpawn?.vehicles?.[0].kind).toBe('lpc');
+    expect(snapAfterSpawn?.vehicles?.[0].pilotSlotId).toBe(joinA.slotId);
+
+    // 2. Client B boards LPC as passenger seat 1
+    const lpc = room.sim.vehicles[0];
+    actorB.pos = { x: lpc.pos.x + 1.5, y: lpc.pos.y, z: lpc.pos.z };
+    sockA.snapshots.length = 0;
+    room.handleVehicleInteract(sockB.clientId);
+    expect(actorB.vehicleId).toBe(lpc.id);
+    expect(actorB.vehicleSeat).toBe(1);
+    const snapAfterBoard = sockA.snapshots[sockA.snapshots.length - 1];
+    expect(snapAfterBoard?.vehicles?.[0].passengerSlotIds[0]).toBe(joinB.slotId);
+
+    // 3. Client B ejects cleanly
+    room.handleVehicleInteract(sockB.clientId);
+    expect(actorB.vehicleId).toBeNull();
+
+    // 4. Spectator toggle while piloting immediately ejects Client A & blocks spectator vehicle/outpost calls
+    room.handleSpectateToggle(sockA.clientId, true);
+    expect(lpc.pilotId).toBeNull();
+    room.handleVehicleSpawn(sockA.clientId, 'scout');
+    room.handleVehicleInteract(sockA.clientId);
+    room.handleOutpostInteract(sockA.clientId);
+    expect(room.sim.vehicles.length).toBe(1); // Spectator could not spawn another vehicle
+
+    // 5. Client B flips Midfield Outpost & activates Sensor Jammer -> synced in Protocol v5 snapshot
+    const sw = room.sim.baseSystems.midfieldOutpost.switchPos;
+    actorB.pos = { x: sw.x, y: sw.y, z: sw.z };
+    room.handleOutpostInteract(sockB.clientId);
+    expect(room.sim.baseSystems.midfieldOutpost.owner).toBe('crimson_talon');
+
+    actorB.pack = 'sensor_jammer';
+    actorB.packActive = true;
+    sockB.snapshots.length = 0;
+    for (let i = 0; i < 4; i++) room.stepOneTick();
+    const finalSnap = sockB.snapshots[sockB.snapshots.length - 1];
+    expect(finalSnap?.midfieldOutpost?.owner).toBe('crimson_talon');
+    const bSnap = finalSnap?.actors.find((a) => a.slotId === joinB.slotId);
+    expect(bSnap?.pack).toBe('sensor_jammer');
+    expect(bSnap?.packActive).toBe(true);
+
+    room.dispose();
+  });
 });

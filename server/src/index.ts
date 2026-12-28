@@ -499,6 +499,21 @@ export function createStarcrestServer(
           session.room.handleTurretControl(session.clientId, msg.turretId);
           break;
         }
+        case 'vehicle_spawn': {
+          if (!session.room) return;
+          session.room.handleVehicleSpawn(session.clientId, msg.kind);
+          break;
+        }
+        case 'vehicle_interact': {
+          if (!session.room) return;
+          session.room.handleVehicleInteract(session.clientId);
+          break;
+        }
+        case 'outpost_interact': {
+          if (!session.room) return;
+          session.room.handleOutpostInteract(session.clientId);
+          break;
+        }
         case 'team_order': {
           if (!session.room) return;
           session.room.handleTeamOrder(session.clientId, msg.kind, msg.waypoint);

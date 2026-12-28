@@ -3343,3 +3343,179 @@ body.touch-controls-active .terminal-prompt {
 }
 .team-tag-ct { color: #ff7785; font-weight: 700; }
 .team-tag-as { color: #69c4ff; font-weight: 700; }
+
+/* ===== Starcrest v14: Vehicles, Midfield Outpost & Sensor Jammer HUD ===== */
+.badge.ecm-active {
+  background: rgba(155, 102, 255, 0.28);
+  border-color: rgba(168, 128, 255, 0.85);
+  color: #e6d4ff;
+  box-shadow: 0 0 10px rgba(155, 102, 255, 0.45);
+}
+
+.hud-outpost-pill {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  display: none;
+  pointer-events: none;
+  z-index: 12;
+}
+.hud-outpost-pill.visible {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hud-outpost-pill.crimson_talon {
+  border-color: rgba(255, 77, 94, 0.72);
+  color: #ff98a3;
+}
+.hud-outpost-pill.azure_spire {
+  border-color: rgba(74, 168, 255, 0.72);
+  color: #9ed4ff;
+}
+.hud-outpost-pill.neutral {
+  border-color: rgba(152, 245, 255, 0.55);
+  color: #c9f7ff;
+}
+
+.hud-vehicle {
+  position: absolute;
+  left: 50%;
+  bottom: 126px;
+  transform: translateX(-50%);
+  width: min(360px, 46vw);
+  padding: 10px 14px;
+  display: none;
+  flex-direction: column;
+  gap: 7px;
+  pointer-events: none;
+  z-index: 14;
+  border-color: rgba(82, 229, 255, 0.55);
+}
+.hud-vehicle.visible {
+  display: flex;
+}
+.veh-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #dff7ff;
+}
+.veh-seat {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(82, 229, 255, 0.18);
+  border: 1px solid rgba(82, 229, 255, 0.5);
+  color: #7eeeff;
+  font-size: 10px;
+}
+.veh-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.veh-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: #9ac4d6;
+  letter-spacing: 0.08em;
+}
+.veh-seats {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #7eeeff;
+  font-size: 11px;
+}
+
+.hud-vehicle-pad-menu {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(640px, 90vw);
+  padding: 16px 18px;
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  pointer-events: auto;
+  z-index: 32;
+  border-color: rgba(82, 229, 255, 0.6);
+}
+.hud-vehicle-pad-menu.visible {
+  display: flex;
+}
+.vpad-status {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(16, 36, 48, 0.72);
+  border: 1px solid rgba(82, 229, 255, 0.35);
+  color: #9bf4ff;
+}
+.vpad-status.offline {
+  background: rgba(68, 16, 22, 0.78);
+  border-color: rgba(255, 77, 94, 0.65);
+  color: #ff98a3;
+}
+.vpad-status.warn {
+  background: rgba(68, 46, 14, 0.78);
+  border-color: rgba(255, 192, 72, 0.65);
+  color: #ffd98a;
+}
+.vpad-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.vpad-card {
+  background: rgba(12, 24, 34, 0.86);
+  border: 1px solid rgba(114, 210, 240, 0.36);
+  border-radius: 8px;
+  padding: 12px 10px;
+  color: #e8f6ff;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+.vpad-card:hover:not(:disabled) {
+  border-color: rgba(82, 229, 255, 0.9);
+  background: rgba(22, 46, 62, 0.92);
+  transform: translateY(-1px);
+}
+.vpad-card:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.vpad-card-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #8cf2ff;
+}
+.vpad-card-meta {
+  font-size: 11px;
+  color: #bcd6e4;
+  line-height: 1.35;
+}
+.vpad-card-req {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffcf70;
+}

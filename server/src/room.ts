@@ -15,6 +15,7 @@ import type {
   Team,
   TeamOrderKind,
   Vec3,
+  VehicleKind,
   WeaponId,
 } from '../../src/game/types';
 import {
@@ -24,6 +25,7 @@ import {
   type ServerSnapshot,
   type SnapshotActor,
   type SnapshotProjectile,
+  type SnapshotVehicle,
 } from '../../src/net/protocol';
 
 const TICK_NS = BigInt(Math.round(PHYSICS.FIXED_DT * 1e9));
@@ -588,6 +590,47 @@ export class MatchRoom {
     this.flushImmediateEvents(this.sim.drainPendingEvents());
   }
 
+  handleVehicleSpawn(clientId: string, kind: VehicleKind): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    const res = this.sim.spawnVehicle(player.actorId, kind);
+    if (!res.ok) {
+      player.socket.sendJson({
+        type: 'error',
+        code: 'VEHICLE_SPAWN_DENIED',
+        message: res.reason ?? 'Cannot spawn vehicle right now.',
+      });
+      return;
+    }
+    this.flushImmediateEvents(this.sim.drainPendingEvents());
+    this.broadcastSnapshots();
+  }
+
+  handleVehicleInteract(clientId: string): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    const res = this.sim.interactVehicle(player.actorId);
+    if (!res.ok) {
+      player.socket.sendJson({
+        type: 'error',
+        code: 'VEHICLE_INTERACT_DENIED',
+        message: res.reason ?? 'Cannot board or eject right now.',
+      });
+      return;
+    }
+    this.flushImmediateEvents(this.sim.drainPendingEvents());
+    this.broadcastSnapshots();
+  }
+
+  handleOutpostInteract(clientId: string): void {
+    const player = this.clients.get(clientId);
+    if (!player) return;
+    if (this.sim.interactOutpost(player.actorId)) {
+      this.flushImmediateEvents(this.sim.drainPendingEvents());
+      this.broadcastSnapshots();
+    }
+  }
+
   handleKOut(clientId: string): void {
     const player = this.clients.get(clientId);
     if (!player) return;
@@ -811,6 +854,7 @@ export class MatchRoom {
         ev.kind === 'team_order' ||
         ev.kind === 'roster' ||
         ev.kind === 'base' ||
+        ev.kind === 'vehicle' ||
         ev.kind === 'mode' ||
         (ev.kind === 'weapon' && ev.event.type === 'kill') ||
         (ev.kind === 'ctf' &&
@@ -882,6 +926,7 @@ export class MatchRoom {
       if (sys.turrets[0].id === turretId) return 0;
       if (sys.turrets[1].id === turretId) return 1;
       if (sys.turrets[2].id === turretId) return 2;
+      if (this.sim.baseSystems.midfieldOutpost.turret.id === turretId) return 27;
       const depIdx = deployTurretIndexById.get(turretId);
       if (depIdx !== undefined && depIdx < 24) return 3 + depIdx;
       return -1;
@@ -903,6 +948,8 @@ export class MatchRoom {
       repairKits: a.repairKits,
       repairKitActive: a.repairKitTimer > 0,
       controlledTurretSlot: resolveControlledSlot(a.team, a.controlledTurretId),
+      vehicleId: a.vehicleId ?? null,
+      vehicleSeat: a.vehicleSeat ?? -1,
       loadoutSlots: [...a.loadoutSlots],
       maxHealth: a.maxHealth,
       maxEnergy: a.maxEnergy,
@@ -939,6 +986,29 @@ export class MatchRoom {
       pos: p.pos,
       vel: p.vel,
       age: p.age,
+      ...(p.turretKind ? { turretKind: p.turretKind } : {}),
+      ...(p.fromVehicle ? { fromVehicle: true, vehicleKind: p.vehicleKind } : {}),
+    }));
+
+    const vehicles: SnapshotVehicle[] = this.sim.vehicles.map((v) => ({
+      id: v.id,
+      kind: v.kind,
+      team: v.team,
+      pos: v.pos,
+      vel: v.vel,
+      yaw: v.yaw,
+      pitch: v.pitch,
+      roll: v.roll,
+      health: v.health,
+      energy: v.energy,
+      weaponCooldown: v.weaponCooldown,
+      pilotSlotId: v.pilotId ? (this.slotByActorId.get(v.pilotId) ?? -1) : -1,
+      passengerSlotIds: [
+        v.passengerIds[0] ? (this.slotByActorId.get(v.passengerIds[0]) ?? -1) : -1,
+        v.passengerIds[1] ? (this.slotByActorId.get(v.passengerIds[1]) ?? -1) : -1,
+        v.passengerIds[2] ? (this.slotByActorId.get(v.passengerIds[2]) ?? -1) : -1,
+        v.passengerIds[3] ? (this.slotByActorId.get(v.passengerIds[3]) ?? -1) : -1,
+      ],
     }));
 
     const ctFlag = this.sim.ctf.flags.crimson_talon;
@@ -1005,6 +1075,12 @@ export class MatchRoom {
             { hp: ctSys.terminals[0].health, destroyed: ctSys.terminals[0].destroyed },
             { hp: ctSys.terminals[1].health, destroyed: ctSys.terminals[1].destroyed },
           ],
+          vehiclePad: {
+            hp: ctSys.vehiclePad.health,
+            online: ctSys.vehiclePad.online,
+            destroyed: ctSys.vehiclePad.destroyed,
+            spawnCooldown: ctSys.vehiclePad.spawnCooldown,
+          },
         },
         azure_spire: {
           generatorHp: asSys.generator.health,
@@ -1035,8 +1111,24 @@ export class MatchRoom {
             { hp: asSys.terminals[0].health, destroyed: asSys.terminals[0].destroyed },
             { hp: asSys.terminals[1].health, destroyed: asSys.terminals[1].destroyed },
           ],
+          vehiclePad: {
+            hp: asSys.vehiclePad.health,
+            online: asSys.vehiclePad.online,
+            destroyed: asSys.vehiclePad.destroyed,
+            spawnCooldown: asSys.vehiclePad.spawnCooldown,
+          },
         },
       },
+      midfieldOutpost: {
+        owner: this.sim.baseSystems.midfieldOutpost.owner,
+        flipCooldown: this.sim.baseSystems.midfieldOutpost.flipCooldown,
+        turretHp: this.sim.baseSystems.midfieldOutpost.turret.health,
+        turretOnline: this.sim.baseSystems.midfieldOutpost.turret.online,
+        turretDestroyed: this.sim.baseSystems.midfieldOutpost.turret.destroyed,
+        turretYaw: this.sim.baseSystems.midfieldOutpost.turret.yaw,
+        turretPitch: this.sim.baseSystems.midfieldOutpost.turret.pitch,
+      },
+      vehicles,
       actors,
       projectiles,
       mines: this.sim.mines.map((m) => ({

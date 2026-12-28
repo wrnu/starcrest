@@ -16,6 +16,7 @@ import type {
   Team,
   TeamOrderKind,
   Vec3,
+  VehicleKind,
   WeaponId,
 } from '../game/types';
 import {
@@ -503,6 +504,18 @@ export class NetClient {
 
   sendTurretControl(turretId: string | null): void {
     this.sendControl({ type: 'turret_control', turretId });
+  }
+
+  sendVehicleSpawn(kind: VehicleKind): void {
+    this.sendControl({ type: 'vehicle_spawn', kind });
+  }
+
+  sendVehicleInteract(): void {
+    this.sendControl({ type: 'vehicle_interact' });
+  }
+
+  sendOutpostInteract(): void {
+    this.sendControl({ type: 'outpost_interact' });
   }
 
   sendTeamOrder(kind: TeamOrderKind | null, waypoint?: Vec3 | null): void {

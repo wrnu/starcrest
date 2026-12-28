@@ -229,6 +229,7 @@ export function validateAndSanitizeReport(raw: unknown): TelemetrySessionReport 
         deploy_turret: Math.round(clampFinite(packRaw.deploy_turret, 0, 1e5)),
         deploy_inv: Math.round(clampFinite(packRaw.deploy_inv, 0, 1e5)),
         deploy_sensor: Math.round(clampFinite(packRaw.deploy_sensor, 0, 1e5)),
+        sensor_jammer: Math.round(clampFinite(packRaw.sensor_jammer, 0, 1e5)),
       },
       beltGrenadesThrown: Math.round(clampFinite(g.beltGrenadesThrown, 0, 1e5)),
       flagGrabs: Math.round(clampFinite(g.flagGrabs, 0, 1e4)),

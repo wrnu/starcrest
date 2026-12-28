@@ -297,6 +297,7 @@ export class TelemetryCollector {
     deploy_turret: 0,
     deploy_inv: 0,
     deploy_sensor: 0,
+      sensor_jammer: 0,
   };
 
   private beltGrenadesThrown = 0;
@@ -851,6 +852,7 @@ export class TelemetryCollector {
           deploy_turret: this.packActivations.deploy_turret,
           deploy_inv: this.packActivations.deploy_inv,
           deploy_sensor: this.packActivations.deploy_sensor,
+          sensor_jammer: this.packActivations.sensor_jammer,
         },
         beltGrenadesThrown: this.beltGrenadesThrown,
         flagGrabs: this.flagGrabs,

@@ -3,14 +3,36 @@ import {
   createBaseSystemsState,
   createStructureDamageHooks,
   findActorTerminal,
+  fireTurretProjectile,
   getActiveForceFields,
   stepBaseSystems,
-  TURRET_BOLT_DAMAGE,
-  TURRET_BOLT_SPEED,
-  TURRET_FIRE_COOLDOWN,
+  syncOutpostOwner,
+  tryFlipMidfieldSwitch,
+  TURRET_SPECS,
   type BaseSystemEvent,
   type BaseSystemsState,
+  type TurretState,
 } from './baseSystems';
+import {
+  compactInactiveVehicles,
+  damageVehicle,
+  destroyVehicle,
+  ejectActorFromVehicle,
+  findNearestBoardableVehicle,
+  getVehicleById,
+  isVehicleEmpty,
+  queryVehicleSegmentHit,
+  repairVehicle,
+  stepVehiclePhysics,
+  syncSeatedActorsToVehicles,
+  tryBoardVehicle,
+  tryFireVehicleWeapon,
+  trySpawnVehicle,
+  VEHICLE_ABANDON_SEC,
+  VEHICLE_CONFIGS,
+  type VehicleEvent,
+  type VehicleState,
+} from './vehicles';
 import { createSingleBot, computeBotInput, BOT_ROSTERS } from './bots';
 import {
   applyArmorClassToActor,
@@ -96,7 +118,9 @@ import type {
   Team,
   TeamOrderKind,
   TeamOrderState,
+  TurretKind,
   Vec3,
+  VehicleKind,
   WeaponId,
   WorldColliders,
 } from './types';
@@ -168,6 +192,7 @@ export type SimEvent =
   | { id: number; tick: number; kind: 'weapon'; event: WeaponEvent }
   | { id: number; tick: number; kind: 'ctf'; event: CtfEvent }
   | { id: number; tick: number; kind: 'base'; event: BaseSystemEvent }
+  | { id: number; tick: number; kind: 'vehicle'; event: VehicleEvent }
   | { id: number; tick: number; kind: 'mode'; event: ModeEvent }
   | {
       id: number;
@@ -257,6 +282,7 @@ export class MatchSimulation {
   tick = 0;
   modeState: ModeRuntimeState;
   actors: ActorState[] = [];
+  vehicles: VehicleState[] = [];
   projectiles: ProjectileState[] = [];
   droppedPacks: DroppedPackState[] = [];
   mines: MineState[] = [];
@@ -279,6 +305,7 @@ export class MatchSimulation {
   private nextMineId = { value: 1 };
   private nextBeaconId = { value: 1 };
   private nextDeployId = { value: 1 };
+  private nextVehicleId = { value: 1 };
   private nextEventId = 1;
   private spawnCounter = 0;
   private pendingEvents: SimEvent[] = [];
@@ -367,7 +394,9 @@ export class MatchSimulation {
     this.nextMineId.value = 1;
     this.nextBeaconId.value = 1;
     this.nextDeployId.value = 1;
+    this.nextVehicleId.value = 1;
     this.spawnCounter = 0;
+    this.vehicles = [];
     this.projectiles = [];
     this.droppedPacks = [];
     this.mines = [];
@@ -610,6 +639,31 @@ export class MatchSimulation {
       const yaw = Math.atan2(bestSp.x, bestSp.z);
       return { pos: { x: bestSp.x, y: Math.max(bestSp.y, gy), z: bestSp.z }, yaw };
     }
+    if (
+      MODE_META[this.settings.mode].usesBaseSystems &&
+      this.baseSystems.midfieldOutpost.owner === team
+    ) {
+      const outSpawns = this.baseSystems.midfieldOutpost.spawns;
+      let contested = false;
+      for (let i = 0; i < this.actors.length; i++) {
+        const other = this.actors[i];
+        if (!other.alive || other.team === team || other.id === excludeActorId) continue;
+        const d0 = Math.hypot(other.pos.x - outSpawns[0].x, other.pos.z - outSpawns[0].z);
+        const d1 = Math.hypot(other.pos.x - outSpawns[1].x, other.pos.z - outSpawns[1].z);
+        if (Math.min(d0, d1) < 20) {
+          contested = true;
+          break;
+        }
+      }
+      if (!contested) {
+        const sp = outSpawns[this.spawnCounter++ % outSpawns.length];
+        const gy = this.map.getHeight(sp.x, sp.z);
+        return {
+          pos: { x: sp.x, y: Math.max(sp.y, gy), z: sp.z },
+          yaw: team === 'crimson_talon' ? 0 : Math.PI,
+        };
+      }
+    }
     const spawns = this.map.bases[team].spawns;
     const sp = spawns[this.spawnCounter++ % spawns.length];
     const gy = this.map.getHeight(sp.x, sp.z);
@@ -644,6 +698,8 @@ export class MatchSimulation {
       beacons: 3,
       beaconCooldown: 0,
       controlledTurretId: null,
+      vehicleId: null,
+      vehicleSeat: -1,
       loadoutSlots: [...cls.defaultWeapons],
       pos: spInfo.pos,
       vel: { x: 0, y: 0, z: 0 },
@@ -753,6 +809,10 @@ export class MatchSimulation {
     if (victimIdx === -1) return false;
 
     const bot = this.actors[victimIdx];
+    if (bot.vehicleId != null) {
+      const vehEvs: VehicleEvent[] = [];
+      ejectActorFromVehicle(bot, this.vehicles, vehEvs);
+    }
     const dropEvents: CtfEvent[] = [];
     this.dropAnyCarriedFlag(bot, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
@@ -815,6 +875,13 @@ export class MatchSimulation {
     if (idx === -1) return false;
     const actor = this.actors[idx];
     actor.controlledTurretId = null;
+    if (actor.vehicleId != null) {
+      const vehEvs: VehicleEvent[] = [];
+      ejectActorFromVehicle(actor, this.vehicles, vehEvs);
+      for (let i = 0; i < vehEvs.length; i++) {
+        this.pendingEvents.push({ ...this.nextEventBase(), kind: 'vehicle', event: vehEvs[i] });
+      }
+    }
 
     const dropEvents: CtfEvent[] = [];
     this.dropAnyCarriedFlag(actor, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
@@ -863,6 +930,13 @@ export class MatchSimulation {
     }
 
     actor.controlledTurretId = null;
+    if (actor.vehicleId != null) {
+      const vehEvs: VehicleEvent[] = [];
+      ejectActorFromVehicle(actor, this.vehicles, vehEvs);
+      for (let i = 0; i < vehEvs.length; i++) {
+        this.pendingEvents.push({ ...this.nextEventBase(), kind: 'vehicle', event: vehEvs[i] });
+      }
+    }
     const dropEvents: CtfEvent[] = [];
     this.dropAnyCarriedFlag(actor, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
@@ -980,7 +1054,7 @@ export class MatchSimulation {
       actor.controlledTurretId = null;
       return true;
     }
-    if (!actor.alive) return false;
+    if (!actor.alive || actor.vehicleId != null) return false;
 
     const target = this.findControllableTurret(actor.team, turretId);
     if (!target || !target.online) return false;
@@ -997,11 +1071,75 @@ export class MatchSimulation {
     return true;
   }
 
+
+  spawnVehicle(
+    actorId: string,
+    kind: VehicleKind
+  ): { ok: boolean; reason?: string; vehicle?: VehicleState } {
+    const actor = this.getActorById(actorId);
+    if (!actor) return { ok: false, reason: 'Player not found' };
+    const pad = this.baseSystems.teams[actor.team].vehiclePad;
+    const vehEvs: VehicleEvent[] = [];
+    const res = trySpawnVehicle({
+      actor,
+      kind,
+      pad,
+      vehicles: this.vehicles,
+      nextVehicleId: this.nextVehicleId,
+      mode: this.settings.mode,
+      events: vehEvs,
+    });
+    for (let i = 0; i < vehEvs.length; i++) {
+      this.pendingEvents.push({ ...this.nextEventBase(), kind: 'vehicle', event: vehEvs[i] });
+    }
+    if (!res.ok) return { ok: false, reason: res.reason };
+    return { ok: true, vehicle: res.vehicle };
+  }
+
+  interactVehicle(
+    actorId: string
+  ): { ok: boolean; action?: 'board' | 'eject'; reason?: string } {
+    const actor = this.getActorById(actorId);
+    if (!actor || !actor.alive) return { ok: false, reason: 'Must be alive.' };
+    const vehEvs: VehicleEvent[] = [];
+    if (actor.vehicleId != null) {
+      const ejected = ejectActorFromVehicle(actor, this.vehicles, vehEvs);
+      for (let i = 0; i < vehEvs.length; i++) {
+        this.pendingEvents.push({ ...this.nextEventBase(), kind: 'vehicle', event: vehEvs[i] });
+      }
+      return ejected ? { ok: true, action: 'eject' } : { ok: false, reason: 'Not seated.' };
+    }
+    if (!MODE_META[this.settings.mode].usesBaseSystems) {
+      return { ok: false, reason: 'Vehicles disabled in this mode.' };
+    }
+    const nearest = findNearestBoardableVehicle(actor, this.vehicles);
+    if (!nearest) return { ok: false, reason: 'No boardable vehicle in range.' };
+    const res = tryBoardVehicle(actor, nearest, vehEvs);
+    for (let i = 0; i < vehEvs.length; i++) {
+      this.pendingEvents.push({ ...this.nextEventBase(), kind: 'vehicle', event: vehEvs[i] });
+    }
+    if (!res.ok) return { ok: false, reason: res.reason };
+    return { ok: true, action: 'board' };
+  }
+
+  interactOutpost(actorId: string): boolean {
+    const actor = this.getActorById(actorId);
+    if (!actor || !actor.alive) return false;
+    const baseEvs: BaseSystemEvent[] = [];
+    const flipped = tryFlipMidfieldSwitch(this.baseSystems, actor, this.settings.mode, baseEvs);
+    for (let i = 0; i < baseEvs.length; i++) {
+      this.pendingEvents.push({ ...this.nextEventBase(), kind: 'base', event: baseEvs[i] });
+    }
+    return flipped;
+  }
+
   findControllableTurret(
     team: Team,
     turretId: string
   ): {
-    kind: 'base' | 'deploy';
+    kind: 'base' | 'deploy' | 'outpost';
+    turretKind?: TurretKind;
+    turretRef?: TurretState;
     id: string;
     label: string;
     pos: Vec3;
@@ -1020,10 +1158,41 @@ export class MatchSimulation {
       for (let i = 0; i < sys.turrets.length; i++) {
         const t = sys.turrets[i];
         if (t.id === turretId) {
+          const spec = TURRET_SPECS[t.turretKind ?? 'plasma'];
+          const prefix = i === 0 ? 'WEST ' : i === 1 ? 'EAST ' : '';
+          return {
+            kind: 'base',
+            turretKind: t.turretKind,
+            turretRef: t,
+            id: t.id,
+            label: `${prefix}${spec.label}`,
+            pos: t.pos,
+            yaw: t.yaw,
+            pitch: t.pitch,
+            online: t.online && !t.destroyed && t.health > 0,
+            cooldown: t.cooldown,
+            setAimAndCooldown: (yaw, pitch, nextCd) => {
+              t.yaw = yaw;
+              t.pitch = pitch;
+              if (nextCd !== undefined) t.cooldown = nextCd;
+            },
+            boltSpeed: spec.speed,
+            boltDamage: spec.directDamage,
+            fireCooldown: spec.cooldown,
+            muzzleYOffset: t.indoor ? -0.45 : 1.85,
+          };
+        }
+      }
+      const out = this.baseSystems.midfieldOutpost;
+      if (out.owner === team && out.turret.id === turretId) {
+        const t = out.turret;
+        const spec = TURRET_SPECS[t.turretKind ?? 'mortar'];
         return {
-          kind: 'base',
+          kind: 'outpost',
+          turretKind: t.turretKind,
+          turretRef: t,
           id: t.id,
-          label: t.indoor ? 'INDOOR TURRET' : `BASE TURRET ${i + 1}`,
+          label: spec.label,
           pos: t.pos,
           yaw: t.yaw,
           pitch: t.pitch,
@@ -1034,13 +1203,12 @@ export class MatchSimulation {
             t.pitch = pitch;
             if (nextCd !== undefined) t.cooldown = nextCd;
           },
-          boltSpeed: TURRET_BOLT_SPEED,
-          boltDamage: TURRET_BOLT_DAMAGE,
-          fireCooldown: TURRET_FIRE_COOLDOWN,
-          muzzleYOffset: t.indoor ? -0.45 : 1.85,
+          boltSpeed: spec.speed,
+          boltDamage: spec.directDamage,
+          fireCooldown: spec.cooldown,
+          muzzleYOffset: 1.85,
         };
       }
-    }
     }
     for (let i = 0; i < this.deployables.length; i++) {
       const d = this.deployables[i];
@@ -1224,6 +1392,13 @@ export class MatchSimulation {
     }
     if (!actor.alive) return false;
     actor.controlledTurretId = null;
+    if (actor.vehicleId != null) {
+      const vehEvs: VehicleEvent[] = [];
+      ejectActorFromVehicle(actor, this.vehicles, vehEvs);
+      for (let i = 0; i < vehEvs.length; i++) {
+        this.pendingEvents.push({ ...this.nextEventBase(), kind: 'vehicle', event: vehEvs[i] });
+      }
+    }
     const dropEvents: CtfEvent[] = [];
     this.dropAnyCarriedFlag(actor, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
@@ -1336,6 +1511,8 @@ export class MatchSimulation {
     actor.beacons = 3;
     actor.beaconCooldown = 0;
     actor.controlledTurretId = null;
+    actor.vehicleId = null;
+    actor.vehicleSeat = -1;
     actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, actor.loadoutSlots);
     if (!actor.loadoutSlots.includes(actor.weapon)) {
       actor.weapon = actor.loadoutSlots[0];
@@ -1511,11 +1688,93 @@ export class MatchSimulation {
     const fireEvents: WeaponEvent[] = [];
     const leadEvents: WeaponEvent[] = [];
     const baseEvents: BaseSystemEvent[] = [];
+    const vehicleEvents: VehicleEvent[] = [];
     const actionCtfEvents: CtfEvent[] = [];
     const activeForceFields = getActiveForceFields(this.baseSystems, this.settings.mode);
     const combatRules = this.getCombatRules();
+    const pilotInputsByVehicle = new Map<number, MoveInput>();
 
     const structureHooks = createStructureDamageHooks(this.baseSystems, baseEvents, {
+      vehicles: this.vehicles,
+      queryVehicleHit: (from, to, attackerTeam, ignoreVehicleId) => {
+        const h = queryVehicleSegmentHit(from, to, this.vehicles, attackerTeam, ignoreVehicleId, this.settings.friendlyFire);
+        return h ? { vehicleId: h.vehicle.id, t: h.t, point: h.point } : null;
+      },
+      applyVehicleHit: (vehicleId, damage, attackerId, attackerTeam) => {
+        const v = getVehicleById(this.vehicles, vehicleId);
+        if (v) {
+          damageVehicle(v, damage, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules);
+        }
+      },
+      onVehicleExplosion: (pos, radius, baseDamage, attackerId, attackerTeam) => {
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const v = this.vehicles[vi];
+          if (!v.active || v.health <= 0) continue;
+          const cfg = VEHICLE_CONFIGS[v.kind];
+          const dist = Math.hypot(pos.x - v.pos.x, pos.y - v.pos.y, pos.z - v.pos.z);
+          if (dist < radius + cfg.radius) {
+            const falloff = Math.max(0.25, 1 - Math.max(0, dist - cfg.radius) / Math.max(1, radius));
+            damageVehicle(v, baseDamage * falloff, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules);
+          }
+        }
+      },
+      onVehicleRepairBeam: (actor, origin, dir, range, healAmount) => {
+        // First check vehicle the actor is riding in (passengers repair mid-flight!)
+        if (actor.vehicleId != null) {
+          const riding = getVehicleById(this.vehicles, actor.vehicleId);
+          if (riding && riding.active && riding.team === actor.team && riding.health < riding.maxHealth) {
+            repairVehicle(riding, healAmount);
+            return { ...riding.pos };
+          }
+        }
+        const lNorm = Math.hypot(dir.x, dir.y, dir.z) || 1;
+        const lx = dir.x / lNorm;
+        const ly = dir.y / lNorm;
+        const lz = dir.z / lNorm;
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const v = this.vehicles[vi];
+          if (!v.active || v.team !== actor.team || v.health >= v.maxHealth) continue;
+          const dx = v.pos.x - origin.x;
+          const dy = v.pos.y - origin.y;
+          const dz = v.pos.z - origin.z;
+          const d = Math.hypot(dx, dy, dz);
+          if (d > range + VEHICLE_CONFIGS[v.kind].radius || d < 0.1) continue;
+          if ((dx * lx + dy * ly + dz * lz) / d >= 0.5) {
+            repairVehicle(v, healAmount);
+            return { ...v.pos };
+          }
+        }
+        return null;
+      },
+      onVehicleElfDrain: (actor, origin, dir, range, stepDt) => {
+        const lNorm = Math.hypot(dir.x, dir.y, dir.z) || 1;
+        const lx = dir.x / lNorm;
+        const ly = dir.y / lNorm;
+        const lz = dir.z / lNorm;
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const v = this.vehicles[vi];
+          if (!v.active || v.team === actor.team) continue;
+          const dx = v.pos.x - origin.x;
+          const dy = v.pos.y - origin.y;
+          const dz = v.pos.z - origin.z;
+          const d = Math.hypot(dx, dy, dz);
+          if (d > range + VEHICLE_CONFIGS[v.kind].radius || d < 0.2) continue;
+          if ((dx * lx + dy * ly + dz * lz) / d >= 0.85) {
+            v.energy = Math.max(0, v.energy - 38 * stepDt);
+            const slow = Math.exp(-1.8 * stepDt);
+            v.vel.x *= slow;
+            v.vel.y *= slow;
+            v.vel.z *= slow;
+            damageVehicle(v, 10 * stepDt, actor.id, actor.team, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules);
+            return { vehicleId: v.id, point: { ...v.pos } };
+          }
+        }
+        return null;
+      },
+      getVehicleTargetPos: (vehicleId) => {
+        const v = getVehicleById(this.vehicles, vehicleId);
+        return v && v.active ? { ...v.pos } : null;
+      },
       colliders: this.colliders,
       deployables: this.deployables,
       beacons: this.beacons,
@@ -1615,66 +1874,144 @@ export class MatchSimulation {
               let nextCd: number | undefined;
               if (rawInput.fire && tur.cooldown <= 0) {
                 const cosP = Math.cos(tPitch);
-                const fx = -Math.sin(tYaw) * cosP;
-                const fy = Math.sin(tPitch);
-                const fz = -Math.cos(tYaw) * cosP;
+                const aimDir: Vec3 = {
+                  x: -Math.sin(tYaw) * cosP,
+                  y: Math.sin(tPitch),
+                  z: -Math.cos(tYaw) * cosP,
+                };
                 const muzzleOrigin: Vec3 = {
                   x: tur.pos.x,
                   y: tur.pos.y + tur.muzzleYOffset,
                   z: tur.pos.z,
                 };
-                const barrelLead = tur.muzzleYOffset < 0 ? 1.35 : 2.1;
-                const spawnPos: Vec3 = {
-                  x: muzzleOrigin.x + fx * barrelLead,
-                  y: muzzleOrigin.y + fy * barrelLead,
-                  z: muzzleOrigin.z + fz * barrelLead,
-                };
-                const vel: Vec3 = {
-                  x: fx * tur.boltSpeed,
-                  y: fy * tur.boltSpeed,
-                  z: fz * tur.boltSpeed,
-                };
-                this.projectiles.push({
-                  id: this.nextProjId.value++,
-                  weapon: 'plasma',
-                  fromTurret: true,
-                  turretDamage: tur.boltDamage,
-                  ownerId: actor.id,
-                  team: actor.team,
-                  pos: { ...spawnPos },
-                  prevPos: { ...spawnPos },
-                  vel,
-                  age: 0,
-                  maxAge: 1.45,
-                  bouncesLeft: 0,
-                  active: true,
-                });
-                nextCd = tur.fireCooldown;
-                fireEvents.push({
-                  type: 'fire',
-                  weapon: 'plasma',
-                  pos: spawnPos,
-                  shooterId: actor.id,
-                  vel,
-                  shooterPos: muzzleOrigin,
-                });
+                if (tur.turretRef) {
+                  // Shared single source of truth for all 4 turret archetypes
+                  let homingActorId: string | null = null;
+                  let homingVehicleId: number | null = null;
+                  if (tur.turretRef.turretKind === 'rocket') {
+                    let bestDot = 0.92;
+                    for (let ai = 0; ai < this.actors.length; ai++) {
+                      const cand = this.actors[ai];
+                      if (!cand.alive || cand.team === actor.team) continue;
+                      const dx = cand.pos.x - muzzleOrigin.x;
+                      const dy = cand.pos.y + 1.1 - muzzleOrigin.y;
+                      const dz = cand.pos.z - muzzleOrigin.z;
+                      const d = Math.hypot(dx, dy, dz);
+                      if (d > 140 || d < 1) continue;
+                      const dot = (dx * aimDir.x + dy * aimDir.y + dz * aimDir.z) / d;
+                      if (dot > bestDot) { bestDot = dot; homingActorId = cand.id; homingVehicleId = null; }
+                    }
+                    for (let vi = 0; vi < this.vehicles.length; vi++) {
+                      const cand = this.vehicles[vi];
+                      if (!cand.active || cand.team === actor.team) continue;
+                      const dx = cand.pos.x - muzzleOrigin.x;
+                      const dy = cand.pos.y - muzzleOrigin.y;
+                      const dz = cand.pos.z - muzzleOrigin.z;
+                      const d = Math.hypot(dx, dy, dz);
+                      if (d > 140 || d < 1) continue;
+                      const dot = (dx * aimDir.x + dy * aimDir.y + dz * aimDir.z) / d;
+                      if (dot > bestDot) { bestDot = dot; homingVehicleId = cand.id; homingActorId = null; }
+                    }
+                  }
+                  fireTurretProjectile({
+                    turret: tur.turretRef,
+                    muzzleOrigin,
+                    aimDir,
+                    ownerId: actor.id,
+                    team: actor.team,
+                    projectiles: this.projectiles,
+                    nextProjId: this.nextProjId,
+                    weaponEvents: fireEvents,
+                    homingTargetId: homingActorId,
+                    homingTargetVehicleId: homingVehicleId,
+                  });
+                  nextCd = tur.turretRef.cooldown;
+                } else {
+                  const barrelLead = 1.4;
+                  const spawnPos: Vec3 = {
+                    x: muzzleOrigin.x + aimDir.x * barrelLead,
+                    y: muzzleOrigin.y + aimDir.y * barrelLead,
+                    z: muzzleOrigin.z + aimDir.z * barrelLead,
+                  };
+                  const vel: Vec3 = {
+                    x: aimDir.x * tur.boltSpeed,
+                    y: aimDir.y * tur.boltSpeed,
+                    z: aimDir.z * tur.boltSpeed,
+                  };
+                  this.projectiles.push({
+                    id: this.nextProjId.value++,
+                    weapon: 'plasma',
+                    fromTurret: true,
+                    turretKind: 'plasma',
+                    turretDamage: tur.boltDamage,
+                    ownerId: actor.id,
+                    team: actor.team,
+                    pos: { ...spawnPos },
+                    prevPos: { ...spawnPos },
+                    vel,
+                    age: 0,
+                    maxAge: 1.45,
+                    bouncesLeft: 0,
+                    active: true,
+                  });
+                  nextCd = tur.fireCooldown;
+                  fireEvents.push({
+                    type: 'fire',
+                    weapon: 'plasma',
+                    pos: spawnPos,
+                    shooterId: actor.id,
+                    vel,
+                    shooterPos: muzzleOrigin,
+                  });
+                }
               }
               tur.setAimAndCooldown(tYaw, tPitch, nextCd);
               continue;
             }
           }
 
-          stepActorPhysics(
-            actor,
-            rawInput,
-            dt,
-            this.colliders,
-            this.scratchPhysicsResult,
-            activeForceFields,
-            this.map
-          );
-          this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
-          if (!actor.alive) break;
+          // Seated in vehicle: pilot drives & fires nose weapon; passenger fires own weapons/packs!
+          if (actor.vehicleId != null) {
+            const v = getVehicleById(this.vehicles, actor.vehicleId);
+            if (!v || !v.active) {
+              actor.vehicleId = null;
+              actor.vehicleSeat = -1;
+            } else if (actor.vehicleSeat === 0 && v.pilotId === actor.id) {
+              actor.yaw = rawInput.yaw;
+              actor.pitch = rawInput.pitch;
+              pilotInputsByVehicle.set(v.id, rawInput);
+              updateWeaponCooldowns(actor, false, dt);
+              this.stepActorRepairKit(actor, Boolean(rawInput.useRepairKit), dt, fireEvents);
+              if (rawInput.passFlag) {
+                this.dropAnyCarriedFlag(actor, actionCtfEvents, activeForceFields, getLookDirection(actor.yaw, actor.pitch));
+              }
+              if (rawInput.fire) {
+                tryFireVehicleWeapon(v, actor, this.projectiles, this.nextProjId, fireEvents);
+              }
+              continue;
+            } else {
+              // Passenger: free aim + handheld weapons + packs + repair dropship mid-flight
+              actor.yaw = rawInput.yaw;
+              actor.pitch = rawInput.pitch;
+              actor.grounded = false;
+              actor.skiing = false;
+              actor.jetting = false;
+            }
+          }
+
+          if (actor.vehicleId == null) {
+            stepActorPhysics(
+              actor,
+              rawInput,
+              dt,
+              this.colliders,
+              this.scratchPhysicsResult,
+              activeForceFields,
+              this.map
+            );
+            this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
+            if (!actor.alive) break;
+          }
 
           updateWeaponCooldowns(actor, rawInput.fire, dt);
           this.stepActorRepairKit(actor, Boolean(rawInput.useRepairKit), dt, fireEvents);
@@ -1802,6 +2139,43 @@ export class MatchSimulation {
           }
         }
       } else {
+        // Bot passenger auto-boarding & bailout over enemy base (STARCREST-085)
+        if (
+          MODE_META[this.settings.mode].usesBaseSystems &&
+          actor.vehicleId == null &&
+          (actor.role === 'raider' || actor.role === 'capper')
+        ) {
+          for (let vi = 0; vi < this.vehicles.length; vi++) {
+            const v = this.vehicles[vi];
+            if (!v.active || v.team !== actor.team || v.kind === 'scout' || !v.pilotId) continue;
+            const pilot = this.getActorById(v.pilotId);
+            if (!pilot || pilot.controller !== 'human') continue;
+            if (!v.passengerIds.some((p) => p === null)) continue;
+            const vSpeed = Math.hypot(v.vel.x, v.vel.y, v.vel.z);
+            const vAlt = v.pos.y - this.map.getHeight(v.pos.x, v.pos.z);
+            const distToV = Math.hypot(actor.pos.x - v.pos.x, actor.pos.y - v.pos.y, actor.pos.z - v.pos.z);
+            if (vSpeed < 14 && vAlt < 6.0 && distToV <= 14.0) {
+              // Board if within board radius; else steer toward dropship
+              if (distToV <= 6.2) {
+                tryBoardVehicle(actor, v, vehicleEvents);
+                break;
+              }
+            }
+          }
+        } else if (actor.vehicleId != null) {
+          const v = getVehicleById(this.vehicles, actor.vehicleId);
+          if (!v || !v.active) {
+            actor.vehicleId = null;
+            actor.vehicleSeat = -1;
+          } else {
+            const enemyBase = this.map.bases[getEnemyTeam(actor.team)].flagStand;
+            const distToEnemyBase = Math.hypot(v.pos.x - enemyBase.x, v.pos.z - enemyBase.z);
+            if (distToEnemyBase <= 95 || v.pilotId === null) {
+              ejectActorFromVehicle(actor, this.vehicles, vehicleEvents);
+            }
+          }
+        }
+
         const input = computeBotInput(
           actor,
           this.actors,
@@ -1811,19 +2185,28 @@ export class MatchSimulation {
           this.teamOrders[actor.team],
           this.deployables,
           this.map,
-          { modeState: this.modeState, difficulty: this.settings.botDifficulty }
+          { modeState: this.modeState, difficulty: this.settings.botDifficulty },
+          this.vehicles
         );
-        stepActorPhysics(
-          actor,
-          input,
-          dt,
-          this.colliders,
-          this.scratchPhysicsResult,
-          activeForceFields,
-          this.map
-        );
-        this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
-        if (!actor.alive) continue;
+        if (actor.vehicleId == null) {
+          stepActorPhysics(
+            actor,
+            input,
+            dt,
+            this.colliders,
+            this.scratchPhysicsResult,
+            activeForceFields,
+            this.map
+          );
+          this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
+          if (!actor.alive) continue;
+        } else {
+          actor.yaw = input.yaw;
+          actor.pitch = input.pitch;
+          actor.grounded = false;
+          actor.skiing = false;
+          actor.jetting = false;
+        }
 
         updateWeaponCooldowns(actor, input.fire, dt);
         this.stepActorRepairKit(actor, Boolean(input.useRepairKit), dt, fireEvents);
@@ -1891,6 +2274,23 @@ export class MatchSimulation {
       }
     }
 
+    // Step active aerial vehicles & synchronize occupant seat positions
+    if (this.vehicles.length > 0) {
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const v = this.vehicles[vi];
+        if (!v.active) continue;
+        const pInput = pilotInputsByVehicle.get(v.id) ?? null;
+        stepVehiclePhysics(v, pInput, dt, this.map, this.colliders, activeForceFields, vehicleEvents);
+        if (v.health <= 0 && v.active) {
+          destroyVehicle(v, this.vehicles, this.actors, v.pilotId, null, vehicleEvents, fireEvents, structureHooks, combatRules);
+        } else if (v.active && isVehicleEmpty(v) && v.abandonTimer >= VEHICLE_ABANDON_SEC) {
+          v.active = false;
+        }
+      }
+      syncSeatedActorsToVehicles(this.vehicles, this.actors);
+      compactInactiveVehicles(this.vehicles);
+    }
+
     // Update per-actor top speed telemetry
     for (let i = 0; i < this.actors.length; i++) {
       const a = this.actors[i];
@@ -1899,6 +2299,17 @@ export class MatchSimulation {
       if (spd > (a.topSpeedMs ?? 0)) {
         a.topSpeedMs = spd;
       }
+    }
+
+    const flagCarrierIds = new Set<string>();
+    if (this.ctf.flags.crimson_talon.status === 'CARRIED' && this.ctf.flags.crimson_talon.carrierId) {
+      flagCarrierIds.add(this.ctf.flags.crimson_talon.carrierId);
+    }
+    if (this.ctf.flags.azure_spire.status === 'CARRIED' && this.ctf.flags.azure_spire.carrierId) {
+      flagCarrierIds.add(this.ctf.flags.azure_spire.carrierId);
+    }
+    if (this.modeState.rabbitCarrierId) {
+      flagCarrierIds.add(this.modeState.rabbitCarrierId);
     }
 
     const stepBaseEvents = stepBaseSystems(
@@ -1912,7 +2323,10 @@ export class MatchSimulation {
       this.deployables,
       this.pilotedTurretScratch,
       this.map,
-      combatRules
+      combatRules,
+      this.beacons,
+      this.vehicles,
+      flagCarrierIds
     );
     for (let i = 0; i < stepBaseEvents.length; i++) {
       baseEvents.push(stepBaseEvents[i]);
@@ -1929,7 +2343,9 @@ export class MatchSimulation {
       fireEvents,
       this.pilotedTurretScratch,
       this.map,
-      combatRules
+      combatRules,
+      this.beacons,
+      flagCarrierIds
     );
     const postBaseFF = getActiveForceFields(this.baseSystems, this.settings.mode);
     stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents, postBaseFF, this.map, combatRules);
@@ -1993,6 +2409,9 @@ export class MatchSimulation {
         if (victim) {
           victim.repairKitTimer = 0;
           victim.controlledTurretId = null;
+          if (victim.vehicleId != null) {
+            ejectActorFromVehicle(victim, this.vehicles, vehicleEvents, 4.0);
+          }
           this.dropAnyCarriedFlag(victim, killDropEvents, postBaseFF);
           this.spawnDeathDrop(victim);
         }
@@ -2039,6 +2458,14 @@ export class MatchSimulation {
       if (!a.alive || !tur || !tur.online || hpBefore - a.health > 25) {
         a.controlledTurretId = null;
       }
+    }
+
+    for (let i = 0; i < vehicleEvents.length; i++) {
+      outEvents.push({
+        ...this.nextEventBase(),
+        kind: 'vehicle',
+        event: vehicleEvents[i],
+      });
     }
 
     for (let i = 0; i < baseEvents.length; i++) {
@@ -2349,6 +2776,9 @@ export class MatchSimulation {
               cp.owner = actor.team;
               cp.flipCooldown = 2.0;
               actor.score = (actor.score ?? 0) + 25;
+              if (i === 0) {
+                syncOutpostOwner(this.baseSystems, cp.owner, true);
+              }
               outEvents.push({
                 ...this.nextEventBase(),
                 kind: 'mode',

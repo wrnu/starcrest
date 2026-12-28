@@ -115,6 +115,7 @@ export function createBaseLayoutForMap(
       center: { x: 0, y: plateauY, z: baseZ },
       flagStand: { x: 0, y: plateauY + BASE_GEOMETRY.PLATFORM_HEIGHT, z: baseZ },
       repairPad: { x: -24, y: plateauY + 0.1, z: baseZ - 14 },
+      vehiclePad: { x: 24, y: plateauY + 0.1, z: baseZ - 14 },
       inventoryStations: [
         { x: -13.2, y: plateauY + 0.1, z: baseZ + 32.0 },
         { x: 13.2, y: plateauY + 0.1, z: baseZ + 32.0 },
@@ -152,6 +153,7 @@ export function createBaseLayoutForMap(
       center: { x: 0, y: plateauY, z: -baseZ },
       flagStand: { x: 0, y: plateauY + BASE_GEOMETRY.PLATFORM_HEIGHT, z: -baseZ },
       repairPad: { x: 24, y: plateauY + 0.1, z: -baseZ + 14 },
+      vehiclePad: { x: -24, y: plateauY + 0.1, z: -baseZ + 14 },
       inventoryStations: [
         { x: -13.2, y: plateauY + 0.1, z: -baseZ - 32.0 },
         { x: 13.2, y: plateauY + 0.1, z: -baseZ - 32.0 },
@@ -316,6 +318,17 @@ export function createBaseCollidersForBases(
     addLocalBox('bunker_roof_rear', -18.0, 18.0, ceilH, roofH, 32.4, 43.0);
     addLocalBox('bunker_roof_west', -18.0, -2.4, ceilH, roofH, 27.6, 32.4);
     addLocalBox('bunker_roof_east', 2.4, 18.0, ceilH, roofH, 27.6, 32.4);
+
+    // Solid Vehicle Pad apron (12m x 0.25m x 12m)
+    colliders.boxes.push({
+      id: `${team}_vehicle_pad`,
+      minX: cfg.vehiclePad.x - 6.0,
+      maxX: cfg.vehiclePad.x + 6.0,
+      minY: baseY - 0.25,
+      maxY: baseY,
+      minZ: cfg.vehiclePad.z - 6.0,
+      maxZ: cfg.vehiclePad.z + 6.0,
+    });
   }
 
   return colliders;
@@ -471,6 +484,17 @@ export const PACKS = {
     deployCooldownSec: 10.0,
     isDeployable: true,
   },
+  sensor_jammer: {
+    id: 'sensor_jammer' as PackId,
+    name: 'Sensor Jammer',
+    minEnergyToActivate: 6,
+    drainPerSec: 5.5,
+    jamRadius: 18.0,
+    jammedTurretDetectRange: 12.0,
+    jammedFlagTurretDetectRange: 22.0,
+    jammedIffVisualRange: 14.0,
+    isDeployable: false,
+  },
 } as const;
 
 export const PACK_ORDER: readonly PackId[] = [
@@ -481,6 +505,7 @@ export const PACK_ORDER: readonly PackId[] = [
   'deploy_turret',
   'deploy_inv',
   'deploy_sensor',
+  'sensor_jammer',
 ];
 
 export const BELT_GRENADES: Record<

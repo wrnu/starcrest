@@ -4,11 +4,12 @@ import {
   getActorMaxBeltGrenades,
   getActorMaxEnergy,
   getActorMaxMines,
+  PACKS,
   REPAIR_KIT,
   WEAPON_ORDER,
 } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
-import { MODE_META, type CombatRulesContext } from './modes';
+import { areActorsHostile, MODE_META, type CombatRulesContext } from './modes';
 import { isColliderSolidForTeam } from './physics';
 import type {
   ActiveForceFields,
@@ -18,10 +19,19 @@ import type {
   GameModeId,
   ProjectileState,
   Team,
+  TurretKind,
   Vec3,
+  WeaponId,
   WorldColliders,
 } from './types';
-import { segmentBoxHit, type StructureDamageHooks, type StructureHitResult, type WeaponEvent } from './weapons';
+import type { VehicleState } from './vehicles';
+import {
+  segmentBoxHit,
+  solveBallisticIntercept,
+  type StructureDamageHooks,
+  type StructureHitResult,
+  type WeaponEvent,
+} from './weapons';
 
 const ALL_TEAMS: readonly Team[] = ['crimson_talon', 'azure_spire'];
 
@@ -32,7 +42,7 @@ export const GENERATOR_BACKUP_REPAIR_RATE = 25.0;
 
 export const TURRET_MAX_HP = 220;
 export const TURRET_RANGE = 115.0;
-export const INDOOR_TURRET_RANGE = 34.0;
+export const INDOOR_TURRET_RANGE = 36.0;
 export const TURRET_TURN_RATE = 2.6;
 export const TURRET_FIRE_COOLDOWN = 0.65;
 export const TURRET_BOLT_SPEED = 95.0;
@@ -41,11 +51,105 @@ export const TURRET_BOLT_DAMAGE = 16;
 export const RADAR_MAX_HP = 180;
 export const RADAR_RANGE_ONLINE = 520;
 export const RADAR_RANGE_OFFLINE = 220;
+export const OUTPOST_RADAR_RANGE = 260;
 
 export const TERMINAL_MAX_HP = 220;
 export const TERMINAL_ONLINE_THRESHOLD = 110;
 export const TERMINAL_HORIZ_RADIUS = 3.8;
 export const TERMINAL_VERT_TOLERANCE = 2.5;
+
+export const VEHICLE_PAD_MAX_HP = 260;
+export const VEHICLE_PAD_ONLINE_THRESHOLD = 130;
+
+export const OUTPOST_SWITCH_TOUCH_RADIUS = 3.2;
+export const OUTPOST_SWITCH_INTERACT_RADIUS = 4.2;
+export const OUTPOST_SWITCH_VERT_TOLERANCE = 2.6;
+export const OUTPOST_FLIP_COOLDOWN_SEC = 4.0;
+export const OUTPOST_CAPTURE_SCORE = 25;
+
+export interface TurretArchetypeSpec {
+  kind: TurretKind;
+  label: string;
+  range: number;
+  cooldown: number;
+  speed: number;
+  gravity: number;
+  bounces: number;
+  restitution: number;
+  directDamage: number;
+  splashDamageMin: number;
+  splashRadius: number;
+  homingTurnRate: number;
+  maxAge: number;
+  visualWeapon: WeaponId;
+}
+
+export const TURRET_SPECS: Record<TurretKind, TurretArchetypeSpec> = {
+  rocket: {
+    kind: 'rocket',
+    label: 'ROCKET TURRET',
+    range: 135,
+    cooldown: 1.55,
+    speed: 82,
+    gravity: 0,
+    bounces: 0,
+    restitution: 0,
+    directDamage: 48,
+    splashDamageMin: 14,
+    splashRadius: 6.5,
+    homingTurnRate: 1.45,
+    maxAge: 2.6,
+    visualWeapon: 'discus',
+  },
+  plasma: {
+    kind: 'plasma',
+    label: 'PLASMA TURRET',
+    range: 105,
+    cooldown: 0.58,
+    speed: 105,
+    gravity: 0,
+    bounces: 0,
+    restitution: 0,
+    directDamage: 24,
+    splashDamageMin: 8,
+    splashRadius: 3.8,
+    homingTurnRate: 0,
+    maxAge: 1.65,
+    visualWeapon: 'plasma',
+  },
+  blaster: {
+    kind: 'blaster',
+    label: 'INDOOR BLASTER',
+    range: 36,
+    cooldown: 0.42,
+    speed: 135,
+    gravity: 0,
+    bounces: 2,
+    restitution: 1.0,
+    directDamage: 18,
+    splashDamageMin: 0,
+    splashRadius: 0,
+    homingTurnRate: 0,
+    maxAge: 1.4,
+    visualWeapon: 'blaster',
+  },
+  mortar: {
+    kind: 'mortar',
+    label: 'OUTPOST MORTAR',
+    range: 125,
+    cooldown: 2.3,
+    speed: 62,
+    gravity: 19.6,
+    bounces: 1,
+    restitution: 0.35,
+    directDamage: 85,
+    splashDamageMin: 22,
+    splashRadius: 10.0,
+    homingTurnRate: 0,
+    maxAge: 3.6,
+    visualWeapon: 'mortar',
+  },
+};
 
 export interface GeneratorState {
   id: string;
@@ -64,6 +168,7 @@ export interface TurretState {
   id: string;
   team: Team;
   index: number;
+  turretKind: TurretKind;
   pos: Vec3;
   health: number;
   maxHealth: number;
@@ -97,17 +202,39 @@ export interface InventoryTerminalState {
   destroyed: boolean;
 }
 
+export interface VehiclePadState {
+  id: string;
+  team: Team;
+  pos: Vec3;
+  health: number;
+  maxHealth: number;
+  online: boolean;
+  destroyed: boolean;
+  spawnCooldown: number;
+}
+
+export interface MidfieldOutpostState {
+  owner: Team | null;
+  switchPos: Vec3;
+  flipCooldown: number;
+  turret: TurretState;
+  radarRadius: number;
+  spawns: [Vec3, Vec3];
+}
+
 export interface TeamBaseSystems {
   team: Team;
   generator: GeneratorState;
   turrets: [TurretState, TurretState, TurretState];
   radar: RadarState;
   terminals: [InventoryTerminalState, InventoryTerminalState];
+  vehiclePad: VehiclePadState;
 }
 
 export interface BaseSystemsState {
   teams: Record<Team, TeamBaseSystems>;
   midfieldTerminal: InventoryTerminalState;
+  midfieldOutpost: MidfieldOutpostState;
 }
 
 export type BaseSystemEvent =
@@ -119,6 +246,9 @@ export type BaseSystemEvent =
   | { type: 'radar_up'; team: Team; repairerId: string | null }
   | { type: 'terminal_down'; team: Team; terminalId: string; attackerId: string }
   | { type: 'terminal_up'; team: Team; terminalId: string; repairerId: string | null }
+  | { type: 'vehicle_pad_down'; team: Team; attackerId: string }
+  | { type: 'vehicle_pad_up'; team: Team; repairerId: string | null }
+  | { type: 'outpost_captured'; team: Team; prevOwner: Team | null; actorId: string; actorName: string }
   | { type: 'terminal_resupply'; actorId: string; terminalId: string; hpRepaired: number; ammoRefilled: boolean };
 
 function cloneVec(v: Vec3): Vec3 {
@@ -130,6 +260,57 @@ function wrapAngle(a: number): number {
   while (out > Math.PI) out -= Math.PI * 2;
   while (out < -Math.PI) out += Math.PI * 2;
   return out;
+}
+
+/**
+ * Single source of truth for Sensor Jammer ECM stealth (STARCREST-087).
+ * Cloaks the active wearer and allies within 18m from enemy Radar, Pulse Sensors,
+ * distant IFF tags (>14m), and auto-turret lock-on (>12m, or >22m if carrying flag).
+ * Countered by enemy Beacons within 18m (Beacons paint right through ECM!).
+ */
+export function isActorSensorJammed(
+  target: ActorState,
+  actors: readonly ActorState[],
+  beacons?: readonly BeaconState[],
+  viewerTeam?: Team
+): boolean {
+  if (!target.alive) return false;
+
+  // Beacon counterplay: enemy Beacon within 18m breaks ECM stealth
+  if (beacons && beacons.length > 0) {
+    for (let i = 0; i < beacons.length; i++) {
+      const b = beacons[i];
+      if (!b.active || b.health <= 0) continue;
+      if (viewerTeam ? b.team !== viewerTeam : b.team === target.team) continue;
+      const db = Math.hypot(
+        target.pos.x - b.pos.x,
+        target.pos.y - b.pos.y,
+        target.pos.z - b.pos.z
+      );
+      if (db <= 18.0) {
+        return false;
+      }
+    }
+  }
+
+  if (target.pack === 'sensor_jammer' && target.packActive) {
+    return true;
+  }
+
+  const jamRadius = PACKS.sensor_jammer.jamRadius;
+  const jamRadiusSq = jamRadius * jamRadius;
+  for (let i = 0; i < actors.length; i++) {
+    const other = actors[i];
+    if (!other.alive || other.team !== target.team) continue;
+    if (other.pack !== 'sensor_jammer' || !other.packActive) continue;
+    const dx = target.pos.x - other.pos.x;
+    const dy = target.pos.y - other.pos.y;
+    const dz = target.pos.z - other.pos.z;
+    if (dx * dx + dy * dy + dz * dz <= jamRadiusSq) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBaseSystems {
@@ -151,6 +332,7 @@ function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBa
         id: `${team}_turret_0`,
         team,
         index: 0,
+        turretKind: 'rocket',
         pos: cloneVec(cfg.turrets[0]),
         health: TURRET_MAX_HP,
         maxHealth: TURRET_MAX_HP,
@@ -160,11 +342,13 @@ function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBa
         pitch: -0.05,
         cooldown: 0,
         targetId: null,
+        range: TURRET_SPECS.rocket.range,
       },
       {
         id: `${team}_turret_1`,
         team,
         index: 1,
+        turretKind: 'plasma',
         pos: cloneVec(cfg.turrets[1]),
         health: TURRET_MAX_HP,
         maxHealth: TURRET_MAX_HP,
@@ -174,11 +358,13 @@ function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBa
         pitch: -0.05,
         cooldown: 0,
         targetId: null,
+        range: TURRET_SPECS.plasma.range,
       },
       {
         id: `${team}_turret_2`,
         team,
         index: 2,
+        turretKind: 'blaster',
         pos: cloneVec(cfg.turrets[2]),
         health: TURRET_MAX_HP,
         maxHealth: TURRET_MAX_HP,
@@ -189,7 +375,7 @@ function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBa
         cooldown: 0,
         targetId: null,
         indoor: true,
-        range: INDOOR_TURRET_RANGE,
+        range: TURRET_SPECS.blaster.range,
       },
     ],
     radar: {
@@ -221,10 +407,34 @@ function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBa
         destroyed: false,
       },
     ],
+    vehiclePad: {
+      id: `${team}_vehicle_pad`,
+      team,
+      pos: cloneVec(cfg.vehiclePad),
+      health: VEHICLE_PAD_MAX_HP,
+      maxHealth: VEHICLE_PAD_MAX_HP,
+      online: true,
+      destroyed: false,
+      spawnCooldown: 0,
+    },
   };
 }
 
 export function createBaseSystemsState(map: MapDefinition = DEFAULT_MAP): BaseSystemsState {
+  const mid = map.midfieldStation;
+  const turretPos: Vec3 = map.hasSkybridge
+    ? { x: mid.x + 5.6, y: mid.y + 0.1, z: mid.z - 4.2 }
+    : { x: mid.x, y: mid.y + 5.1, z: mid.z - 2.4 };
+  const spawns: [Vec3, Vec3] = map.hasSkybridge
+    ? [
+        { x: -4.2, y: mid.y + 0.2, z: -12 },
+        { x: 4.2, y: mid.y + 0.2, z: 12 },
+      ]
+    : [
+        { x: -11, y: map.getHeight(-11, 8) + 0.2, z: 8 },
+        { x: 11, y: map.getHeight(11, -8) + 0.2, z: -8 },
+      ];
+
   return {
     teams: {
       crimson_talon: createTeamSystems('crimson_talon', map),
@@ -233,13 +443,103 @@ export function createBaseSystemsState(map: MapDefinition = DEFAULT_MAP): BaseSy
     midfieldTerminal: {
       id: 'midfield_terminal',
       team: 'neutral',
-      pos: cloneVec(map.midfieldStation),
+      pos: cloneVec(mid),
       powered: true,
       health: TERMINAL_MAX_HP,
       maxHealth: TERMINAL_MAX_HP,
       destroyed: false,
     },
+    midfieldOutpost: {
+      owner: null,
+      switchPos: { x: mid.x, y: mid.y + 1.1, z: mid.z + 3.4 },
+      flipCooldown: 0,
+      turret: {
+        id: 'midfield_turret',
+        team: 'crimson_talon',
+        index: 3,
+        turretKind: 'mortar',
+        pos: turretPos,
+        health: TURRET_MAX_HP,
+        maxHealth: TURRET_MAX_HP,
+        online: false, // comes online when claimed by a team
+        destroyed: false,
+        yaw: 0,
+        pitch: 0.25,
+        cooldown: 0,
+        targetId: null,
+        range: TURRET_SPECS.mortar.range,
+      },
+      radarRadius: OUTPOST_RADAR_RANGE,
+      spawns,
+    },
   };
+}
+
+/**
+ * Syncs midfield outpost ownership (used both on Control Switch flip and in C&H lockstep
+ * with controlPoints[0]). Restores outpost turret to full HP when team ownership changes.
+ */
+export function syncOutpostOwner(
+  state: BaseSystemsState,
+  newOwner: Team | null,
+  repairTurretOnFlip = true
+): void {
+  const out = state.midfieldOutpost;
+  const changed = out.owner !== newOwner;
+  out.owner = newOwner;
+  state.midfieldTerminal.team = newOwner ?? 'neutral';
+  if (newOwner) {
+    out.turret.team = newOwner;
+    if (changed && repairTurretOnFlip) {
+      out.turret.health = out.turret.maxHealth;
+      out.turret.destroyed = false;
+      out.turret.targetId = null;
+      out.turret.cooldown = 0.5;
+    }
+    out.turret.online = !out.turret.destroyed && out.turret.health > 0;
+  } else {
+    out.turret.online = false;
+    out.turret.targetId = null;
+  }
+}
+
+export function isActorNearMidfieldSwitch(
+  state: BaseSystemsState,
+  actor: ActorState,
+  radius = OUTPOST_SWITCH_INTERACT_RADIUS
+): boolean {
+  if (!actor.alive || actor.vehicleId != null) return false;
+  const sw = state.midfieldOutpost.switchPos;
+  const hd = Math.hypot(actor.pos.x - sw.x, actor.pos.z - sw.z);
+  return hd <= radius && Math.abs(actor.pos.y - (sw.y - 1.1)) <= OUTPOST_SWITCH_VERT_TOLERANCE;
+}
+
+export function tryFlipMidfieldSwitch(
+  state: BaseSystemsState,
+  actor: ActorState,
+  mode: GameModeId,
+  events: BaseSystemEvent[],
+  interactRadius = OUTPOST_SWITCH_INTERACT_RADIUS
+): boolean {
+  if (!MODE_META[mode].usesBaseSystems) return false;
+  if (mode === 'cnh') return false; // C&H controlPoints[0] is the single source of truth
+  if (!actor.alive || actor.vehicleId != null) return false;
+  const out = state.midfieldOutpost;
+  if (out.owner === actor.team || out.flipCooldown > 0) return false;
+  if (!isActorNearMidfieldSwitch(state, actor, interactRadius)) return false;
+
+  const prevOwner = out.owner;
+  out.flipCooldown = OUTPOST_FLIP_COOLDOWN_SEC;
+  syncOutpostOwner(state, actor.team, true);
+  actor.score = (actor.score ?? 0) + OUTPOST_CAPTURE_SCORE;
+  events.push({
+    type: 'outpost_captured',
+    team: actor.team,
+    prevOwner,
+    actorId: actor.id,
+    actorName: actor.name,
+  });
+  return true;
 }
 
 export function getActiveForceFields(
@@ -272,13 +572,75 @@ export function syncBasePowerFlags(state: BaseSystemsState): void {
       sys.terminals[i].powered =
         genOnline && !sys.terminals[i].destroyed && sys.terminals[i].health > 0;
     }
+    if (sys.vehiclePad.health <= 0) sys.vehiclePad.destroyed = true;
+    sys.vehiclePad.online =
+      genOnline && !sys.vehiclePad.destroyed && sys.vehiclePad.health > 0;
   }
   state.midfieldTerminal.powered = true;
   state.midfieldTerminal.destroyed = false;
+  const out = state.midfieldOutpost;
+  if (out.turret.health <= 0) out.turret.destroyed = true;
+  out.turret.online = out.owner !== null && !out.turret.destroyed && out.turret.health > 0;
 }
 
 export function getTeamRadarRange(state: BaseSystemsState, team: Team): number {
   return state.teams[team].radar.online ? RADAR_RANGE_ONLINE : RADAR_RANGE_OFFLINE;
+}
+
+/**
+ * Unified radar visibility helper checking Base Radar, Deployable Pulse Sensors,
+ * Midfield Outpost Pulse Radar (260m), Beacons, AND Sensor Jammer ECM stealth.
+ */
+export function isEnemyVisibleOnRadar(
+  enemy: ActorState,
+  viewerPos: Vec3,
+  viewerTeam: Team,
+  state: BaseSystemsState,
+  actors: readonly ActorState[],
+  deployables: readonly DeployableState[],
+  beacons: readonly BeaconState[]
+): boolean {
+  if (!enemy.alive) return false;
+  if (isActorSensorJammed(enemy, actors, beacons, viewerTeam)) {
+    return false;
+  }
+
+  const teamRange = getTeamRadarRange(state, viewerTeam);
+  if (Math.hypot(enemy.pos.x - viewerPos.x, enemy.pos.z - viewerPos.z) <= teamRange) {
+    return true;
+  }
+
+  // Owned Midfield Outpost 260m Pulse Radar
+  if (state.midfieldOutpost.owner === viewerTeam) {
+    const mid = state.midfieldTerminal.pos;
+    if (
+      Math.hypot(enemy.pos.x - mid.x, enemy.pos.z - mid.z) <= state.midfieldOutpost.radarRadius
+    ) {
+      return true;
+    }
+  }
+
+  // Allied Deployable Pulse Sensors (140m)
+  for (let i = 0; i < deployables.length; i++) {
+    const d = deployables[i];
+    if (!d.active || !d.online || d.kind !== 'sensor' || d.team !== viewerTeam) continue;
+    if (Math.hypot(enemy.pos.x - d.pos.x, enemy.pos.z - d.pos.z) <= 140) {
+      return true;
+    }
+  }
+
+  // Allied Beacons (18m)
+  for (let i = 0; i < beacons.length; i++) {
+    const b = beacons[i];
+    if (!b.active || b.health <= 0 || b.team !== viewerTeam) continue;
+    if (
+      Math.hypot(enemy.pos.x - b.pos.x, enemy.pos.y - b.pos.y, enemy.pos.z - b.pos.z) <= 18
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function findActorTerminal(
@@ -287,6 +649,7 @@ export function findActorTerminal(
   deployables?: readonly DeployableState[],
   allowAnyTeamTerminals = false
 ): { terminal: InventoryTerminalState; powered: boolean } | null {
+  if (actor.vehicleId != null) return null;
   const checkTeams: Team[] = allowAnyTeamTerminals
     ? ['crimson_talon', 'azure_spire']
     : [actor.team];
@@ -302,6 +665,7 @@ export function findActorTerminal(
   }
   const mid = state.midfieldTerminal;
   if (
+    (allowAnyTeamTerminals || mid.team === 'neutral' || mid.team === actor.team) &&
     Math.hypot(actor.pos.x - mid.pos.x, actor.pos.z - mid.pos.z) <= TERMINAL_HORIZ_RADIUS &&
     Math.abs(actor.pos.y - mid.pos.y) <= TERMINAL_VERT_TOLERANCE
   ) {
@@ -342,6 +706,7 @@ export function canActorSwapLoadout(
   allowAnyTeamTerminals = false
 ): boolean {
   if (!actor.alive) return true;
+  if (actor.vehicleId != null) return false;
   const hit = findActorTerminal(state, actor, deployables, allowAnyTeamTerminals);
   return hit !== null && hit.powered;
 }
@@ -412,6 +777,28 @@ export function damageRadar(
   return true;
 }
 
+export function damageVehiclePad(
+  state: BaseSystemsState,
+  team: Team,
+  damage: number,
+  attackerId: string,
+  events: BaseSystemEvent[]
+): boolean {
+  if (damage <= 0) return false;
+  const pad = state.teams[team].vehiclePad;
+  if (pad.health <= 0) return false;
+  const wasDestroyed = pad.destroyed;
+  pad.health = Math.max(0, pad.health - damage);
+  if (pad.health <= 0) {
+    pad.destroyed = true;
+    pad.online = false;
+    if (!wasDestroyed) {
+      events.push({ type: 'vehicle_pad_down', team, attackerId });
+    }
+  }
+  return true;
+}
+
 export function repairTurret(
   state: BaseSystemsState,
   turret: TurretState,
@@ -420,12 +807,15 @@ export function repairTurret(
   events: BaseSystemEvent[]
 ): boolean {
   if (amount <= 0 || turret.health >= turret.maxHealth) return false;
-  const sys = state.teams[turret.team];
+  const isOutpost = turret.id === 'midfield_turret';
+  const powered = isOutpost
+    ? state.midfieldOutpost.owner === turret.team
+    : state.teams[turret.team].generator.online;
   const wasDestroyed = turret.destroyed;
   turret.health = Math.min(turret.maxHealth, turret.health + amount);
   if (wasDestroyed && turret.health >= TURRET_ONLINE_THRESHOLD) {
     turret.destroyed = false;
-    turret.online = sys.generator.online;
+    turret.online = powered;
     events.push({ type: 'turret_up', team: turret.team, turretId: turret.id, repairerId });
   }
   return true;
@@ -448,6 +838,27 @@ export function repairRadar(
     rad.destroyed = false;
     rad.online = sys.generator.online;
     events.push({ type: 'radar_up', team, repairerId });
+  }
+  return true;
+}
+
+export function repairVehiclePad(
+  state: BaseSystemsState,
+  team: Team,
+  amount: number,
+  repairerId: string | null,
+  events: BaseSystemEvent[]
+): boolean {
+  if (amount <= 0) return false;
+  const sys = state.teams[team];
+  const pad = sys.vehiclePad;
+  if (pad.health >= pad.maxHealth) return false;
+  const wasDestroyed = pad.destroyed;
+  pad.health = Math.min(pad.maxHealth, pad.health + amount);
+  if (wasDestroyed && pad.health >= VEHICLE_PAD_ONLINE_THRESHOLD) {
+    pad.destroyed = false;
+    pad.online = sys.generator.online;
+    events.push({ type: 'vehicle_pad_up', team, repairerId });
   }
   return true;
 }
@@ -524,6 +935,88 @@ export function repairGenerator(
   return true;
 }
 
+/**
+ * Single source of truth for firing any of the 4 distinct Turret Archetypes
+ * (used by both auto-turret AI and [O] Command Circuit remote piloting).
+ */
+export function fireTurretProjectile(opts: {
+  turret: TurretState;
+  muzzleOrigin: Vec3;
+  aimDir: Vec3;
+  ownerId: string;
+  team: Team;
+  projectiles: ProjectileState[];
+  nextProjId: { value: number };
+  weaponEvents: WeaponEvent[];
+  homingTargetId?: string | null;
+  homingTargetVehicleId?: number | null;
+}): ProjectileState {
+  const {
+    turret,
+    muzzleOrigin,
+    aimDir,
+    ownerId,
+    team,
+    projectiles,
+    nextProjId,
+    weaponEvents,
+    homingTargetId,
+    homingTargetVehicleId,
+  } = opts;
+  const spec = TURRET_SPECS[turret.turretKind ?? 'plasma'];
+  const norm = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const fx = aimDir.x / norm;
+  const fy = aimDir.y / norm;
+  const fz = aimDir.z / norm;
+  const barrelLead = turret.indoor ? 1.35 : 2.1;
+  const spawnPos: Vec3 = {
+    x: muzzleOrigin.x + fx * barrelLead,
+    y: muzzleOrigin.y + fy * barrelLead,
+    z: muzzleOrigin.z + fz * barrelLead,
+  };
+  const vel: Vec3 = {
+    x: fx * spec.speed,
+    y: fy * spec.speed,
+    z: fz * spec.speed,
+  };
+
+  const proj: ProjectileState = {
+    id: nextProjId.value++,
+    weapon: spec.visualWeapon,
+    fromTurret: true,
+    turretKind: spec.kind,
+    turretDamage: spec.directDamage,
+    turretSplashMin: spec.splashDamageMin,
+    turretSplashRadius: spec.splashRadius,
+    turretGravity: spec.gravity,
+    turretRestitution: spec.restitution,
+    homingTargetId: spec.homingTurnRate > 0 ? (homingTargetId ?? null) : null,
+    homingTargetVehicleId: spec.homingTurnRate > 0 ? (homingTargetVehicleId ?? null) : null,
+    homingTurnRate: spec.homingTurnRate > 0 ? spec.homingTurnRate : undefined,
+    ownerId,
+    team,
+    pos: { ...spawnPos },
+    prevPos: { ...spawnPos },
+    vel,
+    age: 0,
+    maxAge: spec.maxAge,
+    bouncesLeft: spec.bounces,
+    active: true,
+    originPos: { ...muzzleOrigin },
+  };
+  projectiles.push(proj);
+  turret.cooldown = spec.cooldown;
+  weaponEvents.push({
+    type: 'fire',
+    weapon: spec.visualWeapon,
+    pos: spawnPos,
+    shooterId: ownerId,
+    vel,
+    shooterPos: muzzleOrigin,
+  });
+  return proj;
+}
+
 function hasLineOfSight(
   from: Vec3,
   to: Vec3,
@@ -567,9 +1060,16 @@ export interface TacticalHooksExtra {
   colliders?: WorldColliders;
   deployables?: DeployableState[];
   beacons?: BeaconState[];
+  vehicles?: VehicleState[];
   weaponEvents?: WeaponEvent[];
   checkMineShot?: StructureDamageHooks['checkMineShot'];
   getBeaconDamageMult?: StructureDamageHooks['getBeaconDamageMult'];
+  queryVehicleHit?: StructureDamageHooks['queryVehicleHit'];
+  applyVehicleHit?: StructureDamageHooks['applyVehicleHit'];
+  onVehicleExplosion?: StructureDamageHooks['onVehicleExplosion'];
+  onVehicleRepairBeam?: StructureDamageHooks['onVehicleRepairBeam'];
+  onVehicleElfDrain?: StructureDamageHooks['onVehicleElfDrain'];
+  getVehicleTargetPos?: StructureDamageHooks['getVehicleTargetPos'];
   mode?: GameModeId;
 }
 
@@ -610,7 +1110,7 @@ export function createStructureDamageHooks(
       const teamIds: Team[] = usesBase ? ['crimson_talon', 'azure_spire'] : [];
       for (let t = 0; t < teamIds.length; t++) {
         const team = teamIds[t];
-        if (team === attackerTeam) continue; // No friendly fire on own base structures
+        if (team === attackerTeam) continue;
         const sys = state.teams[team];
 
         // Generator
@@ -664,7 +1164,36 @@ export function createStructureDamageHooks(
             damageTerminal(state, term, baseDamage * structureMult * falloff, attackerId, baseEvents);
           }
         }
+
+        // Destructible Base Vehicle Pad
+        const pad = sys.vehiclePad;
+        const pDist = Math.hypot(
+          pos.x - pad.pos.x,
+          pos.y - (pad.pos.y + 0.8),
+          pos.z - pad.pos.z
+        );
+        if (pDist < radius + 3.2 && hasClearBlastLos(pad.pos.x, pad.pos.y + 0.8, pad.pos.z)) {
+          const falloff = Math.max(0.25, 1 - Math.max(0, pDist - 3.2) / Math.max(1, radius));
+          damageVehiclePad(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
+        }
       }
+
+      // Owned Midfield Outpost Mortar Turret
+      if (usesBase && state.midfieldOutpost.owner && state.midfieldOutpost.owner !== attackerTeam) {
+        const outTur = state.midfieldOutpost.turret;
+        if (outTur.health > 0) {
+          const oDist = Math.hypot(
+            pos.x - outTur.pos.x,
+            pos.y - (outTur.pos.y + 1.0),
+            pos.z - outTur.pos.z
+          );
+          if (oDist < radius + 1.9 && hasClearBlastLos(outTur.pos.x, outTur.pos.y + 1.0, outTur.pos.z)) {
+            const falloff = Math.max(0.25, 1 - Math.max(0, oDist - 1.9) / Math.max(1, radius));
+            damageTurret(state, outTur, baseDamage * structureMult * falloff, attackerId, baseEvents);
+          }
+        }
+      }
+
       if (extra?.deployables) {
         for (let i = 0; i < extra.deployables.length; i++) {
           const dep = extra.deployables[i];
@@ -781,7 +1310,24 @@ export function createStructureDamageHooks(
             best = { ...termHit, targetKind: 'terminal', team, terminalIndex: i };
           }
         }
+        if (sys.vehiclePad.health > 0) {
+          const padHit = hitSphere(sys.vehiclePad.pos.x, sys.vehiclePad.pos.y + 0.8, sys.vehiclePad.pos.z, 2.4);
+          if (padHit && (!best || padHit.t < best.t)) {
+            best = { ...padHit, targetKind: 'vehicle_pad', team };
+          }
+        }
       }
+
+      if (usesBase && state.midfieldOutpost.owner && state.midfieldOutpost.owner !== attackerTeam) {
+        const outTur = state.midfieldOutpost.turret;
+        if (outTur.health > 0) {
+          const oHit = hitSphere(outTur.pos.x, outTur.pos.y + 1.0, outTur.pos.z, 1.8);
+          if (oHit && (!best || oHit.t < best.t)) {
+            best = { ...oHit, targetKind: 'outpost_turret', team: state.midfieldOutpost.owner };
+          }
+        }
+      }
+
       if (extra?.deployables) {
         for (let i = 0; i < extra.deployables.length; i++) {
           const dep = extra.deployables[i];
@@ -814,11 +1360,15 @@ export function createStructureDamageHooks(
       } else if (hit.targetKind === 'turret' && hit.turretIndex !== undefined) {
         const tur = state.teams[hit.team].turrets[hit.turretIndex];
         if (tur) damageTurret(state, tur, damage, attackerId, baseEvents);
+      } else if (hit.targetKind === 'outpost_turret') {
+        damageTurret(state, state.midfieldOutpost.turret, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'radar') {
         damageRadar(state, hit.team, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'terminal' && hit.terminalIndex !== undefined) {
         const term = state.teams[hit.team].terminals[hit.terminalIndex];
         if (term) damageTerminal(state, term, damage, attackerId, baseEvents);
+      } else if (hit.targetKind === 'vehicle_pad') {
+        damageVehiclePad(state, hit.team, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'deployable' && hit.deployableId && extra?.deployables) {
         const dep = extra.deployables.find((d) => d.id === hit.deployableId && d.active);
         if (dep && dep.health > 0) {
@@ -846,6 +1396,12 @@ export function createStructureDamageHooks(
     },
 
     onRepairBeam: (actor, origin, dir, range, healAmount) => {
+      // Passengers can repair the dropship they are riding in mid-flight!
+      if (extra?.onVehicleRepairBeam) {
+        const vHit = extra.onVehicleRepairBeam(actor, origin, dir, range, healAmount);
+        if (vHit) return vHit;
+      }
+
       const sys = state.teams[actor.team];
       const lNorm = Math.hypot(dir.x, dir.y, dir.z) || 1;
       const lx = dir.x / lNorm;
@@ -868,7 +1424,7 @@ export function createStructureDamageHooks(
         return { x: sys.generator.pos.x, y: sys.generator.pos.y + 2.2, z: sys.generator.pos.z };
       }
 
-      // Priority 2: Turrets
+      // Priority 2: Turrets (base + owned midfield outpost turret)
       for (let i = 0; i < sys.turrets.length; i++) {
         const tur = sys.turrets[i];
         const yOff = tur.indoor ? -0.35 : 1.0;
@@ -876,6 +1432,18 @@ export function createStructureDamageHooks(
           repairTurret(state, tur, healAmount, actor.id, baseEvents);
           return { x: tur.pos.x, y: tur.pos.y + yOff, z: tur.pos.z };
         }
+      }
+      if (
+        state.midfieldOutpost.owner === actor.team &&
+        state.midfieldOutpost.turret.health < state.midfieldOutpost.turret.maxHealth &&
+        checkTarget(state.midfieldOutpost.turret.pos, 1.0)
+      ) {
+        repairTurret(state, state.midfieldOutpost.turret, healAmount, actor.id, baseEvents);
+        return {
+          x: state.midfieldOutpost.turret.pos.x,
+          y: state.midfieldOutpost.turret.pos.y + 1.0,
+          z: state.midfieldOutpost.turret.pos.z,
+        };
       }
 
       // Priority 3: Radar
@@ -891,6 +1459,12 @@ export function createStructureDamageHooks(
           repairTerminal(state, term, healAmount, actor.id, baseEvents);
           return { x: term.pos.x, y: term.pos.y + 1.1, z: term.pos.z };
         }
+      }
+
+      // Priority 3c: Base Vehicle Pad
+      if (sys.vehiclePad.health < sys.vehiclePad.maxHealth && checkTarget(sys.vehiclePad.pos, 0.8)) {
+        repairVehiclePad(state, actor.team, healAmount, actor.id, baseEvents);
+        return { x: sys.vehiclePad.pos.x, y: sys.vehiclePad.pos.y + 0.8, z: sys.vehiclePad.pos.z };
       }
 
       // Priority 4: Allied Deployables
@@ -909,12 +1483,196 @@ export function createStructureDamageHooks(
     },
     checkMineShot: extra?.checkMineShot,
     getBeaconDamageMult: extra?.getBeaconDamageMult,
+    queryVehicleHit: extra?.queryVehicleHit,
+    applyVehicleHit: extra?.applyVehicleHit,
+    onVehicleExplosion: extra?.onVehicleExplosion,
+    onVehicleElfDrain: extra?.onVehicleElfDrain,
+    getVehicleTargetPos: extra?.getVehicleTargetPos,
+    beacons: extra?.beacons,
   };
 }
 
+function stepSingleAutoTurret(
+  tur: TurretState,
+  team: Team,
+  actors: ActorState[],
+  projectiles: ProjectileState[],
+  nextProjId: { value: number },
+  colliders: WorldColliders,
+  dt: number,
+  weaponEvents: WeaponEvent[],
+  activeFF: ActiveForceFields,
+  map: MapDefinition,
+  pilotedTurretIds?: ReadonlySet<string>,
+  beacons?: readonly BeaconState[],
+  vehicles?: readonly VehicleState[],
+  flagCarrierIds?: ReadonlySet<string>,
+  rules?: CombatRulesContext
+): void {
+  if (tur.cooldown > 0) tur.cooldown = Math.max(0, tur.cooldown - dt);
+  if (!tur.online) {
+    tur.targetId = null;
+    return;
+  }
+  if (pilotedTurretIds && pilotedTurretIds.has(tur.id)) {
+    return;
+  }
+
+  const spec = TURRET_SPECS[tur.turretKind ?? 'plasma'];
+  const muzzleOrigin: Vec3 = {
+    x: tur.pos.x,
+    y: tur.pos.y + (tur.indoor ? -0.45 : 1.35),
+    z: tur.pos.z,
+  };
+  const turretRange = tur.range ?? spec.range;
+
+  let bestTargetPos: Vec3 | null = null;
+  let bestTargetVel: Vec3 = { x: 0, y: 0, z: 0 };
+  let bestTargetActorId: string | null = null;
+  let bestTargetVehicleId: number | null = null;
+  let bestPriorityScore = Infinity;
+
+  // Rocket turrets also prioritize occupied enemy vehicles!
+  if (spec.kind === 'rocket' && vehicles && vehicles.length > 0) {
+    for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
+      const v = vehicles[vIdx];
+      if (!v.active || v.team === team) continue;
+      if (!v.pilotId && v.passengerIds.every((p) => p === null)) continue;
+      const dist = Math.hypot(
+        v.pos.x - muzzleOrigin.x,
+        v.pos.y - muzzleOrigin.y,
+        v.pos.z - muzzleOrigin.z
+      );
+      if (dist >= turretRange) continue;
+      if (!hasLineOfSight(muzzleOrigin, v.pos, colliders, team, activeFF, map)) continue;
+      // Priority boost against enemy aircraft
+      const score = dist * 0.65;
+      if (score < bestPriorityScore) {
+        bestPriorityScore = score;
+        bestTargetPos = { ...v.pos };
+        bestTargetVel = { ...v.vel };
+        bestTargetActorId = null;
+        bestTargetVehicleId = v.id;
+      }
+    }
+  }
+
+  // Evaluate enemy actors with Sensor Jammer ECM detection cap
+  for (let a = 0; a < actors.length; a++) {
+    const enemy = actors[a];
+    if (!enemy.alive) continue;
+    if (!areActorsHostile({ id: tur.id, team }, enemy, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null)) {
+      continue;
+    }
+    const targetPos: Vec3 = { x: enemy.pos.x, y: enemy.pos.y + 1.1, z: enemy.pos.z };
+    const dist = Math.hypot(
+      targetPos.x - muzzleOrigin.x,
+      targetPos.y - muzzleOrigin.y,
+      targetPos.z - muzzleOrigin.z
+    );
+    if (dist >= turretRange) continue;
+
+    // Sensor Jammer stealth: cap effective turret lock range to 12m (or 22m if carrying flag)
+    if (isActorSensorJammed(enemy, actors, beacons, team)) {
+      const carryingFlag = flagCarrierIds?.has(enemy.id) ?? false;
+      const maxJammedRange = carryingFlag
+        ? PACKS.sensor_jammer.jammedFlagTurretDetectRange
+        : PACKS.sensor_jammer.jammedTurretDetectRange;
+      if (dist > maxJammedRange) continue;
+    }
+
+    if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF, map)) continue;
+
+    // Rocket turret prefers airborne targets
+    const airborneBonus = spec.kind === 'rocket' && !enemy.grounded ? 0.78 : 1.0;
+    const score = dist * airborneBonus;
+    if (score < bestPriorityScore) {
+      bestPriorityScore = score;
+      bestTargetPos = targetPos;
+      bestTargetVel = enemy.vel;
+      bestTargetActorId = enemy.id;
+      bestTargetVehicleId = null;
+    }
+  }
+
+  if (!bestTargetPos) {
+    tur.targetId = null;
+    return;
+  }
+
+  tur.targetId = bestTargetActorId ?? (bestTargetVehicleId !== null ? `veh_${bestTargetVehicleId}` : null);
+
+  let desiredYaw: number;
+  let desiredPitch: number;
+
+  if (spec.kind === 'mortar') {
+    const lead = solveBallisticIntercept(
+      muzzleOrigin,
+      { x: 0, y: 0, z: 0 },
+      bestTargetPos,
+      bestTargetVel,
+      spec.speed,
+      spec.gravity,
+      0,
+      3.5
+    );
+    const aimPt = lead ? lead.aimPoint : bestTargetPos;
+    const dx = aimPt.x - muzzleOrigin.x;
+    const dy = aimPt.y - muzzleOrigin.y;
+    const dz = aimPt.z - muzzleOrigin.z;
+    const horiz = Math.hypot(dx, dz) || 0.001;
+    desiredYaw = Math.atan2(-dx, -dz);
+    desiredPitch = Math.max(-0.55, Math.min(1.15, Math.atan2(dy, horiz)));
+  } else {
+    const dist = Math.hypot(
+      bestTargetPos.x - muzzleOrigin.x,
+      bestTargetPos.y - muzzleOrigin.y,
+      bestTargetPos.z - muzzleOrigin.z
+    );
+    const tFlight = Math.min(1.3, dist / Math.max(1, spec.speed));
+    const leadX = bestTargetPos.x + bestTargetVel.x * tFlight * 0.65;
+    const leadY = bestTargetPos.y + bestTargetVel.y * tFlight * 0.55;
+    const leadZ = bestTargetPos.z + bestTargetVel.z * tFlight * 0.65;
+    const dx = leadX - muzzleOrigin.x;
+    const dy = leadY - muzzleOrigin.y;
+    const dz = leadZ - muzzleOrigin.z;
+    const horiz = Math.hypot(dx, dz) || 0.001;
+    desiredYaw = Math.atan2(-dx, -dz);
+    desiredPitch = Math.max(-0.85, Math.min(0.95, Math.atan2(dy, horiz)));
+  }
+
+  const yawDiff = wrapAngle(desiredYaw - tur.yaw);
+  const maxTurn = TURRET_TURN_RATE * dt;
+  tur.yaw = wrapAngle(tur.yaw + Math.max(-maxTurn, Math.min(maxTurn, yawDiff)));
+  const pitchDiff = desiredPitch - tur.pitch;
+  tur.pitch += Math.max(-maxTurn, Math.min(maxTurn, pitchDiff));
+
+  if (tur.cooldown <= 0 && Math.abs(yawDiff) < 0.24 && Math.abs(pitchDiff) < 0.24) {
+    const cosP = Math.cos(tur.pitch);
+    const aimDir: Vec3 = {
+      x: -Math.sin(tur.yaw) * cosP,
+      y: Math.sin(tur.pitch),
+      z: -Math.cos(tur.yaw) * cosP,
+    };
+    fireTurretProjectile({
+      turret: tur,
+      muzzleOrigin,
+      aimDir,
+      ownerId: tur.id,
+      team,
+      projectiles,
+      nextProjId,
+      weaponEvents,
+      homingTargetId: bestTargetActorId,
+      homingTargetVehicleId: bestTargetVehicleId,
+    });
+  }
+}
+
 /**
- * Steps base generators (anti-deadlock emergency backup), articulated watchtower
- * auto-turrets, radar power state, and Inventory Terminal repair/refill.
+ * Steps base generators (anti-deadlock emergency backup), Vehicle Pad cooldowns,
+ * Midfield Outpost Control Switch & Mortar Turret, articulated 4-archetype auto-turrets,
+ * radar power state, and Inventory Terminal repair/refill.
  */
 export function stepBaseSystems(
   state: BaseSystemsState,
@@ -927,15 +1685,19 @@ export function stepBaseSystems(
   deployables?: readonly DeployableState[],
   pilotedTurretIds?: ReadonlySet<string>,
   map: MapDefinition = DEFAULT_MAP,
-  rules?: CombatRulesContext
+  rules?: CombatRulesContext,
+  beacons?: readonly BeaconState[],
+  vehicles?: readonly VehicleState[],
+  flagCarrierIds?: ReadonlySet<string>
 ): BaseSystemEvent[] {
   const baseEvents: BaseSystemEvent[] = [];
   const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
 
-  // 1. Step generators (emergency backup anti-deadlock) + sync power flags
+  // 1. Step generators + vehicle pad cooldowns + sync power flags
   for (let t = 0; t < teamIds.length; t++) {
     const team = teamIds[t];
-    const gen = state.teams[team].generator;
+    const sys = state.teams[team];
+    const gen = sys.generator;
     if (!gen.online) {
       if (gen.backupTimer > 0) {
         gen.backupTimer = Math.max(0, gen.backupTimer - dt);
@@ -943,15 +1705,34 @@ export function stepBaseSystems(
         repairGenerator(state, team, GENERATOR_BACKUP_REPAIR_RATE * dt, null, baseEvents);
       }
     }
+    if (sys.vehiclePad.spawnCooldown > 0) {
+      sys.vehiclePad.spawnCooldown = Math.max(0, sys.vehiclePad.spawnCooldown - dt);
+    }
+  }
+  if (state.midfieldOutpost.flipCooldown > 0) {
+    state.midfieldOutpost.flipCooldown = Math.max(0, state.midfieldOutpost.flipCooldown - dt);
   }
   syncBasePowerFlags(state);
 
-  // 2. Step Inventory Terminals & Powered Remote Inv Stations (repair + ammo/grenade/mine/beacon/kit refill)
+  // 2. Step Midfield Outpost Touch-Capture in CTF & D&D (C&H syncs via controlPoints[0])
+  const mode = rules?.mode ?? 'ctf';
+  if (MODE_META[mode].usesBaseSystems && mode !== 'cnh' && state.midfieldOutpost.flipCooldown <= 0) {
+    for (let i = 0; i < actors.length; i++) {
+      const actor = actors[i];
+      if (!actor.alive || actor.vehicleId != null) continue;
+      if (state.midfieldOutpost.owner === actor.team) continue;
+      if (tryFlipMidfieldSwitch(state, actor, mode, baseEvents, OUTPOST_SWITCH_TOUCH_RADIUS)) {
+        break;
+      }
+    }
+  }
+
+  // 3. Step Inventory Terminals & Powered Remote Inv Stations
   for (let i = 0; i < actors.length; i++) {
     const actor = actors[i];
     actor.atTerminal = false;
     actor.atTerminalPowered = false;
-    if (!actor.alive) continue;
+    if (!actor.alive || actor.vehicleId != null) continue;
 
     const ffaMode = Boolean(rules?.mode && !MODE_META[rules.mode].usesBaseSystems);
     const hit = findActorTerminal(state, actor, deployables, ffaMode);
@@ -1009,7 +1790,7 @@ export function stepBaseSystems(
     }
   }
 
-  // 3. Step Watchtower & Indoor Gen-Room Auto-Defense Turrets
+  // 4. Step Base Auto-Defense Turrets + Midfield Outpost Heavy Mortar Turret
   if (rules?.mode && !MODE_META[rules.mode].usesBaseSystems) {
     return baseEvents;
   }
@@ -1018,107 +1799,44 @@ export function stepBaseSystems(
     const team = teamIds[t];
     const sys = state.teams[team];
     for (let i = 0; i < sys.turrets.length; i++) {
-      const tur = sys.turrets[i];
-      if (tur.cooldown > 0) tur.cooldown = Math.max(0, tur.cooldown - dt);
-      if (!tur.online) {
-        tur.targetId = null;
-        continue;
-      }
-      if (pilotedTurretIds && pilotedTurretIds.has(tur.id)) {
-        continue;
-      }
-
-      const muzzleOrigin: Vec3 = {
-        x: tur.pos.x,
-        y: tur.pos.y + (tur.indoor ? -0.45 : 1.35),
-        z: tur.pos.z,
-      };
-      const turretRange = tur.range ?? (tur.indoor ? INDOOR_TURRET_RANGE : TURRET_RANGE);
-
-      // Pick closest visible alive enemy within range
-      let bestTarget: ActorState | null = null;
-      let bestDist = turretRange;
-      for (let a = 0; a < actors.length; a++) {
-        const enemy = actors[a];
-        if (!enemy.alive || enemy.team === team) continue;
-        const targetPos: Vec3 = { x: enemy.pos.x, y: enemy.pos.y + 1.1, z: enemy.pos.z };
-        const dist = Math.hypot(
-          targetPos.x - muzzleOrigin.x,
-          targetPos.y - muzzleOrigin.y,
-          targetPos.z - muzzleOrigin.z
-        );
-        if (dist >= bestDist) continue;
-        if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF, map)) continue;
-        bestDist = dist;
-        bestTarget = enemy;
-      }
-
-      if (!bestTarget) {
-        tur.targetId = null;
-        continue;
-      }
-
-      tur.targetId = bestTarget.id;
-      const tFlight = Math.min(1.2, bestDist / TURRET_BOLT_SPEED);
-      const leadX = bestTarget.pos.x + bestTarget.vel.x * tFlight * 0.65;
-      const leadY = bestTarget.pos.y + 1.1 + bestTarget.vel.y * tFlight * 0.55;
-      const leadZ = bestTarget.pos.z + bestTarget.vel.z * tFlight * 0.65;
-
-      const dx = leadX - muzzleOrigin.x;
-      const dy = leadY - muzzleOrigin.y;
-      const dz = leadZ - muzzleOrigin.z;
-      const horiz = Math.hypot(dx, dz) || 0.001;
-
-      const desiredYaw = Math.atan2(-dx, -dz);
-      const desiredPitch = Math.max(-0.85, Math.min(0.85, Math.atan2(dy, horiz)));
-
-      const yawDiff = wrapAngle(desiredYaw - tur.yaw);
-      const maxTurn = TURRET_TURN_RATE * dt;
-      tur.yaw = wrapAngle(tur.yaw + Math.max(-maxTurn, Math.min(maxTurn, yawDiff)));
-      const pitchDiff = desiredPitch - tur.pitch;
-      tur.pitch += Math.max(-maxTurn, Math.min(maxTurn, pitchDiff));
-
-      if (tur.cooldown <= 0 && Math.abs(yawDiff) < 0.22 && Math.abs(pitchDiff) < 0.22) {
-        const cosP = Math.cos(tur.pitch);
-        const fx = -Math.sin(tur.yaw) * cosP;
-        const fy = Math.sin(tur.pitch);
-        const fz = -Math.cos(tur.yaw) * cosP;
-        const barrelLead = tur.indoor ? 1.35 : 2.1;
-        const spawnPos: Vec3 = {
-          x: muzzleOrigin.x + fx * barrelLead,
-          y: muzzleOrigin.y + fy * barrelLead,
-          z: muzzleOrigin.z + fz * barrelLead,
-        };
-        const vel: Vec3 = {
-          x: fx * TURRET_BOLT_SPEED,
-          y: fy * TURRET_BOLT_SPEED,
-          z: fz * TURRET_BOLT_SPEED,
-        };
-        projectiles.push({
-          id: nextProjId.value++,
-          weapon: 'plasma',
-          fromTurret: true,
-          ownerId: tur.id,
-          team,
-          pos: { ...spawnPos },
-          prevPos: { ...spawnPos },
-          vel,
-          age: 0,
-          maxAge: 1.45,
-          bouncesLeft: 0,
-          active: true,
-        });
-        tur.cooldown = TURRET_FIRE_COOLDOWN;
-        weaponEvents.push({
-          type: 'fire',
-          weapon: 'plasma',
-          pos: spawnPos,
-          shooterId: tur.id,
-          vel,
-          shooterPos: muzzleOrigin,
-        });
-      }
+      stepSingleAutoTurret(
+        sys.turrets[i],
+        team,
+        actors,
+        projectiles,
+        nextProjId,
+        colliders,
+        dt,
+        weaponEvents,
+        activeFF,
+        map,
+        pilotedTurretIds,
+        beacons,
+        vehicles,
+        flagCarrierIds,
+        rules
+      );
     }
+  }
+
+  if (state.midfieldOutpost.owner !== null) {
+    stepSingleAutoTurret(
+      state.midfieldOutpost.turret,
+      state.midfieldOutpost.owner,
+      actors,
+      projectiles,
+      nextProjId,
+      colliders,
+      dt,
+      weaponEvents,
+      activeFF,
+      map,
+      pilotedTurretIds,
+      beacons,
+      vehicles,
+      flagCarrierIds,
+      rules
+    );
   }
 
   return baseEvents;
@@ -1133,11 +1851,6 @@ export interface ScopeStructureHit {
   healthPct: number;
 }
 
-/**
- * Pure segment raycast against BOTH teams' base structures (generators, turrets, radar sensors)
- * for tactical optical scope rangefinding. Writes into an optional caller-owned output object
- * to avoid per-frame allocations.
- */
 export function raycastAllBaseStructures(
   state: BaseSystemsState,
   from: Vec3,
@@ -1241,6 +1954,19 @@ export function raycastAllBaseStructures(
         term.maxHealth
       );
     }
+  }
+  if (state.midfieldOutpost.owner) {
+    const outTur = state.midfieldOutpost.turret;
+    testSphere(
+      outTur.pos.x,
+      outTur.pos.y + 1.0,
+      outTur.pos.z,
+      1.8,
+      'turret',
+      state.midfieldOutpost.owner,
+      outTur.health,
+      outTur.maxHealth
+    );
   }
 
   if (bestT > 1) return null;
