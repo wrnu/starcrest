@@ -282,6 +282,7 @@ export interface ServerSnapshot {
   ackInputSeq: number;
   matchTimeRemaining: number;
   matchEnded: boolean;
+  overtime?: boolean;
   winner: Team | 'draw' | null;
   score: Record<Team, number>;
   rematchCountdownSec: number;
@@ -635,7 +636,7 @@ export function encodeServerSnapshot(
         : snap.winner === 'draw'
           ? 3
           : 0;
-  const headerFlags = (snap.matchEnded ? 1 : 0) | ((winnerBits & 0x3) << 1);
+  const headerFlags = (snap.matchEnded ? 1 : 0) | ((winnerBits & 0x3) << 1) | (snap.overtime ? 8 : 0);
 
   view.setUint8(0, PACKET_SERVER_SNAPSHOT);
   view.setUint8(1, headerFlags);
@@ -976,6 +977,7 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
 
   const headerFlags = view.getUint8(1);
   const matchEnded = (headerFlags & 1) !== 0;
+  const overtime = (headerFlags & 8) !== 0;
   const winnerBits = (headerFlags >> 1) & 0x3;
   const winner: Team | 'draw' | null =
     winnerBits === 1
@@ -1424,6 +1426,7 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     ackInputSeq,
     matchTimeRemaining,
     matchEnded,
+    overtime,
     winner,
     score: {
       crimson_talon: scoreCrimson,

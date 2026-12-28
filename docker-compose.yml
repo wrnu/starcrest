@@ -1,0 +1,25 @@
+services:
+  starcrest:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: starcrest:latest
+    container_name: starcrest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      TRUST_PROXY: "false"
+      MAX_ROOMS: "24"
+      MAX_TOTAL_CLIENTS: "256"
+      MAX_WS_PER_IP: "16"
+      TELEMETRY_DIR: /app/data
+      # ALLOWED_ORIGINS: "https://starcrest.example.com"
+      # DISABLE_TELEMETRY: "false"
+    volumes:
+      - starcrest_data:/app/data
+
+volumes:
+  starcrest_data:

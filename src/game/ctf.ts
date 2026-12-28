@@ -1,4 +1,4 @@
-import { ARMOR_CLASSES, createDefaultAmmo, CTF, PHYSICS, WEAPON_ORDER } from './config';
+import { ARMOR_CLASSES, createDefaultAmmo, CTF, OVERTIME_MAX_SEC, PHYSICS, WEAPON_ORDER } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { EMPTY_COLLIDERS, isColliderSolidForTeam } from './physics';
 import type { ActiveForceFields, ActorState, FlagState, Team, Vec3, WorldColliders } from './types';
@@ -8,6 +8,7 @@ export type CtfEvent =
   | { type: 'flag_drop'; team: Team; actorId: string; actorName: string; autoReturned: boolean; passed?: boolean; concussed?: boolean }
   | { type: 'flag_return'; team: Team; byActorName: string | null }
   | { type: 'flag_capture'; scoringTeam: Team; actorId: string; actorName: string; newScore: number }
+  | { type: 'overtime_start'; durationSec: number }
   | { type: 'match_end'; winner: Team | 'draw' };
 
 export interface CtfState {
@@ -15,6 +16,7 @@ export interface CtfState {
   score: Record<Team, number>;
   matchTimeRemaining: number;
   winner: Team | 'draw' | null;
+  overtime?: boolean;
 }
 
 export function getEnemyTeam(team: Team): Team {
@@ -60,6 +62,7 @@ export function createCtfState(
     },
     matchTimeRemaining: timeLimitSec,
     winner: null,
+    overtime: false,
   };
 }
 
@@ -387,13 +390,21 @@ export function stepCtf(
   if (ctf.matchTimeRemaining <= 0) {
     if (ctf.score.crimson_talon > ctf.score.azure_spire) {
       ctf.winner = 'crimson_talon';
+      events.push({ type: 'match_end', winner: ctf.winner });
+      return events;
     } else if (ctf.score.azure_spire > ctf.score.crimson_talon) {
       ctf.winner = 'azure_spire';
+      events.push({ type: 'match_end', winner: ctf.winner });
+      return events;
+    } else if (!ctf.overtime) {
+      ctf.overtime = true;
+      ctf.matchTimeRemaining = OVERTIME_MAX_SEC;
+      events.push({ type: 'overtime_start', durationSec: OVERTIME_MAX_SEC });
     } else {
       ctf.winner = 'draw';
+      events.push({ type: 'match_end', winner: ctf.winner });
+      return events;
     }
-    events.push({ type: 'match_end', winner: ctf.winner });
-    return events;
   }
 
   const actorById = new Map<string, ActorState>();
@@ -537,7 +548,7 @@ export function stepCtf(
         newScore,
       });
 
-      if (newScore >= scoreLimit) {
+      if (newScore >= scoreLimit || ctf.overtime) {
         ctf.winner = actor.team;
         events.push({ type: 'match_end', winner: actor.team });
       }

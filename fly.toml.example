@@ -7,7 +7,10 @@ primary_region = "sea"
 [env]
   NODE_ENV = "production"
   PORT = "8080"
+  TRUST_PROXY = "true"
   MAX_ROOMS = "24"
+  MAX_TOTAL_CLIENTS = "256"
+  MAX_WS_PER_IP = "16"
 
 [http_service]
   internal_port = 8080
@@ -19,10 +22,12 @@ primary_region = "sea"
   [[http_service.checks]]
     interval = "15s"
     timeout = "3s"
+    grace_period = "10s"
     method = "GET"
-    path = "/health"
+    path = "/ready"
 
 [[vm]]
+  # 512mb handles 8-12 concurrent rooms; scale to "1gb" for full 24-room / 256-client load
   memory = "512mb"
   cpu_kind = "shared"
   cpus = 1

@@ -3,11 +3,13 @@ import type {
   ActorState,
   AudioSettings,
   FlagState,
+  MapId,
   ProjectileState,
   SpatialAudioMode,
   SurfaceType,
   Team,
   Vec3,
+  VehicleKind,
   WeaponId,
 } from './types';
 
@@ -15,10 +17,13 @@ export const SPEED_OF_SOUND = 343.3;
 export const ONE_SHOT_POOL_SIZE = 24;
 export const HRTF_DISTANCE_THRESHOLD = 110;
 
+export type MusicState = 'menu' | 'gameplay' | 'overtime' | 'none';
+
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterVolume: 0.8,
   sfxVolume: 0.9,
   ambientVolume: 0.65,
+  musicVolume: 0.45,
   spatialMode: 'hrtf',
 };
 
@@ -36,6 +41,8 @@ export interface AudioTelemetry {
   masterVolume: number;
   sfxVolume: number;
   ambientVolume: number;
+  musicVolume: number;
+  musicState: MusicState;
   activeOneShotVoices: number;
   active3DLoops: number;
   reverbReady: boolean;
@@ -79,6 +86,9 @@ const SFX_TIER1_KEYS: readonly SoundKey[] = [
   'jet_loop',
   'wind_alpine_loop',
   'chaingun_spin_loop',
+  'vehicle_hover_loop',
+  'music_menu_loop',
+  'music_overtime_loop',
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -307,6 +317,7 @@ export class SoundEngine {
   private ambientBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
   private radioBus: GainNode | null = null;
+  private musicGain: GainNode | null = null;
   private activeVoiceSource: AudioBufferSourceNode | null = null;
   private activeVoiceNodes: AudioNode[] = [];
   private reverbSend: GainNode | null = null;
@@ -329,12 +340,22 @@ export class SoundEngine {
   private skiFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private windSource: AudioBufferSourceNode | null = null;
   private jetGain: GainNode | null = null;
   private jetFilter: BiquadFilterNode | null = null;
   private spinGain: GainNode | null = null;
   private spinSource: AudioBufferSourceNode | null = null;
   private healGain: GainNode | null = null;
   private repairBeamGain: GainNode | null = null;
+  private vehicleHoverGain: GainNode | null = null;
+  private vehicleHoverFilter: BiquadFilterNode | null = null;
+  private vehicleHoverSource: AudioBufferSourceNode | null = null;
+  private musicState: MusicState = 'none';
+  private musicLoopGain: GainNode | null = null;
+  private musicLoopSource: AudioBufferSourceNode | null = null;
+  private musicLoopKey: SoundKey | null = null;
+  private musicStingSource: AudioBufferSourceNode | null = null;
+  private musicStingActive = false;
 
   private readonly rrCounters = new Map<SoundKey, number>();
   private readonly whizzedProjIds = new Set<number>();
@@ -616,7 +637,16 @@ export class SoundEngine {
       localEntry.source = src;
       if (key === 'chaingun_spin_loop') {
         this.spinSource = src;
+      } else if (key === 'wind_alpine_loop') {
+        this.windSource = src;
+      } else if (key === 'vehicle_hover_loop') {
+        this.vehicleHoverSource = src;
       }
+    }
+
+    // Hot-swap active music loop when neural music MP3 finishes decoding
+    if (this.musicLoopKey === key && (this.musicState === 'menu' || this.musicState === 'overtime')) {
+      this.startOrSwapMusicLoop(key);
     }
 
     // Mark any matching active spatial loop slots for clean rebind on next updateWorldEmitters()
@@ -690,6 +720,10 @@ export class SoundEngine {
     this.ambientBus = ctx.createGain();
     this.uiBus = ctx.createGain();
     this.radioBus = ctx.createGain();
+    this.musicGain = ctx.createGain();
+    this.musicGain.gain.value = clamp(this.settings.musicVolume, 0, 1);
+    this.musicLoopGain = ctx.createGain();
+    this.musicLoopGain.gain.value = 0;
     this.reverbSend = ctx.createGain();
     this.reverbReturn = ctx.createGain();
     this.reverbReturn.gain.value = 0.62;
@@ -702,6 +736,8 @@ export class SoundEngine {
     this.ambientBus.connect(this.masterBus);
     this.uiBus.connect(this.masterBus);
     this.radioBus.connect(this.masterBus);
+    this.musicLoopGain.connect(this.musicGain);
+    this.musicGain.connect(this.masterBus);
     this.reverbSend.connect(this.reverbNode);
     this.reverbNode.connect(this.reverbReturn);
     this.reverbReturn.connect(this.sfxBus);
@@ -854,7 +890,7 @@ export class SoundEngine {
     this.windGain.gain.value = 0;
     this.windFilter.connect(this.windGain);
     this.windGain.connect(this.ambientBus);
-    this.startLoopBuffer(ctx, 'wind_alpine_loop', this.windFilter);
+    this.windSource = this.startLoopBuffer(ctx, 'wind_alpine_loop', this.windFilter);
 
     // Local jetpack thruster loop
     this.jetFilter = ctx.createBiquadFilter();
@@ -883,16 +919,36 @@ export class SoundEngine {
     this.repairBeamGain.gain.value = 0;
     this.repairBeamGain.connect(this.sfxBus);
     this.startLoopBuffer(ctx, 'pack_repair_loop', this.repairBeamGain);
+
+    // Continuous VTOL dropship hover turbine loop (STARCREST-096)
+    this.vehicleHoverFilter = ctx.createBiquadFilter();
+    this.vehicleHoverFilter.type = 'lowpass';
+    this.vehicleHoverFilter.frequency.value = 1100;
+    this.vehicleHoverGain = ctx.createGain();
+    this.vehicleHoverGain.gain.value = 0;
+    this.vehicleHoverFilter.connect(this.vehicleHoverGain);
+    this.vehicleHoverGain.connect(this.sfxBus);
+    this.vehicleHoverSource = this.startLoopBuffer(ctx, 'vehicle_hover_loop', this.vehicleHoverFilter);
+
+    // If a music state was requested before unlock(), engage it now
+    if (this.musicState === 'menu' || this.musicState === 'overtime') {
+      this.applyMusicStateNow();
+    }
   }
 
   private applyBusVolumes(): void {
     if (!this.ctx || !this.masterBus || !this.sfxBus || !this.ambientBus || !this.uiBus) return;
     const now = this.ctx.currentTime;
-    const silenced = this.muted || this.paused || this.hidden;
-    const masterTarget = silenced ? 0 : clamp(this.settings.masterVolume, 0, 1) * 0.85;
-    const sfxVol = clamp(this.settings.sfxVolume, 0, 1);
-    const ambientVol = clamp(this.settings.ambientVolume, 0, 1) * (this.activeVoiceSource ? 0.75 : 1.0);
-    this.masterBus.gain.setTargetAtTime(masterTarget, now, silenced ? 0.04 : 0.02);
+    const musicAudibleWhilePaused = this.musicState === 'menu' || this.musicStingActive;
+    const masterSilenced = this.muted || this.hidden || (this.paused && !musicAudibleWhilePaused);
+    const masterTarget = masterSilenced ? 0 : clamp(this.settings.masterVolume, 0, 1) * 0.85;
+    const gameplayMul = this.paused ? 0 : 1;
+    const sfxVol = clamp(this.settings.sfxVolume, 0, 1) * gameplayMul;
+    const ambientVol =
+      clamp(this.settings.ambientVolume, 0, 1) * (this.activeVoiceSource ? 0.75 : 1.0) * gameplayMul;
+    const musicVol = clamp(this.settings.musicVolume, 0, 1);
+
+    this.masterBus.gain.setTargetAtTime(masterTarget, now, masterSilenced ? 0.04 : 0.02);
     this.sfxBus.gain.setTargetAtTime(sfxVol, now, 0.02);
     if (this.radioBus) {
       this.radioBus.gain.setTargetAtTime(sfxVol, now, 0.02);
@@ -900,6 +956,10 @@ export class SoundEngine {
     this.ambientBus.gain.cancelScheduledValues?.(now);
     this.ambientBus.gain.setTargetAtTime(ambientVol, now, 0.02);
     this.uiBus.gain.setTargetAtTime(sfxVol * 0.92, now, 0.02);
+    if (this.musicGain) {
+      const musicActive = !this.muted && !this.hidden && (!this.paused || musicAudibleWhilePaused);
+      this.musicGain.gain.setTargetAtTime(musicActive ? musicVol : 0, now, 0.06);
+    }
   }
 
   setSettings(partial: Partial<AudioSettings>): void {
@@ -907,6 +967,7 @@ export class SoundEngine {
       masterVolume: clamp(partial.masterVolume ?? this.settings.masterVolume, 0, 1),
       sfxVolume: clamp(partial.sfxVolume ?? this.settings.sfxVolume, 0, 1),
       ambientVolume: clamp(partial.ambientVolume ?? this.settings.ambientVolume, 0, 1),
+      musicVolume: clamp(partial.musicVolume ?? this.settings.musicVolume, 0, 1),
       spatialMode: partial.spatialMode ?? this.settings.spatialMode,
     };
     if (this.ctx) {
@@ -953,6 +1014,115 @@ export class SoundEngine {
     return this.muted;
   }
 
+  getMusicState(): MusicState {
+    return this.musicState;
+  }
+
+  private stopMusicSting(): void {
+    if (this.musicStingSource) {
+      try {
+        this.musicStingSource.onended = null;
+        this.musicStingSource.stop();
+        this.musicStingSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.musicStingSource = null;
+    }
+    this.musicStingActive = false;
+  }
+
+  private startOrSwapMusicLoop(key: SoundKey): void {
+    if (!this.ctx || !this.bank || !this.musicLoopGain) return;
+    const buf = this.bank.buffers.get(key)?.[0];
+    if (!buf) return;
+    if (this.musicLoopSource) {
+      try {
+        this.musicLoopSource.stop();
+        this.musicLoopSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.musicLoopSource = null;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.connect(this.musicLoopGain);
+    src.start(this.ctx.currentTime);
+    this.musicLoopSource = src;
+    this.musicLoopKey = key;
+  }
+
+  private applyMusicStateNow(): void {
+    if (!this.ctx || !this.musicLoopGain) return;
+    const now = this.ctx.currentTime;
+    if (this.musicState === 'menu' || this.musicState === 'overtime') {
+      const targetKey: SoundKey =
+        this.musicState === 'menu' ? 'music_menu_loop' : 'music_overtime_loop';
+      if (this.musicLoopKey !== targetKey || !this.musicLoopSource) {
+        this.startOrSwapMusicLoop(targetKey);
+      }
+      const targetLevel =
+        (this.musicState === 'menu' ? 0.42 : 0.48) * this.getSfxGainScale(targetKey);
+      this.musicLoopGain.gain.cancelScheduledValues?.(now);
+      this.musicLoopGain.gain.setTargetAtTime(targetLevel, now, 0.35);
+    } else {
+      this.musicLoopGain.gain.cancelScheduledValues?.(now);
+      this.musicLoopGain.gain.setTargetAtTime(0, now, 0.28);
+    }
+  }
+
+  setMusicState(state: MusicState): void {
+    if (state === this.musicState && this.musicLoopSource) {
+      this.applyBusVolumes();
+      return;
+    }
+    this.musicState = state;
+    if (state === 'gameplay' || state === 'overtime') {
+      this.stopMusicSting();
+    }
+    this.applyMusicStateNow();
+    this.applyBusVolumes();
+  }
+
+  playMatchSting(outcome: 'victory' | 'defeat'): void {
+    this.musicState = 'none';
+    this.applyMusicStateNow();
+    if (!this.ctx || !this.bank || !this.musicGain || this.muted || this.hidden) {
+      this.applyBusVolumes();
+      return;
+    }
+    this.stopMusicSting();
+    const key: SoundKey = outcome === 'victory' ? 'music_victory' : 'music_defeat';
+    const buf = this.pickBuffer(key);
+    if (!buf) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(clamp(0.75 * this.getSfxGainScale(key), 0, 1.5), now);
+    src.connect(g);
+    g.connect(this.musicGain);
+    this.musicStingSource = src;
+    this.musicStingActive = true;
+    this.applyBusVolumes();
+    src.onended = () => {
+      try {
+        src.disconnect();
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+      if (this.musicStingSource === src) {
+        this.musicStingSource = null;
+        this.musicStingActive = false;
+        this.applyBusVolumes();
+      }
+    };
+    src.start(now);
+  }
+
   private silenceLocalLoops(): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
@@ -964,6 +1134,7 @@ export class SoundEngine {
     setAudioParamSmooth(this.spinGain?.gain, 0, now, 0.03);
     setAudioParamSmooth(this.healGain?.gain, 0, now, 0.03);
     setAudioParamSmooth(this.repairBeamGain?.gain, 0, now, 0.03);
+    setAudioParamSmooth(this.vehicleHoverGain?.gain, 0, now, 0.04);
   }
 
   private silenceWorldLoops(): void {
@@ -1197,6 +1368,10 @@ export class SoundEngine {
     alive?: boolean;
     paused: boolean;
     dt: number;
+    vehicleKind?: VehicleKind | null;
+    vehicleSpeedMs?: number;
+    vehicleBoosting?: boolean;
+    mapId?: MapId;
   }): void {
     if (!this.ctx || !this.skiFilter) return;
     if (params.paused || this.paused || this.hidden) {
@@ -1244,20 +1419,31 @@ export class SoundEngine {
       0.05
     );
 
-    // 2. Stereo alpine altitude, airspeed & aerodynamic drag wind bed
+    // 2. Stereo biome-tuned altitude, airspeed & aerodynamic drag wind bed
     const altNorm = clamp((params.altitudeY - 6) / 55, 0, 1);
     const airSpeedBoost = clamp((params.speedMs - 16) / 48, 0, 1);
     const dragNorm = clamp(params.dragIntensity ?? 0, 0, 1);
+    const mapId = params.mapId ?? 'mistfall_valley';
+    const windRate =
+      mapId === 'skybridge_canyon' ? 0.84 : mapId === 'sunscorch_basin' ? 0.93 : 1.0;
+    const windFreqScale =
+      mapId === 'skybridge_canyon' ? 0.78 : mapId === 'sunscorch_basin' ? 1.08 : 1.0;
+    const windQ =
+      mapId === 'skybridge_canyon' ? 2.4 : mapId === 'sunscorch_basin' ? 1.5 : 0.85;
     const windLevel =
       (0.055 + altNorm * 0.09 + airSpeedBoost * 0.21 + dragNorm * 0.08) *
       this.getSfxGainScale('wind_alpine_loop');
     setAudioParamSmooth(this.windGain?.gain, windLevel, now, 0.08);
     setAudioParamSmooth(
       this.windFilter?.frequency,
-      460 + altNorm * 580 + airSpeedBoost * 1700 + dragNorm * 650,
+      (460 + altNorm * 580 + airSpeedBoost * 1700 + dragNorm * 650) * windFreqScale,
       now,
       0.08
     );
+    setAudioParamSmooth(this.windFilter?.Q, windQ, now, 0.12);
+    if (this.windSource) {
+      setAudioParamSmooth(this.windSource.playbackRate, windRate, now, 0.15);
+    }
 
     // 3. Jetpack turbine roar + low-energy cockpit warning pulse (< 18%)
     const jetLevel = params.jetting ? 0.32 * this.getSfxGainScale('jet_loop') : 0;
@@ -1293,6 +1479,34 @@ export class SoundEngine {
       now,
       0.06
     );
+
+    // 6. Continuous VTOL dropship hover turbine loop modulated by hull, speed & boost (STARCREST-096)
+    const vKind = params.vehicleKind ?? null;
+    if (vKind) {
+      const vSpeedNorm = clamp((params.vehicleSpeedMs ?? params.speedMs) / 70, 0, 1);
+      const boostBonus = params.vehicleBoosting ? 1 : 0;
+      const basePitch = vKind === 'scout' ? 1.18 : vKind === 'lpc' ? 0.94 : 0.76;
+      const hoverGain =
+        (0.16 + vSpeedNorm * 0.14 + boostBonus * 0.10) *
+        this.getSfxGainScale('vehicle_hover_loop');
+      setAudioParamSmooth(this.vehicleHoverGain?.gain, hoverGain, now, 0.05);
+      setAudioParamSmooth(
+        this.vehicleHoverFilter?.frequency,
+        650 + vSpeedNorm * 1650 + boostBonus * 950,
+        now,
+        0.05
+      );
+      if (this.vehicleHoverSource) {
+        setAudioParamSmooth(
+          this.vehicleHoverSource.playbackRate,
+          clamp(basePitch + vSpeedNorm * 0.32 + boostBonus * 0.10, 0.55, 1.8),
+          now,
+          0.05
+        );
+      }
+    } else {
+      setAudioParamSmooth(this.vehicleHoverGain?.gain, 0, now, 0.06);
+    }
   }
 
   /** Backward-compatible helper retained for any callers not yet passing full surface params. */
@@ -1633,7 +1847,7 @@ export class SoundEngine {
       return;
     }
     if (kind === 'sensor_jammer') {
-      this.playLocalBuffer('pack_shield_activate', 0.34, 1.48, 'ui', 0.02);
+      this.playLocalBuffer('sensor_jammer_on', 0.44, 1.0, 'ui', 0.02);
       return;
     }
     this.playLocalBuffer('weapon_switch_discus', 0.30, 1.15, 'ui', 0.02);
@@ -1723,18 +1937,26 @@ export class SoundEngine {
       return;
     }
     if (kind === 'outpost_flip') {
-      this.playLocalBuffer('flag_capture', 0.50, 1.18, 'ui', 0.01);
+      this.playLocalBuffer('outpost_capture', 0.56, 1.0, 'ui', 0.01);
       return;
     }
     if (kind === 'spawn') {
-      this.playLocalBuffer('pack_energy_surge', 0.45, 0.85, 'ui', 0.02);
+      this.playLocalBuffer('vehicle_spawn', 0.50, 1.0, 'ui', 0.02);
       return;
     }
     if (kind === 'board') {
-      this.playLocalBuffer('discus_ready', 0.40, 0.95, 'ui', 0.02);
+      this.playLocalBuffer('vehicle_board', 0.46, 1.0, 'ui', 0.02);
       return;
     }
-    this.playLocalBuffer('jet_ignite', 0.42, 1.25, 'ui', 0.02);
+    this.playLocalBuffer('vehicle_eject', 0.50, 1.0, 'sfx', 0.03);
+  }
+
+  playForceFieldPass(): void {
+    this.playLocalBuffer('forcefield_pass', 0.36, 1.0, 'sfx', 0.025);
+  }
+
+  playMissileLockWarn(): void {
+    this.playLocalBuffer('missile_lock_warn', 0.44, 1.0, 'ui', 0.01);
   }
 
   playDryFire(): void {
@@ -1912,6 +2134,8 @@ export class SoundEngine {
       masterVolume: this.settings.masterVolume,
       sfxVolume: this.settings.sfxVolume,
       ambientVolume: this.settings.ambientVolume,
+      musicVolume: this.settings.musicVolume,
+      musicState: this.musicState,
       activeOneShotVoices: activeOneShots,
       active3DLoops: activeLoops,
       reverbReady: Boolean(this.reverbNode?.buffer),
@@ -2053,6 +2277,19 @@ export class SoundEngine {
     }
     this.localLoopEntries.clear();
     this.spinSource = null;
+    this.windSource = null;
+    this.vehicleHoverSource = null;
+    this.stopMusicSting();
+    if (this.musicLoopSource) {
+      try {
+        this.musicLoopSource.stop();
+        this.musicLoopSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.musicLoopSource = null;
+    }
+    this.musicLoopKey = null;
 
     const stopSpatialSlots = (slots: SpatialLoopSlot[]): void => {
       for (let i = 0; i < slots.length; i++) {

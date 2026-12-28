@@ -250,6 +250,8 @@ interface ViewmodelRig {
   muzzleFx: Record<WeaponId, ViewmodelMuzzleFx>;
   discusArcs: THREE.Group | null;
   discusArcMat: THREE.ShaderMaterial | null;
+  armsRoot: THREE.Group;
+  armsByTeam: Record<Team, THREE.Group>;
 }
 
 const TROOPER_LOD1_DIST_SQ = 26 * 26;
@@ -650,7 +652,7 @@ export class GameWorld {
     // Initialize GPU-instanced VFX engine & pooled projectile meshes
     this.vfx = new VfxSystem(this.scene, this.camera);
     this.vfx.setMap(this.currentMap);
-    this.tacticalVisuals = new TacticalObjectsRenderer(this.scene);
+    this.tacticalVisuals = new TacticalObjectsRenderer(this.scene, this.assets.sharedTextures);
     this.initPools();
 
     // Post-Processing: HalfFloat MSAA4 -> N8AOPostPass -> Viewmodel Pass (depth-clear only) -> HdrSanitize + Bloom + AgX + FilmicGrade
@@ -1230,6 +1232,13 @@ export class GameWorld {
   setViewmodelVisible(visible: boolean): void {
     this.viewmodelRoot.visible = visible;
     this.viewmodelRenderPass.enabled = visible;
+  }
+
+  setViewmodelTeamAndClass(team: Team, armorClass: ArmorClassId): void {
+    this.viewRig.armsByTeam.crimson_talon.visible = team === 'crimson_talon';
+    this.viewRig.armsByTeam.azure_spire.visible = team === 'azure_spire';
+    const cuffScale = armorClass === 'light' ? 0.94 : armorClass === 'heavy' ? 1.12 : 1.0;
+    this.viewRig.armsRoot.scale.set(0.82 * cuffScale, 0.82 * cuffScale, 0.82);
   }
 
   registerDebugHooks(hooks: {
@@ -2476,9 +2485,9 @@ export class GameWorld {
         laser: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_laser),
         mortar: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_mortar),
         plasma: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
-        elf: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
-        blaster: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_plasma),
-        targeter: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_laser),
+        elf: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_elf),
+        blaster: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_blaster),
+        targeter: this.buildThirdPersonWeaponTemplate(this.assets.models.weapon_targeter),
       };
     }
     return this.thirdPersonWeaponTemplates;
@@ -2645,7 +2654,7 @@ export class GameWorld {
         c.fog = false;
         c.envMapIntensity = Math.max(1.25, c.envMapIntensity || 1.25);
         const lower = (c.name || '').toLowerCase();
-        if (!lower.includes('plasma') && !lower.includes('amber') && !lower.includes('thermal') && !lower.includes('optic') && !lower.includes('barreltipheat')) {
+        if (!lower.includes('plasma') && !lower.includes('amber') && !lower.includes('thermal') && !lower.includes('optic') && !lower.includes('barreltipheat') && !lower.includes('elfviolet') && !lower.includes('blasterruby') && !lower.includes('targeteremerald')) {
           enhanceMetalPbrMaterial(c, this.microDetailTex, {
             scale: 9.0,
             normalStrength: 0.36,
@@ -2670,9 +2679,9 @@ export class GameWorld {
     const laser = cloneAssetScene(this.assets.models.weapon_laser, false, false);
     const mortar = cloneAssetScene(this.assets.models.weapon_mortar, false, false);
     const plasma = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
-    const elf = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
-    const blaster = cloneAssetScene(this.assets.models.weapon_plasma, false, false);
-    const targeter = cloneAssetScene(this.assets.models.weapon_laser, false, false);
+    const elf = cloneAssetScene(this.assets.models.weapon_elf, false, false);
+    const blaster = cloneAssetScene(this.assets.models.weapon_blaster, false, false);
+    const targeter = cloneAssetScene(this.assets.models.weapon_targeter, false, false);
 
     this.enhanceViewmodelMaterials(discus);
     this.enhanceViewmodelMaterials(chaingun);
@@ -2684,30 +2693,20 @@ export class GameWorld {
     this.enhanceViewmodelMaterials(blaster);
     this.enhanceViewmodelMaterials(targeter);
 
-    const tintViewmodel = (root: THREE.Group, bodyHex: number, glowHex: number): void => {
-      const bodyColor = new THREE.Color(bodyHex);
-      root.traverse((obj) => {
-        if (!(obj instanceof THREE.Mesh)) return;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m instanceof THREE.MeshStandardMaterial) {
-            const hasGlow =
-              Boolean(m.emissiveMap) ||
-              (m.emissive.r + m.emissive.g + m.emissive.b > 0.05 && m.emissiveIntensity > 0.25);
-            if (hasGlow) {
-              m.color.setHex(glowHex);
-              m.emissive.setHex(glowHex);
-              m.emissiveIntensity = 1.65;
-            } else {
-              m.color.lerp(bodyColor, 0.35);
-            }
-          }
-        }
-      });
+    // Team-liveried 1P armored gauntlets & forearms (shared KTX2, 0 allocations on team switch)
+    const armsRoot = new THREE.Group();
+    armsRoot.name = 'ViewmodelArms';
+    armsRoot.scale.setScalar(0.82);
+    const armsCrimson = cloneTeamModel(this.assets.models.viewmodel_arms, 'crimson_talon', false, false);
+    const armsAzure = cloneTeamModel(this.assets.models.viewmodel_arms, 'azure_spire', false, false);
+    this.enhanceViewmodelMaterials(armsCrimson);
+    this.enhanceViewmodelMaterials(armsAzure);
+    armsAzure.visible = false;
+    armsRoot.add(armsCrimson, armsAzure);
+    const armsByTeam: Record<Team, THREE.Group> = {
+      crimson_talon: armsCrimson,
+      azure_spire: armsAzure,
     };
-    tintViewmodel(elf, 0x3b2c6e, 0x9b66ff);
-    tintViewmodel(blaster, 0x622436, 0xff2c66);
-    tintViewmodel(targeter, 0x264834, 0x48ff8c);
 
     // Tuned proportions for dedicated 62-deg FOV viewmodel camera
     discus.scale.setScalar(0.78);
@@ -2795,7 +2794,7 @@ export class GameWorld {
     discusArcs.visible = false;
     discus.add(discusArcs);
 
-    this.viewmodelRoot.add(discus, chaingun, grenade, laser, mortar, plasma, elf, blaster, targeter);
+    this.viewmodelRoot.add(discus, chaingun, grenade, laser, mortar, plasma, elf, blaster, targeter, armsRoot);
 
     return {
       discus,
@@ -2815,6 +2814,8 @@ export class GameWorld {
       muzzleFx,
       discusArcs,
       discusArcMat,
+      armsRoot,
+      armsByTeam,
     };
   }
 
@@ -3512,10 +3513,17 @@ export class GameWorld {
     const thrusterGeo = mergeGeometries(thrusterParts, false) ?? new THREE.CylinderGeometry(0.25, 0.1, 1, 8);
     for (let i = 0; i < thrusterParts.length; i++) thrusterParts[i].dispose();
 
+    const mechSteel = this.assets.sharedTextures.mechSteel;
     const chassisMat = new THREE.MeshStandardMaterial({
       color: chassisHex,
-      metalness: 0.80,
-      roughness: 0.28,
+      metalness: 0.82,
+      roughness: 0.38,
+      normalMap: mechSteel.normal ?? null,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      aoMap: mechSteel.orm ?? null,
+      aoMapIntensity: 0.9,
+      roughnessMap: mechSteel.orm ?? null,
+      metalnessMap: mechSteel.orm ?? null,
     });
     this.setupCsmForMaterial(chassisMat);
     const chassisMesh = new THREE.Mesh(chassisGeo, chassisMat);
@@ -3525,8 +3533,14 @@ export class GameWorld {
 
     const liveryMat = new THREE.MeshStandardMaterial({
       color: teamHex,
-      metalness: 0.58,
-      roughness: 0.34,
+      metalness: 0.62,
+      roughness: 0.42,
+      normalMap: mechSteel.normal ?? null,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      aoMap: mechSteel.orm ?? null,
+      aoMapIntensity: 0.85,
+      roughnessMap: mechSteel.orm ?? null,
+      metalnessMap: mechSteel.orm ?? null,
     });
     this.setupCsmForMaterial(liveryMat);
     const liveryMesh = new THREE.Mesh(liveryGeo, liveryMat);

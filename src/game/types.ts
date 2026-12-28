@@ -235,6 +235,7 @@ export interface AudioSettings {
   masterVolume: number; // 0..1
   sfxVolume: number; // 0..1
   ambientVolume: number; // 0..1
+  musicVolume: number; // 0..1
   spatialMode: SpatialAudioMode;
 }
 
@@ -753,6 +754,8 @@ export interface HudSnapshot {
     turretOnline: boolean;
   } | null;
   sensorJammed?: boolean;
+  overtime?: boolean;
+  missileLockWarning?: boolean;
   basePower?: BasePowerHudState;
   minimap?: MinimapSnapshot;
   outOfBounds: boolean;

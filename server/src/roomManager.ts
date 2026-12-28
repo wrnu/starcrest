@@ -41,6 +41,10 @@ export class RoomManager {
     return this.rooms.size;
   }
 
+  getMaxRooms(): number {
+    return this.maxRooms;
+  }
+
   getTotalHumans(): number {
     let total = 0;
     for (const r of this.rooms.values()) {

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import {
   decodeClientInput,
@@ -16,6 +17,8 @@ import { MAX_TELEMETRY_BODY_BYTES, TelemetryStore } from './telemetryStore';
 const HEARTBEAT_MS = 15_000;
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
 const ROOM_CREATE_COOLDOWN_MS = 3_000;
+const DEFAULT_MAX_TOTAL_CLIENTS = 256;
+const DEFAULT_MAX_WS_PER_IP = 16;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -37,8 +40,34 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const COMPRESSIBLE_EXTS = new Set([
+  '.html',
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.svg',
+  '.wasm',
+  '.hdr',
+  '.glb',
+  '.ktx2',
+  '.txt',
+]);
+
+export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  // Note: Three.js r172 basis_transcoder.js Emscripten embind blob workers require 'unsafe-eval' + blob:,
+  // and GLTFLoader embedded KTX2 textures fetch object URLs via connect-src blob:/data:.
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: blob: data:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+};
+
 interface ClientSession extends RoomClientSocket {
   ws: WebSocket;
+  clientIp: string;
   isAlive: boolean;
   lastPingSentMs: number;
   lastRoomCreateMs: number;
@@ -50,8 +79,13 @@ export interface StarcrestServerOptions {
   host?: string;
   distDir?: string;
   maxRooms?: number;
+  maxTotalClients?: number;
+  maxWsPerIp?: number;
+  allowedOrigins?: string[];
+  trustProxy?: boolean;
   roomCreateCooldownMs?: number;
   telemetryFilePath?: string;
+  disableTelemetry?: boolean;
 }
 
 export interface StarcrestServerHandle {
@@ -60,7 +94,112 @@ export interface StarcrestServerHandle {
   readonly rooms: RoomManager;
   readonly telemetry: TelemetryStore;
   readonly port: number;
+  beginDrain(): void;
   close(): Promise<void>;
+}
+
+export function getClientIp(req: http.IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const xff = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(xff) ? xff[0] : xff;
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      const leftmost = raw.split(',')[0]?.trim();
+      if (leftmost) return leftmost;
+    }
+  }
+  return req.socket?.remoteAddress ?? 'unknown';
+}
+
+function parsePositiveIntEnv(name: string, fallback: number): number {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+}
+
+function parseAllowedOrigins(explicit?: string[]): Set<string> | null {
+  const list =
+    explicit ??
+    (process.env.ALLOWED_ORIGINS
+      ? process.env.ALLOWED_ORIGINS.split(',')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+      : []);
+  if (list.length === 0) return null;
+  return new Set(list.map((o) => o.toLowerCase()));
+}
+
+function negotiateEncoding(req: http.IncomingMessage): 'br' | 'gzip' | null {
+  const header = req.headers['accept-encoding'];
+  const raw = Array.isArray(header) ? header.join(',') : header ?? '';
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (/\bbr\b/.test(lower)) return 'br';
+  if (/\bgzip\b/.test(lower)) return 'gzip';
+  return null;
+}
+
+function sendJsonResponse(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders: Record<string, string> = {}
+): void {
+  const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encoding = negotiateEncoding(req);
+  const headers: Record<string, string> = {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Vary: 'Accept-Encoding',
+    ...extraHeaders,
+  };
+
+  if (encoding === 'br') {
+    const compressed = zlib.brotliCompressSync(jsonBuf, {
+      params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+    });
+    headers['Content-Encoding'] = 'br';
+    res.writeHead(status, headers);
+    res.end(compressed);
+    return;
+  }
+  if (encoding === 'gzip') {
+    const compressed = zlib.gzipSync(jsonBuf, { level: 6 });
+    headers['Content-Encoding'] = 'gzip';
+    res.writeHead(status, headers);
+    res.end(compressed);
+    return;
+  }
+  res.writeHead(status, headers);
+  res.end(jsonBuf);
+}
+
+function etagMatches(ifNoneMatch: string | string[] | undefined, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const raw = Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : ifNoneMatch;
+  const parts = raw.split(',').map((s) => s.trim());
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i] === '*' || parts[i] === etag || parts[i] === etag.replace(/^W\//, '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getCacheControlForRel(rel: string): string {
+  if (rel.startsWith('assets/')) {
+    return 'public, max-age=31536000, immutable';
+  }
+  if (
+    rel.startsWith('models/') ||
+    rel.startsWith('textures/') ||
+    rel.startsWith('env/') ||
+    rel.startsWith('decoders/') ||
+    rel.startsWith('audio/')
+  ) {
+    return 'public, max-age=86400';
+  }
+  return 'no-cache';
 }
 
 function rawDataToUint8Array(data: RawData): Uint8Array {
@@ -96,11 +235,24 @@ export function createStarcrestServer(
   options: StarcrestServerOptions = {}
 ): Promise<StarcrestServerHandle> {
   const startedAtMs = Date.now();
-  const telemetry = new TelemetryStore(options.telemetryFilePath);
+  const telemetry = new TelemetryStore(options.telemetryFilePath, options.disableTelemetry);
   const rooms = new RoomManager(options.maxRooms, telemetry);
   const roomCreateCooldownMs = options.roomCreateCooldownMs ?? ROOM_CREATE_COOLDOWN_MS;
   const distDir = resolveDistDir(options.distDir);
+  const trustProxy =
+    options.trustProxy ??
+    String(process.env.TRUST_PROXY ?? '').trim().toLowerCase() === 'true';
+  const maxTotalClients =
+    options.maxTotalClients ??
+    parsePositiveIntEnv('MAX_TOTAL_CLIENTS', DEFAULT_MAX_TOTAL_CLIENTS);
+  const maxWsPerIp =
+    options.maxWsPerIp ?? parsePositiveIntEnv('MAX_WS_PER_IP', DEFAULT_MAX_WS_PER_IP);
+  const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+
   let nextClientNum = 1;
+  let shuttingDown = false;
+  const sessions = new Set<ClientSession>();
+  const wsCountByIp = new Map<string, number>();
 
   const server = http.createServer((req, res) => {
     const method = req.method ?? 'GET';
@@ -108,43 +260,45 @@ export function createStarcrestServer(
     const urlPath = rawUrl.split('?')[0] || '/';
 
     if (method === 'GET' && urlPath === '/health') {
-      const body = JSON.stringify({
-        ok: true,
+      const rssMb = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
+      sendJsonResponse(req, res, 200, {
+        ok: !shuttingDown,
+        shuttingDown,
+        protocolVersion: PROTOCOL_VERSION,
         rooms: rooms.getRoomCount(),
+        maxRooms: rooms.getMaxRooms(),
         players: rooms.getTotalHumans(),
+        totalClients: sessions.size,
         uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
+        memoryRssMb: rssMb,
       });
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(body);
+      return;
+    }
+
+    if (method === 'GET' && urlPath === '/ready') {
+      if (shuttingDown) {
+        sendJsonResponse(req, res, 503, { ready: false, reason: 'shutting_down' });
+      } else {
+        sendJsonResponse(req, res, 200, { ready: true });
+      }
       return;
     }
 
     if (method === 'GET' && urlPath === '/api/rooms') {
-      const body = JSON.stringify({ rooms: rooms.listPublicRooms() });
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(body);
+      sendJsonResponse(req, res, 200, { rooms: rooms.listPublicRooms() });
       return;
     }
 
     if (method === 'GET' && urlPath === '/api/telemetry/summary') {
-      const ip = req.socket.remoteAddress ?? 'unknown';
+      const ip = getClientIp(req, trustProxy);
       if (!telemetry.checkSummaryRateLimit(ip)) {
-        res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: false, error: 'Telemetry summary rate limit exceeded.' }));
+        sendJsonResponse(req, res, 429, {
+          ok: false,
+          error: 'Telemetry summary rate limit exceeded.',
+        });
         return;
       }
-      const body = JSON.stringify(telemetry.getSummary());
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(body);
+      sendJsonResponse(req, res, 200, telemetry.getSummary());
       return;
     }
 
@@ -157,8 +311,10 @@ export function createStarcrestServer(
         totalBytes += chunk.length;
         if (totalBytes > MAX_TELEMETRY_BODY_BYTES) {
           aborted = true;
-          res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: 'Telemetry payload exceeds 64 KiB limit.' }));
+          sendJsonResponse(req, res, 413, {
+            ok: false,
+            error: 'Telemetry payload exceeds 64 KiB limit.',
+          });
           req.destroy();
           return;
         }
@@ -167,23 +323,17 @@ export function createStarcrestServer(
       req.on('end', () => {
         if (aborted) return;
         const rawBody = Buffer.concat(chunks).toString('utf8');
-        const ip = req.socket.remoteAddress ?? 'unknown';
+        const ip = getClientIp(req, trustProxy);
         const result = telemetry.ingestClientJson(rawBody, ip);
         if (!result.ok) {
-          res.writeHead(result.status, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: result.error }));
+          sendJsonResponse(req, res, result.status, { ok: false, error: result.error });
           return;
         }
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-        });
-        res.end(JSON.stringify({ ok: true, id: result.id }));
+        sendJsonResponse(req, res, 200, { ok: true, id: result.id });
       });
       req.on('error', () => {
         if (!res.headersSent) {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: 'Request stream error.' }));
+          sendJsonResponse(req, res, 400, { ok: false, error: 'Request stream error.' });
         }
       });
       return;
@@ -194,57 +344,109 @@ export function createStarcrestServer(
       try {
         decodedPath = decodeURIComponent(urlPath);
       } catch {
-        res.writeHead(400);
+        res.writeHead(400, SECURITY_HEADERS);
         res.end('Bad Request');
         return;
       }
 
       const rel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
       let targetPath = path.resolve(distDir, rel);
+      let effectiveRel = rel;
 
       // Guard against directory traversal
       if (!targetPath.startsWith(distDir + path.sep) && targetPath !== distDir) {
-        res.writeHead(403);
+        res.writeHead(403, SECURITY_HEADERS);
         res.end('Forbidden');
         return;
       }
 
-      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+      let stat: fs.Stats | null = null;
+      try {
+        stat = fs.statSync(targetPath);
+      } catch {
+        stat = null;
+      }
+
+      if (!stat || stat.isDirectory()) {
         // SPA fallback for client routes (e.g. /?room=K7MP) when request has no file extension
         if (!path.extname(rel)) {
           targetPath = path.join(distDir, 'index.html');
-        } else {
-          res.writeHead(404);
-          res.end('Not Found');
-          return;
+          effectiveRel = 'index.html';
+          try {
+            stat = fs.statSync(targetPath);
+          } catch {
+            stat = null;
+          }
         }
+      }
+
+      if (!stat || stat.isDirectory()) {
+        res.writeHead(404, SECURITY_HEADERS);
+        res.end('Not Found');
+        return;
       }
 
       const ext = path.extname(targetPath).toLowerCase();
       const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
-      const isImmutableAsset =
-        rel.startsWith('assets/') || ext === '.glb' || ext === '.ktx2' || ext === '.hdr';
-      res.writeHead(200, {
+      const cacheControl = getCacheControlForRel(effectiveRel);
+      const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+      const compressible = COMPRESSIBLE_EXTS.has(ext);
+      const encoding = compressible ? negotiateEncoding(req) : null;
+
+      if (etagMatches(req.headers['if-none-match'], etag)) {
+        const headers304: Record<string, string> = {
+          ...SECURITY_HEADERS,
+          ETag: etag,
+          'Cache-Control': cacheControl,
+        };
+        if (compressible) headers304.Vary = 'Accept-Encoding';
+        res.writeHead(304, headers304);
+        res.end();
+        return;
+      }
+
+      const respHeaders: Record<string, string> = {
+        ...SECURITY_HEADERS,
         'Content-Type': mime,
-        'Cache-Control': isImmutableAsset
-          ? 'public, max-age=31536000, immutable'
-          : 'no-cache',
-      });
+        'Cache-Control': cacheControl,
+        ETag: etag,
+      };
+      if (compressible) {
+        respHeaders.Vary = 'Accept-Encoding';
+      }
+      if (encoding) {
+        respHeaders['Content-Encoding'] = encoding;
+      } else {
+        respHeaders['Content-Length'] = String(stat.size);
+      }
+
+      res.writeHead(200, respHeaders);
       if (method === 'HEAD') {
         res.end();
         return;
       }
+
       const stream = fs.createReadStream(targetPath);
       stream.on('error', () => {
-        if (!res.headersSent) res.writeHead(500);
+        if (!res.headersSent) res.writeHead(500, SECURITY_HEADERS);
         res.end();
       });
-      stream.pipe(res);
+
+      if (encoding === 'br') {
+        const br = zlib.createBrotliCompress({
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+        });
+        stream.pipe(br).pipe(res);
+      } else if (encoding === 'gzip') {
+        const gz = zlib.createGzip({ level: 6 });
+        stream.pipe(gz).pipe(res);
+      } else {
+        stream.pipe(res);
+      }
       return;
     }
 
-    res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ error: 'Not Found' }));
+    sendJsonResponse(req, res, 404, { error: 'Not Found' });
   });
 
   const wss = new WebSocketServer({
@@ -252,25 +454,49 @@ export function createStarcrestServer(
     maxPayload: MAX_WS_PAYLOAD_BYTES,
   });
 
-  const sessions = new Set<ClientSession>();
-
   server.on('upgrade', (req, socket, head) => {
     const rawUrl = req.url ?? '/';
     const urlPath = rawUrl.split('?')[0];
     if (urlPath !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
+    if (shuttingDown || sessions.size >= maxTotalClients) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (allowedOrigins) {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+      if (!origin || !allowedOrigins.has(origin)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+    const clientIp = getClientIp(req, trustProxy);
+    const activeForIp = wsCountByIp.get(clientIp) ?? 0;
+    if (activeForIp >= maxWsPerIp) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);
     });
   });
 
-  wss.on('connection', (ws: WebSocket) => {
+  wss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
     const clientId = `c${nextClientNum++}`;
+    const clientIp = getClientIp(req, trustProxy);
+    wsCountByIp.set(clientIp, (wsCountByIp.get(clientIp) ?? 0) + 1);
+
     const session: ClientSession = {
       ws,
       clientId,
+      clientIp,
       callsign: 'Pilot',
       pingMs: 0,
       isAlive: true,
@@ -295,6 +521,20 @@ export function createStarcrestServer(
       }
     };
 
+    let cleanedUp = false;
+    const cleanupSession = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      leaveCurrentRoom();
+      sessions.delete(session);
+      const nextCount = (wsCountByIp.get(clientIp) ?? 1) - 1;
+      if (nextCount <= 0) {
+        wsCountByIp.delete(clientIp);
+      } else {
+        wsCountByIp.set(clientIp, nextCount);
+      }
+    };
+
     ws.on('pong', () => {
       session.isAlive = true;
       if (session.lastPingSentMs > 0) {
@@ -305,7 +545,6 @@ export function createStarcrestServer(
       }
     });
 
-    // Kick off an initial WS ping shortly after connect so server knows RTT quickly
     setTimeout(() => {
       if (ws.readyState === WebSocket.OPEN) {
         session.lastPingSentMs = Date.now();
@@ -545,15 +784,8 @@ export function createStarcrestServer(
       }
     });
 
-    ws.on('close', () => {
-      leaveCurrentRoom();
-      sessions.delete(session);
-    });
-
-    ws.on('error', () => {
-      leaveCurrentRoom();
-      sessions.delete(session);
-    });
+    ws.on('close', cleanupSession);
+    ws.on('error', cleanupSession);
   });
 
   const heartbeat = setInterval(() => {
@@ -582,13 +814,18 @@ export function createStarcrestServer(
       server.off('error', reject);
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      const beginDrain = () => {
+        shuttingDown = true;
+      };
       resolve({
         server,
         wss,
         rooms,
         telemetry,
         port: boundPort,
+        beginDrain,
         close: async () => {
+          beginDrain();
           clearInterval(heartbeat);
           for (const s of sessions) {
             try {
@@ -598,6 +835,7 @@ export function createStarcrestServer(
             }
           }
           sessions.clear();
+          wsCountByIp.clear();
           rooms.dispose();
           await telemetry.flush();
           await new Promise<void>((res) => wss.close(() => res()));
@@ -618,9 +856,13 @@ if (isDirectMain) {
   createStarcrestServer()
     .then((handle) => {
       console.log(
-        `[Starcrest] Authoritative server listening on http://0.0.0.0:${handle.port} (WS /ws, health /health)`
+        `[Starcrest] Authoritative server listening on http://0.0.0.0:${handle.port} (WS /ws, health /health, ready /ready)`
       );
+      let exiting = false;
       const shutdown = () => {
+        if (exiting) return;
+        exiting = true;
+        handle.beginDrain();
         void handle.close().finally(() => process.exit(0));
       };
       process.on('SIGINT', shutdown);

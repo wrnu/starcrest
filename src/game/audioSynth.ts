@@ -82,7 +82,19 @@ export type SoundKey =
   | 'repair_kit'
   | 'drop_pickup'
   | 'crater_thud'
-  | 'turret_link';
+  | 'turret_link'
+  | 'vehicle_spawn'
+  | 'vehicle_board'
+  | 'vehicle_eject'
+  | 'vehicle_hover_loop'
+  | 'outpost_capture'
+  | 'sensor_jammer_on'
+  | 'forcefield_pass'
+  | 'missile_lock_warn'
+  | 'music_menu_loop'
+  | 'music_overtime_loop'
+  | 'music_victory'
+  | 'music_defeat';
 
 export interface SoundBank {
   buffers: Map<SoundKey, AudioBuffer[]>;
@@ -180,6 +192,18 @@ function createMono(ctx: BaseAudioContext, durSec: number, fill: (out: Float32Ar
   const len = Math.max(64, Math.floor(durSec * sr));
   const buf = ctx.createBuffer(1, len, sr);
   fill(buf.getChannelData(0), sr);
+  return buf;
+}
+
+function createStereo(
+  ctx: BaseAudioContext,
+  durSec: number,
+  fill: (left: Float32Array, right: Float32Array, sr: number) => void
+): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const len = Math.max(64, Math.floor(durSec * sr));
+  const buf = ctx.createBuffer(2, len, sr);
+  fill(buf.getChannelData(0), buf.getChannelData(1), sr);
   return buf;
 }
 
@@ -1461,6 +1485,235 @@ export function buildSoundBank(ctx: BaseAudioContext): SoundBank {
         out[i] = softClip(sweep * 0.75, 1.2);
       }
       normalizePeak(out, 0.8);
+    }),
+  ]);
+
+  // --- v14 / v15 Vehicles, Outpost, ECM, Force-Field & Missile Lock (STARCREST-096) ---
+  buffers.set('vehicle_spawn', [
+    createMono(ctx, 0.72, (out, sr) => {
+      const rng = mulberry32(8101);
+      const bp = makeBP(620, 1.4, sr);
+      let phase = 0;
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const freq = 140 + 420 * Math.min(1, t / 0.55);
+        phase += (2 * Math.PI * freq) / sr;
+        const env = Math.min(1, t * 14) * Math.exp(-Math.max(0, t - 0.18) * 3.8);
+        const harm = Math.sin(phase) * 0.55 + Math.sin(phase * 2.0) * 0.25 + Math.sin(phase * 1.5) * 0.2;
+        const air = bp(rng() * 2 - 1) * 0.35;
+        out[i] = softClip((harm + air) * env, 1.3);
+      }
+      normalizePeak(out, 0.88);
+    }),
+  ]);
+
+  buffers.set('vehicle_board', [
+    createMono(ctx, 0.42, (out, sr) => {
+      const rng = mulberry32(8111);
+      const lp = makeLP(1400, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const seal = lp(rng() * 2 - 1) * Math.exp(-t * 16) * 0.5;
+        const chime =
+          t > 0.08
+            ? (Math.sin(2 * Math.PI * 520 * (t - 0.08)) * 0.5 +
+                Math.sin(2 * Math.PI * 780 * (t - 0.08)) * 0.35) *
+              Math.exp(-(t - 0.08) * 9.5)
+            : 0;
+        out[i] = softClip(seal + chime, 1.25);
+      }
+      normalizePeak(out, 0.82);
+    }),
+  ]);
+
+  buffers.set('vehicle_eject', [
+    createMono(ctx, 0.44, (out, sr) => {
+      const rng = mulberry32(8123);
+      const bp = makeBP(1150, 1.1, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const pop = Math.sin(2 * Math.PI * (190 * Math.exp(-t * 10) + 48) * t) * Math.exp(-t * 11);
+        const hiss = bp(rng() * 2 - 1) * Math.exp(-t * 7.5) * 0.7;
+        out[i] = softClip(pop * 0.85 + hiss, 1.45);
+      }
+      normalizePeak(out, 0.9);
+    }),
+  ]);
+
+  buffers.set('vehicle_hover_loop', [
+    createMono(ctx, 2.0, (out, sr) => {
+      const rng = mulberry32(8147);
+      const lp = makeLP(420, sr);
+      const bp = makeBP(860, 1.8, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const lfo = 1 + 0.06 * Math.sin(2 * Math.PI * 2.5 * t);
+        const hum =
+          Math.sin(2 * Math.PI * 92 * t) * 0.48 +
+          Math.sin(2 * Math.PI * 184 * t) * 0.28 +
+          Math.sin(2 * Math.PI * 276 * t) * 0.14;
+        const air = lp(rng() * 2 - 1) * 0.45 + bp(rng() * 2 - 1) * 0.18;
+        out[i] = softClip((hum * lfo + air) * 0.75, 1.2);
+      }
+      crossfadeLoop(out, Math.floor(sr * 0.18));
+      normalizePeak(out, 0.76);
+    }),
+  ]);
+
+  buffers.set('outpost_capture', [
+    createMono(ctx, 0.78, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const env = Math.min(1, t * 22) * Math.exp(-t * 3.4);
+        const c1 = Math.sin(2 * Math.PI * 330 * t) * 0.45;
+        const c2 = Math.sin(2 * Math.PI * 495 * t) * 0.35;
+        const c3 = t > 0.12 ? Math.sin(2 * Math.PI * 660 * (t - 0.12)) * Math.exp(-(t - 0.12) * 4.0) * 0.45 : 0;
+        const c4 = t > 0.22 ? Math.sin(2 * Math.PI * 990 * (t - 0.22)) * Math.exp(-(t - 0.22) * 4.8) * 0.35 : 0;
+        out[i] = softClip((c1 + c2) * env + c3 + c4, 1.25);
+      }
+      normalizePeak(out, 0.86);
+    }),
+  ]);
+
+  buffers.set('sensor_jammer_on', [
+    createMono(ctx, 0.38, (out, sr) => {
+      const rng = mulberry32(8171);
+      const bp = makeBP(1850, 2.2, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const sweep = Math.sin(2 * Math.PI * (980 - 520 * Math.min(1, t * 3.2)) * t);
+        const mod = 0.5 + 0.5 * Math.sin(2 * Math.PI * 42 * t);
+        const staticBurst = bp(rng() * 2 - 1) * 0.4;
+        out[i] = softClip((sweep * mod * 0.65 + staticBurst) * Math.exp(-t * 6.5), 1.3);
+      }
+      normalizePeak(out, 0.82);
+    }),
+  ]);
+
+  buffers.set('forcefield_pass', [
+    createMono(ctx, 0.36, (out, sr) => {
+      const rng = mulberry32(8191);
+      const bp = makeBP(2400, 2.6, sr);
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const env = Math.sin(Math.min(1, t / 0.36) * Math.PI);
+        const shimmer =
+          Math.sin(2 * Math.PI * 1120 * t) * 0.32 +
+          Math.sin(2 * Math.PI * 1680 * t) * 0.24 +
+          bp(rng() * 2 - 1) * 0.45;
+        out[i] = softClip(shimmer * env * 0.85, 1.2);
+      }
+      normalizePeak(out, 0.78);
+    }),
+  ]);
+
+  buffers.set('missile_lock_warn', [
+    createMono(ctx, 0.26, (out, sr) => {
+      for (let i = 0; i < out.length; i++) {
+        const t = i / sr;
+        const p1 = t < 0.09 ? Math.sin(2 * Math.PI * 1760 * t) * Math.exp(-t * 14) : 0;
+        const p2 = t >= 0.12 && t < 0.24 ? Math.sin(2 * Math.PI * 2240 * (t - 0.12)) * Math.exp(-(t - 0.12) * 14) : 0;
+        out[i] = softClip((p1 + p2) * 0.85, 1.25);
+      }
+      normalizePeak(out, 0.88);
+    }),
+  ]);
+
+  // --- Dynamic Music & Match Stings (4 stereo tracks) ---
+  buffers.set('music_menu_loop', [
+    createStereo(ctx, 4.0, (left, right, sr) => {
+      const chord = [146.83, 220.0, 293.66, 329.63, 440.0]; // Dsus2 / heroic alpine pad
+      for (let i = 0; i < left.length; i++) {
+        const t = i / sr;
+        const padEnv = 0.72 + 0.28 * Math.sin(2 * Math.PI * 0.25 * t);
+        let l = 0;
+        let r = 0;
+        for (let c = 0; c < chord.length; c++) {
+          const f = chord[c];
+          l += Math.sin(2 * Math.PI * (f * 0.9985) * t + c * 0.5) * (0.22 / (1 + c * 0.2));
+          r += Math.sin(2 * Math.PI * (f * 1.0015) * t + c * 0.9) * (0.22 / (1 + c * 0.2));
+        }
+        const pulse = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * 2.0 * t), 3) * 0.16;
+        const bass = Math.sin(2 * Math.PI * 73.42 * t) * (0.24 + pulse);
+        left[i] = softClip((l * padEnv + bass) * 0.7, 1.15);
+        right[i] = softClip((r * padEnv + bass) * 0.7, 1.15);
+      }
+      crossfadeLoop(left, Math.floor(sr * 0.4));
+      crossfadeLoop(right, Math.floor(sr * 0.4));
+      normalizePeak(left, 0.65);
+      normalizePeak(right, 0.65);
+    }),
+  ]);
+
+  buffers.set('music_overtime_loop', [
+    createStereo(ctx, 2.0, (left, right, sr) => {
+      for (let i = 0; i < left.length; i++) {
+        const t = i / sr;
+        const beat = (t * 4.0) % 1.0;
+        const kick = Math.sin(2 * Math.PI * (110 * Math.exp(-beat * 18) + 42) * beat) * Math.exp(-beat * 12) * 0.42;
+        const bass = Math.sin(2 * Math.PI * (beat < 0.5 ? 82.41 : 98.0) * t) * Math.exp(-beat * 6) * 0.34;
+        const synthL = Math.sin(2 * Math.PI * 329.63 * t) * Math.exp(-((t * 8) % 1) * 9) * 0.24;
+        const synthR = Math.sin(2 * Math.PI * 392.0 * t) * Math.exp(-(((t + 0.0625) * 8) % 1) * 9) * 0.24;
+        left[i] = softClip(kick + bass + synthL, 1.25);
+        right[i] = softClip(kick + bass + synthR, 1.25);
+      }
+      crossfadeLoop(left, Math.floor(sr * 0.12));
+      crossfadeLoop(right, Math.floor(sr * 0.12));
+      normalizePeak(left, 0.75);
+      normalizePeak(right, 0.75);
+    }),
+  ]);
+
+  buffers.set('music_victory', [
+    createStereo(ctx, 4.2, (left, right, sr) => {
+      const notes = [
+        { t0: 0.0, f: 293.66, d: 0.55 },
+        { t0: 0.32, f: 369.99, d: 0.55 },
+        { t0: 0.64, f: 440.0, d: 0.65 },
+        { t0: 1.0, f: 587.33, d: 2.8 },
+      ];
+      for (let i = 0; i < left.length; i++) {
+        const t = i / sr;
+        let l = 0;
+        let r = 0;
+        for (let n = 0; n < notes.length; n++) {
+          const nt = t - notes[n].t0;
+          if (nt < 0) continue;
+          const env = Math.min(1, nt * 24) * Math.exp(-nt / notes[n].d);
+          l += (Math.sin(2 * Math.PI * notes[n].f * nt) + 0.35 * Math.sin(2 * Math.PI * notes[n].f * 1.5 * nt)) * env * 0.35;
+          r += (Math.sin(2 * Math.PI * (notes[n].f * 1.003) * nt) + 0.35 * Math.sin(2 * Math.PI * notes[n].f * 2.0 * nt)) * env * 0.35;
+        }
+        left[i] = softClip(l, 1.2);
+        right[i] = softClip(r, 1.2);
+      }
+      normalizePeak(left, 0.84);
+      normalizePeak(right, 0.84);
+    }),
+  ]);
+
+  buffers.set('music_defeat', [
+    createStereo(ctx, 4.2, (left, right, sr) => {
+      const notes = [
+        { t0: 0.0, f: 293.66, d: 0.85 },
+        { t0: 0.55, f: 261.63, d: 0.9 },
+        { t0: 1.15, f: 220.0, d: 2.6 },
+      ];
+      for (let i = 0; i < left.length; i++) {
+        const t = i / sr;
+        let l = 0;
+        let r = 0;
+        for (let n = 0; n < notes.length; n++) {
+          const nt = t - notes[n].t0;
+          if (nt < 0) continue;
+          const env = Math.min(1, nt * 14) * Math.exp(-nt / notes[n].d);
+          l += (Math.sin(2 * Math.PI * notes[n].f * nt) + 0.4 * Math.sin(2 * Math.PI * (notes[n].f * 0.5) * nt)) * env * 0.38;
+          r += (Math.sin(2 * Math.PI * (notes[n].f * 0.997) * nt) + 0.4 * Math.sin(2 * Math.PI * (notes[n].f * 0.5) * nt)) * env * 0.38;
+        }
+        left[i] = softClip(l, 1.2);
+        right[i] = softClip(r, 1.2);
+      }
+      normalizePeak(left, 0.8);
+      normalizePeak(right, 0.8);
     }),
   ]);
 

@@ -264,14 +264,23 @@ export class TelemetryStore {
   private cachedSummary: TelemetrySummary | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private dirReady = false;
+  private diskDisabled = false;
   private ratePruneCounter = 0;
   private nextId = 1;
 
-  constructor(explicitFilePath?: string) {
-    this.filePath =
-      explicitFilePath ??
-      path.resolve(process.env.STARCREST_TELEMETRY_DIR || 'data', 'telemetry.ndjson');
-    this.loadInitialRecords();
+  constructor(explicitFilePath?: string, disableDisk?: boolean) {
+    const envDisabled =
+      typeof process !== 'undefined' &&
+      String(process.env.DISABLE_TELEMETRY ?? '').trim().toLowerCase() === 'true';
+    this.diskDisabled = Boolean(disableDisk ?? envDisabled);
+    const envDir =
+      (typeof process !== 'undefined' &&
+        (process.env.TELEMETRY_DIR || process.env.STARCREST_TELEMETRY_DIR)) ||
+      'data';
+    this.filePath = explicitFilePath ?? path.resolve(envDir, 'telemetry.ndjson');
+    if (!this.diskDisabled) {
+      this.loadInitialRecords();
+    }
   }
 
   private loadInitialRecords(): void {
@@ -433,6 +442,7 @@ export class TelemetryStore {
     }
     this.cachedSummary = null;
 
+    if (this.diskDisabled) return;
     const line = `${JSON.stringify(record)}\n`;
     this.writeQueue = this.writeQueue
       .then(() => this.appendLineAsync(line))
@@ -442,19 +452,27 @@ export class TelemetryStore {
   }
 
   private async appendLineAsync(line: string): Promise<void> {
-    if (!this.dirReady) {
-      await fs.promises.mkdir(path.dirname(this.filePath), { recursive: true });
-      this.dirReady = true;
-    }
+    if (this.diskDisabled) return;
     try {
-      const st = await fs.promises.stat(this.filePath);
-      if (st.size >= MAX_TELEMETRY_FILE_BYTES) {
-        await fs.promises.rename(this.filePath, `${this.filePath}.1`).catch(() => {});
+      if (!this.dirReady) {
+        await fs.promises.mkdir(path.dirname(this.filePath), { recursive: true });
+        this.dirReady = true;
       }
-    } catch {
-      // File may not exist yet
+      try {
+        const st = await fs.promises.stat(this.filePath);
+        if (st.size >= MAX_TELEMETRY_FILE_BYTES) {
+          await fs.promises.rename(this.filePath, `${this.filePath}.1`).catch(() => {});
+        }
+      } catch {
+        // File may not exist yet
+      }
+      await fs.promises.appendFile(this.filePath, line, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'EACCES' || code === 'EROFS' || code === 'EPERM') {
+        this.diskDisabled = true;
+      }
     }
-    await fs.promises.appendFile(this.filePath, line, 'utf8');
   }
 
   async flush(): Promise<void> {

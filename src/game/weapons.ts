@@ -2396,3 +2396,60 @@ export function stepProjectiles(
 
   return events;
 }
+
+
+/**
+ * Detects incoming homing rocket / turret missile lock-on threats against the local player
+ * or their occupied dropship. Works identically in Solo (exact homingTargetId / homingTargetVehicleId)
+ * and Multiplayer (spatial convergence fallback on fast enemy rockets within 120m & 25° cone).
+ */
+export function detectMissileLockWarning(
+  projectiles: readonly ProjectileState[],
+  localPlayerId: string,
+  localTeam: Team,
+  localPos: Vec3,
+  localVehicleId: number | null = null,
+  localVehiclePos: Vec3 | null = null
+): boolean {
+  const targetX = localVehiclePos ? localVehiclePos.x : localPos.x;
+  const targetY = localVehiclePos ? localVehiclePos.y : localPos.y + 1.0;
+  const targetZ = localVehiclePos ? localVehiclePos.z : localPos.z;
+
+  for (let i = 0; i < projectiles.length; i++) {
+    const p = projectiles[i];
+    if (!p.active || p.team === localTeam) continue;
+
+    // 1. Exact homing target lock (authoritative / solo)
+    if (p.homingTargetId === localPlayerId) {
+      return true;
+    }
+    if (localVehicleId != null && p.homingTargetVehicleId === localVehicleId) {
+      return true;
+    }
+
+    // 2. Spatial convergence fallback (MP snapshot projectiles & homing rockets)
+    const isMissileCandidate =
+      p.turretKind === 'rocket' ||
+      (p.homingTargetId === undefined &&
+        p.homingTargetVehicleId === undefined &&
+        (p.weapon === 'discus' || p.weapon === 'grenade'));
+    if (!isMissileCandidate) continue;
+
+    const speed = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
+    if (speed <= 30) continue;
+    // In MP fallback without explicit turretKind, distinguish fast level homing rockets (>76 m/s or grenade rockets)
+    if (p.turretKind !== 'rocket' && p.weapon === 'discus' && speed < 76) continue;
+
+    const dx = targetX - p.pos.x;
+    const dy = targetY - p.pos.y;
+    const dz = targetZ - p.pos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1.5 || dist > 120) continue;
+
+    const dot = (p.vel.x * dx + p.vel.y * dy + p.vel.z * dz) / (speed * dist);
+    if (dot > 0.906) {
+      return true;
+    }
+  }
+  return false;
+}

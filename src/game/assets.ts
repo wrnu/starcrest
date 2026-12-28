@@ -20,6 +20,10 @@ export type ModelKey =
   | 'weapon_laser'
   | 'weapon_mortar'
   | 'weapon_plasma'
+  | 'weapon_elf'
+  | 'weapon_blaster'
+  | 'weapon_targeter'
+  | 'viewmodel_arms'
   | 'inventory_terminal'
   | 'base_generator'
   | 'base_turret'
@@ -81,6 +85,10 @@ const MODEL_KEYS: ModelKey[] = [
   'weapon_laser',
   'weapon_mortar',
   'weapon_plasma',
+  'weapon_elf',
+  'weapon_blaster',
+  'weapon_targeter',
+  'viewmodel_arms',
   'inventory_terminal',
   'base_generator',
   'base_turret',
@@ -422,6 +430,18 @@ function bindSharedEnvironmentMaterials(
           metalness: 0.85,
           aoIntensity: 0.85,
         });
+      } else if ((name.includes('armorprimary') || name.includes('armorfaction')) && !m.normalMap) {
+        if (shared.mechSteel.normal) {
+          m.normalMap = shared.mechSteel.normal;
+          m.normalScale.set(0.55, 0.55);
+        }
+        if (shared.mechSteel.orm) {
+          m.aoMap = shared.mechSteel.orm;
+          m.aoMapIntensity = 0.85;
+          m.roughnessMap = shared.mechSteel.orm;
+          m.roughness = 0.72;
+        }
+        m.needsUpdate = true;
       }
     }
   });
@@ -797,6 +817,9 @@ export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): bo
     n.includes('lasercyan') ||
     n.includes('mortaremerald') ||
     n.includes('plasmaamber') ||
+    n.includes('elfviolet') ||
+    n.includes('blasterruby') ||
+    n.includes('targeteremerald') ||
     n.includes('statusglow') ||
     n.includes('coreglow') ||
     n.includes('sensorglow') ||

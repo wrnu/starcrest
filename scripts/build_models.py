@@ -2035,6 +2035,147 @@ def build_base_turret():
     export_glb("base_turret.glb")
 
 
+
+
+def build_weapon_elf():
+    """Iconic Tribes ELF Projector — ergonomic receiver, ventral induction battery, curved twin-prong Tesla fork & violet rings."""
+    reset_scene()
+    root = make_empty("WeaponElfRoot", (0, 0, 0))
+    m_ti = _make_v10_mat("BrushedTitanium", (0.60, 0.64, 0.72), metallic=0.86, roughness=0.32)
+    m_carb = _make_v10_mat("CarbonUndersuit", (0.20, 0.22, 0.26), metallic=0.14, roughness=0.78)
+    m_glow = _make_v10_mat("ElfViolet", (0.61, 0.40, 1.0), metallic=0.12, roughness=0.12, emission=(0.61, 0.40, 1.0), emission_strength=3.2)
+
+    parts = [
+        _v10_add_box("ElfStock", (0.068, 0.22, 0.115), (0, -0.18, -0.015), m_carb, bevel=0.009),
+        _v10_add_box("ElfReceiver", (0.095, 0.38, 0.125), (0, 0.08, 0.02), m_ti, bevel=0.012),
+        _v10_add_box("ElfTopSpine", (0.058, 0.34, 0.036), (0, 0.10, 0.092), m_ti, bevel=0.006),
+        _v10_add_box("ElfGrip", (0.046, 0.068, 0.135), (0, -0.02, -0.10), m_carb, rot=(0.24, 0, 0), bevel=0.006),
+        _v10_add_cyl("InductionBattery", 0.044, 0.24, (0, 0.16, -0.068), m_carb, rot=(math.pi / 2, 0, 0), verts=14),
+        _v10_add_box("BatteryCradle", (0.072, 0.20, 0.048), (0, 0.16, -0.042), m_ti, bevel=0.005),
+        _v10_add_cyl("EmitterHub", 0.056, 0.10, (0, 0.31, 0.025), m_ti, rot=(math.pi / 2, 0, 0), verts=16),
+        _v10_add_cyl("ArcCore", 0.028, 0.18, (0, 0.40, 0.025), m_glow, rot=(math.pi / 2, 0, 0), verts=14),
+    ]
+    # Curved twin-prong Tesla tuning fork emitting forward toward MuzzlePoint
+    for side in (-1, 1):
+        parts.append(_v10_add_box(f"ForkBase_{side}", (0.030, 0.14, 0.044), (side * 0.064, 0.38, 0.025), m_ti, rot=(0, 0, -side * 0.26), bevel=0.005))
+        parts.append(_v10_add_box(f"ForkMid_{side}", (0.026, 0.18, 0.036), (side * 0.082, 0.51, 0.025), m_ti, rot=(0, 0, side * 0.08), bevel=0.004))
+        parts.append(_v10_add_box(f"ForkTip_{side}", (0.022, 0.08, 0.028), (side * 0.064, 0.61, 0.025), m_ti, rot=(0, 0, side * 0.38), bevel=0.003))
+        parts.append(_v10_add_cyl(f"ForkNode_{side}", 0.017, 0.055, (side * 0.048, 0.625, 0.025), m_glow, rot=(0, math.pi / 2, 0), verts=12))
+    # Glowing violet transformer rings along the spine
+    for idx, y in enumerate((0.02, 0.12, 0.22, 0.34)):
+        parts.append(_v10_add_cyl(f"TeslaRing_{idx}", 0.060 if idx < 3 else 0.046, 0.018, (0, y, 0.025), m_glow, rot=(math.pi / 2, 0, 0), verts=16))
+
+    _v10_join(parts, "WeaponElfMesh", root)
+    make_empty("MuzzlePoint", (0.0, 0.63, 0.025), root)
+    export_glb("weapon_elf.glb")
+
+
+def build_weapon_blaster():
+    """Sleek Ricochet Blaster carbine — angled prism housing, twin recessed mirror rails, ribbed shroud & ruby crystal."""
+    reset_scene()
+    root = make_empty("WeaponBlasterRoot", (0, 0, 0))
+    m_ti = _make_v10_mat("BrushedTitanium", (0.64, 0.66, 0.72), metallic=0.86, roughness=0.30)
+    m_carb = _make_v10_mat("CarbonUndersuit", (0.19, 0.21, 0.24), metallic=0.14, roughness=0.78)
+    m_glow = _make_v10_mat("BlasterRuby", (1.0, 0.17, 0.40), metallic=0.12, roughness=0.10, emission=(1.0, 0.17, 0.40), emission_strength=3.2)
+
+    parts = [
+        _v10_add_box("BlasterStock", (0.060, 0.22, 0.105), (0, -0.17, -0.015), m_carb, bevel=0.008),
+        _v10_add_box("BlasterBody", (0.088, 0.36, 0.120), (0, 0.06, 0.02), m_ti, bevel=0.011),
+        _v10_add_box("BlasterGrip", (0.044, 0.065, 0.13), (0, -0.02, -0.10), m_carb, rot=(0.24, 0, 0), bevel=0.006),
+        _v10_add_box("BlasterForegrip", (0.064, 0.18, 0.056), (0, 0.25, -0.045), m_carb, bevel=0.006),
+        # Angled prism housing & upper/lower recessed mirror rails
+        _v10_add_box("PrismHousing", (0.098, 0.16, 0.128), (0, 0.24, 0.028), m_ti, rot=(0.08, 0, 0), bevel=0.010),
+        _v10_add_box("MirrorRailTop", (0.046, 0.34, 0.026), (0, 0.41, 0.066), m_ti, bevel=0.004),
+        _v10_add_box("MirrorRailBot", (0.046, 0.32, 0.026), (0, 0.40, -0.012), m_ti, bevel=0.004),
+        # Glowing ruby refraction crystal & emitter channel
+        _v10_add_box("RubyCrystal", (0.042, 0.11, 0.052), (0, 0.25, 0.032), m_glow, rot=(0, math.pi / 4, 0), bevel=0.003),
+        _v10_add_cyl("RubyEmitterCore", 0.018, 0.28, (0, 0.44, 0.028), m_glow, rot=(math.pi / 2, 0, 0), verts=12),
+        _v10_add_box("MuzzleFocusGate", (0.072, 0.045, 0.092), (0, 0.56, 0.028), m_ti, bevel=0.005),
+    ]
+    # Ribbed heat-sink barrel shroud
+    for i in range(5):
+        y = 0.32 + i * 0.052
+        parts.append(_v10_add_box(f"HeatRib_{i}", (0.082, 0.018, 0.086), (0, y, 0.028), m_ti, bevel=0.003))
+    for side in (-1, 1):
+        parts.append(_v10_add_box(f"RubySideStrip_{side}", (0.010, 0.22, 0.014), (side * 0.046, 0.41, 0.028), m_glow, bevel=0.002))
+
+    _v10_join(parts, "WeaponBlasterMesh", root)
+    make_empty("MuzzlePoint", (0.0, 0.585, 0.028), root)
+    export_glb("weapon_blaster.glb")
+
+
+def build_weapon_targeter():
+    """Compact tactical Targeting Laser designator — stubby rangefinder chassis, dual binocular optics, mini telemetry dish & emerald aperture."""
+    reset_scene()
+    root = make_empty("WeaponTargeterRoot", (0, 0, 0))
+    m_ti = _make_v10_mat("BrushedTitanium", (0.58, 0.64, 0.64), metallic=0.84, roughness=0.34)
+    m_carb = _make_v10_mat("CarbonUndersuit", (0.18, 0.21, 0.22), metallic=0.14, roughness=0.78)
+    m_glow = _make_v10_mat("TargeterEmerald", (0.28, 1.0, 0.55), metallic=0.12, roughness=0.10, emission=(0.28, 1.0, 0.55), emission_strength=3.0)
+
+    parts = [
+        _v10_add_box("TgtChassis", (0.115, 0.30, 0.115), (0, 0.06, 0.02), m_ti, bevel=0.012),
+        _v10_add_box("TgtButtPad", (0.075, 0.14, 0.095), (0, -0.14, -0.005), m_carb, bevel=0.008),
+        _v10_add_box("TgtGrip", (0.046, 0.065, 0.13), (0, -0.02, -0.095), m_carb, rot=(0.24, 0, 0), bevel=0.006),
+        _v10_add_box("TgtForeGrip", (0.074, 0.15, 0.052), (0, 0.22, -0.042), m_carb, bevel=0.006),
+        # Dual binocular optic pods + emerald lenses
+        _v10_add_cyl("OpticPodL", 0.036, 0.24, (-0.044, 0.24, 0.042), m_ti, rot=(math.pi / 2, 0, 0), verts=16),
+        _v10_add_cyl("OpticPodR", 0.036, 0.24, (0.044, 0.24, 0.042), m_ti, rot=(math.pi / 2, 0, 0), verts=16),
+        _v10_add_cyl("OpticLensL", 0.026, 0.018, (-0.044, 0.36, 0.042), m_glow, rot=(math.pi / 2, 0, 0), verts=14),
+        _v10_add_cyl("OpticLensR", 0.026, 0.018, (0.044, 0.36, 0.042), m_glow, rot=(math.pi / 2, 0, 0), verts=14),
+        # Central designator barrel & emerald aperture
+        _v10_add_cyl("LaserBarrel", 0.024, 0.28, (0, 0.29, 0.005), m_ti, rot=(math.pi / 2, 0, 0), verts=14),
+        _v10_add_cyl("ApertureLens", 0.020, 0.020, (0, 0.43, 0.005), m_glow, rot=(math.pi / 2, 0, 0), verts=14),
+        # Top mini-telemetry dish & rangefinder mast
+        _v10_add_box("DishBracket", (0.034, 0.06, 0.05), (0, 0.08, 0.095), m_ti, bevel=0.004),
+        _v10_add_cyl("TelemetryDish", 0.046, 0.018, (0, 0.10, 0.135), m_ti, rot=(0.85, 0, 0), verts=14),
+        _v10_add_cyl("DishFeed", 0.008, 0.045, (0, 0.125, 0.145), m_glow, rot=(0.85, 0, 0), verts=10),
+        _v10_add_box("StatusStrip", (0.062, 0.016, 0.016), (0, -0.095, 0.065), m_glow, bevel=0.002),
+    ]
+    _v10_join(parts, "WeaponTargeterMesh", root)
+    make_empty("MuzzlePoint", (0.0, 0.445, 0.005), root)
+    export_glb("weapon_targeter.glb")
+
+
+def build_viewmodel_arms():
+    """Sculpted 1P armored trigger & foregrip gauntlets/forearms (3 shared materials = 3 primitives, team-liveried)."""
+    reset_scene()
+    root = make_empty("ViewmodelArmsRoot", (0, 0, 0))
+    m_primary = _make_v10_mat("ArmorPrimary", (0.72, 0.76, 0.82), metallic=0.38, roughness=0.38)
+    m_faction = _make_v10_mat("ArmorFaction", (0.78, 0.22, 0.26), metallic=0.34, roughness=0.36)
+    m_carb = _make_v10_mat("CarbonUndersuit", (0.18, 0.20, 0.24), metallic=0.14, roughness=0.78)
+
+    parts = [
+        # --- RIGHT TRIGGER GAUNTLET & FOREARM ---
+        # Carbon glove palm & curled fingers around pistol grip
+        _v10_add_box("R_Palm", (0.066, 0.085, 0.056), (0.008, -0.032, -0.086), m_carb, rot=(0.20, 0, -0.06), bevel=0.008),
+        _v10_add_box("R_Fingers", (0.058, 0.044, 0.068), (-0.016, 0.005, -0.096), m_carb, rot=(0.24, 0.12, 0), bevel=0.007),
+        _v10_add_box("R_Thumb", (0.024, 0.054, 0.026), (-0.026, -0.018, -0.056), m_carb, rot=(-0.15, 0.30, 0), bevel=0.005),
+        # Armored backhand & knuckle guard (faction war-paint + primary shell)
+        _v10_add_box("R_BackPlate", (0.072, 0.076, 0.026), (0.022, -0.042, -0.062), m_faction, rot=(0.22, -0.10, -0.18), bevel=0.006),
+        _v10_add_box("R_KnuckleGuard", (0.066, 0.026, 0.024), (0.014, -0.002, -0.066), m_primary, rot=(0.20, 0, -0.14), bevel=0.005),
+        # Wrist joint & articulated armored forearm bracer angling cleanly to lower-right
+        _v10_add_cyl("R_WristJoint", 0.038, 0.075, (0.034, -0.112, -0.116), m_carb, rot=(1.22, 0.0, -0.24), verts=12),
+        _v10_add_box("R_BracerCore", (0.096, 0.220, 0.086), (0.074, -0.245, -0.168), m_primary, rot=(0.34, 0.0, -0.24), bevel=0.012),
+        _v10_add_box("R_BracerVane", (0.032, 0.185, 0.056), (0.118, -0.238, -0.156), m_faction, rot=(0.34, 0.0, -0.24), bevel=0.007),
+        _v10_add_box("R_BracerCuff", (0.106, 0.044, 0.096), (0.046, -0.148, -0.132), m_faction, rot=(0.34, 0.0, -0.24), bevel=0.006),
+
+        # --- LEFT SUPPORT FOREGRIP GAUNTLET & FOREARM ---
+        # Carbon glove cupping under foregrip
+        _v10_add_box("L_Palm", (0.072, 0.088, 0.046), (-0.026, 0.215, -0.076), m_carb, rot=(-0.10, 0.36, 0.32), bevel=0.008),
+        _v10_add_box("L_Fingers", (0.068, 0.058, 0.036), (0.012, 0.242, -0.064), m_carb, rot=(0.05, 0.22, 0.48), bevel=0.007),
+        _v10_add_box("L_Thumb", (0.024, 0.060, 0.026), (-0.048, 0.235, -0.048), m_carb, rot=(0.12, -0.25, 0.20), bevel=0.005),
+        # Outer armored gauntlet shield plate
+        _v10_add_box("L_BackPlate", (0.028, 0.082, 0.064), (-0.064, 0.198, -0.076), m_faction, rot=(-0.12, 0.42, 0.26), bevel=0.006),
+        # Left wrist joint & angled forearm sweeping toward lower-left
+        _v10_add_cyl("L_WristJoint", 0.038, 0.082, (-0.082, 0.125, -0.112), m_carb, rot=(1.18, 0.0, 0.62), verts=12),
+        _v10_add_box("L_BracerCore", (0.094, 0.245, 0.086), (-0.172, -0.015, -0.174), m_primary, rot=(0.36, 0.0, 0.62), bevel=0.012),
+        _v10_add_box("L_BracerVane", (0.034, 0.195, 0.054), (-0.218, -0.002, -0.162), m_faction, rot=(0.36, 0.0, 0.62), bevel=0.007),
+        _v10_add_box("L_BracerCuff", (0.104, 0.044, 0.094), (-0.108, 0.088, -0.128), m_faction, rot=(0.36, 0.0, 0.62), bevel=0.006),
+    ]
+    _v10_join(parts, "ViewmodelArmsMesh", root)
+    export_glb("viewmodel_arms.glb")
+
+
 def main():
     print("=" * 96)
     print("Starcrest v3 (STARCREST-011) — Environment & Base PBR Asset Pipeline | Blender", bpy.app.version_string)
@@ -2061,6 +2202,11 @@ def main():
         build_weapon_laser()
         build_weapon_mortar()
         build_weapon_plasma()
+    if only in (None, "v15", "weapons"):
+        build_weapon_elf()
+        build_weapon_blaster()
+        build_weapon_targeter()
+        build_viewmodel_arms()
     if only in (None, "v10", "base_systems"):
         build_inventory_terminal()
         build_base_generator()

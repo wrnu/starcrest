@@ -130,6 +130,7 @@ import {
   segmentRampHit,
   solveBallisticIntercept,
   type WeaponEvent,
+  detectMissileLockWarning,
 } from './weapons';
 import {
   GameWorld,
@@ -216,6 +217,10 @@ export class GameEngine {
   private lastMatchSummary: MatchSummaryPayload | null = null;
   private lastSplitDeltaSec: number | null = null;
   private lastMpRematchSec = -1;
+  private missileLockWarning = false;
+  private missileLockWarnCooldown = 0;
+  private forceFieldPassCooldown = 0;
+  private prevLocalForceFieldPos: Vec3 | null = null;
   private localSpectating = false;
   private offlineSpectatorSavedTeam: Team = 'crimson_talon';
   private spectatorCamMode: SpectatorCameraMode = 'follow';
@@ -618,6 +623,7 @@ export class GameEngine {
       this.player.isPlayer = true;
       this.actors = this.sim.actors;
       this.voice.setLocalTeam(this.player.team);
+      this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
       this.bannerText = 'REJOINED MATCH';
       this.bannerTimer = 1.6;
     }
@@ -1231,6 +1237,7 @@ export class GameEngine {
     this.baseSystems = this.sim.baseSystems;
     this.modeState = this.sim.modeState;
     this.voice.setLocalTeam(this.player.team);
+      this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
 
     this.telemetry.reset({
       mode: this.mode,
@@ -1350,6 +1357,7 @@ export class GameEngine {
     if (local) {
       this.player = local;
       this.voice.setLocalTeam(this.player.team);
+      this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
       const localRoster = roster.find((r) => r.actorId === this.localPlayerId);
       if (localRoster?.armorClass && localRoster?.pack) {
         this.confirmPendingMpLoadout(localRoster.armorClass, localRoster.pack);
@@ -1697,6 +1705,7 @@ export class GameEngine {
         this.mpMatchEndNotified = true;
         this.matchOver = true;
         this.lastMpRematchSec = countdownSec;
+        this.sound.playMatchSting(snap.winner === this.player.team ? 'victory' : 'defeat');
         this.exitPointerLockSafe();
         this.flushTelemetry(false);
         const payload = this.getMatchSummary();
@@ -1719,6 +1728,7 @@ export class GameEngine {
       this.mpMatchEndNotified = false;
       this.lastMpRematchSec = -1;
       this.matchOver = false;
+      this.sound.setMusicState('gameplay');
       this.lastMatchSummary = null;
       this.world.vfx.clearAll();
       this.pushFeed(
@@ -1735,8 +1745,16 @@ export class GameEngine {
 
     this.ctf.score.crimson_talon = sample.score.crimson_talon;
     this.ctf.score.azure_spire = sample.score.azure_spire;
+    const wasOvertime = Boolean(this.ctf.overtime);
     this.ctf.matchTimeRemaining = sample.matchTimeRemaining;
+    this.ctf.overtime = Boolean(sample.overtime);
     this.ctf.winner = sample.winner;
+    if (!wasOvertime && this.ctf.overtime) {
+      this.bannerText = 'OVERTIME — SUDDEN DEATH • NEXT SCORE WINS';
+      this.bannerTimer = 4.0;
+      this.pushFeed('OVERTIME — SUDDEN DEATH • NEXT SCORE WINS!', 'alert');
+      this.sound.setMusicState('overtime');
+    }
     if (sample.baseSystems) {
       const bTeams: Team[] = ['crimson_talon', 'azure_spire'];
       for (const bt of bTeams) {
@@ -3013,6 +3031,13 @@ export class GameEngine {
     this.sound.setSettings(partial);
   }
 
+  setMusicState(state: 'menu' | 'gameplay' | 'overtime' | 'none'): void {
+    if (state === 'menu') {
+      this.sound.unlock();
+    }
+    this.sound.setMusicState(state);
+  }
+
   getAudioSettings(): AudioSettings {
     return this.sound.getSettings();
   }
@@ -3063,6 +3088,7 @@ export class GameEngine {
         });
     }
     this.sound.setPaused(false);
+    this.sound.setMusicState(this.ctf.overtime ? 'overtime' : 'gameplay');
     this.refreshTouchControlsMode();
     this.requestPointerLockSafe();
     this.callbacks.onPauseChange(false);
@@ -3328,6 +3354,11 @@ export class GameEngine {
           this.bannerText = `${mev.label} CAPTURED (${this.activeMap.bases[mev.team].shortName})`;
           this.bannerTimer = 2.0;
           this.sound.playFlagCue('capture');
+        } else if (mev.type === 'overtime_start') {
+          this.bannerText = 'OVERTIME — SUDDEN DEATH • NEXT SCORE WINS';
+          this.bannerTimer = 4.0;
+          this.pushFeed('OVERTIME — SUDDEN DEATH • NEXT SCORE WINS!', 'alert');
+          this.sound.setMusicState('overtime');
         } else if (mev.type === 'rabbit_grab') {
           this.pushFeed(`${mev.actorName} IS THE RABBIT — HUNT THEM DOWN!`, 'alert');
           this.bannerText = `${mev.actorName.toUpperCase()} HAS THE RABBIT!`;
@@ -3989,6 +4020,10 @@ export class GameEngine {
         this.paused = true;
         this.accumulator = 0;
         this.sound.setPaused(true);
+        const localWon =
+          ev.winner === this.player.team ||
+          (this.activeSettings.mode === 'time_trial' && this.sim.getMatchSummary().timeTrial?.medal !== 'none');
+        this.sound.playMatchSting(localWon ? 'victory' : 'defeat');
         this.exitPointerLockSafe();
         const payload = this.sim.getMatchSummary(this.loadTimeTrialBest(this.activeMap.id));
         this.lastMatchSummary = payload;
@@ -4034,7 +4069,72 @@ export class GameEngine {
     }
 
     if (this.player.alive) {
-      const surface = getSurfaceType(this.player.pos, this.world.colliders, this.activeMap);
+      // Homing Missile Lock warning detection & throttled cockpit chirp (STARCREST-097)
+    this.missileLockWarnCooldown = Math.max(0, this.missileLockWarnCooldown - dt);
+    const activeVeh =
+      this.player.vehicleId != null
+        ? this.vehicles.find((vh) => vh.id === this.player.vehicleId && vh.active) ?? null
+        : null;
+    if (this.player.alive && !this.localSpectating && !this.matchOver) {
+      this.missileLockWarning = detectMissileLockWarning(
+        this.projectiles,
+        this.player.id,
+        this.player.team,
+        this.player.pos,
+        activeVeh ? activeVeh.id : null,
+        activeVeh ? activeVeh.pos : null
+      );
+      if (this.missileLockWarning && this.missileLockWarnCooldown <= 0 && !(this.mode === 'offline' && this.paused)) {
+        this.sound.playMissileLockWarn();
+        this.missileLockWarnCooldown = 0.42;
+      }
+    } else {
+      this.missileLockWarning = false;
+    }
+
+    // Friendly Armory Force-Field pass shimmer cue (STARCREST-097)
+    this.forceFieldPassCooldown = Math.max(0, this.forceFieldPassCooldown - dt);
+    if (this.player.alive && !this.localSpectating) {
+      if (
+        this.prevLocalForceFieldPos &&
+        this.forceFieldPassCooldown <= 0 &&
+        this.baseSystems.teams[this.player.team]?.generator.online
+      ) {
+        const prev = this.prevLocalForceFieldPos;
+        const curr = this.player.pos;
+        const boxes = this.world.colliders.boxes;
+        for (let bi = 0; bi < boxes.length; bi++) {
+          const b = boxes[bi];
+          if (b.teamGate !== this.player.team) continue;
+          const ffZ = (b.minZ + b.maxZ) * 0.5;
+          const crossedZ = (prev.z - ffZ) * (curr.z - ffZ) <= 0 && Math.abs(curr.z - prev.z) > 1e-4;
+          const midX = (prev.x + curr.x) * 0.5;
+          const midY = (prev.y + curr.y) * 0.5 + 0.9;
+          if (
+            crossedZ &&
+            midX >= b.minX - 0.35 &&
+            midX <= b.maxX + 0.35 &&
+            midY >= b.minY - 0.35 &&
+            midY <= b.maxY + 0.35
+          ) {
+            this.sound.playForceFieldPass();
+            this.forceFieldPassCooldown = 0.45;
+            break;
+          }
+        }
+      }
+      if (!this.prevLocalForceFieldPos) {
+        this.prevLocalForceFieldPos = { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z };
+      } else {
+        this.prevLocalForceFieldPos.x = this.player.pos.x;
+        this.prevLocalForceFieldPos.y = this.player.pos.y;
+        this.prevLocalForceFieldPos.z = this.player.pos.z;
+      }
+    } else {
+      this.prevLocalForceFieldPos = null;
+    }
+
+    const surface = getSurfaceType(this.player.pos, this.world.colliders, this.activeMap);
       const horizSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
 
       if (
@@ -4180,6 +4280,7 @@ export class GameEngine {
       this.paintedTargets = this.sim.paintedTargets;
       this.teamOrders = this.sim.teamOrders;
     this.voice.setLocalTeam(this.player.team);
+      this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
       this.handleSimEvents(events, false);
     } else if (!this.localSpectating) {
       const localPilotedVeh =
@@ -4386,6 +4487,25 @@ export class GameEngine {
       alive: this.player.alive,
       paused: this.mode === 'offline' ? this.paused : false,
       dt,
+      vehicleKind: (() => {
+        const v = this.player.vehicleId != null
+          ? this.vehicles.find((vh) => vh.id === this.player.vehicleId && vh.active)
+          : undefined;
+        return v ? v.kind : null;
+      })(),
+      vehicleSpeedMs: (() => {
+        const v = this.player.vehicleId != null
+          ? this.vehicles.find((vh) => vh.id === this.player.vehicleId && vh.active)
+          : undefined;
+        return v ? Math.hypot(v.vel.x, v.vel.y, v.vel.z) : 0;
+      })(),
+      vehicleBoosting: (() => {
+        const v = this.player.vehicleId != null
+          ? this.vehicles.find((vh) => vh.id === this.player.vehicleId && vh.active)
+          : undefined;
+        return Boolean(v && v.pilotId === this.player.id && (this.mouseRight || this.keys.has(this.keybinds.jetpack) || this.gamepadJet || this.touchJet));
+      })(),
+      mapId: this.activeMap.id,
     });
 
     if (this.repairBeamActiveTimer > 0) {
@@ -4495,6 +4615,7 @@ export class GameEngine {
       dt
     );
     this.world.updateVfx(dt);
+    this.world.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
     this.world.updateViewmodel(
       this.player.weapon,
       dt,
@@ -5520,6 +5641,8 @@ export class GameEngine {
           }
         : null,
       sensorJammed: !this.localSpectating && isActorSensorJammed(this.player, this.actors, this.beacons),
+      overtime: Boolean(this.ctf.overtime),
+      missileLockWarning: this.missileLockWarning,
       basePower: {
         crimsonGeneratorOnline: this.baseSystems.teams.crimson_talon.generator.online,
         crimsonGeneratorHpPct: Math.round((this.baseSystems.teams.crimson_talon.generator.health / this.baseSystems.teams.crimson_talon.generator.maxHealth) * 100),

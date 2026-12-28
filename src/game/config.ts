@@ -947,4 +947,7 @@ export const CTF = {
   RESPAWN_DELAY_SEC: 4.0,
   AIRSHOT_MIN_ALTITUDE: 2.0,
   MAX_HEALTH: 120,
+  OVERTIME_MAX_SEC: 120,
 } as const;
+
+export const OVERTIME_MAX_SEC = 120;

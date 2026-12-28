@@ -1036,6 +1036,7 @@ export class MatchRoom {
       ackInputSeq: 0,
       matchTimeRemaining: this.sim.ctf.matchTimeRemaining,
       matchEnded: this.sim.ctf.winner !== null,
+      overtime: Boolean(this.sim.ctf.overtime),
       winner: this.sim.ctf.winner,
       score: {
         crimson_talon: this.sim.ctf.score.crimson_talon,

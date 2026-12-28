@@ -39,6 +39,7 @@ import {
   ARMOR_CLASSES,
   createDefaultAmmo,
   CTF,
+  OVERTIME_MAX_SEC,
   DEATH_DROPS,
   getActorMaxAmmo,
   getActorMaxBeltGrenades,
@@ -1377,6 +1378,7 @@ export class MatchSimulation {
     tt.speedSamples = 0;
     tt.medal = 'none';
     this.ctf.winner = null;
+    this.ctf.overtime = false;
     this.modeState.winnerActorId = null;
     this.modeState.winnerActorName = null;
     const target = actor ?? this.actors.find((a) => a.controller === 'human') ?? this.actors[0];
@@ -2627,11 +2629,19 @@ export class MatchSimulation {
         this.settings.scoreLimit
       );
       for (let i = 0; i < ctfEvents.length; i++) {
+        const ce = ctfEvents[i];
         outEvents.push({
           ...this.nextEventBase(),
           kind: 'ctf',
-          event: ctfEvents[i],
+          event: ce,
         });
+        if (ce.type === 'overtime_start') {
+          outEvents.push({
+            ...this.nextEventBase(),
+            kind: 'mode',
+            event: { type: 'overtime_start', durationSec: ce.durationSec },
+          });
+        }
       }
       return;
     }
@@ -2837,22 +2847,36 @@ export class MatchSimulation {
         this.modeState.cnhAccum.azure_spire -= add;
         this.ctf.score.azure_spire += add;
       }
-      if (this.ctf.score.crimson_talon >= this.settings.scoreLimit) {
+      if (
+        this.ctf.score.crimson_talon >= this.settings.scoreLimit ||
+        (this.ctf.overtime && this.ctf.score.crimson_talon > this.ctf.score.azure_spire)
+      ) {
         this.declareModeWinner('crimson_talon', null, null, outEvents);
         return;
       }
-      if (this.ctf.score.azure_spire >= this.settings.scoreLimit) {
+      if (
+        this.ctf.score.azure_spire >= this.settings.scoreLimit ||
+        (this.ctf.overtime && this.ctf.score.azure_spire > this.ctf.score.crimson_talon)
+      ) {
         this.declareModeWinner('azure_spire', null, null, outEvents);
         return;
       }
       if (this.ctf.matchTimeRemaining <= 0) {
-        const w: Team | 'draw' =
-          this.ctf.score.crimson_talon > this.ctf.score.azure_spire
-            ? 'crimson_talon'
-            : this.ctf.score.azure_spire > this.ctf.score.crimson_talon
-              ? 'azure_spire'
-              : 'draw';
-        this.declareModeWinner(w, null, null, outEvents);
+        if (this.ctf.score.crimson_talon > this.ctf.score.azure_spire) {
+          this.declareModeWinner('crimson_talon', null, null, outEvents);
+        } else if (this.ctf.score.azure_spire > this.ctf.score.crimson_talon) {
+          this.declareModeWinner('azure_spire', null, null, outEvents);
+        } else if (!this.ctf.overtime) {
+          this.ctf.overtime = true;
+          this.ctf.matchTimeRemaining = OVERTIME_MAX_SEC;
+          outEvents.push({
+            ...this.nextEventBase(),
+            kind: 'mode',
+            event: { type: 'overtime_start', durationSec: OVERTIME_MAX_SEC },
+          });
+        } else {
+          this.declareModeWinner('draw', null, null, outEvents);
+        }
       }
       return;
     }
@@ -2875,22 +2899,36 @@ export class MatchSimulation {
           }
         }
       }
-      if (this.ctf.score.crimson_talon >= this.settings.scoreLimit) {
+      if (
+        this.ctf.score.crimson_talon >= this.settings.scoreLimit ||
+        (this.ctf.overtime && this.ctf.score.crimson_talon > this.ctf.score.azure_spire)
+      ) {
         this.declareModeWinner('crimson_talon', null, null, outEvents);
         return;
       }
-      if (this.ctf.score.azure_spire >= this.settings.scoreLimit) {
+      if (
+        this.ctf.score.azure_spire >= this.settings.scoreLimit ||
+        (this.ctf.overtime && this.ctf.score.azure_spire > this.ctf.score.crimson_talon)
+      ) {
         this.declareModeWinner('azure_spire', null, null, outEvents);
         return;
       }
       if (this.ctf.matchTimeRemaining <= 0) {
-        const w: Team | 'draw' =
-          this.ctf.score.crimson_talon > this.ctf.score.azure_spire
-            ? 'crimson_talon'
-            : this.ctf.score.azure_spire > this.ctf.score.crimson_talon
-              ? 'azure_spire'
-              : 'draw';
-        this.declareModeWinner(w, null, null, outEvents);
+        if (this.ctf.score.crimson_talon > this.ctf.score.azure_spire) {
+          this.declareModeWinner('crimson_talon', null, null, outEvents);
+        } else if (this.ctf.score.azure_spire > this.ctf.score.crimson_talon) {
+          this.declareModeWinner('azure_spire', null, null, outEvents);
+        } else if (!this.ctf.overtime) {
+          this.ctf.overtime = true;
+          this.ctf.matchTimeRemaining = OVERTIME_MAX_SEC;
+          outEvents.push({
+            ...this.nextEventBase(),
+            kind: 'mode',
+            event: { type: 'overtime_start', durationSec: OVERTIME_MAX_SEC },
+          });
+        } else {
+          this.declareModeWinner('draw', null, null, outEvents);
+        }
       }
       return;
     }

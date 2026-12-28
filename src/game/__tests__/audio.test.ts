@@ -519,17 +519,17 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
     return { ctx, createdSources };
   }
 
-  it('ships a valid 43-key neural SFX manifest (v8 + v11) with all MP3 clips present and <= 1.45 MiB', () => {
+  it('ships a valid v15 neural SFX & music manifest (>= 64 keys) with all MP3 clips present and <= 2.25 MiB', () => {
     const manifestPath = path.join(SFX_DIR, 'manifest.json');
     expect(fs.existsSync(manifestPath), 'missing public/audio/sfx/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as SfxManifest;
     expect(manifest.version).toBeGreaterThanOrEqual(1);
     expect(manifest.engine).toBe('stable-audio-3-small-sfx');
-    expect(manifest.keyCount).toBe(43);
+    expect(manifest.keyCount).toBeGreaterThanOrEqual(64);
 
     const entries = Object.entries(manifest.entries);
-    expect(entries.length).toBe(43);
+    expect(entries.length).toBe(manifest.keyCount);
 
     let fileCount = 0;
     let totalBytes = fs.statSync(manifestPath).size;
@@ -547,7 +547,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
     }
 
     expect(manifest.fileCount).toBe(fileCount);
-    expect(totalBytes).toBeLessThanOrEqual(1.45 * 1024 * 1024);
+    expect(totalBytes).toBeLessThanOrEqual(2.25 * 1024 * 1024);
 
     for (const loopKey of [
       'ski_snow_loop',
@@ -557,8 +557,37 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
       'chaingun_spin_loop',
       'wind_alpine_loop',
       'pack_repair_loop',
+      'vehicle_hover_loop',
+      'music_menu_loop',
+      'music_overtime_loop',
     ] as const) {
       expect(manifest.entries[loopKey]?.loop, `${loopKey} must be flagged loop=true`).toBe(true);
+    }
+    for (const reqKey of [
+      'elf_zap',
+      'blaster_fire',
+      'blaster_ricochet',
+      'targeter_paint',
+      'mine_throw',
+      'mine_arm',
+      'mine_disc_boom',
+      'beacon_place',
+      'deploy_place',
+      'repair_kit',
+      'drop_pickup',
+      'crater_thud',
+      'turret_link',
+      'vehicle_spawn',
+      'vehicle_board',
+      'vehicle_eject',
+      'outpost_capture',
+      'sensor_jammer_on',
+      'forcefield_pass',
+      'missile_lock_warn',
+      'music_victory',
+      'music_defeat',
+    ] as const) {
+      expect(manifest.entries[reqKey]?.files?.length ?? 0, `missing neural key ${reqKey}`).toBeGreaterThan(0);
     }
   });
 
@@ -711,7 +740,7 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
       await new Promise((r) => setTimeout(r, 15));
 
       const telOffline = offlineEngine.getTelemetry();
-      expect(telOffline.bankCount).toBe(76);
+      expect(telOffline.bankCount).toBe(88);
       expect(telOffline.sfxPackReady).toBe(false);
       expect(telOffline.sfxSamplesLoaded).toBe(0);
       offlineEngine.setPaused(false);
@@ -837,6 +866,122 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
       engine.updateRepairBeamAudio(true);
       engine.setPaused(true);
       expect(intern.repairBeamGain.gain.value).toBe(0);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+
+
+  it('supports v15 musicVolume bus, setMusicState transitions, playMatchSting, vehicle_hover_loop modulation & biome wind (STARCREST-096)', () => {
+    const { ctx } = createMockDecodeAudioContext();
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+
+    try {
+      const engine = new SoundEngine();
+      expect(engine.getSettings().musicVolume).toBeCloseTo(0.45, 4);
+      engine.unlock();
+
+      const intern = engine as unknown as {
+        musicGain: { gain: { value: number } };
+        musicLoopGain: { gain: { value: number } };
+        musicLoopKey: string | null;
+        musicStingActive: boolean;
+        vehicleHoverGain: { gain: { value: number } };
+        vehicleHoverSource: { playbackRate: { value: number } };
+        windSource: { playbackRate: { value: number } };
+      };
+
+      // Menu music plays smoothly even while paused on Start overlay
+      engine.setMusicState('menu');
+      expect(engine.getMusicState()).toBe('menu');
+      expect(intern.musicLoopKey).toBe('music_menu_loop');
+      expect(intern.musicLoopGain.gain.value).toBeGreaterThan(0.2);
+      expect(intern.musicGain.gain.value).toBeCloseTo(0.45, 4);
+
+      // Gameplay fades music out cleanly
+      engine.setPaused(false);
+      engine.setMusicState('gameplay');
+      expect(engine.getMusicState()).toBe('gameplay');
+      expect(intern.musicLoopGain.gain.value).toBe(0);
+
+      // Overtime engages driving tension loop
+      engine.setMusicState('overtime');
+      expect(intern.musicLoopKey).toBe('music_overtime_loop');
+      expect(intern.musicLoopGain.gain.value).toBeGreaterThan(0.2);
+
+      // Music volume slider updates musicGain cleanly
+      engine.setSettings({ musicVolume: 0.75 });
+      expect(engine.getTelemetry().musicVolume).toBeCloseTo(0.75, 4);
+      expect(intern.musicGain.gain.value).toBeCloseTo(0.75, 4);
+
+      // Victory/Defeat sting silences active loop and activates sting
+      engine.playMatchSting('victory');
+      expect(engine.getMusicState()).toBe('none');
+      expect(intern.musicLoopGain.gain.value).toBe(0);
+      expect(intern.musicStingActive).toBe(true);
+
+      // Vehicle hover loop modulates pitch & gain by hull, speed, and boost + biome wind pitch
+      engine.updateLocalLoops({
+        skiing: false,
+        grounded: false,
+        jetting: false,
+        energy: 100,
+        maxEnergy: 100,
+        speedMs: 55,
+        altitudeY: 40,
+        carveRate: 0,
+        surface: 'snow',
+        chaingunSpinNorm: 0,
+        healing: false,
+        alive: true,
+        paused: false,
+        dt: 1 / 60,
+        vehicleKind: 'scout',
+        vehicleSpeedMs: 55,
+        vehicleBoosting: true,
+        mapId: 'skybridge_canyon',
+      });
+      const scoutPitch = intern.vehicleHoverSource.playbackRate.value;
+      expect(intern.vehicleHoverGain.gain.value).toBeGreaterThan(0.2);
+      expect(intern.windSource.playbackRate.value).toBeCloseTo(0.84, 2);
+
+      engine.updateLocalLoops({
+        skiing: false,
+        grounded: false,
+        jetting: false,
+        energy: 100,
+        maxEnergy: 100,
+        speedMs: 25,
+        altitudeY: 40,
+        carveRate: 0,
+        surface: 'rock',
+        chaingunSpinNorm: 0,
+        healing: false,
+        alive: true,
+        paused: false,
+        dt: 1 / 60,
+        vehicleKind: 'hpc',
+        vehicleSpeedMs: 25,
+        vehicleBoosting: false,
+        mapId: 'sunscorch_basin',
+      });
+      expect(intern.vehicleHoverSource.playbackRate.value).toBeLessThan(scoutPitch - 0.35);
+      expect(intern.windSource.playbackRate.value).toBeCloseTo(0.93, 2);
+
+      // Dedicated cues execute without error
+      expect(() => {
+        engine.playVehicleCue('spawn');
+        engine.playVehicleCue('board');
+        engine.playVehicleCue('eject');
+        engine.playVehicleCue('outpost_flip');
+        engine.playPackCue('sensor_jammer');
+        engine.playForceFieldPass();
+        engine.playMissileLockWarn();
+      }).not.toThrow();
 
       engine.dispose();
     } finally {

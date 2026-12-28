@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: starcrest
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "8080"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: MAX_ROOMS
+        value: "24"
+      - key: MAX_TOTAL_CLIENTS
+        value: "256"
+      - key: MAX_WS_PER_IP
+        value: "16"

@@ -33,6 +33,7 @@ export interface InterpolatedWorldState {
   serverTick: number;
   matchTimeRemaining: number;
   matchEnded: boolean;
+  overtime: boolean;
   winner: Team | 'draw' | null;
   score: Record<Team, number>;
   rematchCountdownSec: number;
@@ -290,6 +291,7 @@ export class SnapshotInterpolator {
         s0.snapshot.matchTimeRemaining +
         (s1.snapshot.matchTimeRemaining - s0.snapshot.matchTimeRemaining) * u,
       matchEnded: s1.snapshot.matchEnded,
+      overtime: Boolean(s1.snapshot.overtime),
       winner: s1.snapshot.winner,
       score: { ...s1.snapshot.score },
       rematchCountdownSec: s1.snapshot.rematchCountdownSec,
@@ -357,6 +359,7 @@ export class SnapshotInterpolator {
       serverTick: s.serverTick,
       matchTimeRemaining: Math.max(0, s.matchTimeRemaining - extraSec),
       matchEnded: s.matchEnded,
+      overtime: Boolean(s.overtime),
       winner: s.winner,
       score: { ...s.score },
       rematchCountdownSec: s.rematchCountdownSec,

@@ -338,6 +338,10 @@ export type ModeEvent =
       type: 'rabbit_return';
     }
   | {
+      type: 'overtime_start';
+      durationSec: number;
+    }
+  | {
       type: 'dnd_structure_scored';
       scoringTeam: Team;
       structureKind: 'generator' | 'radar' | 'turret' | 'terminal';

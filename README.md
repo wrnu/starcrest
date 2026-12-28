@@ -1,62 +1,73 @@
-# Starcrest
+# STARCREST // High-Velocity Ski-Jet Combat
 
-High-velocity 3D WebGL alpine ski-jet Capture the Flag built with TypeScript, Vite, and Three.js.
+**Starcrest** is a high-velocity, browser-native 3D ski-jet arena shooter inspired by 1998 *Starsiege: Tribes*, built with TypeScript, Three.js (WebGL2 + PBR + CSM + N8AO), Web Audio 3D HRTF, and an authoritative Node/WebSocket multiplayer server (`Protocol v5`).
 
-Carve downhill across **Mistfall Valley**, boost over crests with your jetpack, master 50% velocity-inherited projectile combat, and lead **Crimson Talon** against **Azure Spire** in 5v5 CTF.
+---
 
-## Features
-- **Skiing & Jetpack Momentum Physics:** Fixed-timestep (`1/60s`) low-friction skiing with slope-tangent momentum redirection, carving, jetpack thrust/energy recharge, and soft valley boundary pushback.
-- **Velocity-Inherited Weapons (50% inheritance):**
-  - `[1]` **Arc Discus** — High-impulse energy disc launcher supporting disc-boosting and mid-air **SKYSHOT!** direct hits.
-  - `[2]` **Chaingun** — Rapid ballistic rotary cannon with spin-up.
-  - `[3]` **Grenade Launcher** — Single-bounce high-explosive arc launcher.
-- **5v5 Capture the Flag:** Symmetrical Crimson Talon and Azure Spire fortresses with ski ramps, sky beacons, repair pads, flag drop/return/capture rules (first to 5 captures), and role-based ski/jet AI bots (`capper`, `chaser`, `defender`).
-- **Procedural Audio & HUD:** Web Audio API synthesized sound effects, 3D-projected IFF markers, live event feed, `Tab` scoreboard, and `V` Quick-Comms.
+## Core Features (v15)
+
+- **Authentic Tap-to-Ski Momentum Physics:** Press **`Space`** to jump and **tap `Space` repeatedly on landing** to ski down slopes with zero-friction momentum preservation, jetpack carving (`RMB` / `Shift`), and 50% weapon velocity inheritance.
+- **3 Distinct Maps & Biomes:**
+  - **Mistfall Valley** — High-altitude alpine snow peaks, glacial ski bowls, and twin fortified mountain bases.
+  - **Skybridge Canyon** — Twilight volcanic basalt monoliths, elevated central skybridge span, and sheer gorge runs (zero snow).
+  - **Sunscorch Basin** — Arid red-rock sandstone mesas, ochre arroyo bowls, and high-visibility desert sightlines (zero snow).
+- **6 Classic Game Modes + Sudden Death Overtime:**
+  - **Capture the Flag (CTF)**, **Capture & Hold (C&H)**, **Defend & Destroy (D&D)**, **Rabbit**, **Deathmatch (FFA)**, and **Ski Time-Trial**.
+  - Tied CTF, C&H, and D&D matches at `0:00` automatically enter **120-second Sudden Death Overtime** (next score wins immediately), synchronized over `Protocol v5`.
+- **3 Exo-Trooper Armor Classes & 9 Sculpted Weapons:**
+  - **Strider (Light)**, **Vanguard (Medium)**, and **Juggernaut (Heavy)** with distinct sculpted silhouettes, team-colored **1P Armored Gauntlets**, and 3-class loadout customization at Inventory Terminals.
+  - **Arc Discus**, **Chaingun**, **Grenade Launcher**, **Laser Rifle**, **Fusion Mortar**, **Plasma Gun**, **ELF Projector**, **Ricochet Blaster**, and **Targeting Laser** (plus optical zoom scope `[Z]`, ballistic lead caret, and Mortar arc hints).
+- **Tactical Packs, Deployables & Base Warfare:**
+  - **6 Tactical Packs:** Energy, Shield, Repair, Ammo Pack, Sensor Jammer (active ECM stealth), and Field Deployables (Deployable Turret, Remote Inventory Station, Pulse Sensor).
+  - **Proximity Mines (`[X]`)**, **Homing/Waypoint Beacons (`[B]`)**, **Belt Grenades (`[G]`)**, **Repair Kits (`[H]`)**, and **Flag Passing (`[F]`)**.
+  - **Fortified Indoor Bases & Midfield Outpost:** Destructible Base Generators, Armory Force Fields, Inventory Terminals, Base Vehicle Pads, 4 distinct Turret Archetypes (Watchtower Rocket Homing, Watchtower Plasma, Indoor Ricochet Blaster, Outpost Ballistic Mortar), and **Command Circuit (`[O]`)** remote turret piloting & team orders.
+- **Aerial Dropships (`[E]` at Vehicle Pad):**
+  - Flyable **Shrike Scout** (1-seat interceptor), **Valkyrie LPC** (3-seat troop dropship), and **Goliath HPC** (5-seat gunship carrier) with continuous `[Space]` hover-climb, boost thrusters, and seat boarding/eject.
+- **Combat Feedback & Controls:**
+  - **Homing Missile Lock (`⚠ MISSILE LOCK`)** HUD + cockpit radar chirp, friendly Force-Field pass shimmer, momentum-preserving death ragdoll + Killcam, post-match Accolades, full Keybind remapping, **Hardware Gamepad** (with rumble), and **Mobile Touch Controls**.
+- **Studio Neural Audio & Dynamic Music:**
+  - 68-key Stable Audio 3 neural SFX & loop bank + deterministic offline Web Audio procedural fallback, 3D HRTF spatialization with Doppler & canyon reverb, continuous dropship `vehicle_hover_loop`, biome-tuned wind beds, spoken `[V]` quick-comms voice pack, and dynamic **Menu / Overtime / Victory / Defeat** music with persisted volume controls.
+
+---
 
 ## Controls
-| Key | Action |
-|---|---|
-| `W A S D` | Move / Carve |
-| `Mouse` | Look (Pointer Lock) |
-| `Space` (hold) | Ski |
-| `Right-Click` / `Shift` (hold) | Jetpack |
-| `Left-Click` | Fire |
-| `1` / `2` / `3` or `Scroll Wheel` | Switch Weapons |
-| `V` then `S` / `C` / `D` / `T` | Quick-Comms |
-| `Tab` | Scoreboard |
-| `M` | Mute / Unmute Audio |
-| `Esc` | Pause / Settings |
 
-## Development
+| Action | Keyboard / Mouse | Gamepad |
+|---|---|---|
+| Move / Carve | `W A S D` | Left Stick |
+| Jump / **Tap to Ski** / Vehicle Climb | `Space` (tap on landing to ski; hold in vehicle to climb) | `LB` / `A` |
+| Jetpack / Vehicle Boost | `RMB` or `Shift` | `LT` |
+| Fire Weapon | `LMB` | `RT` |
+| Weapons (9 Total) | `1`–`5` or Mouse Wheel | `Y` |
+| Activate Pack / Belt Grenade | `Q` / `G` | `B` / `RB` |
+| Mine / Beacon / Repair Kit | `X` / `B` / `H` | D-Pad |
+| Interact (Terminal / Vehicle / Outpost) | `E` | `X` |
+| Command Circuit / Optical Scope | `O` / `Z` | `View` / `RS` |
+| Pass Flag / 1P-3P Cam / Chat | `F` / `C` / `T` | `X` |
+| Radio Comms / Respawn / Scoreboard | `V` / `K` / `Tab` | D-Pad / `View` |
+| Mute / Telemetry / Pause | `M` / `F3` / `Esc` | `Menu` |
+
+---
+
+## Local Development
+
 ```bash
 npm install
-npm run dev          # Start offline Vite client at http://localhost:5173
-npm run dev:mp       # Start Vite client (:5173) + authoritative 60 Hz WS server (:8080)
-npm test             # Run Vitest physics, weapons, CTF, AI, and multiplayer netcode tests
-npm run build        # Typecheck and create production client bundle in dist/
-npm run server:build # Typecheck and compile authoritative server into server/dist/
-npm run server:start # Run single-origin production server (serves dist/ + /ws + /health on :8080)
+npm run dev        # Client dev server (Vite, offline Solo Skirmish)
+npm run dev:mp     # Client + Authoritative WebSocket Server (Multiplayer)
 ```
 
-## Multiplayer & Single-Container Deployment
-Starcrest v7 runs an authoritative 60 Hz Node.js WebSocket server (`server/`) executing the exact same TypeScript simulation (`src/game/sim.ts`) as offline Solo Skirmish, supporting **5v5 CTF with automatic AI bot backfill** plus **Private "No Bots" duels** (`?room=CODE` invite links, room browser, and synchronized `[V]` tactical voice comms).
+## Build & Test
 
-### Local / LAN Play
 ```bash
-npm run dev:mp
-# Open http://localhost:5173 (or share your LAN IP:5173) -> MULTIPLAYER tab
+npx tsc --noEmit
+npm run server:build
+npm run build
+npm test
 ```
 
-### Single-Container Docker (Fly.io / Railway / Render / VPS)
-```bash
-docker build -t starcrest .
-docker run --rm -p 8080:8080 starcrest
-# Open http://localhost:8080 (health check: http://localhost:8080/health)
-```
-For Fly.io, copy `fly.toml.example` to `fly.toml`, choose your app name/region, and run `fly deploy`.
+## Production Hosting & Deployment
 
-## License
+Starcrest ships as a hardened single-origin production server (`dist/` + `/ws` + `/health` + `/ready`) with Brotli/gzip compression, CSP & HTTP security headers, `ETag`/`304` caching, proxy-aware WebSocket rate/origin guards, and non-root Docker / Fly.io / Render configs.
 
-Starcrest's source code and original assets are licensed under the [MIT License](./LICENSE).
-
-Third-party CC0 1.0 Poly Haven environment/surface textures and bundled runtime decoders (`Basis Universal` under Apache-2.0 and `Meshoptimizer` under MIT) are credited in [ASSETS_ATTRIBUTION.md](./ASSETS_ATTRIBUTION.md).
+See **[DEPLOYMENT.md](./DEPLOYMENT.md)** for full Docker, `docker compose`, Fly.io, Render, Railway, Caddy, and Nginx instructions.

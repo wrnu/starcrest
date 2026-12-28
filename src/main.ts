@@ -248,6 +248,11 @@ const pauseAmbient = document.getElementById('pause-ambient') as HTMLInputElemen
 const startAmbientVal = document.getElementById('start-ambient-val') as HTMLElement;
 const pauseAmbientVal = document.getElementById('pause-ambient-val') as HTMLElement;
 
+const startMusic = document.getElementById('start-music') as HTMLInputElement | null;
+const pauseMusic = document.getElementById('pause-music') as HTMLInputElement | null;
+const startMusicVal = document.getElementById('start-music-val') as HTMLElement | null;
+const pauseMusicVal = document.getElementById('pause-music-val') as HTMLElement | null;
+
 const startSpatial = document.getElementById('start-spatial') as HTMLSelectElement;
 const pauseSpatial = document.getElementById('pause-spatial') as HTMLSelectElement;
 
@@ -290,6 +295,10 @@ function loadStoredAudioSettings(): AudioSettings {
         typeof parsed.ambientVolume === 'number' && Number.isFinite(parsed.ambientVolume)
           ? Math.max(0, Math.min(1, parsed.ambientVolume))
           : DEFAULT_AUDIO_SETTINGS.ambientVolume,
+      musicVolume:
+        typeof parsed.musicVolume === 'number' && Number.isFinite(parsed.musicVolume)
+          ? Math.max(0, Math.min(1, parsed.musicVolume))
+          : DEFAULT_AUDIO_SETTINGS.musicVolume,
       spatialMode: parsed.spatialMode === 'stereo' ? 'stereo' : 'hrtf',
     };
   } catch {
@@ -643,6 +652,7 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
   const mPct = String(Math.round(currentAudio.masterVolume * 100));
   const sPct = String(Math.round(currentAudio.sfxVolume * 100));
   const aPct = String(Math.round(currentAudio.ambientVolume * 100));
+  const muPct = String(Math.round(currentAudio.musicVolume * 100));
 
   startMaster.value = mPct;
   pauseMaster.value = mPct;
@@ -658,6 +668,15 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
   pauseAmbient.value = aPct;
   startAmbientVal.textContent = `${aPct}%`;
   pauseAmbientVal.textContent = `${aPct}%`;
+
+  if (startMusic && pauseMusic) {
+    startMusic.value = muPct;
+    pauseMusic.value = muPct;
+  }
+  if (startMusicVal && pauseMusicVal) {
+    startMusicVal.textContent = `${muPct}%`;
+    pauseMusicVal.textContent = `${muPct}%`;
+  }
 
   startSpatial.value = currentAudio.spatialMode;
   pauseSpatial.value = currentAudio.spatialMode;
@@ -995,6 +1014,12 @@ pauseLeadCaret.addEventListener('change', () => syncLeadIndicator(pauseLeadCaret
 startVisor.addEventListener('change', () => syncVisor(startVisor.checked));
 pauseVisor.addEventListener('change', () => syncVisor(pauseVisor.checked));
 
+startOverlay.addEventListener('pointerdown', () => {
+  if (startOverlay.classList.contains('visible')) {
+    engine?.setMusicState('menu');
+  }
+});
+
 startMaster.addEventListener('input', () =>
   syncAudio({ masterVolume: Number(startMaster.value) / 100 })
 );
@@ -1012,6 +1037,12 @@ startAmbient.addEventListener('input', () =>
 );
 pauseAmbient.addEventListener('input', () =>
   syncAudio({ ambientVolume: Number(pauseAmbient.value) / 100 })
+);
+startMusic?.addEventListener('input', () =>
+  syncAudio({ musicVolume: Number(startMusic.value) / 100 })
+);
+pauseMusic?.addEventListener('input', () =>
+  syncAudio({ musicVolume: Number(pauseMusic.value) / 100 })
 );
 startSpatial.addEventListener('change', () =>
   syncAudio({ spatialMode: startSpatial.value as SpatialAudioMode })

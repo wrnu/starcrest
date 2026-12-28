@@ -56,6 +56,10 @@ const V10_WEAPON_MODELS = [
   'weapon_laser.glb',
   'weapon_mortar.glb',
   'weapon_plasma.glb',
+  'weapon_elf.glb',
+  'weapon_blaster.glb',
+  'weapon_targeter.glb',
+  'viewmodel_arms.glb',
 ];
 
 describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/014)', () => {
@@ -147,6 +151,9 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(isDecorativeNoShadow(mk('VisorGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('TeamAccent'))).toBe(true);
     expect(isDecorativeNoShadow(mk('InteriorLight'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('ElfViolet'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('BlasterRuby'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('TargeterEmerald'))).toBe(true);
   });
 
   it('normalizes PineFoliage to alphaMode=MASK in GLBs and restores depthWrite=true for alphaTest materials', async () => {
@@ -237,6 +244,29 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(glNodes.has('AmmoDrum')).toBe(true);
     expect(glNodes.has('MuzzlePoint')).toBe(true);
     expect(glDoc.getRoot().listMaterials().some((m) => m.getName() === 'CarbonUndersuit')).toBe(true);
+
+    // Verify v15 sculpted weapon GLBs (ELF, Blaster, Targeter) preserve MuzzlePoint & TEXCOORD_0,
+    // and viewmodel_arms.glb stays <= 3 primitives with team-colored armor materials (STARCREST-095)
+    for (const wFile of ['weapon_elf.glb', 'weapon_blaster.glb', 'weapon_targeter.glb']) {
+      const wDoc = await io.read(path.join(MODELS_DIR, wFile));
+      const wNodes = new Set(wDoc.getRoot().listNodes().map((n) => n.getName()));
+      expect(wNodes.has('MuzzlePoint'), `${wFile} missing MuzzlePoint`).toBe(true);
+      const wPrims = wDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+      expect(wPrims.length, `${wFile} primitive count`).toBeLessThanOrEqual(3);
+      for (const prim of wPrims) {
+        expect(prim.getAttribute('TEXCOORD_0'), `${wFile} missing TEXCOORD_0`).not.toBeNull();
+      }
+    }
+    const armsDoc = await io.read(path.join(MODELS_DIR, 'viewmodel_arms.glb'));
+    const armsPrims = armsDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+    expect(armsPrims.length, 'viewmodel_arms.glb must stay <= 3 primitives').toBeLessThanOrEqual(3);
+    const armsMats = new Set(armsDoc.getRoot().listMaterials().map((m) => m.getName()));
+    expect(armsMats.has('ArmorPrimary')).toBe(true);
+    expect(armsMats.has('ArmorFaction')).toBe(true);
+    expect(armsMats.has('CarbonUndersuit')).toBe(true);
+    for (const prim of armsPrims) {
+      expect(prim.getAttribute('TEXCOORD_0'), 'viewmodel_arms.glb missing TEXCOORD_0').not.toBeNull();
+    }
 
     const towerDoc = await io.read(path.join(MODELS_DIR, 'base_tower.glb'));
     const towerNodes = new Set(towerDoc.getRoot().listNodes().map((n) => n.getName()));

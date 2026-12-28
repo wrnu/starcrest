@@ -1,8 +1,8 @@
 {
   "version": 1,
   "engine": "stable-audio-3-small-sfx",
-  "keyCount": 43,
-  "fileCount": 92,
+  "keyCount": 68,
+  "fileCount": 122,
   "entries": {
     "fire_discus": {
       "loop": false,
@@ -353,6 +353,187 @@
         "audio/sfx/blue_plate_chime_01.mp3",
         "audio/sfx/blue_plate_chime_02.mp3"
       ]
+    },
+    "elf_zap": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/elf_zap_01.mp3",
+        "audio/sfx/elf_zap_02.mp3"
+      ]
+    },
+    "blaster_fire": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/blaster_fire_01.mp3",
+        "audio/sfx/blaster_fire_02.mp3"
+      ]
+    },
+    "blaster_ricochet": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/blaster_ricochet_01.mp3",
+        "audio/sfx/blaster_ricochet_02.mp3"
+      ]
+    },
+    "targeter_paint": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/targeter_paint.mp3"
+      ]
+    },
+    "mine_throw": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/mine_throw.mp3"
+      ]
+    },
+    "mine_arm": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/mine_arm.mp3"
+      ]
+    },
+    "mine_disc_boom": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/mine_disc_boom_01.mp3",
+        "audio/sfx/mine_disc_boom_02.mp3"
+      ]
+    },
+    "beacon_place": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/beacon_place.mp3"
+      ]
+    },
+    "deploy_place": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/deploy_place.mp3"
+      ]
+    },
+    "repair_kit": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/repair_kit.mp3"
+      ]
+    },
+    "drop_pickup": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/drop_pickup.mp3"
+      ]
+    },
+    "crater_thud": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/crater_thud_01.mp3",
+        "audio/sfx/crater_thud_02.mp3"
+      ]
+    },
+    "turret_link": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/turret_link.mp3"
+      ]
+    },
+    "vehicle_spawn": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/vehicle_spawn.mp3"
+      ]
+    },
+    "vehicle_board": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/vehicle_board.mp3"
+      ]
+    },
+    "vehicle_eject": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/vehicle_eject.mp3"
+      ]
+    },
+    "vehicle_hover_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/vehicle_hover_loop.mp3"
+      ]
+    },
+    "outpost_capture": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/outpost_capture.mp3"
+      ]
+    },
+    "sensor_jammer_on": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/sensor_jammer_on.mp3"
+      ]
+    },
+    "forcefield_pass": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/forcefield_pass.mp3"
+      ]
+    },
+    "missile_lock_warn": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/missile_lock_warn.mp3"
+      ]
+    },
+    "music_menu_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/music_menu_loop.mp3"
+      ]
+    },
+    "music_overtime_loop": {
+      "loop": true,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/music_overtime_loop.mp3"
+      ]
+    },
+    "music_victory": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/music_victory.mp3"
+      ]
+    },
+    "music_defeat": {
+      "loop": false,
+      "gainScale": 1.0,
+      "files": [
+        "audio/sfx/music_defeat.mp3"
+      ]
     }
-  }
+  },
+  "v15Mastering": "neural-stem-hybrid+studio-dsp+ffmpeg-lufs"
 }

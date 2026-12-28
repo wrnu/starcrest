@@ -269,6 +269,7 @@ export class HudRenderer {
   private readonly vehiclePadStatusEl: HTMLElement;
   private readonly vehiclePadGridEl: HTMLElement;
   private readonly outpostPillEl: HTMLElement;
+  private readonly missileLockEl: HTMLElement;
   private readonly badgeCamEl: HTMLElement;
   private readonly classBadgeEl: HTMLElement;
   private readonly packRowEl: HTMLElement;
@@ -475,6 +476,7 @@ export class HudRenderer {
       </div>
 
       <div class="hud-panel hud-outpost-pill" id="hud-outpost-pill"></div>
+      <div class="hud-panel hud-missile-lock" id="hud-missile-lock" role="alert">⚠ MISSILE LOCK</div>
 
       <div class="hud-panel hud-vehicle" id="hud-vehicle">
         <div class="veh-header">
@@ -643,6 +645,7 @@ export class HudRenderer {
     this.vehiclePadStatusEl = this.root.querySelector('#vpad-status') as HTMLElement;
     this.vehiclePadGridEl = this.root.querySelector('#vpad-grid') as HTMLElement;
     this.outpostPillEl = this.root.querySelector('#hud-outpost-pill') as HTMLElement;
+    this.missileLockEl = this.root.querySelector('#hud-missile-lock') as HTMLElement;
     this.badgeCamEl = this.root.querySelector('#badge-cam') as HTMLElement;
     this.classBadgeEl = this.root.querySelector('#hud-class-badge') as HTMLElement;
     this.packRowEl = this.root.querySelector('#hud-pack-row') as HTMLElement;
@@ -1496,7 +1499,7 @@ export class HudRenderer {
     } else if (mode === 'cnh') {
       frag.append(
         mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
-        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
+        mkSpan(snap.overtime ? 'mode-timer overtime' : 'mode-timer', snap.overtime ? `OT ${formatTimer(snap.matchTimeRemaining)}` : formatTimer(snap.matchTimeRemaining))
       );
       const pips = document.createElement('div');
       pips.className = 'cp-pip-row';
@@ -1508,7 +1511,7 @@ export class HudRenderer {
     } else if (mode === 'dnd') {
       frag.append(
         mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
-        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining)),
+        mkSpan(snap.overtime ? 'mode-timer overtime' : 'mode-timer', snap.overtime ? `OT ${formatTimer(snap.matchTimeRemaining)}` : formatTimer(snap.matchTimeRemaining)),
         mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`)
       );
       if (snap.dndEnemyStatus) {
@@ -1771,7 +1774,13 @@ export class HudRenderer {
         : 'GEN OFF';
       this.asGenEl.className = snap.basePower.azureGeneratorOnline ? 'gen-pill online' : 'gen-pill offline';
     }
-    this.timerEl.textContent = formatTimer(snap.matchTimeRemaining);
+    if (snap.overtime) {
+      this.timerEl.textContent = `OT ${formatTimer(snap.matchTimeRemaining)}`;
+      this.timerEl.className = 'match-timer overtime';
+    } else {
+      this.timerEl.textContent = formatTimer(snap.matchTimeRemaining);
+      this.timerEl.className = 'match-timer';
+    }
 
     // Multiplayer status pill
     if (snap.net && snap.net.mode === 'multiplayer') {
@@ -1871,6 +1880,13 @@ export class HudRenderer {
       this.outpostPillEl.className = `hud-panel hud-outpost-pill visible ${owner ?? 'neutral'}`;
     } else {
       this.outpostPillEl.className = 'hud-panel hud-outpost-pill';
+    }
+
+    // Homing Missile Lock warning pill (STARCREST-097)
+    if (snap.missileLockWarning && !spectating) {
+      this.missileLockEl.className = 'hud-panel hud-missile-lock visible';
+    } else {
+      this.missileLockEl.className = 'hud-panel hud-missile-lock';
     }
 
     // Vehicle HUD Bar (visible while seated in Scout / LPC / HPC)

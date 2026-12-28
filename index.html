@@ -10,7 +10,7 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23081217'/%3E%3Cpolygon points='32,8 54,50 32,40 10,50' fill='%2345ff9a'/%3E%3Cpolygon points='32,18 42,40 32,35 22,40' fill='%2352e5ff'/%3E%3C/svg%3E"
     />
-    <title>STARCREST // Alpine Ski-Jet CTF</title>
+    <title>STARCREST // High-Velocity Ski-Jet Combat</title>
   </head>
   <body>
     <div id="app">
@@ -21,7 +21,7 @@
       <!-- Start / Title Overlay -->
       <div id="start-overlay" class="overlay visible">
         <div class="overlay-card lobby-card">
-          <div class="eyebrow">HIGH-VELOCITY ALPINE SKI-JET CTF</div>
+          <div class="eyebrow">HIGH-VELOCITY SKI-JET ARENA &bull; 3 MAPS &bull; 6 MODES &bull; MP</div>
           <h1 class="title">STAR<span class="accent">CREST</span></h1>
 
           <div class="lobby-tabs" role="tablist">
@@ -42,15 +42,17 @@
             </p>
             <div class="controls-grid">
               <div><kbd>W A S D</kbd> Move / Carve</div>
-              <div><kbd>Space</kbd> Jump &bull; Tap to Ski</div>
-              <div><kbd>RMB</kbd> / <kbd>Shift</kbd> Jetpack</div>
+              <div><kbd>Space</kbd> Jump &bull; <strong>Tap to Ski</strong> (Climb in Vehicle)</div>
+              <div><kbd>RMB</kbd> / <kbd>Shift</kbd> Jetpack / Boost</div>
               <div><kbd>LMB</kbd> Fire Weapon</div>
-              <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Wheel</kbd> Weapons</div>
-              <div><kbd>Q</kbd> Pack &bull; <kbd>G</kbd> Belt Grenade</div>
-              <div><kbd>E</kbd> Inventory Terminal &bull; <kbd>Z</kbd> Scope</div>
-              <div><kbd>F</kbd> Pass Flag &bull; <kbd>C</kbd> 1P/3P &bull; <kbd>K</kbd> Respawn</div>
-              <div><kbd>V</kbd> Radio &bull; <kbd>Tab</kbd> Scores &bull; <kbd>F3</kbd> Telemetry</div>
-              <div><kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
+              <div><kbd>1&ndash;5</kbd> / <kbd>Wheel</kbd> Weapons (9 Total)</div>
+              <div><kbd>Q</kbd> Pack &bull; <kbd>G</kbd> Grenade</div>
+              <div><kbd>X</kbd> Mine &bull; <kbd>B</kbd> Beacon &bull; <kbd>H</kbd> Kit</div>
+              <div><kbd>E</kbd> Terminal / Vehicle / Outpost</div>
+              <div><kbd>O</kbd> Command Circuit &bull; <kbd>Z</kbd> Scope</div>
+              <div><kbd>F</kbd> Pass Flag &bull; <kbd>C</kbd> 1P/3P &bull; <kbd>T</kbd> Chat</div>
+              <div><kbd>V</kbd> Radio &bull; <kbd>K</kbd> Respawn &bull; <kbd>Tab</kbd> Scores</div>
+              <div><kbd>M</kbd> Mute &bull; <kbd>F3</kbd> Telemetry &bull; <kbd>Esc</kbd> Pause</div>
             </div>
             <div class="controls-gamepad-legend">
               <span class="gp-legend-tag">GAMEPAD</span>
@@ -131,7 +133,7 @@
                 </select>
               </label>
             </div>
-            <div class="settings-row settings-row-4">
+            <div class="settings-row settings-row-5">
               <label>
                 Master <span id="start-master-val">80%</span>
                 <input id="start-master" type="range" min="0" max="100" step="5" value="80" />
@@ -143,6 +145,10 @@
               <label>
                 Ambient <span id="start-ambient-val">65%</span>
                 <input id="start-ambient" type="range" min="0" max="100" step="5" value="65" />
+              </label>
+              <label>
+                Music <span id="start-music-val">45%</span>
+                <input id="start-music" type="range" min="0" max="100" step="5" value="45" />
               </label>
               <label>
                 Spatial Audio
@@ -380,7 +386,7 @@
               </select>
             </label>
           </div>
-          <div class="settings-row settings-row-4">
+          <div class="settings-row settings-row-5">
             <label>
               Master <span id="pause-master-val">80%</span>
               <input id="pause-master" type="range" min="0" max="100" step="5" value="80" />
@@ -392,6 +398,10 @@
             <label>
               Ambient <span id="pause-ambient-val">65%</span>
               <input id="pause-ambient" type="range" min="0" max="100" step="5" value="65" />
+            </label>
+            <label>
+              Music <span id="pause-music-val">45%</span>
+              <input id="pause-music" type="range" min="0" max="100" step="5" value="45" />
             </label>
             <label>
               Spatial Audio

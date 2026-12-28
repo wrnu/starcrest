@@ -28,7 +28,7 @@ import soundfile as sf
 
 MODEL_ID = "mlx-community/stable-audio-3-small-sfx"
 ENGINE_TAG = "stable-audio-3-small-sfx"
-BUDGET_MIB = 2.20
+BUDGET_MIB = 2.25
 SAMPLE_RATE = 44100
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -545,6 +545,287 @@ SFX_SPECS: list[SfxSpec] = [
         eq_filter="highpass=f=220,equalizer=f=2800:t=q:w=1.3:g=2.5,equalizer=f=5400:t=q:w=1.4:g=2.0",
         seed_base=1931, centroid_range=(1100.0, 9200.0),
     ),
+
+    # --- v12A Tactical Weapons, Mines, Beacons, Deployables & Foley (13 keys) ---
+    SfxSpec(
+        key="elf_zap",
+        prompt=(
+            "Crackling high-voltage sci-fi Tesla arc projector electric discharge beam zap, "
+            "sharp violet lightning snap and ionized buzz, tight isolated weapon sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.4, out_dur=0.38, min_dur=0.14,
+        bitrate="80k", target_lufs=-16.0,
+        eq_filter="highpass=f=120,equalizer=f=3200:t=q:w=1.2:g=2.5",
+        seed_base=2011, centroid_range=(700.0, 9000.0),
+    ),
+    SfxSpec(
+        key="blaster_fire",
+        prompt=(
+            "Crisp high-tech sci-fi ruby laser prism blaster carbine shot, snappy crystalline energy pulse "
+            "with bright metallic chirp, tight isolated weapon sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.3, out_dur=0.32, min_dur=0.11,
+        bitrate="80k", target_lufs=-15.5,
+        eq_filter="highpass=f=110,equalizer=f=2600:t=q:w=1.2:g=2.2",
+        seed_base=2063, centroid_range=(700.0, 8800.0),
+    ),
+    SfxSpec(
+        key="blaster_ricochet",
+        prompt=(
+            "Sharp sci-fi laser energy bolt metallic ricochet ping deflecting off armored steel wall, "
+            "high-pitched resonant laser zing, short isolated sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.2, out_dur=0.34, min_dur=0.10,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=220,equalizer=f=4200:t=q:w=1.4:g=2.5",
+        seed_base=2113, centroid_range=(900.0, 9500.0),
+    ),
+    SfxSpec(
+        key="targeter_paint",
+        prompt=(
+            "Tactical military laser target designator lock-on confirmation electronic chirp beep, "
+            "clean precise optical rangefinder telemetry ping, short isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.2, out_dur=0.30, min_dur=0.10,
+        bitrate="80k", target_lufs=-17.0,
+        eq_filter="highpass=f=260,equalizer=f=2400:t=q:w=1.4:g=2.0",
+        seed_base=2161, centroid_range=(800.0, 8500.0),
+    ),
+    SfxSpec(
+        key="mine_throw",
+        prompt=(
+            "Tactical metallic proximity mine frisbee tossed through air, quick mechanical arming flick "
+            "and compact aerodynamic whoosh, dry isolated foley sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.2, out_dur=0.32, min_dur=0.10,
+        bitrate="80k", target_lufs=-17.0,
+        eq_filter="highpass=f=110,equalizer=f=1600:t=q:w=1.2:g=1.8",
+        seed_base=2207, centroid_range=(450.0, 7500.0),
+    ),
+    SfxSpec(
+        key="mine_arm",
+        prompt=(
+            "Sci-fi proximity landmine metallic magnetic lock clack followed by crisp two-tone electronic "
+            "armed status chirp, tight isolated foley sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.3, out_dur=0.38, min_dur=0.14,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=160,equalizer=f=2800:t=q:w=1.3:g=2.0",
+        seed_base=2251, centroid_range=(600.0, 8500.0),
+    ),
+    SfxSpec(
+        key="mine_disc_boom",
+        prompt=(
+            "Massive synchronized sci-fi proximity mine and plasma disc combo detonation explosion, "
+            "thunderous sub-bass shockwave boom with brilliant electric plasma burst, isolated sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=2.4, out_dur=1.05, min_dur=0.45,
+        bitrate="96k", target_lufs=-14.0,
+        eq_filter="highpass=f=32,equalizer=f=75:t=q:w=1.0:g=3.5,equalizer=f=2200:t=q:w=1.2:g=2.0",
+        seed_base=2297, centroid_range=(280.0, 6500.0),
+    ),
+    SfxSpec(
+        key="beacon_place",
+        prompt=(
+            "Futuristic tactical holographic waypoint beacon deployed onto ground, metallic anchor clamp "
+            "with rising crystalline hologram activation chime, isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.4, out_dur=0.44, min_dur=0.18,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=140,equalizer=f=2200:t=q:w=1.2:g=2.0",
+        seed_base=2347, centroid_range=(550.0, 8200.0),
+    ),
+    SfxSpec(
+        key="deploy_place",
+        prompt=(
+            "Heavy armored sci-fi field turret or inventory station unfolding and locking onto metal deck, "
+            "solid hydraulic thump and mechanical servo latch, tight isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.5, out_dur=0.48, min_dur=0.20,
+        bitrate="80k", target_lufs=-16.0,
+        eq_filter="highpass=f=55,equalizer=f=140:t=q:w=1.1:g=2.5,equalizer=f=1800:t=q:w=1.3:g=1.8",
+        seed_base=2393, centroid_range=(350.0, 7200.0),
+    ),
+    SfxSpec(
+        key="repair_kit",
+        prompt=(
+            "Sci-fi portable nano-repair medkit injection hiss and uplifting harmonic healing synth chime, "
+            "clean futuristic armor restoration sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.5, out_dur=0.52, min_dur=0.22,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=140,equalizer=f=2400:t=q:w=1.2:g=2.0",
+        seed_base=2441, centroid_range=(600.0, 8200.0),
+    ),
+    SfxSpec(
+        key="drop_pickup",
+        prompt=(
+            "Crisp tactical ammo supply crate pickup, metallic magazine snap and brief upbeat electronic "
+            "resupply confirmation chime, short isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.2, out_dur=0.30, min_dur=0.10,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=150,equalizer=f=2600:t=q:w=1.3:g=2.0",
+        seed_base=2477, centroid_range=(600.0, 8200.0),
+    ),
+    SfxSpec(
+        key="crater_thud",
+        prompt=(
+            "Heavy armored sci-fi trooper high-velocity hard slam impact cratering into rocky ground, "
+            "deep heavy body armor crunch and earth impact thud, isolated sound effect, no music"
+        ),
+        variants=2, loop=False, gen_dur=1.5, out_dur=0.48, min_dur=0.18,
+        bitrate="80k", target_lufs=-15.0,
+        eq_filter="highpass=f=35,equalizer=f=85:t=q:w=1.0:g=3.0",
+        seed_base=2531, centroid_range=(220.0, 4800.0),
+    ),
+    SfxSpec(
+        key="turret_link",
+        prompt=(
+            "Sci-fi command circuit remote turret uplink handshake, crisp digital telemetry sweep "
+            "and optical camera engagement click, short isolated UI sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.3, out_dur=0.40, min_dur=0.15,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=180,equalizer=f=2200:t=q:w=1.3:g=2.2",
+        seed_base=2579, centroid_range=(600.0, 8400.0),
+    ),
+
+    # --- v14 / v15 Vehicles, Outpost, ECM, Force-Field & Missile Lock (8 keys) ---
+    SfxSpec(
+        key="vehicle_spawn",
+        prompt=(
+            "Futuristic sci-fi dropship materializing on holographic vehicle pad, resonant energy beam materialize "
+            "and VTOL turbine spool-up whoosh, isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=2.0, out_dur=0.85, min_dur=0.35,
+        bitrate="80k", target_lufs=-15.5,
+        eq_filter="highpass=f=45,equalizer=f=180:t=q:w=1.1:g=2.2,equalizer=f=2400:t=q:w=1.2:g=1.8",
+        seed_base=2621, centroid_range=(350.0, 7600.0),
+    ),
+    SfxSpec(
+        key="vehicle_board",
+        prompt=(
+            "Sci-fi fighter dropship cockpit hydraulic canopy sealing shut with crisp avionics power-up chime, "
+            "tight mechanical lock and electronic startup tone, isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.5, out_dur=0.52, min_dur=0.20,
+        bitrate="80k", target_lufs=-16.0,
+        eq_filter="highpass=f=80,equalizer=f=1800:t=q:w=1.2:g=2.0",
+        seed_base=2671, centroid_range=(450.0, 7800.0),
+    ),
+    SfxSpec(
+        key="vehicle_eject",
+        prompt=(
+            "Explosive pneumatic fighter jet cockpit canopy release hiss and emergency booster ejection launch pop, "
+            "punchy sci-fi air burst, isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.5, out_dur=0.48, min_dur=0.18,
+        bitrate="80k", target_lufs=-15.5,
+        eq_filter="highpass=f=60,equalizer=f=160:t=q:w=1.1:g=2.5,equalizer=f=2600:t=q:w=1.2:g=2.0",
+        seed_base=2719, centroid_range=(450.0, 8200.0),
+    ),
+    SfxSpec(
+        key="vehicle_hover_loop",
+        prompt=(
+            "Continuous steady futuristic sci-fi VTOL hover dropship anti-gravity turbine hum, "
+            "smooth deep jet engine drone with subtle harmonic thrust airflow, uniform steady texture, no music, no voices"
+        ),
+        variants=1, loop=True, gen_dur=7.5, out_dur=4.00, min_dur=3.0,
+        bitrate="80k", target_lufs=-17.5, fade_sec=0.65,
+        eq_filter="highpass=f=42,equalizer=f=145:t=q:w=1.1:g=2.0,lowpass=f=4200",
+        seed_base=2767, centroid_range=(180.0, 4200.0),
+    ),
+    SfxSpec(
+        key="outpost_capture",
+        prompt=(
+            "Resonant futuristic tactical base control switch captured power surge chord, "
+            "deep electromagnetic relay engage with victorious bright harmonic chime, isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=2.0, out_dur=0.90, min_dur=0.35,
+        bitrate="80k", target_lufs=-15.5,
+        eq_filter="highpass=f=55,equalizer=f=220:t=q:w=1.1:g=2.0,equalizer=f=2400:t=q:w=1.2:g=2.0",
+        seed_base=2819, centroid_range=(350.0, 7800.0),
+    ),
+    SfxSpec(
+        key="sensor_jammer_on",
+        prompt=(
+            "Crisp sci-fi electronic countermeasure radar jammer activation scramble pulse, "
+            "filtered digital phase sweep and stealth cloak hum, short isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.4, out_dur=0.45, min_dur=0.16,
+        bitrate="80k", target_lufs=-16.5,
+        eq_filter="highpass=f=140,equalizer=f=2100:t=q:w=1.2:g=2.2",
+        seed_base=2861, centroid_range=(550.0, 8200.0),
+    ),
+    SfxSpec(
+        key="forcefield_pass",
+        prompt=(
+            "Airy sci-fi electrostatic plasma energy doorway forcefield shimmer whoosh as armored soldier steps through, "
+            "crystalline electric curtain ripple, isolated sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.4, out_dur=0.42, min_dur=0.16,
+        bitrate="80k", target_lufs=-17.0,
+        eq_filter="highpass=f=180,equalizer=f=3000:t=q:w=1.3:g=2.2",
+        seed_base=2909, centroid_range=(700.0, 8800.0),
+    ),
+    SfxSpec(
+        key="missile_lock_warn",
+        prompt=(
+            "Urgent fighter jet cockpit radar missile lock-on warning double electronic chirp alarm beep, "
+            "sharp high-contrast military avionics alert tone, tight isolated UI sound effect, no music"
+        ),
+        variants=1, loop=False, gen_dur=1.2, out_dur=0.30, min_dur=0.12,
+        bitrate="80k", target_lufs=-15.5,
+        eq_filter="highpass=f=320,equalizer=f=2600:t=q:w=1.5:g=2.5",
+        seed_base=2957, centroid_range=(900.0, 8500.0),
+    ),
+
+    # --- v15 Dynamic Music & Match Stings (4 stereo tracks) ---
+    SfxSpec(
+        key="music_menu_loop",
+        prompt=(
+            "Atmospheric heroic sci-fi alpine synth orchestral ambient menu music loop, wide shimmering pads, "
+            "subtle deep pulsing analog bass arpeggio, soaring futuristic horizon mood, steady seamless tempo, instrumental, no vocals"
+        ),
+        variants=1, loop=True, stereo=True, gen_dur=19.0, out_dur=15.0, min_dur=10.0,
+        bitrate="96k", target_lufs=-20.0, fade_sec=1.4,
+        eq_filter="highpass=f=35,equalizer=f=120:t=q:w=1.0:g=1.5,lowpass=f=14000",
+        seed_base=3011, centroid_range=(220.0, 6500.0),
+    ),
+    SfxSpec(
+        key="music_overtime_loop",
+        prompt=(
+            "Driving sudden-death futuristic sci-fi arena combat tension pulse music loop, "
+            "tight pulsing synth bass ostinato, urgent cinematic percussion rhythm, high-stakes adrenaline, instrumental, no vocals"
+        ),
+        variants=1, loop=True, stereo=True, gen_dur=14.0, out_dur=10.0, min_dur=8.0,
+        bitrate="80k", target_lufs=-18.0, fade_sec=1.0,
+        eq_filter="highpass=f=38,equalizer=f=100:t=q:w=1.0:g=2.0,lowpass=f=13500",
+        seed_base=3067, centroid_range=(250.0, 6800.0),
+    ),
+    SfxSpec(
+        key="music_victory",
+        prompt=(
+            "Bold triumphant sci-fi synth brass and orchestral fanfare match victory music sting, "
+            "heroic uplifting chord resolution with shimmering tail, clean 4 second cue, instrumental, no vocals"
+        ),
+        variants=1, loop=False, stereo=True, gen_dur=6.0, out_dur=4.4, min_dur=2.8,
+        bitrate="96k", target_lufs=-16.0,
+        eq_filter="highpass=f=38,equalizer=f=140:t=q:w=1.0:g=1.5,equalizer=f=2400:t=q:w=1.2:g=1.5",
+        seed_base=3119, centroid_range=(300.0, 7200.0),
+    ),
+    SfxSpec(
+        key="music_defeat",
+        prompt=(
+            "Solemn resonant sci-fi cinematic synth orchestral match defeat music sting, "
+            "deep minor brass swell resolving into atmospheric dark ambient tail, clean 4 second cue, instrumental, no vocals"
+        ),
+        variants=1, loop=False, stereo=True, gen_dur=6.0, out_dur=4.4, min_dur=2.8,
+        bitrate="96k", target_lufs=-16.0,
+        eq_filter="highpass=f=35,equalizer=f=110:t=q:w=1.0:g=2.0,lowpass=f=11000",
+        seed_base=3169, centroid_range=(200.0, 6000.0),
+    ),
 ]
 
 
@@ -584,16 +865,26 @@ def to_mono(arr: np.ndarray) -> np.ndarray:
 def trim_one_shot(audio: np.ndarray, sr: int, spec: SfxSpec) -> tuple[np.ndarray, dict]:
     """
     Trims a generated one-shot to a crisp < 4ms attack onset and smooth tail fade
-    within [spec.min_dur, spec.out_dur].
+    within [spec.min_dur, spec.out_dur]. Preserves stereo channels when spec.stereo is True.
     """
-    mono = to_mono(audio)
+    if spec.stereo:
+        if audio.ndim == 1:
+            data = np.stack([audio, audio], axis=1).astype(np.float32)
+        else:
+            data = audio[:, :2].astype(np.float32)
+        mono = np.mean(data, axis=1)
+    else:
+        mono = to_mono(audio)
+        data = mono[:, None]
+
     mono = mono - float(np.mean(mono))
+    data = data - np.mean(data, axis=0, keepdims=True)
     peak = float(np.max(np.abs(mono))) if mono.size else 0.0
     if peak < 1e-5:
-        return mono, {"peak": 0.0, "rms": 0.0, "onset_ms": 999.0, "dur": 0.0, "centroid": 0.0}
+        out_empty = data if spec.stereo else mono
+        return out_empty, {"peak": 0.0, "rms": 0.0, "onset_ms": 999.0, "dur": 0.0, "centroid": 0.0}
 
-    # Find crisp onset: first sample exceeding 5% of peak (or 10ms RMS > 6% of peak RMS)
-    frame = max(1, int(0.002 * sr))  # 2ms hops
+    frame = max(1, int(0.002 * sr))
     n_frames = mono.size // frame
     env = np.array(
         [float(np.max(np.abs(mono[i * frame : (i + 1) * frame]))) for i in range(n_frames)],
@@ -607,47 +898,45 @@ def trim_one_shot(audio: np.ndarray, sr: int, spec: SfxSpec) -> tuple[np.ndarray
     else:
         onset_sample = 0
 
-    sliced = mono[onset_sample:]
+    sliced = data[onset_sample:]
     max_samples = int(spec.out_dur * sr)
     min_samples = int(spec.min_dur * sr)
-    if sliced.size > max_samples:
+    if sliced.shape[0] > max_samples:
         sliced = sliced[:max_samples]
 
-    # Trim trailing silence below -48 dB while keeping >= min_samples
+    mono_sl = np.mean(sliced, axis=1)
     tail_thresh = max(0.002, peak * 0.004)
-    active_idx = np.flatnonzero(np.abs(sliced) >= tail_thresh)
+    active_idx = np.flatnonzero(np.abs(mono_sl) >= tail_thresh)
     if active_idx.size > 0:
-        end_sample = min(sliced.size, max(min_samples, int(active_idx[-1]) + int(0.045 * sr)))
+        end_sample = min(sliced.shape[0], max(min_samples, int(active_idx[-1]) + int(0.045 * sr)))
         sliced = sliced[:end_sample]
 
-    # Ensure finite & DC-free
     sliced = np.nan_to_num(sliced, nan=0.0, posinf=0.0, neginf=0.0)
-    sliced = sliced - float(np.mean(sliced))
+    sliced = sliced - np.mean(sliced, axis=0, keepdims=True)
 
-    # Crisp 1.5ms linear fade-in (onset stays < 4ms, zero start click)
-    fade_in = min(int(0.0015 * sr), sliced.size // 8)
+    fade_in = min(int(0.004 * sr if spec.stereo else 0.0015 * sr), sliced.shape[0] // 8)
     if fade_in > 1:
-        sliced[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
+        sliced[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)[:, None]
 
-    # Smooth cosine fade-out (30ms to 110ms depending on clip length)
-    fade_out_sec = min(0.11, max(0.025, (sliced.size / sr) * 0.16))
-    fade_out = min(int(fade_out_sec * sr), sliced.size // 3)
+    fade_out_sec = min(0.35 if spec.stereo else 0.11, max(0.025, (sliced.shape[0] / sr) * 0.16))
+    fade_out = min(int(fade_out_sec * sr), sliced.shape[0] // 3)
     if fade_out > 1:
-        t = np.linspace(0.0, 0.5 * math.pi, fade_out, dtype=np.float32)
+        t = np.linspace(0.0, 0.5 * math.pi, fade_out, dtype=np.float32)[:, None]
         sliced[-fade_out:] *= np.cos(t)
 
-    # Measure onset_ms in the trimmed output
+    out_mono = np.mean(sliced, axis=1)
     out_peak = float(np.max(np.abs(sliced))) if sliced.size else 0.0
     out_rms = float(np.sqrt(np.mean(sliced ** 2))) if sliced.size else 0.0
-    out_hits = np.flatnonzero(np.abs(sliced) >= max(0.01, out_peak * 0.08))
+    out_hits = np.flatnonzero(np.abs(out_mono) >= max(0.01, out_peak * 0.08))
     onset_ms = (float(out_hits[0]) / sr) * 1000.0 if out_hits.size > 0 else 999.0
-    centroid = spectral_centroid_hz(sliced, sr)
+    centroid = spectral_centroid_hz(out_mono, sr)
 
-    return sliced, {
+    out_arr = sliced if spec.stereo else sliced[:, 0]
+    return out_arr, {
         "peak": round(out_peak, 4),
         "rms": round(out_rms, 4),
         "onset_ms": round(onset_ms, 2),
-        "dur": round(sliced.size / float(sr), 3),
+        "dur": round(sliced.shape[0] / float(sr), 3),
         "centroid": round(centroid, 1),
     }
 
@@ -670,7 +959,9 @@ def make_seamless_loop(audio: np.ndarray, sr: int, spec: SfxSpec) -> tuple[np.nd
     fade_n = int(round(spec.fade_sec * sr))
     win_n = loop_n + fade_n
     if n_total < win_n + 64:
-        raise RuntimeError(f"Loop gen too short for {spec.key}: {n_total} < {win_n}")
+        fade_n = min(fade_n, max(int(0.35 * sr), n_total // 8))
+        loop_n = max(int(2.0 * sr), n_total - fade_n - 128)
+        win_n = loop_n + fade_n
 
     # Slide across middle region [0.45s .. end - 0.25s] to avoid generation attack/decay edges
     mono_ref = np.mean(data, axis=1)
