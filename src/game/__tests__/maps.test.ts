@@ -176,4 +176,20 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     for (let i = 0; i < 6; i++) stepActorPhysics(actorHitPier, IDLE_INPUT, PHYSICS.FIXED_DT, col, undefined, undefined, sky);
     expect(actorHitPier.pos.x).toBeLessThan(p0.minX + 0.05);
   });
+
+  it("calibrates distinct linear-space PBR terrain tints across alpine, canyon, and mesa biomes (P1-QA-R3-1)", () => {
+    const alpine = MAPS.mistfall_valley.theme.terrainTintSnow;
+    const canyon = MAPS.skybridge_canyon.theme.terrainTintSnow;
+    const mesa = MAPS.sunscorch_basin.theme.terrainTintSnow;
+
+    // Mistfall remains pure alpine snow [1, 1, 1]
+    expect(alpine).toEqual([1, 1, 1]);
+    // Skybridge Canyon must be cool weathered granite/slate in linear space (not near-white snow)
+    expect(Math.max(...canyon)).toBeLessThan(0.6);
+    expect(canyon[2]).toBeGreaterThan(canyon[0]);
+    // Sunscorch Basin must be warm terracotta/sandstone in linear space (strong R > G > B, low B)
+    expect(mesa[0]).toBeGreaterThan(mesa[1] * 1.5);
+    expect(mesa[1]).toBeGreaterThan(mesa[2] * 1.5);
+    expect(mesa[2]).toBeLessThan(0.2);
+  });
 });

@@ -534,6 +534,7 @@ export class GameEngine {
         this.netClient.sendSpectateToggle(enabled);
       }
       if (enabled) {
+        if (this.terminalMenuOpen) this.closeTerminalMenu();
         this.world.setViewmodelVisible(false);
         this.ensureSpectatorTarget();
       }
@@ -1415,6 +1416,7 @@ export class GameEngine {
         this.world.clearActors();
         this.applyRoster(payload.roster, payload.room);
         if (this.localSpectating) {
+          if (this.terminalMenuOpen) this.closeTerminalMenu();
           this.player = this.createActorShellFromRoster({
             slotId: -1,
             actorId: '__spectator__',
@@ -1446,7 +1448,11 @@ export class GameEngine {
       },
     });
 
-    const modeTag = joined.room.botBackfill ? '5v5 CTF' : 'NO BOTS DUEL';
+    const modeMeta = MODE_META[this.activeSettings.mode];
+    const teamTag = modeMeta.isTeamMode
+      ? `${this.activeSettings.teamSize}v${this.activeSettings.teamSize} ${modeMeta.shortName}`
+      : modeMeta.shortName;
+    const modeTag = joined.room.botBackfill ? teamTag : `NO BOTS ${modeMeta.shortName}`;
     this.pushFeed(
       `Joined ${joined.room.name} [${joined.room.code}] (${modeTag})`,
       'alert'
@@ -2087,7 +2093,7 @@ export class GameEngine {
   }
 
   private toggleTerminal(): void {
-    if (this.commandCircuitOpen) return;
+    if (this.localSpectating || this.commandCircuitOpen) return;
     if (this.terminalMenuOpen) {
       this.closeTerminalMenu();
     } else {
@@ -4317,25 +4323,46 @@ export class GameEngine {
   private buildIffMarkers(): IffMarker[] {
     const markers: IffMarker[] = [];
 
-    const teams: Team[] = ['crimson_talon', 'azure_spire'];
-    for (let i = 0; i < teams.length; i++) {
-      const t = teams[i];
-      const f = this.ctf.flags[t];
-      const flagPos = { x: f.pos.x, y: f.pos.y + 4.8, z: f.pos.z };
+    if (this.activeSettings.mode === 'ctf') {
+      const teams: Team[] = ['crimson_talon', 'azure_spire'];
+      for (let i = 0; i < teams.length; i++) {
+        const t = teams[i];
+        const f = this.ctf.flags[t];
+        const flagPos = { x: f.pos.x, y: f.pos.y + 4.8, z: f.pos.z };
+        const proj = this.world.projectToScreen(flagPos);
+        if (proj.visible) {
+          const dist = Math.hypot(
+            f.pos.x - this.player.pos.x,
+            f.pos.y - this.player.pos.y,
+            f.pos.z - this.player.pos.z
+          );
+          markers.push({
+            id: `flag_${t}`,
+            label: t === 'crimson_talon' ? 'CT FLAG' : 'AS FLAG',
+            distance: dist,
+            screenX: proj.x,
+            screenY: proj.y,
+            kind: t === 'crimson_talon' ? 'flag-crimson' : 'flag-azure',
+          });
+        }
+      }
+    } else if (this.activeSettings.mode === 'rabbit') {
+      const rf = this.ctf.flags.crimson_talon;
+      const flagPos = { x: rf.pos.x, y: rf.pos.y + 4.8, z: rf.pos.z };
       const proj = this.world.projectToScreen(flagPos);
       if (proj.visible) {
         const dist = Math.hypot(
-          f.pos.x - this.player.pos.x,
-          f.pos.y - this.player.pos.y,
-          f.pos.z - this.player.pos.z
+          rf.pos.x - this.player.pos.x,
+          rf.pos.y - this.player.pos.y,
+          rf.pos.z - this.player.pos.z
         );
         markers.push({
-          id: `flag_${t}`,
-          label: t === 'crimson_talon' ? 'CT FLAG' : 'AS FLAG',
+          id: 'flag_rabbit',
+          label: 'RABBIT FLAG',
           distance: dist,
           screenX: proj.x,
           screenY: proj.y,
-          kind: t === 'crimson_talon' ? 'flag-crimson' : 'flag-azure',
+          kind: 'flag-rabbit',
         });
       }
     }
@@ -4698,6 +4725,9 @@ export class GameEngine {
   }
 
   private buildTerminalPrompt(): { visible: boolean; powered: boolean; menuOpen: boolean } {
+    if (this.localSpectating) {
+      return { visible: false, powered: false, menuOpen: false };
+    }
     const hit = findActorTerminal(this.baseSystems, this.player, this.deployables);
     if (!this.player.alive) {
       return { visible: true, powered: true, menuOpen: this.terminalMenuOpen };
@@ -4713,16 +4743,24 @@ export class GameEngine {
     const radarRange = getTeamRadarRange(this.baseSystems, this.player.team);
     const blips: MinimapBlip[] = [];
 
-    blips.push({
-      x: this.ctf.flags.crimson_talon.pos.x,
-      z: this.ctf.flags.crimson_talon.pos.z,
-      kind: 'flag_crimson',
-    });
-    blips.push({
-      x: this.ctf.flags.azure_spire.pos.x,
-      z: this.ctf.flags.azure_spire.pos.z,
-      kind: 'flag_azure',
-    });
+    if (this.activeSettings.mode === 'ctf') {
+      blips.push({
+        x: this.ctf.flags.crimson_talon.pos.x,
+        z: this.ctf.flags.crimson_talon.pos.z,
+        kind: 'flag_crimson',
+      });
+      blips.push({
+        x: this.ctf.flags.azure_spire.pos.x,
+        z: this.ctf.flags.azure_spire.pos.z,
+        kind: 'flag_azure',
+      });
+    } else if (this.activeSettings.mode === 'rabbit') {
+      blips.push({
+        x: this.ctf.flags.crimson_talon.pos.x,
+        z: this.ctf.flags.crimson_talon.pos.z,
+        kind: 'flag_rabbit',
+      });
+    }
     blips.push({
       x: this.baseSystems.teams.crimson_talon.generator.pos.x,
       z: this.baseSystems.teams.crimson_talon.generator.pos.z,

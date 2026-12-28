@@ -662,6 +662,11 @@ kbd {
   font-weight: 700;
 }
 
+.iff-marker.flag-rabbit {
+  color: #ffd24c;
+  font-weight: 700;
+}
+
 .iff-chevron {
   width: 0;
   height: 0;
@@ -3126,9 +3131,9 @@ body.touch-controls-active .terminal-prompt {
 
 .hud-chat {
   position: fixed;
-  left: 16px;
-  bottom: 196px;
-  width: min(360px, 42vw);
+  left: 18px;
+  bottom: 432px;
+  width: min(340px, 38vw);
   display: flex;
   flex-direction: column;
   gap: 5px;

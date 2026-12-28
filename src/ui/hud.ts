@@ -999,8 +999,8 @@ export class HudRenderer {
           ctx.beginPath();
           ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
           ctx.fill();
-        } else if (b.kind === 'flag_crimson' || b.kind === 'flag_azure') {
-          ctx.fillStyle = b.kind === 'flag_crimson' ? '#ff6470' : '#52e5ff';
+        } else if (b.kind === 'flag_crimson' || b.kind === 'flag_azure' || b.kind === 'flag_rabbit') {
+          ctx.fillStyle = b.kind === 'flag_rabbit' ? '#ffd24c' : b.kind === 'flag_crimson' ? '#ff6470' : '#52e5ff';
           ctx.fillRect(sx - 5, sy - 5, 10, 10);
         } else if (b.kind === 'gen_crimson' || b.kind === 'gen_azure') {
           ctx.strokeStyle = b.online ? '#ffdf6b' : '#ff3c4e';
@@ -1158,8 +1158,8 @@ export class HudRenderer {
         ctx.beginPath();
         ctx.arc(sx, sy, 2.8, 0, Math.PI * 2);
         ctx.fill();
-      } else if (b.kind === 'flag_crimson' || b.kind === 'flag_azure') {
-        ctx.fillStyle = b.kind === 'flag_crimson' ? '#ff6470' : '#52e5ff';
+      } else if (b.kind === 'flag_crimson' || b.kind === 'flag_azure' || b.kind === 'flag_rabbit') {
+        ctx.fillStyle = b.kind === 'flag_rabbit' ? '#ffd24c' : b.kind === 'flag_crimson' ? '#ff6470' : '#52e5ff';
         ctx.fillRect(sx - 3, sy - 3, 6, 6);
       } else if (b.kind === 'gen_crimson' || b.kind === 'gen_azure') {
         ctx.strokeStyle = b.online ? '#ffdf6b' : '#ff3c4e';

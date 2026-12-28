@@ -25,6 +25,8 @@ export interface AlpineSurfaceOptions {
   snowRoughness?: number;
   weatheringStrength?: number;
   frostHeight?: number;
+  snowGainUniform?: { value: number };
+  rockTintUniform?: { value: THREE.Vector3 };
 }
 
 function createFallbackArrayTexture(
@@ -259,8 +261,10 @@ export function injectAlpineSurfaceShader(
   const snowRoughness = options.snowRoughness ?? 0.58;
   const weatheringStrength = options.weatheringStrength ?? 0.24;
   const frostHeight = options.frostHeight ?? 1.4;
+  const snowGainUniform = options.snowGainUniform ?? { value: 1.0 };
+  const rockTintUniform = options.rockTintUniform ?? { value: new THREE.Vector3(1, 1, 1) };
 
-  chainOnBeforeCompile(mat, `alpine-snow-v6-${snowMin.toFixed(2)}-${snowStrength.toFixed(2)}`, (shader) => {
+  chainOnBeforeCompile(mat, `alpine-snow-v7-${snowMin.toFixed(2)}-${snowStrength.toFixed(2)}`, (shader) => {
     if (shader.fragmentShader.includes(ALPINE_SNOW_MARKER)) return;
 
     shader.uniforms.uScSnowMin = { value: snowMin };
@@ -269,6 +273,8 @@ export function injectAlpineSurfaceShader(
     shader.uniforms.uScSnowRough = { value: snowRoughness };
     shader.uniforms.uScWeatherStrength = { value: weatheringStrength };
     shader.uniforms.uScFrostHeight = { value: frostHeight };
+    shader.uniforms.uScBiomeSnowGain = snowGainUniform;
+    shader.uniforms.uScBiomeRockTint = rockTintUniform;
 
     if (!shader.vertexShader.includes('varying vec3 vScSurfWorldPos;')) {
       shader.vertexShader = shader.vertexShader
@@ -312,6 +318,8 @@ export function injectAlpineSurfaceShader(
         uniform float uScSnowRough;
         uniform float uScWeatherStrength;
         uniform float uScFrostHeight;
+        uniform float uScBiomeSnowGain;
+        uniform vec3 uScBiomeRockTint;
         float scSurfSnowNoise(vec2 p) {
           return sin(p.x * 0.42 + cos(p.y * 0.37) * 1.3) * 0.55
                + cos(p.y * 0.91 - p.x * 0.63) * 0.45;
@@ -329,10 +337,10 @@ export function injectAlpineSurfaceShader(
         float scStreakPhase = sin((vScSurfWorldPos.x + vScSurfWorldPos.z) * 1.95) * 0.5 + 0.5;
         float scStreakFine = sin((vScSurfWorldPos.x - vScSurfWorldPos.z) * 5.2 + vScSurfWorldPos.y * 0.35) * 0.5 + 0.5;
         float scStreak = smoothstep(0.58, 0.96, scStreakPhase * 0.65 + scStreakFine * 0.35) * scWallMask * uScWeatherStrength;
-        diffuseColor.rgb *= (1.0 - scStreak * 0.32);
-        // Subtle lower-base wind-blown frost dusting near alpine plinth ledges
+        diffuseColor.rgb *= uScBiomeRockTint * (1.0 - scStreak * 0.32);
+        // Subtle lower-base wind-blown frost dusting near alpine plinth ledges (scaled by biome snow gain)
         float scFrostBand = (1.0 - smoothstep(0.0, max(0.2, uScFrostHeight), abs(fract(vScSurfWorldPos.y * 0.08) * 12.5))) * 0.22 * scWallMask;
-        float scSnowTotal = clamp(scTopSnow + scFrostBand, 0.0, 0.95);
+        float scSnowTotal = clamp((scTopSnow + scFrostBand) * uScBiomeSnowGain, 0.0, 0.95);
         vec3 scSnowAlbedo = vec3(0.84, 0.90, 0.97);
         diffuseColor.rgb = mix(diffuseColor.rgb, scSnowAlbedo, scSnowTotal);`
       )
@@ -452,7 +460,7 @@ export function createPhotorealisticTerrainMaterial(
   const tintSnowUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintSnow) };
   const tintRockUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintRock) };
   const tintGrassUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintGrass) };
-  const sparkleGainUniform = { value: initialMap.theme.biome === 'mesa' ? 0.0 : initialMap.theme.biome === 'canyon' ? 0.35 : 1.0 };
+  const sparkleGainUniform = { value: initialMap.theme.biome === 'mesa' ? 0.0 : initialMap.theme.biome === 'canyon' ? 0.20 : 1.0 };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -778,7 +786,7 @@ export function createPhotorealisticTerrainMaterial(
           float skidNoise = sin(relBase.x * 1.4 + sin(relBase.y * 0.6)) * cos(relBase.y * 1.1);
           colConcrete *= (0.94 + 0.06 * skidNoise);
           float rimDrift = smoothstep(uBaseFlatRadius - 5.5, uBaseFlatRadius + 2.8, dBase + apronDriftNoise * 1.4);
-          colConcrete = mix(colConcrete, vec3(0.83, 0.89, 0.96), rimDrift * 0.52);
+          colConcrete = mix(colConcrete, vec3(0.83, 0.89, 0.96) * uTintSnow, rimDrift * 0.52);
         }
 
         vec3 blendedAlbedo = colSnow * wSnow + colRock * wRock + colMeadow * wMeadow + colConcrete * wConcrete;
@@ -793,8 +801,8 @@ export function createPhotorealisticTerrainMaterial(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float rBlend = orhSnow.g * wSnow + orhRock.g * wRock + orhMeadow.g * wMeadow + orhConc.g * wConcrete;
-        // Keep snow softly sheen-lit (0.48..0.68) while rock & meadow stay natural matte
-        float rCalib = mix(rBlend, clamp(rBlend * 0.86, 0.46, 0.72), wSnow);
+        // Keep alpine snow softly sheen-lit (0.48..0.68) while desert sandstone, rock & meadow stay natural matte
+        float rCalib = mix(rBlend, clamp(rBlend * 0.86, 0.46, 0.72), wSnow * uSparkleGain);
         // Tokuyoshi geometric specular AA on terrain normals
         vec3 scTerrDdx = dFdx(vWorldNormal);
         vec3 scTerrDdy = dFdy(vWorldNormal);
@@ -902,7 +910,7 @@ export function createPhotorealisticTerrainMaterial(
       tintRockUniform.value.set(...map.theme.terrainTintRock);
       tintGrassUniform.value.set(...map.theme.terrainTintGrass);
       sparkleGainUniform.value =
-        map.theme.biome === 'mesa' ? 0.0 : map.theme.biome === 'canyon' ? 0.35 : 1.0;
+        map.theme.biome === 'mesa' ? 0.0 : map.theme.biome === 'canyon' ? 0.20 : 1.0;
     },
     dispose: () => {
       material.dispose();

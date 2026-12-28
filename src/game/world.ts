@@ -435,6 +435,10 @@ export class GameWorld {
   private sunSprite: THREE.Sprite | null = null;
   private biomeSkyDome: THREE.Mesh | null = null;
   private biomeSkyMat: THREE.ShaderMaterial | null = null;
+  private readonly biomeSurfaceUniforms = {
+    uScBiomeSnowGain: { value: 1.0 },
+    uScBiomeRockTint: { value: new THREE.Vector3(1, 1, 1) },
+  };
   private baseTrimMaterialRef: THREE.Material | null = null;
   private cpPylonInst: THREE.InstancedMesh | null = null;
   private cpRingInst: THREE.InstancedMesh | null = null;
@@ -717,6 +721,8 @@ export class GameWorld {
           snowMax: 0.84,
           snowStrength: 0.88,
           snowRoughness: 0.56,
+          snowGainUniform: this.biomeSurfaceUniforms.uScBiomeSnowGain,
+          rockTintUniform: this.biomeSurfaceUniforms.uScBiomeRockTint,
         });
       } else if (lower.includes('basetrimsheet')) {
         enhanceMetalPbrMaterial(mat, this.microDetailTex, {
@@ -730,6 +736,7 @@ export class GameWorld {
           snowMax: 0.90,
           snowStrength: 0.62,
           snowRoughness: 0.58,
+          snowGainUniform: this.biomeSurfaceUniforms.uScBiomeSnowGain,
         });
       } else if (
         lower.includes('teamarmor') ||
@@ -895,6 +902,15 @@ export class GameWorld {
     }
     applyThemeToAtmosphereUniforms(this.atmoUniforms, this.sunDir, theme);
     this.terrainMaterialBundle.setMapTheme(map);
+    this.biomeSurfaceUniforms.uScBiomeSnowGain.value =
+      theme.biome === 'mesa' ? 0.0 : theme.biome === 'canyon' ? 0.25 : 1.0;
+    if (theme.biome === 'mesa') {
+      this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(1.55, 0.72, 0.40);
+    } else if (theme.biome === 'canyon') {
+      this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(0.76, 0.78, 0.92);
+    } else {
+      this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(1.0, 1.0, 1.0);
+    }
 
     if (this.sunSprite) {
       this.sunSprite.position.copy(this.sunDir).multiplyScalar(2200);

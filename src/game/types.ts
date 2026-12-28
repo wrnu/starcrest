@@ -464,7 +464,7 @@ export interface IffMarker {
   distance: number;
   screenX: number;
   screenY: number;
-  kind: 'crimson' | 'azure' | 'flag-crimson' | 'flag-azure';
+  kind: 'crimson' | 'azure' | 'flag-crimson' | 'flag-azure' | 'flag-rabbit';
 }
 
 export interface ScoreRow {
@@ -551,6 +551,7 @@ export interface MinimapBlip {
     | 'enemy'
     | 'flag_crimson'
     | 'flag_azure'
+    | 'flag_rabbit'
     | 'gen_crimson'
     | 'gen_azure'
     | 'terminal'
