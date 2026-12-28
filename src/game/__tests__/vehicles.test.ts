@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyArmorClassToActor, PHYSICS } from '../config';
+import { WEAPONS, applyArmorClassToActor, PHYSICS } from '../config';
 import { MatchSimulation } from '../sim';
 import {
   damageVehicle,
@@ -228,5 +228,58 @@ describe('Starcrest v14 Aerial Vehicles & Base Vehicle Pads (STARCREST-085)', ()
     for (let s = 1; s <= 4; s++) {
       expect(VEHICLE_CONFIGS.hpc.seatOffsets[s].y).toBeCloseTo(0.07, 2);
     }
+  });
+
+  it('prevents 2x direct+splash vehicle damage (P1-REV-V14-1), disables pilot zero-drain pack exploit (P1-REV-V14-2), and blocks ELF drain through solid walls (P1-REV-V14-4)', () => {
+    const sim = new MatchSimulation({ seed: 309, teamSize: 2, botBackfill: false, mode: 'ctf' });
+    const pilot = sim.addHumanPlayer('p1', 'Pilot', 'crimson_talon');
+    const enemy = sim.addHumanPlayer('e1', 'Enemy', 'azure_spire');
+    pilot.pack = 'sensor_jammer';
+    pilot.packActive = true;
+
+    const pad = sim.baseSystems.teams.crimson_talon.vehiclePad;
+    pilot.pos = { x: pad.pos.x, y: pad.pos.y, z: pad.pos.z };
+    const spawn = sim.spawnVehicle(pilot.id, 'hpc');
+    expect(spawn.ok).toBe(true);
+    const v = spawn.vehicle!;
+
+    // P1-REV-V14-2: Pilot personal pack is cleared on spawn and stays off while piloting
+    expect(pilot.packActive).toBe(false);
+    pilot.packActive = true;
+    sim.step(PHYSICS.FIXED_DT, new Map([[pilot.id, makeInput({ seq: 1, tick: 1, yaw: v.yaw, pitch: 0 })]]));
+    expect(pilot.packActive).toBe(false);
+
+    // P1-REV-V14-1: Direct Arc Discus hit applies exact 1x WEAPONS.discus.directDamage (90), NOT 2x (180)
+    const hpBefore = v.health;
+    sim.projectiles.push({
+      id: 777,
+      ownerId: enemy.id,
+      team: enemy.team,
+      weapon: 'discus',
+      pos: { x: v.pos.x, y: v.pos.y, z: v.pos.z - 5.0 },
+      prevPos: { x: v.pos.x, y: v.pos.y, z: v.pos.z - 8.0 },
+      vel: { x: 0, y: 0, z: 95 },
+      age: 0.05,
+      maxAge: 3.0,
+      bouncesLeft: 0,
+      active: true,
+    });
+    sim.step(PHYSICS.FIXED_DT, new Map());
+    expect(hpBefore - v.health).toBe(WEAPONS.discus.directDamage);
+
+    // P1-REV-V14-4: ELF drain cannot pass through solid bunker wall
+    const baseZ = sim.map.bases.crimson_talon.center.z;
+    const baseY = sim.map.basePlateauHeight;
+    v.pos = { x: -19.8, y: baseY + 1.5, z: baseZ + 26.0 }; // just outside solid west wall
+    v.energy = 100;
+    const vHpBeforeElf = v.health;
+    enemy.loadoutSlots = ['elf', 'discus', 'chaingun'];
+    enemy.weapon = 'elf';
+    enemy.pos = { x: -13.5, y: baseY, z: baseZ + 26.0 }; // inside bunker behind solid west wall
+    enemy.yaw = Math.PI * 0.5; // facing -x toward vehicle through wall
+    enemy.pitch = 0;
+    sim.step(PHYSICS.FIXED_DT, new Map([[enemy.id, makeInput({ seq: 1, tick: 1, fire: true, yaw: Math.PI * 0.5, pitch: 0 })]]));
+    expect(v.energy).toBe(100);
+    expect(v.health).toBe(vHpBeforeElf);
   });
 });

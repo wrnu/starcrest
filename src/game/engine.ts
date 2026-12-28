@@ -1222,6 +1222,7 @@ export class GameEngine {
     this.player.isPlayer = true;
     this.sim.drainPendingEvents();
 
+    this.world.clearVehicles();
     this.actors = this.sim.actors;
     this.vehicles = this.sim.vehicles;
     this.projectiles = this.sim.projectiles;
@@ -1402,6 +1403,9 @@ export class GameEngine {
     this.actorPool.clear();
     this.pingByActorId.clear();
     this.world.clearActors();
+    this.world.clearVehicles();
+    this.vehicles = [];
+    this.vehiclePadMenuOpen = false;
     this.ctf = createCtfState(this.activeMap, this.activeSettings.timeLimitSec);
     this.baseSystems = createBaseSystemsState(this.activeMap);
     this.modeState = createModeRuntimeState(this.activeSettings.mode, this.activeMap);

@@ -62,6 +62,8 @@ interface ConnectedPlayer {
   lastTokenRefillMs: number;
   lastTeamOrderMs: number;
   lastTurretControlMs: number;
+  lastVehicleInteractMs: number;
+  lastVehicleSpawnMs: number;
   chatTokens: number;
   lastChatRefillMs: number;
 }
@@ -353,6 +355,8 @@ export class MatchRoom {
       lastTokenRefillMs: nowMs,
       lastTeamOrderMs: 0,
       lastTurretControlMs: 0,
+      lastVehicleInteractMs: 0,
+      lastVehicleSpawnMs: 0,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
     });
@@ -593,6 +597,9 @@ export class MatchRoom {
   handleVehicleSpawn(clientId: string, kind: VehicleKind): void {
     const player = this.clients.get(clientId);
     if (!player) return;
+    const nowMs = Date.now();
+    if (nowMs - player.lastVehicleSpawnMs < TURRET_CONTROL_COOLDOWN_MS) return;
+    player.lastVehicleSpawnMs = nowMs;
     const res = this.sim.spawnVehicle(player.actorId, kind);
     if (!res.ok) {
       player.socket.sendJson({
@@ -609,6 +616,14 @@ export class MatchRoom {
   handleVehicleInteract(clientId: string): void {
     const player = this.clients.get(clientId);
     if (!player) return;
+    const actor = this.sim.getActorById(player.actorId);
+    const isSeated = actor?.vehicleId != null;
+    const nowMs = Date.now();
+    // Always allow immediate eject when seated; enforce >=250ms cooldown on boarding/retries to prevent snapshot amplification
+    if (!isSeated && nowMs - player.lastVehicleInteractMs < TURRET_CONTROL_COOLDOWN_MS) {
+      return;
+    }
+    player.lastVehicleInteractMs = nowMs;
     const res = this.sim.interactVehicle(player.actorId);
     if (!res.ok) {
       player.socket.sendJson({

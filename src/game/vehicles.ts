@@ -471,6 +471,7 @@ export function trySpawnVehicle(opts: {
 
   actor.vehicleId = vehicle.id;
   actor.vehicleSeat = 0;
+  actor.packActive = false;
   actor.controlledTurretId = null;
   actor.grounded = false;
   actor.skiing = false;
@@ -556,6 +557,7 @@ export function tryBoardVehicle(
 
   actor.vehicleId = vehicle.id;
   actor.vehicleSeat = seatIndex;
+  if (seatIndex === 0) actor.packActive = false;
   actor.controlledTurretId = null;
   actor.grounded = false;
   actor.skiing = false;

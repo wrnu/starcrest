@@ -255,7 +255,8 @@ export interface StructureDamageHooks {
     baseDamage: number,
     attackerId: string,
     attackerTeam: Team,
-    impactNormal?: Vec3
+    impactNormal?: Vec3,
+    excludeVehicleId?: number | null
   ) => void;
   onVehicleRepairBeam?: (
     actor: ActorState,
@@ -2101,7 +2102,7 @@ function detonateProjectile(
     structureHooks.applyVehicleHit(directVehicleId, cfg.directDamage, proj.ownerId, proj.team);
   }
   if (cfg.splashRadius > 0 && structureHooks?.onVehicleExplosion) {
-    structureHooks.onVehicleExplosion(impactPos, cfg.splashRadius, cfg.directDamage, proj.ownerId, proj.team, impactNormal);
+    structureHooks.onVehicleExplosion(impactPos, cfg.splashRadius, cfg.directDamage, proj.ownerId, proj.team, impactNormal, directVehicleId);
   }
 
   const structMult = cfg.structureDamageMult ?? 1.0;

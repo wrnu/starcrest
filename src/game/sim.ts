@@ -128,6 +128,7 @@ import {
   stepActorPack,
   stepElfBeam,
   hasBlastLineOfSight,
+  hasLineOfSightSegment,
   stepPaintedTargets,
   stepProjectiles,
   stepTargeterBeam,
@@ -1707,10 +1708,11 @@ export class MatchSimulation {
           damageVehicle(v, damage, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules, this.colliders, this.map, activeForceFields);
         }
       },
-      onVehicleExplosion: (pos, radius, baseDamage, attackerId, attackerTeam, impactNormal) => {
+      onVehicleExplosion: (pos, radius, baseDamage, attackerId, attackerTeam, impactNormal, excludeVehicleId) => {
         for (let vi = 0; vi < this.vehicles.length; vi++) {
           const v = this.vehicles[vi];
           if (!v.active || v.health <= 0) continue;
+          if (excludeVehicleId != null && v.id === excludeVehicleId) continue;
           const cfg = VEHICLE_CONFIGS[v.kind];
           const dist = Math.hypot(pos.x - v.pos.x, pos.y - v.pos.y, pos.z - v.pos.z);
           if (
@@ -1772,6 +1774,7 @@ export class MatchSimulation {
           const d = Math.hypot(dx, dy, dz);
           if (d > range + VEHICLE_CONFIGS[v.kind].radius || d < 0.2) continue;
           if ((dx * lx + dy * ly + dz * lz) / d >= 0.85) {
+            if (!hasLineOfSightSegment(origin, v.pos, this.colliders, this.map, actor.team, activeForceFields)) continue;
             v.energy = Math.max(0, v.energy - 38 * stepDt);
             const slow = Math.exp(-1.8 * stepDt);
             v.vel.x *= slow;
@@ -1991,6 +1994,8 @@ export class MatchSimulation {
               actor.vehicleId = null;
               actor.vehicleSeat = -1;
             } else if (actor.vehicleSeat === 0 && v.pilotId === actor.id) {
+              // Pilots sit inside the enclosed armored cockpit; disable personal pack toggle/drain exploit
+              actor.packActive = false;
               actor.yaw = rawInput.yaw;
               actor.pitch = rawInput.pitch;
               pilotInputsByVehicle.set(v.id, rawInput);
