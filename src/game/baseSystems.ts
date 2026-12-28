@@ -26,7 +26,7 @@ import type {
 } from './types';
 import type { VehicleState } from './vehicles';
 import {
-  segmentBoxHit,
+  hasBlastLineOfSight,
   solveBallisticIntercept,
   type StructureDamageHooks,
   type StructureHitResult,
@@ -1058,6 +1058,7 @@ function hasLineOfSight(
 
 export interface TacticalHooksExtra {
   colliders?: WorldColliders;
+  map?: MapDefinition;
   deployables?: DeployableState[];
   beacons?: BeaconState[];
   vehicles?: VehicleState[];
@@ -1080,30 +1081,20 @@ export function createStructureDamageHooks(
 ): StructureDamageHooks {
   const usesBase = extra?.mode ? MODE_META[extra.mode].usesBaseSystems : true;
   return {
-    onExplosion: (pos, radius, baseDamage, structureMult, attackerId, attackerTeam) => {
+    onExplosion: (pos, radius, baseDamage, structureMult, attackerId, attackerTeam, impactNormal) => {
       const colliders = extra?.colliders;
+      const blastMap = extra?.map ?? DEFAULT_MAP;
       const activeFF = colliders ? getActiveForceFields(state, extra?.mode) : undefined;
       const hasClearBlastLos = (targetX: number, targetY: number, targetZ: number): boolean => {
         if (!colliders) return true;
-        const dx = targetX - pos.x;
-        const dy = targetY - pos.y;
-        const dz = targetZ - pos.z;
-        const dist = Math.hypot(dx, dy, dz);
-        if (dist < 0.12) return true;
-        const inv = 0.08 / dist;
-        const nudgedFrom: Vec3 = {
-          x: pos.x + dx * inv,
-          y: pos.y + dy * inv,
-          z: pos.z + dz * inv,
-        };
-        return (
-          segmentBoxHit(
-            nudgedFrom,
-            { x: targetX, y: targetY, z: targetZ },
-            colliders,
-            attackerTeam,
-            activeFF
-          ) === null
+        return hasBlastLineOfSight(
+          pos,
+          impactNormal,
+          [{ x: targetX, y: targetY, z: targetZ }],
+          colliders,
+          blastMap,
+          activeFF,
+          attackerTeam
         );
       };
 

@@ -28,6 +28,7 @@ import type {
 import {
   applyDamageToActor,
   computeInheritedVelocity,
+  hasBlastLineOfSight,
   raycastTerrain,
   segmentBoxHit,
   segmentRampHit,
@@ -212,6 +213,8 @@ export function detonateMine(
     weapon?: WeaponId;
     visited?: Set<number>;
     rules?: CombatRulesContext;
+    map?: MapDefinition;
+    activeForceFields?: ActiveForceFields;
   }
 ): void {
   if (!mine.active) return;
@@ -247,7 +250,11 @@ export function detonateMine(
     normal: { x: 0, y: 1, z: 0 },
   });
 
-  // Radial splash damage & knockback
+  const blastMap = opts?.map ?? DEFAULT_MAP;
+  const activeFF = opts?.activeForceFields;
+  const upNormal: Vec3 = { x: 0, y: 1, z: 0 };
+
+  // Radial splash damage & knockback (occluded by walls, roofs, ramps & terrain)
   for (let i = 0; i < actors.length; i++) {
     const target = actors[i];
     if (!target.alive) continue;
@@ -255,6 +262,19 @@ export function detonateMine(
     const rules = opts?.rules;
     const isEnemy = !isSelf && areActorsHostile({ id: attackerId, team: attackerTeam }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null);
     if (!canDamageActor({ id: attackerId, team: attackerTeam }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
+
+    const quickDist = Math.hypot(
+      target.pos.x - blastPos.x,
+      (target.pos.y + 0.9) - blastPos.y,
+      target.pos.z - blastPos.z
+    );
+    if (quickDist >= radius + 0.5) continue;
+
+    const torsoPt: Vec3 = { x: target.pos.x, y: target.pos.y + 1.05, z: target.pos.z };
+    const headPt: Vec3 = { x: target.pos.x, y: target.pos.y + 1.65, z: target.pos.z };
+    if (!hasBlastLineOfSight(blastPos, upNormal, [torsoPt, headPt], colliders, blastMap, activeFF, attackerTeam)) {
+      continue;
+    }
 
     const impScale = (ARMOR_CLASSES[target.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
     const falloff = applyRadialImpulse(
@@ -287,9 +307,9 @@ export function detonateMine(
     }
   }
 
-  hooks?.onExplosion?.(blastPos, radius, baseDamage, 1.35, attackerId, attackerTeam);
+  hooks?.onExplosion?.(blastPos, radius, baseDamage, 1.35, attackerId, attackerTeam, upNormal);
 
-  // Chain-detonate nearby active mines cleanly with visited loop guard
+  // Chain-detonate nearby active mines cleanly with visited loop guard & wall LOS check
   for (let i = 0; i < mines.length; i++) {
     const other = mines[i];
     if (!other.active || visited.has(other.id)) continue;
@@ -298,7 +318,18 @@ export function detonateMine(
       other.pos.y - blastPos.y,
       other.pos.z - blastPos.z
     );
-    if (d <= MINE.chainRadius) {
+    if (
+      d <= MINE.chainRadius &&
+      hasBlastLineOfSight(
+        blastPos,
+        upNormal,
+        [{ x: other.pos.x, y: other.pos.y + 0.25, z: other.pos.z }],
+        colliders,
+        blastMap,
+        activeFF,
+        attackerTeam
+      )
+    ) {
       detonateMine(other, mines, actors, colliders, hooks, events, {
         mineDisc,
         attackerId,
@@ -306,6 +337,8 @@ export function detonateMine(
         weapon,
         visited,
         rules: opts?.rules,
+        map: blastMap,
+        activeForceFields: activeFF,
       });
     }
   }
@@ -400,13 +433,29 @@ export function stepMines(
           (a.pos.y + 0.9) - m.pos.y,
           a.pos.z - m.pos.z
         );
-        if (d <= MINE.triggerRadius) {
+        if (
+          d <= MINE.triggerRadius &&
+          hasBlastLineOfSight(
+            { x: m.pos.x, y: m.pos.y + 0.2, z: m.pos.z },
+            { x: 0, y: 1, z: 0 },
+            [
+              { x: a.pos.x, y: a.pos.y + 1.05, z: a.pos.z },
+              { x: a.pos.x, y: a.pos.y + 1.65, z: a.pos.z },
+            ],
+            colliders,
+            map,
+            activeForceFields,
+            m.team
+          )
+        ) {
           detonateMine(m, mines, actors, colliders, hooks, events, {
             mineDisc: false,
             attackerId: m.ownerId,
             attackerTeam: m.team,
             weapon: 'grenade',
             rules,
+            map,
+            activeForceFields,
           });
           break;
         }
@@ -439,7 +488,8 @@ export function checkMineShotDetonation(
   hooks: StructureDamageHooks | undefined,
   events: WeaponEvent[],
   activeForceFields?: ActiveForceFields,
-  rules?: CombatRulesContext
+  rules?: CombatRulesContext,
+  map: MapDefinition = DEFAULT_MAP
 ): { t: number; point: Vec3 } | null {
   let bestMine: MineState | null = null;
   let bestT = Infinity;
@@ -464,6 +514,8 @@ export function checkMineShotDetonation(
     attackerTeam: shooterTeam,
     weapon,
     rules,
+    map,
+    activeForceFields,
   });
   return { t: bestT, point: bestPoint };
 }

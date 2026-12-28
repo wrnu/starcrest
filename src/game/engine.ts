@@ -517,6 +517,7 @@ export class GameEngine {
     ];
     this.world.rebuildForMap(map);
     this.predictor.setMap(map);
+    this.voice.setActiveMap(map.id, map.name);
     const st = map.bases.crimson_talon.center;
     this.freeCamPos.x = st.x;
     this.freeCamPos.y = st.y + 42;

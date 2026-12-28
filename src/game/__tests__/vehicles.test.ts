@@ -219,7 +219,7 @@ describe('Starcrest v14 Aerial Vehicles & Base Vehicle Pads (STARCREST-085)', ()
           new Map([[pilot.id, makeInput({ seq: i + 1, tick: i + 1, jumpPressed: true, yaw: v.yaw, pitch: 0 })]])
         );
       }
-      expect(v.pos.y - yBefore).toBeGreaterThan(3.5);
+      expect(v.pos.y - yBefore).toBeGreaterThan(4.0);
     }
 
     // Verify LPC & HPC passenger seat offsets sit flush on boarding skids / gunwale decks (P1-V14-2)

@@ -127,6 +127,7 @@ import type {
 import {
   stepActorPack,
   stepElfBeam,
+  hasBlastLineOfSight,
   stepPaintedTargets,
   stepProjectiles,
   stepTargeterBeam,
@@ -1703,18 +1704,29 @@ export class MatchSimulation {
       applyVehicleHit: (vehicleId, damage, attackerId, attackerTeam) => {
         const v = getVehicleById(this.vehicles, vehicleId);
         if (v) {
-          damageVehicle(v, damage, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules);
+          damageVehicle(v, damage, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules, this.colliders, this.map, activeForceFields);
         }
       },
-      onVehicleExplosion: (pos, radius, baseDamage, attackerId, attackerTeam) => {
+      onVehicleExplosion: (pos, radius, baseDamage, attackerId, attackerTeam, impactNormal) => {
         for (let vi = 0; vi < this.vehicles.length; vi++) {
           const v = this.vehicles[vi];
           if (!v.active || v.health <= 0) continue;
           const cfg = VEHICLE_CONFIGS[v.kind];
           const dist = Math.hypot(pos.x - v.pos.x, pos.y - v.pos.y, pos.z - v.pos.z);
-          if (dist < radius + cfg.radius) {
+          if (
+            dist < radius + cfg.radius &&
+            hasBlastLineOfSight(
+              pos,
+              impactNormal,
+              [v.pos, { x: v.pos.x, y: v.pos.y + 0.9, z: v.pos.z }],
+              this.colliders,
+              this.map,
+              activeForceFields,
+              attackerTeam
+            )
+          ) {
             const falloff = Math.max(0.25, 1 - Math.max(0, dist - cfg.radius) / Math.max(1, radius));
-            damageVehicle(v, baseDamage * falloff, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules);
+            damageVehicle(v, baseDamage * falloff, attackerId, attackerTeam, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules, this.colliders, this.map, activeForceFields);
           }
         }
       },
@@ -1765,7 +1777,7 @@ export class MatchSimulation {
             v.vel.x *= slow;
             v.vel.y *= slow;
             v.vel.z *= slow;
-            damageVehicle(v, 10 * stepDt, actor.id, actor.team, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules);
+            damageVehicle(v, 10 * stepDt, actor.id, actor.team, this.vehicles, this.actors, vehicleEvents, fireEvents, structureHooks, combatRules, this.colliders, this.map, activeForceFields);
             return { vehicleId: v.id, point: { ...v.pos } };
           }
         }
@@ -1776,6 +1788,7 @@ export class MatchSimulation {
         return v && v.active ? { ...v.pos } : null;
       },
       colliders: this.colliders,
+      map: this.map,
       deployables: this.deployables,
       beacons: this.beacons,
       weaponEvents: fireEvents,
@@ -1793,7 +1806,8 @@ export class MatchSimulation {
           structureHooks,
           evs,
           getActiveForceFields(this.baseSystems, this.settings.mode),
-          combatRules
+          combatRules,
+          this.map
         ),
       getBeaconDamageMult: (victim, attackerTeam) =>
         isActorTaggedByBeacon(victim, attackerTeam, this.beacons) ? BEACON.damageBonusMult : 1.0,
@@ -2185,7 +2199,12 @@ export class MatchSimulation {
           this.teamOrders[actor.team],
           this.deployables,
           this.map,
-          { modeState: this.modeState, difficulty: this.settings.botDifficulty },
+          {
+            modeState: this.modeState,
+            difficulty: this.settings.botDifficulty,
+            colliders: this.colliders,
+            activeForceFields,
+          },
           this.vehicles
         );
         if (actor.vehicleId == null) {
@@ -2282,7 +2301,7 @@ export class MatchSimulation {
         const pInput = pilotInputsByVehicle.get(v.id) ?? null;
         stepVehiclePhysics(v, pInput, dt, this.map, this.colliders, activeForceFields, vehicleEvents);
         if (v.health <= 0 && v.active) {
-          destroyVehicle(v, this.vehicles, this.actors, v.pilotId, null, vehicleEvents, fireEvents, structureHooks, combatRules);
+          destroyVehicle(v, this.vehicles, this.actors, v.pilotId, null, vehicleEvents, fireEvents, structureHooks, combatRules, this.colliders, this.map, activeForceFields);
         } else if (v.active && isVehicleEmpty(v) && v.abandonTimer >= VEHICLE_ABANDON_SEC) {
           v.active = false;
         }

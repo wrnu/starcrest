@@ -198,7 +198,8 @@ export interface StructureDamageHooks {
     baseDamage: number,
     structureMult: number,
     attackerId: string,
-    attackerTeam: Team
+    attackerTeam: Team,
+    impactNormal?: Vec3
   ) => void;
   /** Pure segment-vs-structure intersection query (no HP mutation). */
   querySegmentHit?: (
@@ -253,7 +254,8 @@ export interface StructureDamageHooks {
     radius: number,
     baseDamage: number,
     attackerId: string,
-    attackerTeam: Team
+    attackerTeam: Team,
+    impactNormal?: Vec3
   ) => void;
   onVehicleRepairBeam?: (
     actor: ActorState,
@@ -581,6 +583,51 @@ interface WorldHit {
   normal: Vec3;
 }
 
+interface BoxCluster {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  boxes: WorldColliders['boxes'];
+}
+
+const boxClusterCache = new WeakMap<WorldColliders, { len: number; clusters: BoxCluster[] }>();
+
+function getBoxClusters(colliders: WorldColliders): BoxCluster[] {
+  const len = colliders.boxes.length;
+  const cached = boxClusterCache.get(colliders);
+  if (cached && cached.len === len) return cached.clusters;
+  const north: WorldColliders['boxes'] = [];
+  const mid: WorldColliders['boxes'] = [];
+  const south: WorldColliders['boxes'] = [];
+  for (let i = 0; i < len; i++) {
+    const b = colliders.boxes[i];
+    const cz = (b.minZ + b.maxZ) * 0.5;
+    if (cz < -120) north.push(b);
+    else if (cz > 120) south.push(b);
+    else mid.push(b);
+  }
+  const clusters: BoxCluster[] = [];
+  for (const list of [north, mid, south]) {
+    if (list.length === 0) continue;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (b.minX < minX) minX = b.minX;
+      if (b.maxX > maxX) maxX = b.maxX;
+      if (b.minY < minY) minY = b.minY;
+      if (b.maxY > maxY) maxY = b.maxY;
+      if (b.minZ < minZ) minZ = b.minZ;
+      if (b.maxZ > maxZ) maxZ = b.maxZ;
+    }
+    clusters.push({ minX, maxX, minY, maxY, minZ, maxZ, boxes: list });
+  }
+  boxClusterCache.set(colliders, { len, clusters });
+  return clusters;
+}
+
 export function segmentBoxHit(
   a: Vec3,
   b: Vec3,
@@ -588,18 +635,50 @@ export function segmentBoxHit(
   actorTeam?: Team | null,
   activeForceFields?: ActiveForceFields
 ): WorldHit | null {
+  const boxesLen = colliders.boxes.length;
+  if (boxesLen === 0) return null;
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const dz = b.z - a.z;
+  const segMinX = a.x < b.x ? a.x : b.x;
+  const segMaxX = a.x > b.x ? a.x : b.x;
+  const segMinY = a.y < b.y ? a.y : b.y;
+  const segMaxY = a.y > b.y ? a.y : b.y;
+  const segMinZ = a.z < b.z ? a.z : b.z;
+  const segMaxZ = a.z > b.z ? a.z : b.z;
 
   let bestT = Infinity;
   let bestNx = 0;
   let bestNy = 1;
   let bestNz = 0;
 
-  for (let i = 0; i < colliders.boxes.length; i++) {
-    const box = colliders.boxes[i];
-    if (!isColliderSolidForTeam(box, actorTeam, activeForceFields)) continue;
+  const clusters = boxesLen > 12 ? getBoxClusters(colliders) : null;
+  const clusterCount = clusters ? clusters.length : 1;
+  for (let c = 0; c < clusterCount; c++) {
+    let list: WorldColliders['boxes'];
+    if (clusters) {
+      const cl = clusters[c];
+      if (
+        segMaxX < cl.minX || segMinX > cl.maxX ||
+        segMaxY < cl.minY || segMinY > cl.maxY ||
+        segMaxZ < cl.minZ || segMinZ > cl.maxZ
+      ) {
+        continue;
+      }
+      list = cl.boxes;
+    } else {
+      list = colliders.boxes;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const box = list[i];
+      if (
+        segMaxX < box.minX || segMinX > box.maxX ||
+        segMaxY < box.minY || segMinY > box.maxY ||
+        segMaxZ < box.minZ || segMinZ > box.maxZ
+      ) {
+        continue;
+      }
+      if (!isColliderSolidForTeam(box, actorTeam, activeForceFields)) continue;
     let tmin = 0;
     let tmax = 1;
     let nx = 0;
@@ -678,11 +757,12 @@ export function segmentBoxHit(
       if (tmin > tmax) continue;
     }
 
-    if (tmin >= 0 && tmin <= 1 && tmin < bestT) {
-      bestT = tmin;
-      bestNx = nx;
-      bestNy = ny;
-      bestNz = nz;
+      if (tmin >= 0 && tmin <= 1 && tmin < bestT) {
+        bestT = tmin;
+        bestNx = nx;
+        bestNy = ny;
+        bestNz = nz;
+      }
     }
   }
 
@@ -1027,6 +1107,76 @@ export function raycastTerrain(
     prevClear = clear;
   }
   return null;
+}
+
+/**
+ * Single-source line-of-sight check across box colliders (with team force-field gating),
+ * ramps, and terrain elevation. Used for explosion wall occlusion and bot combat LOS.
+ */
+export function hasLineOfSightSegment(
+  from: Vec3,
+  to: Vec3,
+  colliders: WorldColliders,
+  map: MapDefinition = DEFAULT_MAP,
+  team?: Team | null,
+  activeForceFields?: ActiveForceFields
+): boolean {
+  if (segmentBoxHit(from, to, colliders, team, activeForceFields) !== null) return false;
+  if (segmentRampHit(from, to, colliders) !== null) return false;
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dz = to.z - from.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist > 0.4) {
+    const inv = 1 / dist;
+    if (raycastTerrain(from, { x: dx * inv, y: dy * inv, z: dz * inv }, dist - 0.15, map) !== null) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Single-source explosion/splash wall & terrain occlusion check.
+ * Nudges blast origin +0.16m along impactNormal so blasts on the air side of a floor or
+ * wall preserve self disc-jumping while blocking damage & knockback through solid walls/roofs.
+ */
+export function hasBlastLineOfSight(
+  blastPos: Vec3,
+  impactNormal: Vec3 | undefined,
+  targetPoints: readonly Vec3[],
+  colliders: WorldColliders,
+  map: MapDefinition = DEFAULT_MAP,
+  activeForceFields?: ActiveForceFields,
+  blastTeam?: Team | null
+): boolean {
+  let nx = impactNormal?.x ?? 0;
+  let ny = impactNormal?.y ?? 1;
+  let nz = impactNormal?.z ?? 0;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen > 1e-4) {
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+  } else {
+    nx = 0;
+    ny = 1;
+    nz = 0;
+  }
+  const origin: Vec3 = {
+    x: blastPos.x + nx * 0.16,
+    y: blastPos.y + ny * 0.16,
+    z: blastPos.z + nz * 0.16,
+  };
+  for (let i = 0; i < targetPoints.length; i++) {
+    const pt = targetPoints[i];
+    const dist = Math.hypot(pt.x - origin.x, pt.y - origin.y, pt.z - origin.z);
+    if (dist < 0.35) return true;
+    if (hasLineOfSightSegment(origin, pt, colliders, map, blastTeam, activeForceFields)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasBeamLineOfSight(
@@ -1775,7 +1925,8 @@ function detonateProjectile(
   directStructureHit: StructureHitResult | null = null,
   map: MapDefinition = DEFAULT_MAP,
   rules?: CombatRulesContext,
-  directVehicleId: number | null = null
+  directVehicleId: number | null = null,
+  activeForceFields?: ActiveForceFields
 ): void {
   proj.active = false;
   const baseCfg = WEAPONS[proj.weapon];
@@ -1891,6 +2042,19 @@ function detonateProjectile(
       const isEnemy = !isSelf && areActorsHostile({ id: proj.ownerId, team: proj.team }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null);
       if (!canDamageActor({ id: proj.ownerId, team: proj.team }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
 
+      const quickDist = Math.hypot(
+        target.pos.x - impactPos.x,
+        (target.pos.y + 0.9) - impactPos.y,
+        target.pos.z - impactPos.z
+      );
+      if (quickDist >= cfg.splashRadius + 0.5) continue;
+
+      const torsoPt: Vec3 = { x: target.pos.x, y: target.pos.y + 1.05, z: target.pos.z };
+      const headPt: Vec3 = { x: target.pos.x, y: target.pos.y + 1.65, z: target.pos.z };
+      if (!hasBlastLineOfSight(impactPos, impactNormal, [torsoPt, headPt], colliders, map, activeForceFields, proj.team)) {
+        continue;
+      }
+
       const impScale = (ARMOR_CLASSES[target.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
       const falloff = applyRadialImpulse(
         target.pos,
@@ -1937,7 +2101,7 @@ function detonateProjectile(
     structureHooks.applyVehicleHit(directVehicleId, cfg.directDamage, proj.ownerId, proj.team);
   }
   if (cfg.splashRadius > 0 && structureHooks?.onVehicleExplosion) {
-    structureHooks.onVehicleExplosion(impactPos, cfg.splashRadius, cfg.directDamage, proj.ownerId, proj.team);
+    structureHooks.onVehicleExplosion(impactPos, cfg.splashRadius, cfg.directDamage, proj.ownerId, proj.team, impactNormal);
   }
 
   const structMult = cfg.structureDamageMult ?? 1.0;
@@ -1950,7 +2114,8 @@ function detonateProjectile(
           cfg.directDamage,
           structMult,
           proj.ownerId,
-          proj.team
+          proj.team,
+          impactNormal
         );
       }
     } else if (directStructureHit && structureHooks?.applyStructureHit) {
@@ -2181,11 +2346,11 @@ export function stepProjectiles(
       (!bestWorldHit || bestVehicleT <= bestWorldHit.t) &&
       (!bestVictim || bestVehicleT <= bestActorT)
     ) {
-      detonateProjectile(p, bestVehiclePoint, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules, bestVehicleId);
+      detonateProjectile(p, bestVehiclePoint, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules, bestVehicleId, activeForceFields);
       continue;
     }
     if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
-      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules);
+      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules, null, activeForceFields);
       continue;
     }
 
@@ -2204,7 +2369,7 @@ export function stepProjectiles(
         events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders, map), weapon: p.weapon });
         continue;
       }
-      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit, map, rules);
+      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit, map, rules, null, activeForceFields);
       continue;
     }
 
@@ -2212,7 +2377,7 @@ export function stepProjectiles(
     if (p.age >= p.maxAge) {
       const effSplash = p.vehicleSplashRadius ?? p.turretSplashRadius ?? cfg.splashRadius;
       if (effSplash > 0) {
-        detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules);
+        detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules, null, activeForceFields);
       } else {
         p.active = false;
       }

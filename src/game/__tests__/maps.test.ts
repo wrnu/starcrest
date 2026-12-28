@@ -10,6 +10,7 @@ import {
 } from '../maps';
 import { sampleSupportSurface, stepActorPhysics } from '../physics';
 import { getHeight, getNormal } from '../terrain';
+import { VoiceDirector } from '../voice';
 import type { ActorState, MoveInput } from '../types';
 
 function makeActor(pos: { x: number; y: number; z: number }, vel = { x: 0, y: 0, z: 0 }): ActorState {
@@ -191,5 +192,56 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     expect(mesa[0]).toBeGreaterThan(mesa[1] * 1.5);
     expect(mesa[1]).toBeGreaterThan(mesa[2] * 1.5);
     expect(mesa[2]).toBeLessThan(0.2);
+  });
+
+  it('enforces Single-Snow Biome (ONLY Mistfall Valley has snow) + >= 60m vertical relief & valid botRoutes on all 3 maps (STARCREST-093)', () => {
+    for (const id of MAP_ORDER) {
+      const map = MAPS[id];
+      expect(map.botRoutes).toBeDefined();
+      expect(map.botRoutes!.westCapper.length).toBeGreaterThanOrEqual(3);
+      expect(map.botRoutes!.eastCapper.length).toBeGreaterThanOrEqual(3);
+
+      let minH = Infinity;
+      let maxH = -Infinity;
+      let sawSnow = false;
+      for (let x = -540; x <= 540; x += 20) {
+        for (let z = -540; z <= 540; z += 20) {
+          const h = map.getHeight(x, z);
+          const n = map.getNormal(x, z);
+          const s = map.getSurfaceType(x, z);
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+          if (s === 'snow') sawSnow = true;
+          expect(n.y).toBeGreaterThan(0.25);
+        }
+      }
+
+      // Dramatic hill/mountain height variety >= 60m inside playable bounds
+      expect(maxH - minH).toBeGreaterThanOrEqual(60.0);
+
+      // Snow ONLY on Mistfall Valley; ZERO snow on Skybridge Canyon & Sunscorch Basin
+      if (id === 'mistfall_valley') {
+        expect(map.theme.biome).toBe('alpine');
+        expect(sawSnow).toBe(true);
+      } else {
+        expect(map.theme.biome).not.toBe('alpine');
+        expect(sawSnow).toBe(false);
+      }
+    }
+
+    // Non-Mistfall deploy voice callouts never mention Mistfall Valley
+    const vd = new VoiceDirector();
+    vd.setLocalTeam('crimson_talon');
+    vd.setActiveMap('sunscorch_basin', 'Sunscorch Basin');
+    const pb = vd.request({
+      actorId: 'b1',
+      actorName: 'Valkyrie',
+      team: 'crimson_talon',
+      role: 'capper',
+      category: 'deploy',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(pb).not.toBeNull();
+    expect(pb!.entry.text).not.toContain('Mistfall Valley');
   });
 });

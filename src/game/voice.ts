@@ -1,5 +1,5 @@
 import type { SoundEngine } from './audio';
-import type { ActiveCommState, BotRole, Team, Vec3 } from './types';
+import type { ActiveCommState, BotRole, MapId, Team, Vec3 } from './types';
 
 export type VoicePersona = 'vanguard_f' | 'command_m' | 'recon_f' | 'heavy_m';
 
@@ -180,6 +180,8 @@ export class VoiceDirector {
   private lines: VoiceManifestEntry[];
   private active: ActiveVoicePlayback | null = null;
   private localTeam: Team | null = null;
+  private activeMapId: MapId = 'mistfall_valley';
+  private activeMapName = 'Mistfall Valley';
   private now = 0;
   private globalCooldownUntil = 0;
   private criticalCooldownUntil = 0;
@@ -194,6 +196,11 @@ export class VoiceDirector {
 
   setLocalTeam(team: Team | null): void {
     this.localTeam = team;
+  }
+
+  setActiveMap(mapId: MapId, mapName: string): void {
+    this.activeMapId = mapId;
+    this.activeMapName = mapName;
   }
 
   setLines(lines: VoiceManifestEntry[]): void {
@@ -237,8 +244,15 @@ export class VoiceDirector {
       const fallbackExact = FALLBACK_LINES.find((l) => l.id === preferredLineId);
       if (fallbackExact) return fallbackExact;
     }
-    const exactPersona = this.lines.filter((l) => l.category === category && l.persona === persona);
-    let pool = exactPersona.length > 0 ? exactPersona : this.lines.filter((l) => l.category === category);
+    const filterMapAppropriate = (arr: VoiceManifestEntry[]): VoiceManifestEntry[] => {
+      if (category === 'deploy' && this.activeMapId !== 'mistfall_valley') {
+        const nonMistfall = arr.filter((l) => l.id !== 'deploy_01');
+        if (nonMistfall.length > 0) return nonMistfall;
+      }
+      return arr;
+    };
+    const exactPersona = filterMapAppropriate(this.lines.filter((l) => l.category === category && l.persona === persona));
+    let pool = exactPersona.length > 0 ? exactPersona : filterMapAppropriate(this.lines.filter((l) => l.category === category));
     if (pool.length === 0) {
       pool = FALLBACK_LINES.filter((l) => l.category === category);
     }
@@ -246,7 +260,11 @@ export class VoiceDirector {
     const key = `${category}:${persona}`;
     const idx = this.rrCounters.get(key) ?? 0;
     this.rrCounters.set(key, (idx + 1) % pool.length);
-    return pool[idx % pool.length];
+    const chosen = pool[idx % pool.length];
+    if (category === 'deploy' && this.activeMapId !== 'mistfall_valley' && chosen.text.includes('Mistfall Valley')) {
+      return { ...chosen, text: chosen.text.replace(/Mistfall Valley/g, this.activeMapName) };
+    }
+    return chosen;
   }
 
   request(req: VoiceRequest): ActiveVoicePlayback | null {
@@ -351,6 +369,10 @@ export class VoiceCommsEngine {
 
   setLocalTeam(team: Team | null): void {
     this.director.setLocalTeam(team);
+  }
+
+  setActiveMap(mapId: MapId, mapName: string): void {
+    this.director.setActiveMap(mapId, mapName);
   }
 
   prefetch(): void {

@@ -1,5 +1,6 @@
 import {
   ARMOR_CLASSES,
+  BASE_GEOMETRY,
   createDefaultAmmo,
   getActorMaxEnergy,
   getActorMaxMines,
@@ -15,6 +16,7 @@ import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, getBotDifficultyTuning } from './modes';
 import { getAltitudeAboveTerrain } from './physics';
 import type {
+  ActiveForceFields,
   ActorState,
   ArmorClassId,
   BotDifficulty,
@@ -27,7 +29,13 @@ import type {
   TeamOrderState,
   Vec3,
   WeaponId,
+  WorldColliders,
 } from './types';
+import {
+  hasLineOfSightSegment,
+  segmentBoxHit,
+  segmentRampHit,
+} from './weapons';
 
 export interface BotRosterEntry {
   name: string;
@@ -155,7 +163,293 @@ export function createTeamBots(map: MapDefinition = DEFAULT_MAP): ActorState[] {
   return bots;
 }
 
-function getCapperRoute(
+export type BaseZone = 'outside' | 'gen_room' | 'armory_west' | 'armory_east';
+
+const defaultColliderCache = new WeakMap<MapDefinition, WorldColliders>();
+
+function getDefaultMapColliders(map: MapDefinition): WorldColliders {
+  let col = defaultColliderCache.get(map);
+  if (!col) {
+    col = map.createColliders();
+    defaultColliderCache.set(map, col);
+  }
+  return col;
+}
+
+interface BotNavMemory {
+  lastX: number;
+  lastZ: number;
+  sampleTimer: number;
+  evadeTimer: number;
+  evadeSign: number;
+}
+
+const botNavMemoryMap = new WeakMap<ActorState, BotNavMemory>();
+
+function getBotNavMemory(bot: ActorState): BotNavMemory {
+  let mem = botNavMemoryMap.get(bot);
+  if (!mem) {
+    mem = {
+      lastX: bot.pos.x,
+      lastZ: bot.pos.z,
+      sampleTimer: 0,
+      evadeTimer: 0,
+      evadeSign: (bot.id.charCodeAt(bot.id.length - 1) || 0) % 2 === 0 ? 1 : -1,
+    };
+    botNavMemoryMap.set(bot, mem);
+  }
+  return mem;
+}
+
+export function classifyBaseZone(pos: Vec3, team: Team, map: MapDefinition): BaseZone {
+  const tSign = team === 'crimson_talon' ? 1 : -1;
+  const baseZ = map.bases[team].center.z;
+  const localZ = (pos.z - baseZ) * tSign;
+  if (
+    localZ > BASE_GEOMETRY.BUNKER_Z_START &&
+    localZ < BASE_GEOMETRY.BUNKER_Z_END &&
+    Math.abs(pos.x) < 17.6 &&
+    pos.y < map.basePlateauHeight + BASE_GEOMETRY.BUNKER_CEILING_HEIGHT - 0.15
+  ) {
+    if (pos.x < -9.1) return 'armory_west';
+    if (pos.x > 9.1) return 'armory_east';
+    return 'gen_room';
+  }
+  return 'outside';
+}
+
+function getBunkerMembership(
+  pos: Vec3,
+  map: MapDefinition
+): { team: Team; zone: Exclude<BaseZone, 'outside'> } | null {
+  const cZone = classifyBaseZone(pos, 'crimson_talon', map);
+  if (cZone !== 'outside') return { team: 'crimson_talon', zone: cZone };
+  const aZone = classifyBaseZone(pos, 'azure_spire', map);
+  if (aZone !== 'outside') return { team: 'azure_spire', zone: aZone };
+  return null;
+}
+
+/**
+ * Bidirectional bunker/Skybridge waypoint router applied to ALL bot navigation objectives.
+ * Handles bunker exits (Front/Rear Airlocks & friendly Force-Field portals), bunker entries
+ * from any approach corner, interior armory partitions, and Skybridge ramp approaches.
+ */
+export function routeNavigationTarget(
+  bot: ActorState,
+  rawDest: Vec3,
+  ownTeam: Team,
+  map: MapDefinition
+): { wp: Vec3; inside: boolean; insideBunker: boolean } {
+  const botBunker = getBunkerMembership(bot.pos, map);
+  const destBunker = getBunkerMembership(rawDest, map);
+  const plateauY = map.basePlateauHeight;
+
+  if (botBunker) {
+    const tSign = botBunker.team === 'crimson_talon' ? 1 : -1;
+    const baseZ = map.bases[botBunker.team].center.z;
+    const botLocalZ = (bot.pos.z - baseZ) * tSign;
+    const destLocalZ = (rawDest.z - baseZ) * tSign;
+
+    // Navigating within the same base bunker
+    if (destBunker && destBunker.team === botBunker.team) {
+      if (botBunker.zone === destBunker.zone) {
+        return { wp: rawDest, inside: true, insideBunker: true };
+      }
+      // Crossing between gen_room and armory_west/armory_east via partition doorway (z_local = 32)
+      if (Math.abs(botLocalZ - 32.0) > 2.6) {
+        return {
+          wp: { x: bot.pos.x, y: plateauY, z: baseZ + tSign * 32.0 },
+          inside: false,
+          insideBunker: true,
+        };
+      }
+      if (botBunker.zone !== 'gen_room' && destBunker.zone !== 'gen_room') {
+        return {
+          wp: { x: 0, y: plateauY, z: baseZ + tSign * 32.0 },
+          inside: false,
+          insideBunker: true,
+        };
+      }
+      const targetX =
+        destBunker.zone === 'armory_west'
+          ? -13.0
+          : destBunker.zone === 'armory_east'
+            ? 13.0
+            : botBunker.zone === 'armory_west'
+              ? -5.8
+              : 5.8;
+      return {
+        wp: { x: targetX, y: plateauY, z: baseZ + tSign * 32.0 },
+        inside: false,
+        insideBunker: true,
+      };
+    }
+
+    // Exiting bunker toward an exterior destination
+    if (botBunker.zone === 'armory_west' || botBunker.zone === 'armory_east') {
+      const sideSign = botBunker.zone === 'armory_west' ? -1 : 1;
+      // Friendly outer Force-Field portal (x = ±17.4, z_local = 32) if heading out to that side
+      if (botBunker.team === ownTeam && rawDest.x * sideSign > 8) {
+        if (Math.abs(botLocalZ - 32.0) > 1.8) {
+          return {
+            wp: { x: sideSign * 13.5, y: plateauY, z: baseZ + tSign * 32.0 },
+            inside: false,
+            insideBunker: true,
+          };
+        }
+        return {
+          wp: { x: sideSign * 20.5, y: plateauY, z: baseZ + tSign * 32.0 },
+          inside: false,
+          insideBunker: true,
+        };
+      }
+      // Step through interior partition doorway into gen_room first
+      if (Math.abs(botLocalZ - 32.0) > 2.6) {
+        return {
+          wp: { x: sideSign * 13.0, y: plateauY, z: baseZ + tSign * 32.0 },
+          inside: false,
+          insideBunker: true,
+        };
+      }
+      return {
+        wp: { x: sideSign * 6.0, y: plateauY, z: baseZ + tSign * 32.0 },
+        inside: false,
+        insideBunker: true,
+      };
+    }
+
+    // In gen_room exiting to exterior: Rear Airlock if destination is behind bunker, else Front Airlock
+    if (destLocalZ > 43.0) {
+      if (Math.abs(bot.pos.x) > 1.8 && botLocalZ < 41.2) {
+        return {
+          wp: { x: 0, y: plateauY, z: baseZ + tSign * 39.5 },
+          inside: false,
+          insideBunker: true,
+        };
+      }
+      return {
+        wp: { x: 0, y: plateauY, z: baseZ + tSign * 45.5 },
+        inside: false,
+        insideBunker: true,
+      };
+    }
+
+    const airlockX =
+      rawDest.x < -2.0 ? -6.0 : rawDest.x > 2.0 ? 6.0 : bot.pos.x < 0 ? -6.0 : 6.0;
+    if (Math.abs(bot.pos.x - airlockX) > 2.2) {
+      return {
+        wp: { x: airlockX, y: plateauY, z: baseZ + tSign * 25.2 },
+        inside: false,
+        insideBunker: true,
+      };
+    }
+    return {
+      wp: { x: airlockX, y: plateauY, z: baseZ + tSign * 17.5 },
+      inside: false,
+      insideBunker: true,
+    };
+  }
+
+  // Bot is outside; check if destination is inside either base bunker
+  if (destBunker) {
+    const targetTeam = destBunker.team;
+    const tSign = targetTeam === 'crimson_talon' ? 1 : -1;
+    const baseZ = map.bases[targetTeam].center.z;
+    const botLocalZ = (bot.pos.z - baseZ) * tSign;
+
+    // Friendly side Force-Field portal entry when entering own Armory from that flank
+    if (
+      targetTeam === ownTeam &&
+      (destBunker.zone === 'armory_west' || destBunker.zone === 'armory_east')
+    ) {
+      const sideSign = destBunker.zone === 'armory_west' ? -1 : 1;
+      const portalOuter: Vec3 = {
+        x: sideSign * 20.5,
+        y: plateauY,
+        z: baseZ + tSign * 32.0,
+      };
+      if (bot.pos.x * sideSign > 16.5 && botLocalZ > 22.0 && botLocalZ < 42.0) {
+        if (Math.abs(botLocalZ - 32.0) > 2.4 || bot.pos.x * sideSign > 21.5) {
+          return { wp: portalOuter, inside: false, insideBunker: false };
+        }
+        return {
+          wp: { x: sideSign * 13.5, y: plateauY, z: baseZ + tSign * 32.0 },
+          inside: false,
+          insideBunker: false,
+        };
+      }
+    }
+
+    // Approaching from behind the bunker -> enter via Rear Airlock (x = 0, z_local = 45.5 -> 39.5)
+    if (botLocalZ > 41.0) {
+      if (Math.abs(bot.pos.x) > 2.0) {
+        return {
+          wp: { x: 0, y: plateauY, z: baseZ + tSign * 45.5 },
+          inside: false,
+          insideBunker: false,
+        };
+      }
+      return {
+        wp: { x: 0, y: plateauY, z: baseZ + tSign * 39.5 },
+        inside: false,
+        insideBunker: false,
+      };
+    }
+
+    // Beside the outer bunker walls -> clear the front corner before turning toward the Front Airlock
+    if (botLocalZ > 20.5 && Math.abs(bot.pos.x) >= 17.2) {
+      const sideSign = bot.pos.x < 0 ? -1 : 1;
+      return {
+        wp: { x: sideSign * 20.5, y: plateauY, z: baseZ + tSign * 17.0 },
+        inside: false,
+        insideBunker: false,
+      };
+    }
+
+    // Standard Front Airlock funnel (x = ±6.0, z_local = 18.0 -> 25.5)
+    const airlockX = bot.pos.x < 0 ? -6.0 : 6.0;
+    if (botLocalZ < 20.5 && Math.abs(bot.pos.x - airlockX) > 2.2) {
+      return {
+        wp: { x: airlockX, y: plateauY, z: baseZ + tSign * 18.0 },
+        inside: false,
+        insideBunker: false,
+      };
+    }
+    return {
+      wp: { x: airlockX, y: plateauY, z: baseZ + tSign * 25.5 },
+      inside: false,
+      insideBunker: false,
+    };
+  }
+
+  // Both outside: Skybridge elevated deck ramp routing
+  if (
+    map.hasSkybridge &&
+    rawDest.y >= 22.0 &&
+    Math.abs(rawDest.x) < 10.0 &&
+    Math.abs(rawDest.z) < 56.0 &&
+    bot.pos.y < 20.0 &&
+    Math.abs(bot.pos.z) < 96.0
+  ) {
+    const zRampSign = bot.pos.z >= 0 ? 1 : -1;
+    if (Math.abs(bot.pos.z) < 88.0 || Math.abs(bot.pos.x) > 6.5) {
+      return {
+        wp: { x: 0, y: 2.0, z: zRampSign * 96.0 },
+        inside: false,
+        insideBunker: false,
+      };
+    }
+    return {
+      wp: { x: 0, y: 26.0, z: zRampSign * 56.0 },
+      inside: false,
+      insideBunker: false,
+    };
+  }
+
+  return { wp: rawDest, inside: true, insideBunker: false };
+}
+
+export function getCapperRoute(
   team: Team,
   flankSign: number,
   returning: boolean,
@@ -164,6 +458,29 @@ function getCapperRoute(
   const zSign = team === 'crimson_talon' ? 1 : -1;
   const enemyStand = map.bases[getEnemyTeam(team)].flagStand;
   const homeStand = map.bases[team].flagStand;
+
+  if (map.botRoutes) {
+    const useWest = returning ? flankSign > 0 : flankSign < 0;
+    const basePts = useWest ? map.botRoutes.westCapper : map.botRoutes.eastCapper;
+    const ordered = returning ? [...basePts].reverse() : basePts;
+    const mapped: Vec3[] = ordered.map((pt) => {
+      const wz = pt.z * zSign;
+      return {
+        x: pt.x,
+        y: pt.y > 0 ? pt.y : map.getHeight(pt.x, wz),
+        z: wz,
+      };
+    });
+    if (!returning) {
+      mapped.push({ x: 0, y: map.basePlateauHeight, z: enemyStand.z + zSign * 22 });
+      mapped.push(enemyStand);
+    } else {
+      mapped.push({ x: 0, y: map.basePlateauHeight, z: homeStand.z - zSign * 22 });
+      mapped.push(homeStand);
+    }
+    return mapped;
+  }
+
   const xFlank = flankSign * 210;
   const midZ = Math.round(map.baseZ * 0.62);
 
@@ -285,6 +602,8 @@ export function computeLeadAim(
 export interface BotModeContext {
   modeState?: ModeRuntimeState;
   difficulty?: BotDifficulty;
+  colliders?: WorldColliders;
+  activeForceFields?: ActiveForceFields;
 }
 
 export function computeBotInput(
@@ -310,6 +629,13 @@ export function computeBotInput(
   const activeMode = modeCtx?.modeState?.mode ?? 'ctf';
   const rabbitCarrierId = modeCtx?.modeState?.rabbitCarrierId ?? null;
   const diffTuning = getBotDifficultyTuning(modeCtx?.difficulty ?? 'veteran');
+  const colliders = modeCtx?.colliders ?? getDefaultMapColliders(map);
+  const activeFF = modeCtx?.activeForceFields;
+  const botEye: Vec3 = {
+    x: bot.pos.x,
+    y: bot.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.16,
+    z: bot.pos.z,
+  };
 
   let navTarget: Vec3;
   let isPreciseObjective = false;
@@ -377,51 +703,10 @@ export function computeBotInput(
     }
   }
 
-  // Route bots cleanly through open bunker Front Airlocks (x = ±6.0, z_local 18.5->25.5)
-  // or friendly Armory Force-Field Portals (x = ±17.4, z_local = 32) instead of hitting exterior walls.
-  const routeIntoBunker = (targetTeam: Team, dest: Vec3): { wp: Vec3; inside: boolean } => {
-    const tSign = targetTeam === 'crimson_talon' ? 1 : -1;
-    const baseZ = map.bases[targetTeam].center.z;
-    const botLocalZ = (bot.pos.z - baseZ) * tSign;
-    const destLocalZ = (dest.z - baseZ) * tSign;
-    const destIsIndoor = destLocalZ > 21.5 && destLocalZ < 42.5 && Math.abs(dest.x) < 17.5;
-    if (!destIsIndoor) return { wp: dest, inside: true };
-
-    const botIsIndoor = botLocalZ > 22.0 && botLocalZ < 42.0 && Math.abs(bot.pos.x) < 17.0;
-    if (botIsIndoor) {
-      const destInArmory = Math.abs(dest.x) > 9.6;
-      const botInArmory = Math.abs(bot.pos.x) > 9.6;
-      if (destInArmory !== botInArmory && (botLocalZ < 28.2 || botLocalZ > 35.8)) {
-        return {
-          wp: { x: bot.pos.x, y: map.basePlateauHeight, z: baseZ + tSign * 32.0 },
-          inside: false,
-        };
-      }
-      return { wp: dest, inside: true };
-    }
-
-    if (targetTeam === ownTeam && Math.abs(dest.x) > 9.6) {
-      const sideSign = dest.x < 0 ? -1 : 1;
-      const portalOuter: Vec3 = {
-        x: sideSign * 20.5,
-        y: map.basePlateauHeight,
-        z: baseZ + tSign * 32.0,
-      };
-      if (Math.hypot(bot.pos.x - portalOuter.x, bot.pos.z - portalOuter.z) > 4.5 && bot.pos.x * sideSign > 17.2) {
-        return { wp: portalOuter, inside: false };
-      }
-      if (bot.pos.x * sideSign >= 16.5 && Math.abs(botLocalZ - 32.0) < 3.0) {
-        return { wp: dest, inside: false };
-      }
-    }
-
-    const airlockX = bot.pos.x < 0 ? -6.0 : 6.0;
-    const airlockOuter: Vec3 = { x: airlockX, y: map.basePlateauHeight, z: baseZ + tSign * 18.5 };
-    const airlockInner: Vec3 = { x: airlockX, y: map.basePlateauHeight, z: baseZ + tSign * 25.5 };
-    if (botLocalZ < 20.5 && Math.abs(bot.pos.x - airlockX) > 2.4) {
-      return { wp: airlockOuter, inside: false };
-    }
-    return { wp: airlockInner, inside: false };
+  // Route helper wrapping unified bidirectional bunker/Skybridge pathfinding
+  const routeIntoBunker = (_targetTeam: Team, dest: Vec3): { wp: Vec3; inside: boolean } => {
+    const r = routeNavigationTarget(bot, dest, ownTeam, map);
+    return { wp: r.wp, inside: r.inside };
   };
 
   // Engineer defender prioritizes repairing damaged friendly Generator / Turrets / Indoor Terminals!
@@ -618,7 +903,7 @@ export function computeBotInput(
     }
   }
 
-  // Engage occupied enemy vehicles as priority combat targets (Discus/Rail/Chaingun/Mortar)
+  // Engage occupied enemy vehicles as priority combat targets only with clear LOS
   if (!siegeTargetPos && vehicles && vehicles.length > 0) {
     let bestVehDist = 165;
     for (let i = 0; i < vehicles.length; i++) {
@@ -626,7 +911,7 @@ export function computeBotInput(
       if (!v.active || v.team === ownTeam) continue;
       if (!v.pilotId && v.passengerIds.every((p) => p === null)) continue;
       const d = Math.hypot(v.pos.x - bot.pos.x, v.pos.y - bot.pos.y, v.pos.z - bot.pos.z);
-      if (d < bestVehDist) {
+      if (d < bestVehDist && hasLineOfSightSegment(botEye, v.pos, colliders, map, bot.team, activeFF)) {
         bestVehDist = d;
         const tLead = Math.min(1.1, d / 95);
         siegeTargetPos = {
@@ -638,14 +923,15 @@ export function computeBotInput(
     }
   }
 
-  // Raiders target nearby enemy deployables blocking approach
+  // Raiders target nearby enemy deployables blocking approach only with clear LOS
   if (!siegeTargetPos && deployables && (bot.role === 'raider' || bot.role === 'chaser')) {
     for (let i = 0; i < deployables.length; i++) {
       const dep = deployables[i];
       if (!dep.active || dep.team === ownTeam) continue;
       const d = Math.hypot(dep.pos.x - bot.pos.x, dep.pos.y - bot.pos.y, dep.pos.z - bot.pos.z);
-      if (d < 65) {
-        siegeTargetPos = { x: dep.pos.x, y: dep.pos.y + 0.9, z: dep.pos.z };
+      const depAim: Vec3 = { x: dep.pos.x, y: dep.pos.y + 0.9, z: dep.pos.z };
+      if (d < 65 && hasLineOfSightSegment(botEye, depAim, colliders, map, bot.team, activeFF)) {
+        siegeTargetPos = depAim;
         break;
       }
     }
@@ -729,6 +1015,67 @@ export function computeBotInput(
     }
   }
 
+  // Find combat target within engagement range WITH strict wall/ramp/terrain LOS gating
+  let bestTarget: ActorState | null = null;
+  let bestScore = Infinity;
+  let nearestOccludedEnemy: ActorState | null = null;
+  let nearestOccludedDist = 75;
+  const maxEngageRange = bot.loadoutSlots.includes('laser') ? 210 : 135;
+  for (let i = 0; i < actors.length; i++) {
+    const other = actors[i];
+    if (!other.alive || !areActorsHostile(bot, other, activeMode, rabbitCarrierId)) continue;
+    const d = Math.hypot(
+      other.pos.x - bot.pos.x,
+      other.pos.y - bot.pos.y,
+      other.pos.z - bot.pos.z
+    );
+    if (d > maxEngageRange) continue;
+    const isCarrier = ownFlag.status === 'CARRIED' && ownFlag.carrierId === other.id;
+    const score = isCarrier ? d * 0.45 : d;
+    if (score >= bestScore && (bestTarget !== null || d >= nearestOccludedDist)) continue;
+    const chestPt: Vec3 = { x: other.pos.x, y: other.pos.y + 1.05, z: other.pos.z };
+    const headPt: Vec3 = { x: other.pos.x, y: other.pos.y + 1.65, z: other.pos.z };
+    const hasLos =
+      hasLineOfSightSegment(botEye, chestPt, colliders, map, bot.team, activeFF) ||
+      hasLineOfSightSegment(botEye, headPt, colliders, map, bot.team, activeFF);
+    if (!hasLos) {
+      if (d < nearestOccludedDist) {
+        nearestOccludedDist = d;
+        nearestOccludedEnemy = other;
+      }
+      continue;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestTarget = other;
+    }
+  }
+
+  // If no direct-LOS target and pursuing close-quarters occluded enemy (DM or idle defender/chaser),
+  // steer around the wall/airlock toward them rather than firing into solid concrete.
+  if (
+    !bestTarget &&
+    nearestOccludedEnemy &&
+    !isCarryingFlag &&
+    !orderTarget &&
+    !repairTargetPos &&
+    (activeMode === 'dm' ||
+      ((bot.role === 'chaser' || bot.role === 'defender') &&
+        ownFlag.status === 'AT_BASE' &&
+        nearestOccludedDist < 48))
+  ) {
+    navTarget = nearestOccludedEnemy.pos;
+    isPreciseObjective = true;
+  }
+
+  // Apply unified bidirectional bunker exit/entry & Skybridge ramp pathfinding to ALL objectives
+  const routedNav = routeNavigationTarget(bot, navTarget, ownTeam, map);
+  navTarget = routedNav.wp;
+  const botInsideBunker = routedNav.insideBunker;
+  if (botInsideBunker || !routedNav.inside) {
+    isPreciseObjective = true;
+  }
+
   // Desired travel vector & velocity-compensated steering
   const moveDx = navTarget.x - bot.pos.x;
   const moveDz = navTarget.z - bot.pos.z;
@@ -747,7 +1094,13 @@ export function computeBotInput(
   if (moveDist > 0.5) {
     if (isPreciseObjective) {
       const desiredSpeed =
-        moveDist > 42 ? 46 : moveDist > 16 ? 15 + (moveDist - 16) * 1.1 : 14;
+        botInsideBunker
+          ? 12
+          : moveDist > 42
+            ? 46
+            : moveDist > 16
+              ? 15 + (moveDist - 16) * 1.1
+              : 14;
       const errX = dirX * desiredSpeed - bot.vel.x * 1.2;
       const errZ = dirZ * desiredSpeed - bot.vel.z * 1.2;
       const errLen = Math.hypot(errX, errZ);
@@ -765,28 +1118,94 @@ export function computeBotInput(
       }
     }
   }
-  const steerYaw = Math.atan2(-steerX, -steerZ);
 
-  // Find combat target within engagement range
-  let bestTarget: ActorState | null = null;
-  let bestScore = Infinity;
-  const maxEngageRange = bot.loadoutSlots.includes('laser') ? 210 : 135;
-  for (let i = 0; i < actors.length; i++) {
-    const other = actors[i];
-    if (!other.alive || !areActorsHostile(bot, other, activeMode, rabbitCarrierId)) continue;
-    const d = Math.hypot(
-      other.pos.x - bot.pos.x,
-      other.pos.y - bot.pos.y,
-      other.pos.z - bot.pos.z
-    );
-    if (d > maxEngageRange) continue;
-    const isCarrier = ownFlag.status === 'CARRIED' && ownFlag.carrierId === other.id;
-    const score = isCarrier ? d * 0.45 : d;
-    if (score < bestScore) {
-      bestScore = score;
-      bestTarget = other;
+  // Exterior 7-ray horizontal obstacle-avoidance whiskers (around bunker walls, towers, piers)
+  if (!botInsideBunker && moveDist > 3.0) {
+    const feelDist = Math.min(moveDist - 0.8, 14.0);
+    if (feelDist > 2.2) {
+      const waist: Vec3 = { x: bot.pos.x, y: bot.pos.y + 1.05, z: bot.pos.z };
+      const testWhisker = (wx: number, wz: number): number => {
+        const endPt: Vec3 = { x: waist.x + wx * feelDist, y: waist.y, z: waist.z + wz * feelDist };
+        const bHit = segmentBoxHit(waist, endPt, colliders, bot.team, activeFF);
+        const rHit = segmentRampHit(waist, endPt, colliders);
+        let bestT = 1.0;
+        if (bHit && bHit.t < bestT) bestT = bHit.t;
+        if (rHit && rHit.t < bestT) bestT = rHit.t;
+        return bestT;
+      };
+      const centerT = testWhisker(steerX, steerZ);
+      if (centerT < 0.98) {
+        const offsetsDeg = [32, -32, 68, -68, 105, -105];
+        let bestScoreW = -Infinity;
+        let bestWx = steerX;
+        let bestWz = steerZ;
+        for (let oi = 0; oi < offsetsDeg.length; oi++) {
+          const rad = (offsetsDeg[oi] * Math.PI) / 180;
+          const c = Math.cos(rad);
+          const s = Math.sin(rad);
+          const wx = steerX * c - steerZ * s;
+          const wz = steerX * s + steerZ * c;
+          const tClear = testWhisker(wx, wz);
+          const goalBias = (wx * dirX + wz * dirZ) * 0.35;
+          const wScore = tClear + goalBias;
+          if (wScore > bestScoreW) {
+            bestScoreW = wScore;
+            bestWx = wx;
+            bestWz = wz;
+          }
+        }
+        const bx = steerX * 0.2 + bestWx * 0.8;
+        const bz = steerZ * 0.2 + bestWz * 0.8;
+        const bLen = Math.hypot(bx, bz) || 1;
+        steerX = bx / bLen;
+        steerZ = bz / bLen;
+      }
     }
   }
+
+  // Progress-based lateral unstick recovery (replaces blind upward ceiling-slam jetting)
+  const navMem = getBotNavMemory(bot);
+  navMem.sampleTimer += dt;
+  if (navMem.evadeTimer > 0) {
+    navMem.evadeTimer = Math.max(0, navMem.evadeTimer - dt);
+  }
+  if (navMem.sampleTimer >= 0.75) {
+    const progressed = Math.hypot(bot.pos.x - navMem.lastX, bot.pos.z - navMem.lastZ);
+    navMem.lastX = bot.pos.x;
+    navMem.lastZ = bot.pos.z;
+    navMem.sampleTimer = 0;
+    if (moveDist > 5.0 && progressed < 1.1) {
+      navMem.evadeTimer = 0.95;
+      navMem.evadeSign = -navMem.evadeSign;
+    }
+  }
+  const evadingObstacle = navMem.evadeTimer > 0 && moveDist > 3.0;
+  if (evadingObstacle) {
+    const sideX = -dirZ * navMem.evadeSign;
+    const sideZ = dirX * navMem.evadeSign;
+    const ex = steerX * 0.25 + sideX * 0.75;
+    const ez = steerZ * 0.25 + sideZ * 0.75;
+    const eLen = Math.hypot(ex, ez) || 1;
+    steerX = ex / eLen;
+    steerZ = ez / eLen;
+  }
+
+  const steerYaw = Math.atan2(-steerX, -steerZ);
+
+  const hasMuzzleClearance = (aimYaw: number, aimPitch: number, targetDist: number, weapon: WeaponId): boolean => {
+    const cosP = Math.cos(aimPitch);
+    const dx = -Math.sin(aimYaw) * cosP;
+    const dy = Math.sin(aimPitch);
+    const dz = -Math.cos(aimYaw) * cosP;
+    const maxClear = WEAPONS[weapon].splashRadius > 0 ? 11.0 : 5.5;
+    const clearDist = Math.min(Math.max(1.5, targetDist - 1.4), maxClear);
+    const endPt: Vec3 = {
+      x: botEye.x + dx * clearDist,
+      y: botEye.y + dy * clearDist,
+      z: botEye.z + dz * clearDist,
+    };
+    return hasLineOfSightSegment(botEye, endPt, colliders, map, bot.team, activeFF);
+  };
 
   let desiredYaw = steerYaw;
   let desiredPitch = 0;
@@ -841,23 +1260,7 @@ export function computeBotInput(
                     ? 92
                     : 112;
       if (dist < maxRange && yawErr < 0.24) {
-        let clearShot = true;
-        if (WEAPONS[bot.weapon].splashRadius > 0) {
-          const cosP = Math.cos(bot.pitch);
-          const dx = -Math.sin(bot.yaw) * cosP;
-          const dy = Math.sin(bot.pitch);
-          const dz = -Math.cos(bot.yaw) * cosP;
-          const eyeY = bot.pos.y + PHYSICS.PLAYER_EYE_HEIGHT - 0.16;
-          for (const dCheck of [3.5, 7.5]) {
-            const sx = bot.pos.x + dx * dCheck;
-            const sy = eyeY + dy * dCheck;
-            const sz = bot.pos.z + dz * dCheck;
-            if (sy <= map.getHeight(sx, sz) + 0.35) {
-              clearShot = false;
-              break;
-            }
-          }
-        }
+        const clearShot = hasMuzzleClearance(bot.yaw, bot.pitch, dist, bot.weapon);
         if (clearShot) {
           const cadenceGate = diffTuning.fireCooldownMult <= 1.0 || Math.sin(bot.botTimer * 4.1) > -0.25;
           shouldFire = cadenceGate;
@@ -880,7 +1283,7 @@ export function computeBotInput(
         siegeTargetPos.y - bot.pos.y,
         siegeTargetPos.z - bot.pos.z
       );
-      if (sDist < 130) {
+      if (sDist < 135) {
         bot.weapon = selectBotWeapon(bot, sDist, false, true);
         const cfg = WEAPONS[bot.weapon];
         const tHit = cfg.muzzleSpeed > 0 ? Math.min(2.4, sDist / Math.max(1, cfg.muzzleSpeed)) : 0;
@@ -889,7 +1292,24 @@ export function computeBotInput(
         const dz = siegeTargetPos.z - bot.pos.z;
         desiredYaw = Math.atan2(-dx, -dz);
         desiredPitch = Math.max(-0.9, Math.min(0.9, Math.atan2(dy, Math.hypot(dx, dz) || 0.1)));
-        if (Math.abs(wrapAngle(desiredYaw - bot.yaw)) < 0.22) {
+
+        const hasDirectLos = hasLineOfSightSegment(botEye, siegeTargetPos, colliders, map, bot.team, activeFF);
+        let canIndirectMortar = false;
+        if (!hasDirectLos && bot.weapon === 'mortar' && !botInsideBunker && sDist >= 32 && sDist <= 135) {
+          const cosP = Math.cos(desiredPitch);
+          const launchEnd: Vec3 = {
+            x: botEye.x + -Math.sin(desiredYaw) * cosP * 12.0,
+            y: botEye.y + Math.sin(desiredPitch) * 12.0,
+            z: botEye.z + -Math.cos(desiredYaw) * cosP * 12.0,
+          };
+          canIndirectMortar = hasLineOfSightSegment(botEye, launchEnd, colliders, map, bot.team, activeFF);
+        }
+
+        if (
+          (hasDirectLos || canIndirectMortar) &&
+          Math.abs(wrapAngle(desiredYaw - bot.yaw)) < 0.22 &&
+          hasMuzzleClearance(bot.yaw, bot.pitch, sDist, bot.weapon)
+        ) {
           shouldFire = true;
         }
       }
@@ -915,7 +1335,7 @@ export function computeBotInput(
   const slopeDot = n.x * dirX + n.z * dirZ;
 
   let wantsSki: boolean;
-  if (repairTargetPos && moveDist < 20) {
+  if (botInsideBunker || (repairTargetPos && moveDist < 20)) {
     wantsSki = false;
   } else if (isPreciseObjective) {
     wantsSki = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 15);
@@ -923,15 +1343,31 @@ export function computeBotInput(
     wantsSki = moveDist > 16 && perpSpeed < 28 && (slopeDot > 0.015 || alongSpeed > 12);
   }
 
+  const checkOverheadClear = (): boolean =>
+    !botInsideBunker &&
+    segmentBoxHit(
+      botEye,
+      { x: botEye.x, y: botEye.y + 3.5, z: botEye.z },
+      colliders,
+      bot.team,
+      activeFF
+    ) === null;
+
   const needsPlatformClimb =
-    isElevatedStand && moveDist < 22 && bot.pos.y < navTarget.y + 0.35;
+    !botInsideBunker && isElevatedStand && moveDist < 22 && bot.pos.y < navTarget.y + 0.35;
   const needsHillClimb =
+    !botInsideBunker &&
     altitude < 11 &&
     ((bot.grounded && slopeDot < -0.15 && moveDist > 20) ||
       (!bot.grounded && altitude < 5 && bot.vel.y < -9 && moveDist > 30));
-  const needsEscapeJet = escapeBurst && altitude < 9 && bot.energy > 22;
+  const needsEscapeJet = !botInsideBunker && escapeBurst && altitude < 9 && bot.energy > 22;
   const antiStuckJet =
-    horizSpeed < 2.2 && moveDist > 8 && altitude < 6 && Math.sin(bot.botTimer * 3.2) > 0.45;
+    evadingObstacle &&
+    horizSpeed < 2.2 &&
+    moveDist > 8 &&
+    altitude < 6 &&
+    Math.sin(bot.botTimer * 3.2) > 0.55 &&
+    checkOverheadClear();
 
   const jet = needsPlatformClimb
     ? bot.energy > 6
@@ -952,7 +1388,8 @@ export function computeBotInput(
     bot.grounded &&
     moveDist > 6 &&
     horizSpeed < 2.5 &&
-    Math.sin(bot.botTimer * 4.0) > 0.85;
+    Math.sin(bot.botTimer * 4.0) > 0.85 &&
+    checkOverheadClear();
 
   return {
     forward,

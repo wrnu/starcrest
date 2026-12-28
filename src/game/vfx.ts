@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
-import type { GraphicsQuality, ProjectileState, SurfaceType, Team, Vec3, WeaponId } from './types';
+import type { GraphicsQuality, MapBiome, ProjectileState, SurfaceType, Team, Vec3, WeaponId } from './types';
 import {
   createGpuParticleMaterial,
   createPyroFireballMaterial,
@@ -338,9 +338,16 @@ export class VfxSystem {
 
   private quality: GraphicsQuality = 'high';
   private map: MapDefinition = DEFAULT_MAP;
+  private activeBiome: MapBiome = 'alpine';
+
+  setBiome(biome: MapBiome): void {
+    this.activeBiome = biome;
+    this.snowMesh.visible = biome === 'alpine';
+  }
 
   setMap(map: MapDefinition): void {
     this.map = map;
+    this.setBiome(map.theme.biome);
   }
   private elapsed = 0;
   private trauma = 0;
@@ -780,6 +787,9 @@ export class VfxSystem {
   ): void {
     const scale = this.burstScale();
     const n = normalizeImpactNormal(normal);
+    if (surface === 'snow' && this.activeBiome !== 'alpine') {
+      surface = 'rock';
+    }
     const nx = n.x;
     const ny = n.y;
     const nz = n.z;
@@ -1338,8 +1348,11 @@ export class VfxSystem {
 
   /** Surface-aware ski carve rooster-tail spray behind skiing troopers. */
   spawnLandingDust(pos: Vec3, impactSpeed: number, surface: SurfaceType = 'snow'): void {
+    if (surface === 'snow' && this.activeBiome !== 'alpine') {
+      surface = 'rock';
+    }
     const count = Math.min(8, Math.max(3, Math.round(impactSpeed * 0.45 * this.burstScale())));
-    const isDust = surface === 'rock' || surface === 'metal';
+    const isDust = surface === 'rock' || surface === 'metal' || this.activeBiome !== 'alpine';
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + Math.random() * 0.6;
       const spd = 1.8 + Math.random() * Math.min(6.0, impactSpeed * 0.32);
@@ -1366,6 +1379,9 @@ export class VfxSystem {
   }
 
   spawnSkiSpray(pos: Vec3, vel: Vec3, surface: SurfaceType, carveIntensity: number): void {
+    if (surface === 'snow' && this.activeBiome !== 'alpine') {
+      surface = 'rock';
+    }
     const speed = Math.hypot(vel.x, vel.z);
     if (speed < 12) return;
     const inv = 1 / speed;
@@ -1392,6 +1408,8 @@ export class VfxSystem {
         });
       } else {
         const isGrass = surface === 'grass';
+        const isMesa = this.activeBiome === 'mesa';
+        const isCanyon = this.activeBiome === 'canyon';
         this.emitParticle(this.alphaBatch, {
           x: pos.x + rightX * side * 0.5,
           y: pos.y + 0.22,
@@ -1399,9 +1417,9 @@ export class VfxSystem {
           vx: backX * (3.5 + Math.random() * 4) + rightX * side * 2.5,
           vy: 1.2 + Math.random() * 2.2,
           vz: backZ * (3.5 + Math.random() * 4) + rightZ * side * 2.5,
-          r: isGrass ? 0.55 : 0.85,
-          g: isGrass ? 0.62 : 0.88,
-          b: isGrass ? 0.52 : 0.92,
+          r: isMesa ? 0.78 : isCanyon ? 0.46 : isGrass ? 0.55 : 0.85,
+          g: isMesa ? 0.52 : isCanyon ? 0.50 : isGrass ? 0.62 : 0.88,
+          b: isMesa ? 0.30 : isCanyon ? 0.48 : isGrass ? 0.52 : 0.92,
           a: 0.56,
           startSize: 0.42,
           endSize: 1.35 + carveIntensity * 0.45,
@@ -1908,7 +1926,7 @@ export class VfxSystem {
       activeExplosions,
       activeDecals,
       activeRibbonTrails: this.activeRibbonTrails,
-      snowFlakeCount: this.snowGeo.instanceCount,
+      snowFlakeCount: this.snowMesh.visible ? this.snowGeo.instanceCount : 0,
       trauma: Math.round(this.trauma * 1000) / 1000,
     };
   }

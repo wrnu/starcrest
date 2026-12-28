@@ -460,7 +460,8 @@ export function createPhotorealisticTerrainMaterial(
   const tintSnowUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintSnow) };
   const tintRockUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintRock) };
   const tintGrassUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintGrass) };
-  const sparkleGainUniform = { value: initialMap.theme.biome === 'mesa' ? 0.0 : initialMap.theme.biome === 'canyon' ? 0.20 : 1.0 };
+  const snowWeightUniform = { value: initialMap.theme.biome === 'alpine' ? 1.0 : 0.0 };
+  const sparkleGainUniform = { value: initialMap.theme.biome === 'alpine' ? 1.0 : 0.0 };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -481,6 +482,7 @@ export function createPhotorealisticTerrainMaterial(
     shader.uniforms.uTintSnow = tintSnowUniform;
     shader.uniforms.uTintRock = tintRockUniform;
     shader.uniforms.uTintGrass = tintGrassUniform;
+    shader.uniforms.uBiomeSnowWeight = snowWeightUniform;
     shader.uniforms.uSparkleGain = sparkleGainUniform;
     shader.uniforms.uTerrainDetailTex = { value: detailFallbackTex };
     shader.uniforms.uHasDetailTex = { value: microDetailTex ? 1.0 : 0.0 };
@@ -518,6 +520,7 @@ export function createPhotorealisticTerrainMaterial(
         uniform vec3 uTintSnow;
         uniform vec3 uTintRock;
         uniform vec3 uTintGrass;
+        uniform float uBiomeSnowWeight;
         uniform float uSparkleGain;
         uniform sampler2D uTerrainDetailTex;
         uniform float uHasDetailTex;
@@ -691,14 +694,15 @@ export function createPhotorealisticTerrainMaterial(
         float apronDriftNoise = sin(tXZ.x * 0.14 + cos(tXZ.y * 0.12) * 1.4) * 2.6;
         float baseConc = 1.0 - smoothstep(uBaseFlatRadius - 3.5, uBaseFlatRadius + 7.5 + apronDriftNoise, dBase);
 
-        // Authentic alpine biome distribution:
-        // - Fractured alpine granite on steep cliffs (> 0.14 slope) & rugged mountain crests
-        float baseRock = smoothstep(0.11, 0.34, tSlope + windDrift * 0.011);
-        // - Wind-swept alpine snow blankets ridges, bowls, higher drifts (tY > 1.5m) & flat shelves
+        // Biome-aware surface distribution (snow strictly restricted to alpine Mistfall Valley):
+        // - Fractured cliff rock on steep slopes, plus elevated basalt monoliths & red-rock mesas on non-snow maps
+        float nonSnowElevRock = (1.0 - uBiomeSnowWeight) * smoothstep(20.0, 56.0, tY + windDrift * 1.45) * 0.78;
+        float baseRock = clamp(smoothstep(0.11, 0.34, tSlope + windDrift * 0.011) + nonSnowElevRock, 0.0, 1.0);
+        // - Wind-swept alpine snow ONLY when uBiomeSnowWeight > 0 (Mistfall Valley)
         float snowElev = smoothstep(1.5, 11.5, tY + windDrift * 0.95) * (1.0 - smoothstep(0.14, 0.32, tSlope));
         float mountainSnow = smoothstep(42.0, 110.0, tY + windDrift * 2.2) * (1.0 - smoothstep(0.32, 0.56, tSlope));
-        float baseSnow = clamp(max(snowElev, mountainSnow), 0.0, 1.0) * (1.0 - baseRock * 0.78);
-        // - Mossy sub-alpine rocky meadow in sheltered low valley basins
+        float baseSnow = clamp(max(snowElev, mountainSnow), 0.0, 1.0) * (1.0 - baseRock * 0.78) * uBiomeSnowWeight;
+        // - Valley floor / canyon moss / ochre desert sand in lower basins
         float baseMeadow = max(0.0, 1.0 - baseRock - baseSnow);
 
         float natScale = 1.0 - baseConc;
@@ -756,6 +760,11 @@ export function createPhotorealisticTerrainMaterial(
         }
         if (wRock > 0.005) {
           colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, tCamDist, 1.0).rgb * uTintRock;
+          // Geological sedimentary strata bands on non-snow canyon monoliths & sandstone mesas
+          if (uBiomeSnowWeight < 0.5) {
+            float strata = 0.88 + 0.14 * sin(tY * 0.42 + windDrift * 0.25) + 0.06 * cos(tY * 1.05 - windDrift * 0.15);
+            colRock *= strata;
+          }
         }
         if (wMeadow > 0.005) {
           colMeadow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb * uTintGrass;
@@ -786,7 +795,8 @@ export function createPhotorealisticTerrainMaterial(
           float skidNoise = sin(relBase.x * 1.4 + sin(relBase.y * 0.6)) * cos(relBase.y * 1.1);
           colConcrete *= (0.94 + 0.06 * skidNoise);
           float rimDrift = smoothstep(uBaseFlatRadius - 5.5, uBaseFlatRadius + 2.8, dBase + apronDriftNoise * 1.4);
-          colConcrete = mix(colConcrete, vec3(0.83, 0.89, 0.96) * uTintSnow, rimDrift * 0.52);
+          vec3 rimCol = mix(vec3(0.42, 0.40, 0.38) * uTintRock, vec3(0.83, 0.89, 0.96) * uTintSnow, uBiomeSnowWeight);
+          colConcrete = mix(colConcrete, rimCol, rimDrift * 0.52);
         }
 
         vec3 blendedAlbedo = colSnow * wSnow + colRock * wRock + colMeadow * wMeadow + colConcrete * wConcrete;
@@ -894,7 +904,7 @@ export function createPhotorealisticTerrainMaterial(
 
   material.onBeforeCompile = applyTerrainShader;
   material.customProgramCacheKey = () =>
-    atmoUniforms ? 'starcrest-alpine-terrain-v6-atmo' : 'starcrest-alpine-terrain-v6';
+    atmoUniforms ? 'starcrest-alpine-terrain-v7-atmo' : 'starcrest-alpine-terrain-v7';
 
   return {
     material,
@@ -909,8 +919,9 @@ export function createPhotorealisticTerrainMaterial(
       tintSnowUniform.value.set(...map.theme.terrainTintSnow);
       tintRockUniform.value.set(...map.theme.terrainTintRock);
       tintGrassUniform.value.set(...map.theme.terrainTintGrass);
-      sparkleGainUniform.value =
-        map.theme.biome === 'mesa' ? 0.0 : map.theme.biome === 'canyon' ? 0.20 : 1.0;
+      const isAlpine = map.theme.biome === 'alpine';
+      snowWeightUniform.value = isAlpine ? 1.0 : 0.0;
+      sparkleGainUniform.value = isAlpine ? 1.0 : 0.0;
     },
     dispose: () => {
       material.dispose();

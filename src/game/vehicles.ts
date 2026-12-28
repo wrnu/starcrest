@@ -19,6 +19,7 @@ import type {
 import {
   applyDamageToActor,
   computeInheritedVelocity,
+  hasBlastLineOfSight,
   segmentSphereHit,
   type StructureDamageHooks,
   type WeaponEvent,
@@ -178,7 +179,7 @@ export const VEHICLE_CONFIGS: Record<VehicleKind, VehicleConfig> = {
     afterburnerSpeedMult: 1.25,
     maxSpeed: 44,
     accel: 24,
-    hoverLift: 24,
+    hoverLift: 25.5,
     drag: 0.92,
     turnRate: 1.5,
     radius: 4.5,
@@ -916,7 +917,10 @@ export function destroyVehicle(
   vehicleEvents: VehicleEvent[],
   weaponEvents: WeaponEvent[],
   structureHooks?: StructureDamageHooks,
-  rules?: CombatRulesContext
+  rules?: CombatRulesContext,
+  colliders?: WorldColliders,
+  map: MapDefinition = DEFAULT_MAP,
+  activeForceFields?: ActiveForceFields
 ): void {
   if (!v.active) return;
   v.active = false;
@@ -970,13 +974,37 @@ export function destroyVehicle(
     v.passengerIds[i] = null;
   }
 
-  // Radial 75 splash (11m) to nearby non-occupant enemies
+  // Radial 75 splash (11m) to nearby non-occupant enemies (occluded by walls/roofs/terrain)
   const effTeam = attackerTeam ?? v.team;
   const effAttacker = attackerId ?? `vehicle_${v.id}`;
+  const upNormal: Vec3 = { x: 0, y: 1, z: 0 };
   for (let i = 0; i < actors.length; i++) {
     const target = actors[i];
     if (!target.alive || occupantSet.has(target.id)) continue;
     if (attackerTeam && !areActorsHostile({ id: effAttacker, team: effTeam }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null)) {
+      continue;
+    }
+    const quickDist = Math.hypot(
+      target.pos.x - blastPos.x,
+      (target.pos.y + 0.9) - blastPos.y,
+      target.pos.z - blastPos.z
+    );
+    if (quickDist >= 11.5) continue;
+    if (
+      colliders &&
+      !hasBlastLineOfSight(
+        blastPos,
+        upNormal,
+        [
+          { x: target.pos.x, y: target.pos.y + 1.05, z: target.pos.z },
+          { x: target.pos.x, y: target.pos.y + 1.65, z: target.pos.z },
+        ],
+        colliders,
+        map,
+        activeForceFields,
+        effTeam
+      )
+    ) {
       continue;
     }
     const impScale = (ARMOR_CLASSES[target.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
@@ -1000,7 +1028,7 @@ export function destroyVehicle(
     }
   }
 
-  structureHooks?.onExplosion?.(blastPos, 11.0, 75, 1.0, effAttacker, effTeam);
+  structureHooks?.onExplosion?.(blastPos, 11.0, 75, 1.0, effAttacker, effTeam, upNormal);
 
   vehicleEvents.push({
     type: 'vehicle_destroyed',
@@ -1033,7 +1061,10 @@ export function damageVehicle(
   vehicleEvents: VehicleEvent[],
   weaponEvents: WeaponEvent[],
   structureHooks?: StructureDamageHooks,
-  rules?: CombatRulesContext
+  rules?: CombatRulesContext,
+  colliders?: WorldColliders,
+  map: MapDefinition = DEFAULT_MAP,
+  activeForceFields?: ActiveForceFields
 ): boolean {
   if (!v.active || damage <= 0 || v.health <= 0) return false;
   if (attackerTeam && attackerTeam === v.team && !isVehicleEmpty(v) && !(rules?.friendlyFire)) {
@@ -1041,7 +1072,7 @@ export function damageVehicle(
   }
   v.health = Math.max(0, v.health - damage);
   if (v.health <= 0) {
-    destroyVehicle(v, vehicles, actors, attackerId, attackerTeam, vehicleEvents, weaponEvents, structureHooks, rules);
+    destroyVehicle(v, vehicles, actors, attackerId, attackerTeam, vehicleEvents, weaponEvents, structureHooks, rules, colliders, map, activeForceFields);
   }
   return true;
 }

@@ -649,6 +649,7 @@ export class GameWorld {
 
     // Initialize GPU-instanced VFX engine & pooled projectile meshes
     this.vfx = new VfxSystem(this.scene, this.camera);
+    this.vfx.setMap(this.currentMap);
     this.tacticalVisuals = new TacticalObjectsRenderer(this.scene);
     this.initPools();
 
@@ -935,7 +936,8 @@ export class GameWorld {
     applyThemeToAtmosphereUniforms(this.atmoUniforms, this.sunDir, theme);
     this.terrainMaterialBundle.setMapTheme(map);
     this.biomeSurfaceUniforms.uScBiomeSnowGain.value =
-      theme.biome === 'mesa' ? 0.0 : theme.biome === 'canyon' ? 0.25 : 1.0;
+      theme.biome === 'alpine' ? 1.0 : 0.0;
+    this.vfx?.setBiome(theme.biome);
     if (theme.biome === 'mesa') {
       this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(1.55, 0.72, 0.40);
     } else if (theme.biome === 'canyon') {

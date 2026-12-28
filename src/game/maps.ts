@@ -69,6 +69,10 @@ export interface MapDefinition {
   midfieldStation: Vec3;
   controlPoints: ControlPointDef[];
   skiGates: SkiGateDef[];
+  botRoutes?: {
+    westCapper: readonly Vec3[];
+    eastCapper: readonly Vec3[];
+  };
   timeTrialStart: { pos: Vec3; yaw: number };
   timeTrialParSec: { gold: number; silver: number; bronze: number };
   theme: MapVisualTheme;
@@ -116,6 +120,22 @@ function buildSkiGates(
   return gates;
 }
 
+function plateauPeak(
+  x: number,
+  z: number,
+  cx: number,
+  cz: number,
+  rx: number,
+  rz: number,
+  height: number,
+  flatness = 2.0
+): number {
+  const dx = (x - cx) / rx;
+  const dz = (z - cz) / rz;
+  const g = Math.exp(-(dx * dx + dz * dz));
+  return (height * Math.tanh(g * flatness)) / Math.tanh(flatness);
+}
+
 function makeDefaultSurfaceFn(
   heightFn: (x: number, z: number) => number,
   normalFn: (x: number, z: number) => Vec3,
@@ -124,54 +144,92 @@ function makeDefaultSurfaceFn(
   return (x: number, z: number): SurfaceType => {
     const normal = normalFn(x, z);
     if (normal.y < 0.78) return 'rock';
-    if (biome === 'mesa') {
-      const h = heightFn(x, z);
-      return h > 22 ? 'rock' : 'grass';
-    }
     const h = heightFn(x, z);
-    if (biome === 'canyon') {
-      return h > 26 ? 'snow' : h > 10 ? 'rock' : 'grass';
+    if (biome === 'alpine') {
+      return h > 10.5 ? 'snow' : 'grass';
     }
-    return h > 10.5 ? 'snow' : 'grass';
+    if (biome === 'canyon') {
+      return h > 16 ? 'rock' : 'grass';
+    }
+    return h > 22 ? 'rock' : 'grass';
   };
 }
 
 // =============================================================================
-// MAP 1: MISTFALL VALLEY (Canon Alpine Valley — bit-for-bit identical heightfield)
+// MAP 1: MISTFALL VALLEY (Alpine Snow — THE ONLY SNOW MAP, Route-First Peaks & Bowls)
 // =============================================================================
 
 export function getMistfallHeight(x: number, z: number): number {
-  const h1 = 24.0 * Math.cos(x * 0.015) * Math.cos(z * 0.013);
-  const h2 = 13.0 * Math.cos(x * 0.028 + 0.45) * Math.cos(z * 0.023);
-  const h3 = 7.0 * Math.sin(x * 0.010) * Math.cos(z * 0.031);
-
   const absX = Math.abs(x);
   const absZ = Math.abs(z);
 
-  const midRidge =
-    26.0 *
-    Math.exp(-(z * z) / 10500) *
-    Math.exp(-((absX - 115) * (absX - 115)) / 5600);
+  const h1 = 15.0 * Math.cos(x * 0.0135) * Math.cos(z * 0.0125);
+  const h2 = 8.0 * Math.cos(x * 0.024 + 0.4) * Math.cos(z * 0.021);
+  const h3 = 4.5 * Math.sin(x * 0.009) * Math.cos(z * 0.028);
+
+  // Midfield flanking shoulders keeping r<=80m smooth (<= 22 deg) around (0,0) relay saddle
+  const midShoulder =
+    18.0 *
+    Math.exp(-(z * z) / 11000) *
+    Math.exp(-((absX - 132) * (absX - 132)) / 6400);
 
   const midSaddleDip =
-    -30.0 *
-    Math.exp(-(x * x) / 7600) *
-    Math.exp(-(z * z) / 10500);
+    -16.0 *
+    Math.exp(-(x * x) / 8200) *
+    Math.exp(-(z * z) / 11000);
 
+  // Varied-height inner alpine crags & towering outer glacial peaks (65-79m vertical relief)
+  const innerCrags =
+    36.0 *
+    Math.exp(-((absX - 155) * (absX - 155)) / 5200) *
+    Math.exp(-((absZ - 175) * (absZ - 175)) / 6200);
+  const outerPeaks =
+    54.0 *
+      Math.exp(-((absX - 360) * (absX - 360)) / 7800) *
+      Math.exp(-((absZ - 135) * (absZ - 135)) / 9200) +
+    46.0 *
+      Math.exp(-((absX - 385) * (absX - 385)) / 8200) *
+      Math.exp(-((absZ - 320) * (absZ - 320)) / 8800);
+
+  // Classic Tribes behind-base back-route diving launch hills (z = ±575 & flank spurs)
+  const backRouteRidge =
+    34.0 *
+      Math.exp(-(x * x) / 15000) *
+      Math.exp(-((absZ - 575) * (absZ - 575)) / 3600) +
+    28.0 *
+      Math.exp(-((absX - 155) * (absX - 155)) / 7600) *
+      Math.exp(-((absZ - 535) * (absZ - 535)) / 4800);
+
+  // Carved glacial half-pipe capper bowls (|x| ~ 238) & base lead-in express chutes
   const flankBowl =
-    -22.0 *
-    Math.exp(-((absX - 240) * (absX - 240)) / 12800) *
-    Math.exp(-(z * z) / 36000);
+    -15.0 *
+    Math.exp(-((absX - 238) * (absX - 238)) / 10500) *
+    Math.exp(-(z * z) / 42000);
 
   const baseLeadValley =
-    -18.0 *
-    Math.exp(-((absZ - 305) * (absZ - 305)) / 10500) *
-    Math.exp(-(x * x) / 68000);
+    -13.0 *
+    Math.exp(-((absZ - 300) * (absZ - 300)) / 9500) *
+    Math.exp(-(x * x) / 52000);
 
   const distEdge = Math.max(absX, absZ);
-  const outerRim = 42.0 * smoothstep(560, MAP.HALF_SIZE, distEdge);
+  const outerRim = 52.0 * smoothstep(565, MAP.HALF_SIZE, distEdge);
 
-  let height = 12.0 + h1 + h2 + h3 + midRidge + midSaddleDip + flankBowl + baseLeadValley + outerRim;
+  let height =
+    20.0 +
+    h1 +
+    h2 +
+    h3 +
+    midShoulder +
+    midSaddleDip +
+    innerCrags +
+    outerPeaks +
+    backRouteRidge +
+    flankBowl +
+    baseLeadValley +
+    outerRim;
+  if (height < 2.0) {
+    height = 2.0 - 2.5 * Math.tanh((2.0 - height) / 8.0);
+  }
 
   const distMid = Math.hypot(x, z);
   if (distMid < MAP.MIDFIELD_BLEND_RADIUS) {
@@ -220,19 +278,33 @@ const MISTFALL_VALLEY: MapDefinition = {
   ],
   skiGates: buildSkiGates(
     [
-      { x: 0, z: 365, yOff: 4.0 },
-      { x: -105, z: 255, yOff: 4.5 },
-      { x: -235, z: 115, yOff: 4.5 },
-      { x: -235, z: -50, yOff: 4.5 },
-      { x: -115, z: -195, yOff: 4.5 },
-      { x: 0, z: -305, yOff: 4.2 },
-      { x: 145, z: -215, yOff: 4.5 },
-      { x: 240, z: -35, yOff: 4.5 },
-      { x: 185, z: 190, yOff: 4.5 },
-      { x: 0, z: 392, yOff: 4.0 },
+      { x: 0, z: 355, yOff: 4.2 },
+      { x: -115, z: 265, yOff: 4.5 },
+      { x: -238, z: 120, yOff: 4.5 },
+      { x: -238, z: -85, yOff: 4.5 },
+      { x: -125, z: -265, yOff: 4.5 },
+      { x: 0, z: -320, yOff: 4.2 },
+      { x: 135, z: -255, yOff: 4.5 },
+      { x: 238, z: -40, yOff: 4.5 },
+      { x: 215, z: 195, yOff: 4.5 },
+      { x: 0, z: 388, yOff: 4.2 },
     ],
     getMistfallHeight
   ),
+  botRoutes: {
+    westCapper: [
+      { x: -110, y: 0, z: 300 },
+      { x: -238, y: 0, z: 85 },
+      { x: -238, y: 0, z: -110 },
+      { x: -115, y: 0, z: -295 },
+    ],
+    eastCapper: [
+      { x: 110, y: 0, z: 300 },
+      { x: 238, y: 0, z: 85 },
+      { x: 238, y: 0, z: -110 },
+      { x: 115, y: 0, z: -295 },
+    ],
+  },
   timeTrialStart: { pos: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: 420 }, yaw: 0 },
   timeTrialParSec: { gold: 52, silver: 68, bronze: 88 },
   theme: {
@@ -270,27 +342,56 @@ export function getSkybridgeHeight(x: number, z: number): number {
   const absX = Math.abs(x);
   const absZ = Math.abs(z);
 
-  // Smooth symmetrical canyon profile rising from deep gorge at z=0 to high mesas near |z|=400
-  const mesaRise = 30.0 * smoothstep(95, 360, absZ);
-  // Deep east-west canyon trough along z = 0
-  const canyonGorge = -14.0 * Math.exp(-(z * z) / 14500);
-  // Flanking high-speed canyon half-pipe bowls at |x| = 260
+  // Rising twin-tower canyon shelves from shadowed gorge (z=0) to high mesas near |z|=400
+  const mesaRise = 28.0 * smoothstep(95, 360, absZ);
+  // Deep east-west shadowed canyon floor beneath the Skybridge (y down to -4m)
+  const canyonGorge = -13.0 * Math.exp(-(z * z) / 12000);
+  // Serpentine canyon half-pipe ski corridors at |x| = 258
   const outerBowl =
-    -15.0 *
-    Math.exp(-((absX - 260) * (absX - 260)) / 14000) *
-    Math.exp(-(z * z) / 52000);
-  // Rolling alpine ridge modulation for continuous carving
-  const roll1 = 11.0 * Math.cos(x * 0.014) * Math.cos(z * 0.015);
-  const roll2 = 6.5 * Math.cos(x * 0.026 + 0.7) * Math.sin(absZ * 0.018);
+    -13.0 *
+    Math.exp(-((absX - 258) * (absX - 258)) / 10500) *
+    Math.exp(-(z * z) / 58000);
+
+  // Towering stepped basalt monoliths (72-86m) & terraced inner canyon buttresses
+  const outerMonoliths =
+    plateauPeak(absX, absZ, 395, 115, 78, 86, 62.0, 2.2) +
+    plateauPeak(absX, absZ, 415, 315, 82, 82, 42.0, 2.0);
+  const innerButtresses = plateauPeak(absX, absZ, 168, 205, 62, 66, 36.0, 1.9);
+
+  // High canyon saddle flank & rear drop-in ridges behind twin-tower bases (|z| = 525)
+  const rearDropIn =
+    32.0 *
+      Math.exp(-(x * x) / 18000) *
+      Math.exp(-((absZ - 525) * (absZ - 525)) / 4200) +
+    28.0 *
+      Math.exp(-((absX - 185) * (absX - 185)) / 8200) *
+      Math.exp(-((absZ - 390) * (absZ - 390)) / 7200);
+
+  // Canyon floor carving undulations
+  const roll1 = 8.0 * Math.cos(x * 0.013) * Math.cos(z * 0.014);
+  const roll2 = 4.5 * Math.cos(x * 0.024 + 0.6) * Math.sin(absZ * 0.016);
 
   const distEdge = Math.max(absX, absZ);
-  const outerRim = 48.0 * smoothstep(555, MAP.HALF_SIZE, distEdge);
+  const outerRim = 54.0 * smoothstep(560, MAP.HALF_SIZE, distEdge);
 
-  let height = 10.0 + mesaRise + canyonGorge + outerBowl + roll1 + roll2 + outerRim;
+  let height =
+    14.0 +
+    mesaRise +
+    canyonGorge +
+    outerBowl +
+    outerMonoliths +
+    innerButtresses +
+    rearDropIn +
+    roll1 +
+    roll2 +
+    outerRim;
+  if (height < -1.0) {
+    height = -1.0 - 3.5 * Math.tanh((-1.0 - height) / 10.0);
+  }
 
-  // Flatten central underpass floor beneath the Skybridge & approach ramps (|x|<=36, |z|<=102)
-  const bx = smoothstep(32, 68, absX);
-  const bz = smoothstep(96, 148, absZ);
+  // Flatten central underpass floor beneath the Skybridge & approach ramps (|x|<=32, |z|<=96)
+  const bx = smoothstep(32, 70, absX);
+  const bz = smoothstep(96, 152, absZ);
   const bridgeFloorBlend = Math.max(bx, bz);
   if (bridgeFloorBlend < 1.0) {
     height = SKYBRIDGE_FLOOR_Y * (1 - bridgeFloorBlend) + height * bridgeFloorBlend;
@@ -427,19 +528,33 @@ const SKYBRIDGE_CANYON: MapDefinition = {
   ],
   skiGates: buildSkiGates(
     [
-      { x: 0, z: 310, yOff: 4.5 },
-      { x: 0, z: 165, yOff: 4.5 },
+      { x: 0, z: 300, yOff: 4.5 },
+      { x: 0, z: 145, yOff: 4.5 },
       { x: 0, z: 0, fixedY: SKYBRIDGE_DECK_Y + 4.5 },
-      { x: -115, z: -135, yOff: 4.8 },
-      { x: -245, z: -20, yOff: 4.8 },
-      { x: -185, z: 165, yOff: 4.8 },
-      { x: 95, z: 140, yOff: 4.8 },
-      { x: 250, z: -15, yOff: 4.8 },
-      { x: 165, z: 215, yOff: 4.8 },
-      { x: 0, z: 335, yOff: 4.5 },
+      { x: -115, z: -145, yOff: 4.8 },
+      { x: -258, z: -30, yOff: 4.8 },
+      { x: -255, z: 155, yOff: 4.8 },
+      { x: 110, z: 120, yOff: 4.8 },
+      { x: 258, z: -25, yOff: 4.8 },
+      { x: 225, z: 220, yOff: 4.8 },
+      { x: 0, z: 330, yOff: 4.5 },
     ],
     getSkybridgeHeight
   ),
+  botRoutes: {
+    westCapper: [
+      { x: -120, y: 0, z: 270 },
+      { x: -258, y: 0, z: 65 },
+      { x: -258, y: 0, z: -90 },
+      { x: -120, y: 0, z: -275 },
+    ],
+    eastCapper: [
+      { x: 120, y: 0, z: 270 },
+      { x: 258, y: 0, z: 65 },
+      { x: 258, y: 0, z: -90 },
+      { x: 120, y: 0, z: -275 },
+    ],
+  },
   timeTrialStart: { pos: { x: 0, y: SKYBRIDGE_BASE_Y + 0.2, z: 360 }, yaw: 0 },
   timeTrialParSec: { gold: 48, silver: 64, bronze: 84 },
   theme: {
@@ -454,11 +569,11 @@ const SKYBRIDGE_CANYON: MapDefinition = {
     fogFar: 2400,
     skyTopHex: 0x1a2846,
     skyHorizonHex: 0xd98a64,
-    terrainTintSnow: [0.34, 0.34, 0.44],
-    terrainTintRock: [0.68, 0.70, 0.86],
-    terrainTintGrass: [0.52, 0.56, 0.66],
+    terrainTintSnow: [0.46, 0.48, 0.56],
+    terrainTintRock: [0.58, 0.62, 0.74],
+    terrainTintGrass: [0.36, 0.48, 0.40],
     treeDensity: 0.35,
-    rockDensity: 1.35,
+    rockDensity: 1.45,
     propsSeed: 4219,
   },
   createColliders: createSkybridgeColliders,
@@ -470,36 +585,64 @@ const SKYBRIDGE_CANYON: MapDefinition = {
 
 const SUNSCORCH_BASE_Z = 440;
 const SUNSCORCH_BASE_Y = 14;
-const SUNSCORCH_MID_Y = 18;
+const SUNSCORCH_MID_Y = 20;
 
 export function getSunscorchHeight(x: number, z: number): number {
   const absX = Math.abs(x);
   const absZ = Math.abs(z);
 
-  // Ultra-fluid long-wavelength Raindance rolling ski dunes
-  const dune1 = 22.0 * Math.cos(x * 0.0115) * Math.cos(z * 0.0105);
-  const dune2 = 12.0 * Math.sin(x * 0.019 + 0.6) * Math.cos(z * 0.017);
-  const dune3 = 6.0 * Math.cos((x + z) * 0.014);
+  // Ultra-fluid point-symmetrical Raindance rolling ski dunes
+  const dune1 = 14.0 * Math.cos(x * 0.0115) * Math.cos(z * 0.0105);
+  const dune2 = 7.5 * Math.sin(x * 0.017) * Math.sin(z * 0.015);
+  const dune3 = 5.0 * Math.cos((x + z) * 0.0125);
 
-  // Natural crater launch rims ringing each base basin (radius ~155m around base)
+  // Point-symmetrical S-curve arroyo super-highway troughs (down to -4m)
+  const arroyoW = -18.0 * Math.exp(-((x + 225) * (x + 225) + (z + 75) * (z + 75)) / 21000);
+  const arroyoE = -18.0 * Math.exp(-((x - 225) * (x - 225) + (z - 75) * (z - 75)) / 21000);
+
+  // Flat-topped red-rock sandstone mesas & canyon passes (64-82m desert landmark buttes)
+  const mesaOuterNW = plateauPeak(x, z, -335, -195, 84, 82, 56.0, 2.5);
+  const mesaOuterSE = plateauPeak(x, z, 335, 195, 84, 82, 56.0, 2.5);
+  const mesaOuterNE = plateauPeak(x, z, 325, -245, 76, 78, 48.0, 2.4);
+  const mesaOuterSW = plateauPeak(x, z, -325, 245, 76, 78, 48.0, 2.4);
+  const mesaInnerA = plateauPeak(x, z, -175, 215, 62, 64, 40.0, 2.3);
+  const mesaInnerB = plateauPeak(x, z, 175, -215, 62, 64, 40.0, 2.3);
+
+  // 360-degree base crater launch rings (r ~ 160m) with carved front entry notches
   const dSouth = Math.hypot(x, z - SUNSCORCH_BASE_Z);
   const dNorth = Math.hypot(x, z + SUNSCORCH_BASE_Z);
   const minBaseDist = Math.min(dSouth, dNorth);
-  const launchRim = 22.0 * Math.exp(-((minBaseDist - 155) * (minBaseDist - 155)) / 4200);
-
-  // Sweeping figure-8 mid-map speed bowls
-  const westBowl = -18.0 * Math.exp(-((x + 210) * (x + 210) + (z + 80) * (z + 80)) / 22000);
-  const eastBowl = -18.0 * Math.exp(-((x - 210) * (x - 210) + (z - 80) * (z - 80)) / 22000);
+  const baseRelZ = dSouth < dNorth ? z - SUNSCORCH_BASE_Z : -(z + SUNSCORCH_BASE_Z);
+  const baseAngle = Math.atan2(x, -baseRelZ);
+  const frontNotch = 1.0 - 0.52 * Math.exp(-(baseAngle * baseAngle) / 0.14);
+  const launchRim = 22.0 * frontNotch * Math.exp(-((minBaseDist - 160) * (minBaseDist - 160)) / 4400);
 
   const distEdge = Math.max(absX, absZ);
-  const outerRim = 44.0 * smoothstep(560, MAP.HALF_SIZE, distEdge);
+  const outerRim = 48.0 * smoothstep(565, MAP.HALF_SIZE, distEdge);
 
-  let height = 16.0 + dune1 + dune2 + dune3 + launchRim + westBowl + eastBowl + outerRim;
+  let height =
+    17.0 +
+    dune1 +
+    dune2 +
+    dune3 +
+    arroyoW +
+    arroyoE +
+    mesaOuterNW +
+    mesaOuterSE +
+    mesaOuterNE +
+    mesaOuterSW +
+    mesaInnerA +
+    mesaInnerB +
+    launchRim +
+    outerRim;
+  if (height < -1.0) {
+    height = -1.0 - 3.5 * Math.tanh((-1.0 - height) / 10.0);
+  }
 
-  // Flatten midfield Basin Spire saddle at (0, 0)
+  // Flatten midfield Basin Spire saddle at (0, 0) to y = 20m
   const distMid = Math.hypot(x, z);
-  if (distMid < 76) {
-    const midBlend = smoothstep(14, 76, distMid);
+  if (distMid < 78) {
+    const midBlend = smoothstep(14, 78, distMid);
     height = SUNSCORCH_MID_Y * (1 - midBlend) + height * midBlend;
   }
 
@@ -541,19 +684,31 @@ const SUNSCORCH_BASIN: MapDefinition = {
   ],
   skiGates: buildSkiGates(
     [
-      { x: 0, z: 330, yOff: 4.5 },
-      { x: -135, z: 215, yOff: 4.5 },
-      { x: -225, z: 30, yOff: 4.5 },
-      { x: -185, z: -165, yOff: 4.5 },
-      { x: 0, z: -265, yOff: 4.5 },
-      { x: 160, z: -165, yOff: 4.5 },
-      { x: 225, z: 45, yOff: 4.5 },
-      { x: 135, z: 205, yOff: 4.5 },
-      { x: 0, z: 90, yOff: 4.5 },
+      { x: 0, z: 325, yOff: 4.5 },
+      { x: -105, z: 165, yOff: 4.5 },
+      { x: -225, z: -55, yOff: 4.5 },
+      { x: -165, z: -245, yOff: 4.5 },
+      { x: 0, z: -285, yOff: 4.5 },
+      { x: 115, z: -155, yOff: 4.5 },
+      { x: 225, z: 65, yOff: 4.5 },
+      { x: 165, z: 245, yOff: 4.5 },
+      { x: 0, z: 95, yOff: 4.5 },
       { x: 0, z: 365, yOff: 4.5 },
     ],
     getSunscorchHeight
   ),
+  botRoutes: {
+    westCapper: [
+      { x: -95, y: 0, z: 270 },
+      { x: -225, y: 0, z: -65 },
+      { x: -155, y: 0, z: -275 },
+    ],
+    eastCapper: [
+      { x: 155, y: 0, z: 275 },
+      { x: 225, y: 0, z: 65 },
+      { x: 95, y: 0, z: -270 },
+    ],
+  },
   timeTrialStart: { pos: { x: 0, y: SUNSCORCH_BASE_Y + 0.2, z: 398 }, yaw: 0 },
   timeTrialParSec: { gold: 50, silver: 66, bronze: 86 },
   theme: {
@@ -569,10 +724,10 @@ const SUNSCORCH_BASIN: MapDefinition = {
     skyTopHex: 0x2d66a8,
     skyHorizonHex: 0xe3b178,
     terrainTintSnow: [0.54, 0.24, 0.10],
-    terrainTintRock: [1.42, 0.56, 0.26],
-    terrainTintGrass: [1.60, 0.64, 0.28],
+    terrainTintRock: [1.38, 0.58, 0.28],
+    terrainTintGrass: [1.55, 0.74, 0.36],
     treeDensity: 0.0,
-    rockDensity: 1.4,
+    rockDensity: 1.45,
     propsSeed: 7741,
   },
   createColliders: () => createBaseCollidersForBases(sunscorchBases),
