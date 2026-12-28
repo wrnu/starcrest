@@ -8,6 +8,7 @@ import {
   sanitizeLoadoutWeapons,
   WEAPONS,
 } from '../game/config';
+import { DEFAULT_KEYBINDS, formatKeyCode, type KeybindMap } from '../game/keybinds';
 import type {
   ArmorClassId,
   CommandCircuitSnapshot,
@@ -45,6 +46,8 @@ export interface HudCallbacks {
   onSelectVgsBranch?: (branch: '' | 'root' | 'G' | 'F' | 'A' | 'R') => void;
   onCloseComms?: () => void;
   onOpenTerminal?: () => void;
+  onSubmitChat?: (text: string) => void;
+  onCloseChat?: () => void;
 }
 
 interface SavedLoadoutFavorite {
@@ -162,13 +165,58 @@ function buildSpeedLinesSvg(): string {
   return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg>`;
 }
 
+function buildVisorSvg(): string {
+  return (
+    `<svg class="visor-svg" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">` +
+    `<defs>` +
+    `<radialGradient id="visor-vig" cx="50%" cy="50%" r="72%">` +
+    `<stop offset="72%" stop-color="rgba(5,12,20,0)"/>` +
+    `<stop offset="100%" stop-color="rgba(5,12,20,0.42)"/>` +
+    `</radialGradient>` +
+    `</defs>` +
+    `<rect x="0" y="0" width="1600" height="900" fill="url(#visor-vig)"/>` +
+    `<path d="M 0 0 L 1600 0 L 1600 58 Q 800 18 0 58 Z" fill="rgba(7,14,22,0.52)"/>` +
+    `<path d="M 0 900 L 1600 900 L 1600 848 Q 800 886 0 848 Z" fill="rgba(7,14,22,0.48)"/>` +
+    `<path d="M 18 74 Q 800 28 1582 74" fill="none" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.34"/>` +
+    `<path d="M 18 836 Q 800 874 1582 836" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.26"/>` +
+    `<path d="M 38 110 L 14 146 L 14 250 M 1562 110 L 1586 146 L 1586 250" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity="0.4"/>` +
+    `<path d="M 38 790 L 14 754 L 14 650 M 1562 790 L 1586 754 L 1586 650" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity="0.35"/>` +
+    `</svg>`
+  );
+}
+
+function formatStopwatch(sec: number): string {
+  const s = Math.max(0, sec);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`;
+}
+
 export class HudRenderer {
   private readonly root: HTMLElement;
   private readonly callbacks: HudCallbacks;
   private readonly iffLayerEl: HTMLElement;
   private readonly lowHealthEl: HTMLElement;
   private readonly shieldBorderEl: HTMLElement;
+  private readonly visorEl: HTMLElement;
   private readonly speedLinesEl: HTMLElement;
+  private readonly windCanvas: HTMLCanvasElement;
+  private readonly windCtx: CanvasRenderingContext2D | null;
+  private readonly topBarCtfEl: HTMLElement;
+  private readonly modeBarEl: HTMLElement;
+  private readonly crosshairEl: HTMLElement;
+  private readonly spectatorBannerEl: HTMLElement;
+  private readonly killcamBannerEl: HTMLElement;
+  private readonly chatBoxEl: HTMLElement;
+  private readonly chatListEl: HTMLElement;
+  private readonly chatInputWrapEl: HTMLElement;
+  private readonly chatScopeTagEl: HTMLElement;
+  private readonly chatInputEl: HTMLInputElement;
+  private readonly vitalsKeyHintEl: HTMLElement;
+  private keybinds: KeybindMap = { ...DEFAULT_KEYBINDS };
+  private lastChatSignature = '';
+  private lastModeBarSig = '';
+  private windPhase = 0;
   private readonly scopeOverlayEl: HTMLElement;
   private readonly scopeMagEl: HTMLElement;
   private readonly scopeHdgEl: HTMLElement;
@@ -262,9 +310,11 @@ export class HudRenderer {
     this.root = root;
     this.callbacks = callbacks;
     this.root.innerHTML = `
+      <div class="hud-visor visible" id="hud-visor">${buildVisorSvg()}</div>
       <div class="hud-low-health" id="hud-low-health"></div>
       <div class="hud-shield-border" id="hud-shield-border"></div>
       <div class="hud-speed-lines" id="hud-speed-lines">${buildSpeedLinesSvg()}</div>
+      <canvas class="hud-wind-streaks" id="hud-wind-streaks" width="640" height="360" aria-hidden="true"></canvas>
       <div class="iff-layer" id="hud-iff"></div>
 
       <div class="hud-scope-overlay" id="hud-scope">
@@ -290,7 +340,7 @@ export class HudRenderer {
         <div class="mortar-arc-label" id="hud-mortar-arc-label">MORTAR ARC</div>
       </div>
 
-      <div class="hud-panel hud-top-bar">
+      <div class="hud-panel hud-top-bar" id="hud-top-bar-ctf">
         <div class="team-score crimson">
           <span>CRIMSON TALON</span>
           <span class="gen-pill online" id="hud-ct-gen">GEN</span>
@@ -306,6 +356,8 @@ export class HudRenderer {
         </div>
       </div>
 
+      <div class="hud-panel hud-mode-bar" id="hud-mode-bar"></div>
+
       <div class="hud-panel hud-net-pill" id="hud-net-pill">
         <span class="net-ping" id="hud-net-ping">PING 0ms</span>
         <span class="net-sep">&bull;</span>
@@ -315,6 +367,8 @@ export class HudRenderer {
 
       <div class="net-status-banner" id="hud-net-banner"></div>
       <div class="turret-link-banner" id="hud-turret-banner"></div>
+      <div class="spectator-banner" id="hud-spectator-banner"></div>
+      <div class="killcam-banner" id="hud-killcam-banner"></div>
       <div class="boundary-warning" id="hud-boundary">OUT OF BOUNDS &mdash; RETURNING TO VALLEY</div>
       <div class="banner-toast" id="hud-banner"></div>
       <div class="accolade-toast" id="hud-accolade">
@@ -327,7 +381,7 @@ export class HudRenderer {
       <div class="damage-arc-wrap" id="hud-damage-arc">
         <div class="damage-arc-chevron"></div>
       </div>
-      <div class="crosshair"><div class="crosshair-dot"></div></div>
+      <div class="crosshair" id="hud-crosshair"><div class="crosshair-dot"></div></div>
       <div class="hitmarker" id="hud-hitmarker"></div>
 
       <div class="hud-feed" id="hud-feed"></div>
@@ -346,6 +400,14 @@ export class HudRenderer {
       <div class="hud-panel hud-comms" id="hud-comms">
         <div class="comms-title" id="hud-comms-title">TACTICAL RADIO [V]</div>
         <div id="hud-comms-body"></div>
+      </div>
+
+      <div class="hud-chat" id="hud-chat">
+        <div class="hud-chat-list" id="hud-chat-list"></div>
+        <div class="hud-chat-input-wrap" id="hud-chat-input-wrap">
+          <span class="chat-scope-tag" id="hud-chat-scope-tag">ALL</span>
+          <input id="hud-chat-input" class="hud-chat-input" type="text" maxlength="160" placeholder="Type message and press Enter..." autocomplete="off" />
+        </div>
       </div>
 
       <div class="hud-bottom-left">
@@ -376,7 +438,7 @@ export class HudRenderer {
             <span class="gear-pill" id="hud-beacon-row">[B] BCN x3</span>
           </div>
           <div class="bar-label vitals-key-hint" style="margin-top:2px;color:#8cbeb0;">
-            <span>[Z] Optic &bull; [O] Cmd &bull; [F] Pass &bull; [C] Cam</span>
+            <span id="hud-vitals-key-hint">[Z] Optic &bull; [O] Cmd &bull; [F] Pass &bull; [C] Cam &bull; [T] Chat</span>
             <span id="hud-mute">SFX ON</span>
           </div>
         </div>
@@ -452,7 +514,35 @@ export class HudRenderer {
 
     this.lowHealthEl = this.root.querySelector('#hud-low-health') as HTMLElement;
     this.shieldBorderEl = this.root.querySelector('#hud-shield-border') as HTMLElement;
+    this.visorEl = this.root.querySelector('#hud-visor') as HTMLElement;
     this.speedLinesEl = this.root.querySelector('#hud-speed-lines') as HTMLElement;
+    this.windCanvas = this.root.querySelector('#hud-wind-streaks') as HTMLCanvasElement;
+    this.windCtx = this.windCanvas.getContext('2d');
+    this.topBarCtfEl = this.root.querySelector('#hud-top-bar-ctf') as HTMLElement;
+    this.modeBarEl = this.root.querySelector('#hud-mode-bar') as HTMLElement;
+    this.crosshairEl = this.root.querySelector('#hud-crosshair') as HTMLElement;
+    this.spectatorBannerEl = this.root.querySelector('#hud-spectator-banner') as HTMLElement;
+    this.killcamBannerEl = this.root.querySelector('#hud-killcam-banner') as HTMLElement;
+    this.chatBoxEl = this.root.querySelector('#hud-chat') as HTMLElement;
+    this.chatListEl = this.root.querySelector('#hud-chat-list') as HTMLElement;
+    this.chatInputWrapEl = this.root.querySelector('#hud-chat-input-wrap') as HTMLElement;
+    this.chatScopeTagEl = this.root.querySelector('#hud-chat-scope-tag') as HTMLElement;
+    this.chatInputEl = this.root.querySelector('#hud-chat-input') as HTMLInputElement;
+    this.vitalsKeyHintEl = this.root.querySelector('#hud-vitals-key-hint') as HTMLElement;
+
+    this.chatInputEl.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const val = this.chatInputEl.value;
+        this.chatInputEl.value = '';
+        this.callbacks.onSubmitChat?.(val);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.chatInputEl.value = '';
+        this.callbacks.onCloseChat?.();
+      }
+    });
     this.scopeOverlayEl = this.root.querySelector('#hud-scope') as HTMLElement;
     this.scopeMagEl = this.root.querySelector('#scope-mag') as HTMLElement;
     this.scopeHdgEl = this.root.querySelector('#scope-hdg') as HTMLElement;
@@ -1172,7 +1262,240 @@ export class HudRenderer {
     container.replaceChildren(frag);
   }
 
+  setKeybinds(binds: KeybindMap): void {
+    this.keybinds = { ...binds };
+    this.vitalsKeyHintEl.textContent =
+      `[${formatKeyCode(binds.scope)}] Optic • [${formatKeyCode(binds.commandCircuit)}] Cmd • [${formatKeyCode(binds.passFlag)}] Pass • [${formatKeyCode(binds.cameraToggle)}] Cam • [${formatKeyCode(binds.chatAll)}] Chat`;
+  }
+
+  focusChatInput(scope: 'all' | 'team'): void {
+    this.chatScopeTagEl.textContent = scope === 'team' ? 'TEAM' : 'ALL';
+    this.chatScopeTagEl.className = scope === 'team' ? 'chat-scope-tag team' : 'chat-scope-tag';
+    this.chatInputWrapEl.classList.add('open');
+    this.chatInputEl.value = '';
+    setTimeout(() => this.chatInputEl.focus(), 0);
+  }
+
+  blurChatInput(): void {
+    this.chatInputWrapEl.classList.remove('open');
+    this.chatInputEl.blur();
+  }
+
+  private drawWindStreaks(alpha: number): void {
+    const ctx = this.windCtx;
+    if (!ctx) return;
+    const W = this.windCanvas.width;
+    const H = this.windCanvas.height;
+    if (alpha <= 0.01) {
+      if (this.windCanvas.style.opacity !== '0') {
+        ctx.clearRect(0, 0, W, H);
+        this.windCanvas.style.opacity = '0';
+      }
+      return;
+    }
+    this.windCanvas.style.opacity = alpha.toFixed(3);
+    ctx.clearRect(0, 0, W, H);
+    this.windPhase = (this.windPhase + 0.09 + alpha * 0.14) % 1;
+    const cx = W * 0.5;
+    const cy = H * 0.5;
+    const maxR = Math.hypot(cx, cy);
+    ctx.lineCap = 'round';
+    const streakCount = 36;
+    for (let i = 0; i < streakCount; i++) {
+      const ang = (i / streakCount) * Math.PI * 2 + (i % 3) * 0.04;
+      const offset = (this.windPhase + (i * 0.37) % 1) % 1;
+      const r0 = maxR * (0.48 + offset * 0.24);
+      const len = maxR * (0.14 + alpha * 0.22);
+      const r1 = Math.min(maxR * 1.05, r0 + len);
+      const a = Math.sin(offset * Math.PI) * (0.32 + alpha * 0.55);
+      ctx.strokeStyle = `rgba(210, 245, 255, ${a.toFixed(2)})`;
+      ctx.lineWidth = i % 3 === 0 ? 1.8 : 1.0;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      ctx.stroke();
+    }
+  }
+
+  private renderModeTopBar(snap: HudSnapshot): void {
+    const mode = snap.mode ?? 'ctf';
+    if (mode === 'ctf') {
+      this.topBarCtfEl.style.display = 'flex';
+      this.modeBarEl.className = 'hud-panel hud-mode-bar';
+      return;
+    }
+    this.topBarCtfEl.style.display = 'none';
+    this.modeBarEl.className = 'hud-panel hud-mode-bar visible';
+
+    const lim = snap.scoreLimit ?? 100;
+    let sig = `${mode}|${formatTimer(snap.matchTimeRemaining)}|${snap.score.crimson_talon}|${snap.score.azure_spire}`;
+    if (mode === 'rabbit') {
+      sig += `|${snap.rabbitCarrierName ?? ''}|${(snap.rabbitLeaders ?? []).map((l) => `${l.name}:${l.score}`).join(',')}`;
+    } else if (mode === 'cnh') {
+      sig += `|${(snap.controlPoints ?? []).map((cp) => `${cp.id}:${cp.owner ?? 'n'}`).join(',')}`;
+    } else if (mode === 'dnd' && snap.dndEnemyStatus) {
+      const e = snap.dndEnemyStatus;
+      sig += `|${e.genOnline ? 1 : 0}${e.radarOnline ? 1 : 0}${e.turretsOnline}${e.terminalsOnline}`;
+    } else if (mode === 'dm') {
+      sig += `|${snap.playerKills ?? 0}|${(snap.dmLeaders ?? []).map((l) => `${l.name}:${l.kills}`).join(',')}`;
+    } else if (mode === 'time_trial' && snap.timeTrial) {
+      const tt = snap.timeTrial;
+      sig += `|${tt.elapsedSec.toFixed(2)}|${tt.nextGateIndex}|${Math.round(tt.peakSpeedMs)}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}`;
+    }
+    if (sig === this.lastModeBarSig) return;
+    this.lastModeBarSig = sig;
+
+    const frag = document.createDocumentFragment();
+    const mkSpan = (cls: string, txt: string): HTMLElement => {
+      const el = document.createElement('span');
+      el.className = cls;
+      el.textContent = txt;
+      return el;
+    };
+
+    if (mode === 'rabbit') {
+      frag.append(
+        mkSpan('mode-pill gold', snap.rabbitCarrierName ? `RABBIT: ${snap.rabbitCarrierName.toUpperCase()}` : 'RABBIT: LOOSE'),
+        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
+      );
+      for (const l of snap.rabbitLeaders ?? []) {
+        frag.append(mkSpan(l.isPlayer ? 'mode-leader me' : 'mode-leader', `${l.name} ${l.score}/${lim}`));
+      }
+    } else if (mode === 'cnh') {
+      frag.append(
+        mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
+        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
+      );
+      const pips = document.createElement('div');
+      pips.className = 'cp-pip-row';
+      for (const cp of snap.controlPoints ?? []) {
+        const ownerCls = cp.owner === 'crimson_talon' ? 'crimson' : cp.owner === 'azure_spire' ? 'azure' : 'neutral';
+        pips.appendChild(mkSpan(`cp-pip ${ownerCls}`, cp.label.slice(0, 1)));
+      }
+      frag.append(pips, mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`));
+    } else if (mode === 'dnd') {
+      frag.append(
+        mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
+        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining)),
+        mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`)
+      );
+      if (snap.dndEnemyStatus) {
+        const e = snap.dndEnemyStatus;
+        frag.append(
+          mkSpan('mode-pill', `ENEMY: GEN ${e.genOnline ? 'ON' : 'OFF'} • RAD ${e.radarOnline ? 'ON' : 'OFF'} • TUR ${e.turretsOnline}/3 • INV ${e.terminalsOnline}/2`)
+        );
+      }
+    } else if (mode === 'dm') {
+      frag.append(
+        mkSpan('mode-pill', `FFA FRAGS ${snap.playerKills ?? 0}/${lim}`),
+        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
+      );
+      for (const l of snap.dmLeaders ?? []) {
+        frag.append(mkSpan(l.isPlayer ? 'mode-leader me' : 'mode-leader', `${l.name}: ${l.kills}`));
+      }
+    } else if (mode === 'time_trial' && snap.timeTrial) {
+      const tt = snap.timeTrial;
+      frag.append(
+        mkSpan('mode-timer trial', formatStopwatch(tt.elapsedSec)),
+        mkSpan('mode-pill gold', `GATE ${Math.min(tt.nextGateIndex, tt.totalGates)} / ${tt.totalGates}`),
+        mkSpan('mode-pill', `PEAK ${Math.round(tt.peakSpeedMs)} m/s`)
+      );
+      if (tt.lastSplitDeltaSec !== null) {
+        const sign = tt.lastSplitDeltaSec <= 0 ? '' : '+';
+        frag.append(
+          mkSpan(
+            tt.lastSplitDeltaSec <= 0 ? 'mode-pill delta-good' : 'mode-pill delta-bad',
+            `${sign}${tt.lastSplitDeltaSec.toFixed(2)}s`
+          )
+        );
+      }
+      frag.append(mkSpan('mode-hint', `[${formatKeyCode(this.keybinds.respawn)}] RESTART`));
+    }
+
+    this.modeBarEl.replaceChildren(frag);
+  }
+
+  private renderChat(snap: HudSnapshot): void {
+    const msgs = snap.chatMessages ?? [];
+    const open = Boolean(snap.chatOpen);
+    const visibleMsgs = open ? msgs.slice(-8) : msgs.filter((m) => m.timeLeft > 0).slice(-6);
+    const sig = `${open ? 1 : 0}|${snap.chatScope ?? 'all'}|${visibleMsgs.map((m) => `${m.id}:${m.text}`).join('|')}`;
+    if (sig === this.lastChatSignature) return;
+    this.lastChatSignature = sig;
+
+    this.chatBoxEl.classList.toggle('open', open);
+    const frag = document.createDocumentFragment();
+    for (const m of visibleMsgs) {
+      const row = document.createElement('div');
+      row.className = 'hud-chat-line';
+      if (m.scope === 'team') {
+        const tag = document.createElement('span');
+        tag.className = 'chat-tag team';
+        tag.textContent = '[TEAM] ';
+        row.appendChild(tag);
+      } else if (m.senderTeam === 'spectator') {
+        const tag = document.createElement('span');
+        tag.className = 'chat-tag spec';
+        tag.textContent = '[SPEC] ';
+        row.appendChild(tag);
+      }
+      const author = document.createElement('span');
+      author.className =
+        m.senderTeam === 'crimson_talon'
+          ? 'chat-author crimson'
+          : m.senderTeam === 'azure_spire'
+            ? 'chat-author azure'
+            : 'chat-author spec';
+      author.textContent = `${m.senderName}: `;
+      const body = document.createElement('span');
+      body.className = 'chat-body';
+      body.textContent = m.text; // Strictly textContent (zero innerHTML!)
+      row.append(author, body);
+      frag.appendChild(row);
+    }
+    this.chatListEl.replaceChildren(frag);
+  }
+
   render(snap: HudSnapshot): void {
+    // Classic Helmet Visor overlay (toggleable, team/Rabbit accented)
+    const showVisor = snap.visorEnabled !== false && !snap.spectator?.active && snap.zoomLevel === 1;
+    const isRabbit = snap.mode === 'rabbit' && snap.carryingEnemyFlag;
+    this.visorEl.className = showVisor
+      ? isRabbit
+        ? 'hud-visor visible accent-gold'
+        : 'hud-visor visible'
+      : 'hud-visor';
+
+    // 0-DC 2D Canvas High-Speed Wind Streaks (> 42 m/s)
+    this.drawWindStreaks(snap.speedLinesAlpha);
+
+    // Mode-adaptive top bar
+    this.renderModeTopBar(snap);
+
+    // Spectator Banner & Crosshair hide
+    const spectating = Boolean(snap.spectator?.active);
+    this.crosshairEl.style.display = spectating ? 'none' : '';
+    if (spectating && snap.spectator) {
+      this.spectatorBannerEl.className = 'spectator-banner visible';
+      const title =
+        snap.spectator.camMode === 'freecam'
+          ? 'FREE CAMERA'
+          : `SPECTATING: ${(snap.spectator.targetName ?? 'SEARCHING').toUpperCase()} • ${(snap.spectator.targetClass ?? 'medium').toUpperCase()} • ${Math.round(snap.spectator.targetSpeedMs)} m/s`;
+      this.spectatorBannerEl.textContent = `${title}   |   [LMB/RMB] Cycle • [${formatKeyCode(this.keybinds.passFlag)}] Flag Carrier • [${formatKeyCode(this.keybinds.jumpSki)}] Free-Cam • [ESC] Rejoin`;
+    } else {
+      this.spectatorBannerEl.className = 'spectator-banner';
+    }
+
+    // Death Killcam Banner (2.5s)
+    if (snap.killcam?.active && !spectating) {
+      this.killcamBannerEl.className = 'killcam-banner visible';
+      this.killcamBannerEl.textContent = `ELIMINATED BY ${snap.killcam.killerName.toUpperCase()} • ${snap.killcam.weaponName.toUpperCase()} • ${snap.killcam.distanceM}m   [${formatKeyCode(this.keybinds.jumpSki)}] SKIP`;
+    } else {
+      this.killcamBannerEl.className = 'killcam-banner';
+    }
+
+    // XSS-safe Live Text Chat
+    this.renderChat(snap);
     this.lowHealthEl.style.opacity =
       snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0';
     this.shieldBorderEl.className =
@@ -1369,16 +1692,19 @@ export class HudRenderer {
       : snap.packCooldown > 0.1
         ? `${Math.ceil(snap.packCooldown)}s`
         : 'READY';
-    this.packRowEl.textContent = `[Q] ${packName} (${packStatus})`;
+    const kb = this.keybinds;
+    this.packRowEl.textContent = `[${formatKeyCode(kb.pack)}] ${packName} (${packStatus})`;
     this.packRowEl.className = snap.packActive ? 'gear-pill active' : 'gear-pill';
 
     const beltName = snap.beltGrenadeKind === 'impulse' ? 'NITRON' : 'FRAG';
-    this.beltRowEl.textContent = `[G] ${beltName} x${snap.beltGrenades}`;
+    this.beltRowEl.textContent = `[${formatKeyCode(kb.grenade)}] ${beltName} x${snap.beltGrenades}`;
 
-    this.kitRowEl.textContent = snap.repairKitActive ? '[H] HEALING...' : `[H] KIT x${snap.repairKits}`;
+    this.kitRowEl.textContent = snap.repairKitActive
+      ? `[${formatKeyCode(kb.repairKit)}] HEALING...`
+      : `[${formatKeyCode(kb.repairKit)}] KIT x${snap.repairKits}`;
     this.kitRowEl.className = snap.repairKitActive ? 'gear-pill active' : 'gear-pill';
-    this.mineRowEl.textContent = `[X] MINE x${snap.mines}`;
-    this.beaconRowEl.textContent = `[B] BCN x${snap.beacons}`;
+    this.mineRowEl.textContent = `[${formatKeyCode(kb.mine)}] MINE x${snap.mines}`;
+    this.beaconRowEl.textContent = `[${formatKeyCode(kb.beacon)}] BCN x${snap.beacons}`;
 
     // Inventory Terminal prompt & interactive Loadout Menu
     if (snap.terminalPrompt?.visible && !snap.terminalPrompt.menuOpen) {
@@ -1448,8 +1774,8 @@ export class HudRenderer {
       this.accoladeEl.className = 'accolade-toast';
     }
 
-    if (!snap.alive) {
-      this.respawnEl.textContent = `ELIMINATED — RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s ([E] SWITCH LOADOUT)`;
+    if (!snap.alive && !spectating) {
+      this.respawnEl.textContent = `ELIMINATED — RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s ([${formatKeyCode(this.keybinds.interact)}] SWITCH LOADOUT)`;
       this.respawnEl.className = 'respawn-banner visible';
     } else {
       this.respawnEl.className = 'respawn-banner';

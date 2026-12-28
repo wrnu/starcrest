@@ -236,7 +236,7 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
 
       const roomCode = joinedA.room.code;
       const room = srv.rooms.getRoom(roomCode)!;
-      const actor = room.sim.getActorById(joinedA.localActorId)!;
+      const actor = room.sim.getActorById(joinedA.localActorId!)!;
 
       // Give Carrier the enemy flag
       const enemyFlagStand =
@@ -321,8 +321,8 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
     expect(joinA.ok && joinB.ok).toBe(true);
     if (!joinA.ok || !joinB.ok) return;
 
-    const actorA = room.sim.getActorById(joinA.actorId)!;
-    const actorB = room.sim.getActorById(joinB.actorId)!;
+    const actorA = room.sim.getActorById(joinA.actorId!)!;
+    const actorB = room.sim.getActorById(joinB.actorId!)!;
 
     // 1. Custom 5-slot Heavy + Deploy Turret loadout at powered base terminal
     const term = BASES.crimson_talon.inventoryStations[0];
@@ -491,5 +491,156 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
     expect(sockCrimson1.snapshots.length).toBe(2);
 
     room.dispose();
+  });
+
+  it('STARCREST-078/080: runs concurrent rooms on different maps & modes with zero cross-talk', () => {
+    const roomA = new MatchRoom({
+      code: 'SKYA',
+      name: 'Skybridge CNH',
+      privacy: 'public',
+      botBackfill: true,
+      seed: 1301,
+      mapId: 'skybridge_canyon',
+      mode: 'cnh',
+      teamSize: 2,
+      botDifficulty: 'ace',
+      friendlyFire: true,
+      autoStart: false,
+    });
+    const roomB = new MatchRoom({
+      code: 'SUNB',
+      name: 'Sunscorch Rabbit',
+      privacy: 'public',
+      botBackfill: true,
+      seed: 1302,
+      mapId: 'sunscorch_basin',
+      mode: 'rabbit',
+      teamSize: 2,
+      botDifficulty: 'rookie',
+      friendlyFire: false,
+      autoStart: false,
+    });
+
+    const sockA = createFakeSocket('ra1', 'SkyPilot');
+    const sockB = createFakeSocket('rb1', 'SunRunner');
+    roomA.addClient(sockA);
+    roomB.addClient(sockB);
+
+    expect(roomA.sim.map.id).toBe('skybridge_canyon');
+    expect(roomB.sim.map.id).toBe('sunscorch_basin');
+    expect(roomA.sim.settings.mode).toBe('cnh');
+    expect(roomB.sim.settings.mode).toBe('rabbit');
+    expect(roomA.sim.map.getHeight(0, 0)).not.toBeCloseTo(roomB.sim.map.getHeight(0, 0), 1);
+
+    for (let i = 0; i < 15; i++) {
+      roomA.stepOneTick();
+      roomB.stepOneTick();
+    }
+    expect(roomA.sim.map.id).toBe('skybridge_canyon');
+    expect(roomB.sim.map.id).toBe('sunscorch_basin');
+    expect(sockA.snapshots[sockA.snapshots.length - 1]?.modeState?.mode).toBe('cnh');
+    expect(sockB.snapshots[sockB.snapshots.length - 1]?.modeState?.mode).toBe('rabbit');
+
+    roomA.dispose();
+    roomB.dispose();
+  });
+
+  it('STARCREST-080: scopes team/all chat, strips control chars, rate-limits bursts, supports spectator join/toggle, and broadcasts match_summary', () => {
+    const room = new MatchRoom({
+      code: 'CHAT',
+      name: 'Chat & Spec Room',
+      privacy: 'public',
+      botBackfill: true,
+      seed: 1303,
+      mapId: 'mistfall_valley',
+      mode: 'ctf',
+      teamSize: 2,
+      scoreLimit: 1,
+      autoStart: false,
+    });
+
+    const sockC1 = createFakeSocket('c1', 'CrimsonOne');
+    const sockA1 = createFakeSocket('a1', 'AzureOne');
+    const sockSpec = createFakeSocket('s1', 'Observer');
+
+    const jC1 = room.addClient(sockC1);
+    room.addClient(sockA1);
+    const jSpec = room.addClient(sockSpec, undefined, true);
+    expect(jSpec.ok).toBe(true);
+    if (jSpec.ok) {
+      expect(jSpec.actorId).toBeNull();
+    }
+    expect(room.getSummary().spectatorCount).toBe(1);
+
+    sockC1.jsonOut.length = 0;
+    sockA1.jsonOut.length = 0;
+    sockSpec.jsonOut.length = 0;
+
+    // 1. All-chat reaches players and spectators with control chars stripped
+    room.handleChat(sockC1.clientId, 'all', 'Hello\u0000 <script>alert(1)</script>');
+    const getChats = (s: ReturnType<typeof createFakeSocket>) =>
+      s.jsonOut.filter((m) => m.type === 'chat');
+    expect(getChats(sockC1).length).toBe(1);
+    expect(getChats(sockA1).length).toBe(1);
+    expect(getChats(sockSpec).length).toBe(1);
+    const msg0 = getChats(sockA1)[0];
+    expect(msg0.type === 'chat' && !msg0.text.includes('\u0000')).toBe(true);
+
+    // 2. Team-chat only reaches sender's team (not enemy or spectator)
+    room.handleChat(sockC1.clientId, 'team', 'Attacking east conduit');
+    expect(getChats(sockC1).length).toBe(2);
+    expect(getChats(sockA1).length).toBe(1);
+    expect(getChats(sockSpec).length).toBe(1);
+
+    // 3. Rate limit caps burst at 4 messages
+    for (let i = 0; i < 6; i++) {
+      room.handleChat(sockC1.clientId, 'all', `spam-${i}`);
+    }
+    expect(getChats(sockC1).length).toBeLessThanOrEqual(4);
+
+    // 4. Switching combat player -> spectator drops carried flag cleanly & backfills bot
+    expect(jC1.ok).toBe(true);
+    const actorC1 = room.sim.getActorById((jC1.ok ? jC1.actorId : null)!)!;
+    room.sim.ctf.flags.azure_spire.status = 'CARRIED';
+    room.sim.ctf.flags.azure_spire.carrierId = actorC1.id;
+    room.handleSpectateToggle(sockC1.clientId, true);
+    expect(room.sim.ctf.flags.azure_spire.status).toBe('DROPPED');
+    expect(room.getSummary().spectatorCount).toBe(2);
+
+    // Switching back to combat player succeeds
+    room.handleSpectateToggle(sockC1.clientId, false);
+    expect(room.getSummary().spectatorCount).toBe(1);
+
+    // 5. Match end broadcasts match_summary to players and spectators
+    sockA1.jsonOut.length = 0;
+    sockSpec.jsonOut.length = 0;
+    room.sim.ctf.score.crimson_talon = 1;
+    room.sim.ctf.matchTimeRemaining = 0.001;
+    room.stepOneTick();
+    expect(room.sim.ctf.winner).not.toBeNull();
+    expect(sockA1.jsonOut.some((m) => m.type === 'match_summary')).toBe(true);
+    expect(sockSpec.jsonOut.some((m) => m.type === 'match_summary')).toBe(true);
+
+    room.dispose();
+  });
+
+  it('QuickPlay excludes public time_trial rooms and selects/creates a combat room instead', () => {
+    const mgr = new RoomManager();
+    const ttRes = mgr.createRoom({
+      name: 'Solo Trial',
+      privacy: 'public',
+      botBackfill: false,
+      mode: 'time_trial',
+      mapId: 'mistfall_valley',
+    });
+    expect(ttRes.ok).toBe(true);
+
+    const qp = mgr.findOrCreateQuickPlayRoom();
+    expect(qp.ok).toBe(true);
+    if (qp.ok && ttRes.ok) {
+      expect(qp.room.code).not.toBe(ttRes.room.code);
+      expect(qp.room.sim.settings.mode).not.toBe('time_trial');
+    }
+    mgr.dispose();
   });
 });

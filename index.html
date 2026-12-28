@@ -56,6 +56,64 @@
               <span class="gp-legend-tag">GAMEPAD</span>
               <span>L-Stick Move &bull; R-Stick Aim &bull; RT Fire &bull; LT Jet &bull; LB/A Tap-to-Ski &bull; RB Grenade &bull; B Pack &bull; X Term/Flag &bull; Y Weapon &bull; RS Scope &bull; D-Pad Kit/Mine/Bcn/Comms &bull; View Cmd/Tab</span>
             </div>
+            <div class="match-setup-block">
+              <div class="settings-row settings-row-3">
+                <label>
+                  Map
+                  <select id="solo-map" class="quality-select">
+                    <option value="mistfall_valley" selected>Mistfall Valley (Alpine)</option>
+                    <option value="skybridge_canyon">Skybridge Canyon (Twin-Tower)</option>
+                    <option value="sunscorch_basin">Sunscorch Basin (Red-Rock)</option>
+                  </select>
+                </label>
+                <label>
+                  Game Mode
+                  <select id="solo-mode" class="quality-select">
+                    <option value="ctf" selected>Capture the Flag (CTF)</option>
+                    <option value="rabbit">Rabbit</option>
+                    <option value="cnh">Capture &amp; Hold</option>
+                    <option value="dnd">Defend &amp; Destroy</option>
+                    <option value="dm">Deathmatch (FFA)</option>
+                    <option value="time_trial">Ski Time-Trial</option>
+                  </select>
+                </label>
+                <label>
+                  Bot Difficulty
+                  <select id="solo-diff" class="quality-select">
+                    <option value="rookie">Rookie</option>
+                    <option value="veteran" selected>Veteran</option>
+                    <option value="ace">Ace</option>
+                  </select>
+                </label>
+              </div>
+              <div class="settings-row settings-row-4">
+                <label>
+                  Team Size
+                  <select id="solo-team-size" class="quality-select">
+                    <option value="1">1v1</option>
+                    <option value="2">2v2</option>
+                    <option value="3">3v3</option>
+                    <option value="4">4v4</option>
+                    <option value="5" selected>5v5</option>
+                    <option value="6">6v6</option>
+                    <option value="8">8v8</option>
+                  </select>
+                </label>
+                <label>
+                  Score Limit
+                  <input id="solo-score-limit" class="text-input compact-num" type="number" min="1" max="1000" value="5" />
+                </label>
+                <label>
+                  Time (min)
+                  <input id="solo-time-min" class="text-input compact-num" type="number" min="1" max="60" value="10" />
+                </label>
+                <label class="ctrl-check ff-check" for="solo-ff">
+                  <input id="solo-ff" type="checkbox" />
+                  <span>Friendly Fire</span>
+                  <small id="solo-ff-val">OFF</small>
+                </label>
+              </div>
+            </div>
             <div class="settings-row settings-row-3">
               <label>
                 Sensitivity <span id="start-sens-val">1.0</span>
@@ -97,9 +155,15 @@
             <div class="settings-toggle-row">
               <label for="start-lead-caret">
                 <input id="start-lead-caret" type="checkbox" checked />
-                Ballistic Lead Caret (Projectile Weapons)
+                Ballistic Lead Caret
               </label>
               <span id="start-lead-caret-val">ON</span>
+              <label for="start-visor" style="margin-left:14px">
+                <input id="start-visor" type="checkbox" checked />
+                Helmet Visor HUD
+              </label>
+              <span id="start-visor-val">ON</span>
+              <button id="start-keybinds-btn" class="mini-btn" type="button" style="margin-left:auto">KEYBINDS...</button>
             </div>
             <div class="controller-settings-block">
               <div class="settings-row settings-row-3 settings-row-ctrl">
@@ -171,13 +235,67 @@
                   />
                 </label>
                 <div class="mp-create-opts">
-                  <label class="mp-field">
-                    <span>PRIVACY</span>
-                    <select id="mp-privacy" class="quality-select">
-                      <option value="public" selected>Public (5v5 Backfill)</option>
-                      <option value="private">Private (Invite Code)</option>
-                    </select>
-                  </label>
+                  <div class="mp-create-grid-2">
+                    <label class="mp-field">
+                      <span>MAP</span>
+                      <select id="mp-map" class="quality-select">
+                        <option value="mistfall_valley" selected>Mistfall Valley</option>
+                        <option value="skybridge_canyon">Skybridge Canyon</option>
+                        <option value="sunscorch_basin">Sunscorch Basin</option>
+                      </select>
+                    </label>
+                    <label class="mp-field">
+                      <span>MODE</span>
+                      <select id="mp-mode" class="quality-select">
+                        <option value="ctf" selected>CTF</option>
+                        <option value="rabbit">Rabbit</option>
+                        <option value="cnh">Capture &amp; Hold</option>
+                        <option value="dnd">Defend &amp; Destroy</option>
+                        <option value="dm">Deathmatch FFA</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="mp-create-grid-4">
+                    <label class="mp-field">
+                      <span>TEAM</span>
+                      <select id="mp-team-size" class="quality-select">
+                        <option value="2">2v2</option>
+                        <option value="4">4v4</option>
+                        <option value="5" selected>5v5</option>
+                        <option value="6">6v6</option>
+                        <option value="8">8v8</option>
+                      </select>
+                    </label>
+                    <label class="mp-field">
+                      <span>BOTS</span>
+                      <select id="mp-diff" class="quality-select">
+                        <option value="rookie">Rookie</option>
+                        <option value="veteran" selected>Veteran</option>
+                        <option value="ace">Ace</option>
+                      </select>
+                    </label>
+                    <label class="mp-field">
+                      <span>SCORE</span>
+                      <input id="mp-score-limit" class="text-input compact-num" type="number" min="1" max="1000" value="5" />
+                    </label>
+                    <label class="mp-field">
+                      <span>TIME (M)</span>
+                      <input id="mp-time-min" class="text-input compact-num" type="number" min="1" max="60" value="10" />
+                    </label>
+                  </div>
+                  <div class="mp-create-grid-2">
+                    <label class="mp-field">
+                      <span>PRIVACY</span>
+                      <select id="mp-privacy" class="quality-select">
+                        <option value="public" selected>Public (Backfill)</option>
+                        <option value="private">Private (Code)</option>
+                      </select>
+                    </label>
+                    <label class="mp-toggle" style="margin-top:14px">
+                      <input id="mp-ff" type="checkbox" />
+                      <span>Friendly Fire</span>
+                    </label>
+                  </div>
                   <label id="mp-bot-backfill-wrap" class="mp-toggle hidden">
                     <input id="mp-bot-backfill" type="checkbox" checked />
                     <span>AI Bot Backfill <small>(uncheck for No-Bots Duel)</small></span>
@@ -205,6 +323,9 @@
                   />
                   <button id="mp-join-btn" class="secondary-btn" type="button" disabled>
                     JOIN
+                  </button>
+                  <button id="mp-spectate-btn" class="mini-btn" type="button" disabled>
+                    SPECTATE
                   </button>
                 </div>
               </div>
@@ -283,9 +404,15 @@
           <div class="settings-toggle-row">
             <label for="pause-lead-caret">
               <input id="pause-lead-caret" type="checkbox" checked />
-              Ballistic Lead Caret (Projectile Weapons)
+              Ballistic Lead Caret
             </label>
             <span id="pause-lead-caret-val">ON</span>
+            <label for="pause-visor" style="margin-left:14px">
+              <input id="pause-visor" type="checkbox" checked />
+              Helmet Visor HUD
+            </label>
+            <span id="pause-visor-val">ON</span>
+            <button id="pause-keybinds-btn" class="mini-btn" type="button" style="margin-left:auto">KEYBINDS...</button>
           </div>
           <div class="controller-settings-block">
             <div class="settings-row settings-row-3 settings-row-ctrl">
@@ -322,13 +449,16 @@
           </div>
           <div id="pause-offline-actions" class="btn-row">
             <button id="resume-btn" class="primary-btn">RESUME</button>
-            <button id="restart-btn" class="secondary-btn">RESTART MATCH</button>
+            <button id="solo-spectate-toggle-btn" class="secondary-btn" type="button">SPECTATE</button>
+            <button id="restart-btn" class="secondary-btn">RESTART</button>
+            <button id="solo-lobby-btn" class="secondary-btn" type="button">LOBBY</button>
           </div>
           <div id="pause-mp-actions" class="btn-row mp-pause-actions hidden">
             <button id="mp-resume-btn" class="primary-btn">RESUME</button>
+            <button id="mp-spectate-toggle-btn" class="secondary-btn" type="button">SPECTATE</button>
             <button id="mp-switch-team-btn" class="secondary-btn" type="button">SWITCH TEAM</button>
             <button id="mp-copy-invite-btn" class="secondary-btn" type="button">COPY INVITE</button>
-            <button id="mp-leave-btn" class="secondary-btn danger-btn" type="button">LEAVE MATCH</button>
+            <button id="mp-leave-btn" class="secondary-btn danger-btn" type="button">LEAVE</button>
           </div>
           <div id="pause-telemetry-strip" class="telemetry-strip"></div>
           <div class="telemetry-btn-row">
@@ -339,12 +469,28 @@
         </div>
       </div>
 
+      <!-- Keybinds Remapping Modal -->
+      <div id="keybinds-overlay" class="overlay">
+        <div class="overlay-card keybinds-card">
+          <div class="eyebrow">CUSTOM CONTROLS // PERSISTED LOCALLY</div>
+          <h2 class="title small">KEYBIND REMAPPING</h2>
+          <p id="keybinds-hint" class="subtitle">Click any action binding, then press a new key (Esc cancels; conflicting keys swap automatically).</p>
+          <div id="keybinds-list" class="keybinds-list"></div>
+          <div class="btn-row">
+            <button id="keybinds-reset-btn" class="secondary-btn" type="button">RESET DEFAULTS</button>
+            <button id="keybinds-close-btn" class="primary-btn" type="button">DONE</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Match Over Overlay -->
       <div id="end-overlay" class="overlay">
-        <div class="overlay-card compact">
+        <div class="overlay-card end-summary-card">
           <div class="eyebrow">MATCH COMPLETE</div>
           <h2 id="end-title" class="title small">CRIMSON TALON VICTORY</h2>
           <p id="end-summary" class="subtitle"></p>
+          <div id="end-accolades" class="end-accolades"></div>
+          <div id="end-stats-table" class="end-stats-table"></div>
           <div id="end-telemetry-strip" class="telemetry-strip"></div>
           <div class="telemetry-btn-row">
             <button id="end-export-telemetry-btn" class="mini-btn" type="button">EXPORT TELEMETRY JSON</button>

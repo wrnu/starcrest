@@ -6,6 +6,150 @@ export interface Vec3 {
 
 export type Team = 'crimson_talon' | 'azure_spire';
 
+export type MapId = 'mistfall_valley' | 'skybridge_canyon' | 'sunscorch_basin';
+export type MapBiome = 'alpine' | 'canyon' | 'mesa';
+export type GameModeId = 'ctf' | 'rabbit' | 'cnh' | 'dnd' | 'dm' | 'time_trial';
+export type BotDifficulty = 'rookie' | 'veteran' | 'ace';
+export type SpectatorCameraMode = 'follow' | 'freecam';
+
+export interface BaseLayoutConfig {
+  name: string;
+  shortName: string;
+  colorHex: number;
+  accentHex: number;
+  cssColor: string;
+  center: Vec3;
+  flagStand: Vec3;
+  repairPad: Vec3;
+  inventoryStations: [Vec3, Vec3];
+  generator: Vec3;
+  turrets: [Vec3, Vec3, Vec3];
+  radarSensor: Vec3;
+  spawns: Vec3[];
+}
+
+export interface MatchSettings {
+  mapId: MapId;
+  mode: GameModeId;
+  teamSize: number; // 1..8 (default 5; clamped to 1 in time_trial)
+  botDifficulty: BotDifficulty; // default 'veteran'
+  scoreLimit: number;
+  timeLimitSec: number;
+  friendlyFire: boolean; // default false
+}
+
+export interface ControlPointState {
+  id: string;
+  label: string;
+  pos: Vec3;
+  owner: Team | null;
+  flipCooldown: number;
+  captureRadius: number;
+}
+
+export interface TimeTrialState {
+  active: boolean;
+  started: boolean;
+  finished: boolean;
+  nextGateIndex: number;
+  totalGates: number;
+  elapsedSec: number;
+  splitTimes: number[];
+  peakSpeedMs: number;
+  speedSumMs: number;
+  speedSamples: number;
+  medal: 'gold' | 'silver' | 'bronze' | 'none';
+}
+
+export interface ModeRuntimeState {
+  mode: GameModeId;
+  rabbitCarrierId: string | null;
+  rabbitScoreAccumSec: number;
+  controlPoints: ControlPointState[];
+  cnhAccum: Record<Team, number>;
+  dndStructureCooldowns: Record<string, number>;
+  dndBleedAccum: Record<Team, number>;
+  timeTrial: TimeTrialState;
+  winnerActorId: string | null;
+  winnerActorName: string | null;
+}
+
+export interface ChatMessage {
+  id: number;
+  senderId: string;
+  senderName: string;
+  senderTeam: Team | 'spectator';
+  scope: 'all' | 'team';
+  text: string;
+  timeLeft: number;
+  serverTimeMs?: number;
+}
+
+export interface MatchAccoladeAward {
+  id: 'mvp' | 'blue_plate' | 'flag_runner' | 'speed_demon' | 'saboteur';
+  title: string;
+  winnerName: string;
+  winnerTeam: Team;
+  valueText: string;
+}
+
+export interface MatchPlayerStatRow {
+  id: string;
+  name: string;
+  team: Team;
+  score: number;
+  kills: number;
+  deaths: number;
+  caps: number;
+  flagReturns: number;
+  bluePlates: number;
+  midairHits: number;
+  genKills: number;
+  topSpeedMs: number;
+  isPlayer?: boolean;
+}
+
+export interface MatchSummaryPayload {
+  mapId: MapId;
+  mapName: string;
+  mode: GameModeId;
+  modeName: string;
+  winnerTeam: Team | 'draw' | null;
+  winnerActorId: string | null;
+  winnerActorName: string | null;
+  score: Record<Team, number>;
+  durationSec: number;
+  accolades: MatchAccoladeAward[];
+  rows: MatchPlayerStatRow[];
+  timeTrial?: {
+    elapsedSec: number;
+    medal: 'gold' | 'silver' | 'bronze' | 'none';
+    splitTimes: number[];
+    peakSpeedMs: number;
+    avgSpeedMs: number;
+    personalBestSec: number | null;
+  } | null;
+}
+
+export interface KillcamHudState {
+  active: boolean;
+  killerName: string;
+  killerTeam: Team;
+  weaponName: string;
+  distanceM: number;
+  timeLeft: number;
+}
+
+export interface SpectatorHudState {
+  active: boolean;
+  camMode: SpectatorCameraMode;
+  targetName: string | null;
+  targetTeam: Team | null;
+  targetClass: ArmorClassId | null;
+  targetSpeedMs: number;
+}
+
+
 export type WeaponId =
   | 'discus'
   | 'chaingun'
@@ -199,6 +343,16 @@ export interface ActorState {
   outOfBounds: boolean;
   botTimer: number;
   botWaypointIndex: number;
+  score?: number;
+  flagCaps?: number;
+  flagReturns?: number;
+  bluePlates?: number;
+  midairHits?: number;
+  genKills?: number;
+  topSpeedMs?: number;
+  lastAttackerId?: string | null;
+  lastAttackerWeapon?: WeaponId | null;
+  lastAttackerDistM?: number;
 }
 
 export interface ProjectileState {
@@ -317,9 +471,12 @@ export interface ScoreRow {
   id: string;
   name: string;
   team: Team;
+  score?: number;
   kills: number;
   deaths: number;
   caps: number;
+  bluePlates?: number;
+  topSpeedMs?: number;
   isPlayer: boolean;
   controller?: ActorController;
   pingMs?: number;
@@ -335,6 +492,14 @@ export interface RoomSummary {
   maxHumans: number;
   score: Record<Team, number>;
   matchTimeRemaining: number;
+  mapId?: MapId;
+  mode?: GameModeId;
+  botDifficulty?: BotDifficulty;
+  scoreLimit?: number;
+  timeLimitSec?: number;
+  friendlyFire?: boolean;
+  spectatorCount?: number;
+  maxSpectators?: number;
 }
 
 export interface RosterEntry {
@@ -347,6 +512,13 @@ export interface RosterEntry {
   armorClass?: ArmorClassId;
   pack?: PackId;
   loadoutSlots?: WeaponId[];
+  score?: number;
+  flagCaps?: number;
+  flagReturns?: number;
+  bluePlates?: number;
+  midairHits?: number;
+  genKills?: number;
+  topSpeedMs?: number;
 }
 
 export interface NetHudStatus {
@@ -390,7 +562,9 @@ export interface MinimapBlip {
     | 'deploy_ammo'
     | 'beacon'
     | 'painted'
-    | 'waypoint';
+    | 'waypoint'
+    | 'control_point'
+    | 'rabbit_flag';
   online?: boolean;
   team?: Team;
   label?: string;
@@ -542,6 +716,35 @@ export interface HudSnapshot {
   gamepadGlyphs?: GamepadGlyphStyle;
   touchControlsActive?: boolean;
   activeComm: ActiveCommState | null;
+  mapId?: MapId;
+  mapName?: string;
+  mode?: GameModeId;
+  scoreLimit?: number;
+  friendlyFire?: boolean;
+  visorEnabled?: boolean;
+  rabbitCarrierName?: string | null;
+  rabbitCarrierTeam?: Team | null;
+  rabbitLeaders?: Array<{ name: string; score: number; isPlayer: boolean }>;
+  controlPoints?: Array<{ id: string; label: string; owner: Team | null }>;
+  dndEnemyStatus?: { genOnline: boolean; radarOnline: boolean; turretsOnline: number; terminalsOnline: number } | null;
+  dmLeaders?: Array<{ name: string; kills: number; isPlayer: boolean }>;
+  playerKills?: number;
+  timeTrial?: {
+    started: boolean;
+    finished: boolean;
+    elapsedSec: number;
+    nextGateIndex: number;
+    totalGates: number;
+    peakSpeedMs: number;
+    lastSplitDeltaSec: number | null;
+    personalBestSec: number | null;
+    medal: 'gold' | 'silver' | 'bronze' | 'none';
+  } | null;
+  spectator?: SpectatorHudState | null;
+  killcam?: KillcamHudState | null;
+  chatMessages?: ChatMessage[];
+  chatOpen?: boolean;
+  chatScope?: 'all' | 'team';
   net?: NetHudStatus;
   telemetryOverlay?: {
     fps: number;

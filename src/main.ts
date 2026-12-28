@@ -7,14 +7,33 @@ import {
   type GamepadStatus,
 } from './game/gamepad';
 import { GameEngine } from './game/engine';
+import {
+  DEFAULT_KEYBINDS,
+  formatKeyCode,
+  KEYBIND_LABELS,
+  KEYBIND_ORDER,
+  loadStoredKeybinds,
+  rebindAction,
+  RESERVED_KEY_CODES,
+  saveKeybinds,
+  type KeyAction,
+  type KeybindMap,
+} from './game/keybinds';
+import { getMapDefinition } from './game/maps';
+import { getModeDefaults, MODE_META } from './game/modes';
 import type {
   AudioSettings,
+  BotDifficulty,
   ControllerSettings,
-  TouchControlsMode,
+  GameModeId,
   GraphicsQuality,
+  MapId,
+  MatchSettings,
+  MatchSummaryPayload,
   RoomPrivacy,
   RoomSummary,
   SpatialAudioMode,
+  TouchControlsMode,
 } from './game/types';
 import { GameWorld } from './game/world';
 import { NetClient } from './net/client';
@@ -25,6 +44,26 @@ const CALLSIGN_STORAGE_KEY = 'starcrest_callsign_v1';
 const LEAD_INDICATOR_STORAGE_KEY = 'starcrest_lead_indicator';
 const CONTROLS_STORAGE_KEY = 'starcrest_controls_v1';
 const QUALITY_STORAGE_KEY = 'starcrest_quality_v1';
+const VISOR_STORAGE_KEY = 'starcrest_visor_v1';
+
+function loadStoredVisor(): boolean {
+  try {
+    const raw = window.localStorage.getItem(VISOR_STORAGE_KEY);
+    if (raw === 'false' || raw === '0') return false;
+    if (raw === 'true' || raw === '1') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+function saveVisor(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(VISOR_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore
+  }
+}
 
 function loadStoredControllerSettings(): ControllerSettings {
   try {
@@ -94,6 +133,44 @@ const pauseOverlay = document.getElementById('pause-overlay') as HTMLElement;
 const endOverlay = document.getElementById('end-overlay') as HTMLElement;
 const endTitle = document.getElementById('end-title') as HTMLElement;
 const endSummary = document.getElementById('end-summary') as HTMLElement;
+const endAccoladesEl = document.getElementById('end-accolades') as HTMLElement;
+const endStatsTableEl = document.getElementById('end-stats-table') as HTMLElement;
+
+// v13 Match Setup, Visor, Spectator & Keybinds DOM refs
+const soloMapSelect = document.getElementById('solo-map') as HTMLSelectElement;
+const soloModeSelect = document.getElementById('solo-mode') as HTMLSelectElement;
+const soloDiffSelect = document.getElementById('solo-diff') as HTMLSelectElement;
+const soloTeamSizeSelect = document.getElementById('solo-team-size') as HTMLSelectElement;
+const soloScoreLimitInput = document.getElementById('solo-score-limit') as HTMLInputElement;
+const soloTimeMinInput = document.getElementById('solo-time-min') as HTMLInputElement;
+const soloFfCheck = document.getElementById('solo-ff') as HTMLInputElement;
+const soloFfVal = document.getElementById('solo-ff-val') as HTMLElement;
+
+const mpMapSelect = document.getElementById('mp-map') as HTMLSelectElement;
+const mpModeSelect = document.getElementById('mp-mode') as HTMLSelectElement;
+const mpTeamSizeSelect = document.getElementById('mp-team-size') as HTMLSelectElement;
+const mpDiffSelect = document.getElementById('mp-diff') as HTMLSelectElement;
+const mpScoreLimitInput = document.getElementById('mp-score-limit') as HTMLInputElement;
+const mpTimeMinInput = document.getElementById('mp-time-min') as HTMLInputElement;
+const mpFfCheck = document.getElementById('mp-ff') as HTMLInputElement;
+const mpSpectateBtn = document.getElementById('mp-spectate-btn') as HTMLButtonElement;
+
+const startVisor = document.getElementById('start-visor') as HTMLInputElement;
+const pauseVisor = document.getElementById('pause-visor') as HTMLInputElement;
+const startVisorVal = document.getElementById('start-visor-val') as HTMLElement;
+const pauseVisorVal = document.getElementById('pause-visor-val') as HTMLElement;
+
+const startKeybindsBtn = document.getElementById('start-keybinds-btn') as HTMLButtonElement;
+const pauseKeybindsBtn = document.getElementById('pause-keybinds-btn') as HTMLButtonElement;
+const keybindsOverlay = document.getElementById('keybinds-overlay') as HTMLElement;
+const keybindsListEl = document.getElementById('keybinds-list') as HTMLElement;
+const keybindsHintEl = document.getElementById('keybinds-hint') as HTMLElement;
+const keybindsResetBtn = document.getElementById('keybinds-reset-btn') as HTMLButtonElement;
+const keybindsCloseBtn = document.getElementById('keybinds-close-btn') as HTMLButtonElement;
+
+const soloSpectateToggleBtn = document.getElementById('solo-spectate-toggle-btn') as HTMLButtonElement;
+const soloLobbyBtn = document.getElementById('solo-lobby-btn') as HTMLButtonElement;
+const mpSpectateToggleBtn = document.getElementById('mp-spectate-toggle-btn') as HTMLButtonElement;
 
 const playBtn = document.getElementById('play-btn') as HTMLButtonElement;
 const resumeBtn = document.getElementById('resume-btn') as HTMLButtonElement;
@@ -280,6 +357,7 @@ function setMpControlsDisabled(disabled: boolean): void {
   mpQuickPlayBtn.disabled = disabled || !assetsReady;
   mpCreateBtn.disabled = disabled || !assetsReady;
   mpJoinBtn.disabled = disabled || !assetsReady;
+  mpSpectateBtn.disabled = disabled || !assetsReady;
 }
 
 function setActiveTab(tab: 'solo' | 'mp'): void {
@@ -319,7 +397,10 @@ function renderRoomList(rooms: RoomSummary[]): void {
 
     const nameEl = document.createElement('span');
     nameEl.className = 'mp-room-name';
-    nameEl.textContent = r.name;
+    const mapShort = r.mapId ? getMapDefinition(r.mapId).name.split(' ')[0] : 'Mistfall';
+    const modeShort = r.mode ? MODE_META[r.mode].shortName : 'CTF';
+    const ffTag = r.friendlyFire ? ' • FF' : '';
+    nameEl.textContent = `${r.name} (${mapShort} • ${modeShort}${ffTag})`;
 
     const codeEl = document.createElement('span');
     codeEl.className = 'mp-room-code';
@@ -330,6 +411,9 @@ function renderRoomList(rooms: RoomSummary[]): void {
 
     const scoreEl = document.createElement('span');
     scoreEl.textContent = `${r.score.crimson_talon}-${r.score.azure_spire}`;
+
+    const actionsWrap = document.createElement('span');
+    actionsWrap.className = 'mp-room-actions';
 
     const joinBtn = document.createElement('button');
     joinBtn.type = 'button';
@@ -343,7 +427,20 @@ function renderRoomList(rooms: RoomSummary[]): void {
       }, `Joining ${r.code}...`);
     });
 
-    row.append(nameEl, codeEl, popEl, scoreEl, joinBtn);
+    const specBtn = document.createElement('button');
+    specBtn.type = 'button';
+    specBtn.className = 'mini-btn';
+    specBtn.textContent = 'SPEC';
+    specBtn.disabled = !assetsReady || mpBusy;
+    specBtn.addEventListener('click', () => {
+      void launchMultiplayerAction(() => {
+        if (!netClient) throw new Error('Not connected');
+        return netClient.joinRoom({ code: r.code, spectator: true });
+      }, `Spectating ${r.code}...`);
+    });
+
+    actionsWrap.append(joinBtn, specBtn);
+    row.append(nameEl, codeEl, popEl, scoreEl, actionsWrap);
     frag.appendChild(row);
   }
   mpRoomListEl.replaceChildren(frag);
@@ -406,10 +503,16 @@ function updatePauseOverlayForMode(): void {
   pauseMpBar.classList.toggle('hidden', !isMp);
   pauseMpToast.textContent = '';
 
+  const specLabel = engine?.isSpectating() ? 'REJOIN TEAM' : 'SPECTATE';
+  soloSpectateToggleBtn.textContent = specLabel;
+  mpSpectateToggleBtn.textContent = specLabel;
   if (isMp) {
     const room = engine?.getRoomInfo();
+    const mapNm = room?.mapId ? getMapDefinition(room.mapId).name : 'Mistfall Valley';
+    const modeNm = room?.mode ? MODE_META[room.mode].shortName : 'CTF';
+    const ffTag = room?.friendlyFire ? ' • FF' : '';
     pauseMpRoomLabel.textContent = `ROOM ${room?.code ?? '----'}`;
-    pauseMpModeLabel.textContent = room?.botBackfill === false ? 'NO BOTS DUEL' : '5v5 CTF';
+    pauseMpModeLabel.textContent = `${mapNm} • ${modeNm}${ffTag}`;
   }
 }
 
@@ -563,6 +666,214 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
   engine?.setAudioSettings(currentAudio);
 }
 
+let currentVisorEnabled = loadStoredVisor();
+let currentKeybinds: KeybindMap = loadStoredKeybinds();
+let listeningKeyAction: KeyAction | null = null;
+
+function syncVisor(enabled: boolean, persist = true): void {
+  currentVisorEnabled = Boolean(enabled);
+  startVisor.checked = currentVisorEnabled;
+  pauseVisor.checked = currentVisorEnabled;
+  const lbl = currentVisorEnabled ? 'ON' : 'OFF';
+  startVisorVal.textContent = lbl;
+  pauseVisorVal.textContent = lbl;
+  if (persist) saveVisor(currentVisorEnabled);
+  engine?.setVisorEnabled(currentVisorEnabled);
+}
+
+function renderKeybindsDrawer(): void {
+  const frag = document.createDocumentFragment();
+  for (const action of KEYBIND_ORDER) {
+    const row = document.createElement('div');
+    row.className = 'keybind-row';
+    const lbl = document.createElement('span');
+    lbl.className = 'keybind-label';
+    lbl.textContent = KEYBIND_LABELS[action];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = listeningKeyAction === action ? 'keybind-btn listening' : 'keybind-btn';
+    btn.textContent =
+      listeningKeyAction === action ? 'PRESS KEY...' : formatKeyCode(currentKeybinds[action]);
+    btn.addEventListener('click', () => {
+      listeningKeyAction = action;
+      keybindsHintEl.textContent = `Press a key for "${KEYBIND_LABELS[action]}" (Esc cancels)...`;
+      renderKeybindsDrawer();
+    });
+    row.append(lbl, btn);
+    frag.appendChild(row);
+  }
+  keybindsListEl.replaceChildren(frag);
+}
+
+function openKeybindsModal(): void {
+  listeningKeyAction = null;
+  keybindsHintEl.textContent = 'Click any action binding, then press a new key (Esc cancels; conflicting keys swap automatically).';
+  renderKeybindsDrawer();
+  keybindsOverlay.classList.add('visible');
+}
+
+function closeKeybindsModal(): void {
+  listeningKeyAction = null;
+  keybindsOverlay.classList.remove('visible');
+}
+
+window.addEventListener('keydown', (e) => {
+  if (!listeningKeyAction) {
+    if (e.code === 'Escape' && keybindsOverlay.classList.contains('visible')) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeKeybindsModal();
+    }
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.code === 'Escape') {
+    listeningKeyAction = null;
+    keybindsHintEl.textContent = 'Rebind cancelled.';
+    renderKeybindsDrawer();
+    return;
+  }
+  if (RESERVED_KEY_CODES.has(e.code)) {
+    keybindsHintEl.textContent = `"${formatKeyCode(e.code)}" is reserved by the system — press another key (or Esc to cancel).`;
+    return;
+  }
+  const next = rebindAction(currentKeybinds, listeningKeyAction, e.code);
+  currentKeybinds = next;
+  saveKeybinds(currentKeybinds);
+  engine?.setKeybinds(currentKeybinds);
+  keybindsHintEl.textContent = `Bound "${KEYBIND_LABELS[listeningKeyAction]}" to ${formatKeyCode(currentKeybinds[listeningKeyAction])}.`;
+  listeningKeyAction = null;
+  renderKeybindsDrawer();
+}, true);
+
+startKeybindsBtn.addEventListener('click', openKeybindsModal);
+pauseKeybindsBtn.addEventListener('click', openKeybindsModal);
+keybindsCloseBtn.addEventListener('click', closeKeybindsModal);
+keybindsResetBtn.addEventListener('click', () => {
+  currentKeybinds = { ...DEFAULT_KEYBINDS };
+  saveKeybinds(currentKeybinds);
+  engine?.setKeybinds(currentKeybinds);
+  listeningKeyAction = null;
+  keybindsHintEl.textContent = 'All keybinds restored to defaults.';
+  renderKeybindsDrawer();
+});
+
+function readSoloMatchSettings(): MatchSettings {
+  const mode = soloModeSelect.value as GameModeId;
+  const mapId = soloMapSelect.value as MapId;
+  const teamSize = Number(soloTeamSizeSelect.value) || 5;
+  const botDifficulty = soloDiffSelect.value as BotDifficulty;
+  const scoreLimit = Number(soloScoreLimitInput.value) || getModeDefaults(mode).scoreLimit;
+  const timeLimitSec = Math.max(60, Math.round((Number(soloTimeMinInput.value) || 10) * 60));
+  const friendlyFire = soloFfCheck.checked;
+  return { mapId, mode, teamSize, botDifficulty, scoreLimit, timeLimitSec, friendlyFire };
+}
+
+function updateSoloSetupUi(): void {
+  const mode = soloModeSelect.value as GameModeId;
+  const isTrial = mode === 'time_trial';
+  soloTeamSizeSelect.disabled = isTrial;
+  soloDiffSelect.disabled = isTrial;
+  soloFfCheck.disabled = isTrial;
+  soloFfVal.textContent = soloFfCheck.checked ? 'ON' : 'OFF';
+  if (assetsReady) {
+    const mapNm = getMapDefinition(soloMapSelect.value).name.toUpperCase();
+    const modeTag = MODE_META[mode].shortName;
+    playBtn.textContent = `DEPLOY TO ${mapNm} (${modeTag})`;
+  }
+}
+
+soloModeSelect.addEventListener('change', () => {
+  const defs = getModeDefaults(soloModeSelect.value as GameModeId);
+  soloScoreLimitInput.value = String(defs.scoreLimit);
+  soloTimeMinInput.value = String(Math.round(defs.timeLimitSec / 60));
+  updateSoloSetupUi();
+});
+soloMapSelect.addEventListener('change', updateSoloSetupUi);
+soloFfCheck.addEventListener('change', updateSoloSetupUi);
+mpModeSelect.addEventListener('change', () => {
+  const defs = getModeDefaults(mpModeSelect.value as GameModeId);
+  mpScoreLimitInput.value = String(defs.scoreLimit);
+  mpTimeMinInput.value = String(Math.round(defs.timeLimitSec / 60));
+});
+
+function renderMatchSummaryOverlay(payload?: MatchSummaryPayload): void {
+  if (!payload) {
+    endAccoladesEl.replaceChildren();
+    endStatsTableEl.replaceChildren();
+    return;
+  }
+
+  // 1. Accolade Award Cards (DOM API / textContent only!)
+  const accFrag = document.createDocumentFragment();
+  if (payload.timeTrial) {
+    const tt = payload.timeTrial;
+    const card = document.createElement('div');
+    card.className = 'accolade-card gold';
+    const t = document.createElement('div');
+    t.className = 'accolade-card-title';
+    t.textContent = `MEDAL: ${tt.medal.toUpperCase()}`;
+    const v = document.createElement('div');
+    v.className = 'accolade-card-val';
+    v.textContent = `${tt.elapsedSec.toFixed(2)}s${tt.personalBestSec ? ` (PB ${tt.personalBestSec.toFixed(2)}s)` : ''}`;
+    const s = document.createElement('div');
+    s.className = 'accolade-card-who';
+    s.textContent = `Peak ${tt.peakSpeedMs.toFixed(1)} m/s • Avg ${tt.avgSpeedMs.toFixed(1)} m/s`;
+    card.append(t, v, s);
+    accFrag.appendChild(card);
+  }
+  for (const aw of payload.accolades) {
+    const card = document.createElement('div');
+    card.className = `accolade-card ${aw.winnerTeam === 'crimson_talon' ? 'crimson' : 'azure'}`;
+    const titleEl = document.createElement('div');
+    titleEl.className = 'accolade-card-title';
+    titleEl.textContent = aw.title;
+    const whoEl = document.createElement('div');
+    whoEl.className = 'accolade-card-who';
+    whoEl.textContent = aw.winnerName;
+    const valEl = document.createElement('div');
+    valEl.className = 'accolade-card-val';
+    valEl.textContent = aw.valueText;
+    card.append(titleEl, whoEl, valEl);
+    accFrag.appendChild(card);
+  }
+  endAccoladesEl.replaceChildren(accFrag);
+
+  // 2. Full Sorted Post-Match Stats Table
+  const tblFrag = document.createDocumentFragment();
+  const hdr = document.createElement('div');
+  hdr.className = 'end-stat-row header';
+  for (const col of ['PLAYER', 'TEAM', 'SCORE', 'K/D', 'CAPS', 'BP', 'TOP SPD']) {
+    const sp = document.createElement('span');
+    sp.textContent = col;
+    hdr.appendChild(sp);
+  }
+  tblFrag.appendChild(hdr);
+
+  for (const r of payload.rows.slice(0, 12)) {
+    const row = document.createElement('div');
+    row.className = `end-stat-row${r.isPlayer ? ' me' : ''}`;
+    const cells = [
+      r.name,
+      r.team === 'crimson_talon' ? 'CT' : 'AS',
+      String(r.score),
+      `${r.kills}/${r.deaths}`,
+      String(r.caps),
+      String(r.bluePlates),
+      `${r.topSpeedMs.toFixed(0)} m/s`,
+    ];
+    for (let i = 0; i < cells.length; i++) {
+      const sp = document.createElement('span');
+      if (i === 1) sp.className = r.team === 'crimson_talon' ? 'team-tag-ct' : 'team-tag-as';
+      sp.textContent = cells[i];
+      row.appendChild(sp);
+    }
+    tblFrag.appendChild(row);
+  }
+  endStatsTableEl.replaceChildren(tblFrag);
+}
+
 function syncLeadIndicator(enabled: boolean, persist = true): void {
   currentLeadIndicator = Boolean(enabled);
   startLeadCaret.checked = currentLeadIndicator;
@@ -574,10 +885,11 @@ function syncLeadIndicator(enabled: boolean, persist = true): void {
   engine?.setLeadIndicatorEnabled(currentLeadIndicator);
 }
 
-// Initialize audio sliders, lead caret toggle, and tabs immediately
+// Initialize audio sliders, lead caret toggle, visor, and tabs immediately
 syncQuality(currentQuality, false);
 syncAudio(currentAudio, false);
 syncLeadIndicator(currentLeadIndicator, false);
+syncVisor(currentVisorEnabled, false);
 syncController(currentController, false);
 syncPrivacyUi();
 if (deepLinkRoomCode) {
@@ -611,9 +923,27 @@ mpCreateBtn.addEventListener('click', () => {
   const botBackfill = privacy === 'private' ? mpBotBackfillCheck.checked : true;
   const rawName = mpRoomNameInput.value.trim();
   const name = rawName ? sanitizeRoomName(rawName) : undefined;
+  const mapId = mpMapSelect.value as MapId;
+  const mode = mpModeSelect.value as GameModeId;
+  const teamSize = Number(mpTeamSizeSelect.value) || 5;
+  const botDifficulty = mpDiffSelect.value as BotDifficulty;
+  const scoreLimit = Number(mpScoreLimitInput.value) || getModeDefaults(mode).scoreLimit;
+  const timeLimitSec = Math.max(60, Math.round((Number(mpTimeMinInput.value) || 10) * 60));
+  const friendlyFire = mpFfCheck.checked;
   void launchMultiplayerAction(() => {
     if (!netClient) throw new Error('Not connected');
-    return netClient.createRoom({ name, privacy, botBackfill });
+    return netClient.createRoom({
+      name,
+      privacy,
+      botBackfill,
+      mapId,
+      mode,
+      teamSize,
+      botDifficulty,
+      scoreLimit,
+      timeLimitSec,
+      friendlyFire,
+    });
   }, 'Creating room...');
 });
 
@@ -631,6 +961,18 @@ const handleJoinByCode = (): void => {
 };
 
 mpJoinBtn.addEventListener('click', handleJoinByCode);
+mpSpectateBtn.addEventListener('click', () => {
+  const code = sanitizeRoomCode(mpJoinCodeInput.value).slice(0, 4);
+  mpJoinCodeInput.value = code;
+  if (code.length < 4) {
+    setMpStatus('Enter a 4-character room code to spectate.', true);
+    return;
+  }
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.joinRoom({ code, spectator: true });
+  }, `Spectating room ${code}...`);
+});
 mpJoinCodeInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
@@ -650,6 +992,8 @@ pauseQuality.addEventListener('change', () =>
 );
 startLeadCaret.addEventListener('change', () => syncLeadIndicator(startLeadCaret.checked));
 pauseLeadCaret.addEventListener('change', () => syncLeadIndicator(pauseLeadCaret.checked));
+startVisor.addEventListener('change', () => syncVisor(startVisor.checked));
+pauseVisor.addEventListener('change', () => syncVisor(pauseVisor.checked));
 
 startMaster.addEventListener('input', () =>
   syncAudio({ masterVolume: Number(startMaster.value) / 100 })
@@ -717,8 +1061,32 @@ playBtn.addEventListener('click', () => {
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
   updateUrlRoomParam(null);
-  engine.startOffline();
+  engine.startOffline(readSoloMatchSettings());
   updatePauseOverlayForMode();
+});
+
+soloSpectateToggleBtn.addEventListener('click', () => {
+  if (!engine) return;
+  engine.setSpectatorMode(!engine.isSpectating());
+  pauseOverlay.classList.remove('visible');
+  engine.start();
+});
+
+soloLobbyBtn.addEventListener('click', () => {
+  if (!engine) return;
+  started = false;
+  matchEnded = false;
+  pauseOverlay.classList.remove('visible');
+  endOverlay.classList.remove('visible');
+  startOverlay.classList.add('visible');
+  updateSoloSetupUi();
+});
+
+mpSpectateToggleBtn.addEventListener('click', () => {
+  if (!engine) return;
+  engine.setSpectatorMode(!engine.isSpectating());
+  pauseOverlay.classList.remove('visible');
+  engine.start();
 });
 
 resumeBtn.addEventListener('click', () => {
@@ -801,19 +1169,27 @@ void loadGameAssets(renderer, (pct) => {
       if (paused) updatePauseOverlayForMode();
       pauseOverlay.classList.toggle('visible', paused);
     },
-    onMatchEnd: (winner, summary, rematchCountdownSec) => {
+    onMatchEnd: (winner, summary, rematchCountdownSec, payload) => {
       matchEnded = true;
       pauseOverlay.classList.remove('visible');
       endTitle.textContent = winner;
       endSummary.textContent = summary;
+      renderMatchSummaryOverlay(payload ?? engine?.getMatchSummary());
       const isMp = engine?.getMode() === 'multiplayer';
       rematchBtn.classList.toggle('hidden', isMp);
+      rematchBtn.textContent =
+        engine?.getMatchSettings().mode === 'time_trial' ? 'RUN AGAIN' : 'PLAY REMATCH';
       endLeaveBtn.classList.toggle('hidden', !isMp);
       if (isMp && rematchCountdownSec !== undefined) {
         endSummary.textContent = `${summary}`;
       }
       endTelemetryStrip.textContent = formatTelemetryStrip();
       endOverlay.classList.add('visible');
+    },
+    onMatchCountdown: (_sec, summaryText) => {
+      if (matchEnded) {
+        endSummary.textContent = summaryText;
+      }
     },
     onMatchResume: () => {
       matchEnded = false;
@@ -838,12 +1214,14 @@ void loadGameAssets(renderer, (pct) => {
   engine.setQuality(currentQuality);
   engine.setAudioSettings(currentAudio);
   engine.setLeadIndicatorEnabled(currentLeadIndicator);
+  engine.setVisorEnabled(currentVisorEnabled);
+  engine.setKeybinds(currentKeybinds);
   engine.setControllerSettings(currentController);
   updateGamepadStatusUi(engine.getGamepadStatus());
 
   assetsReady = true;
   playBtn.disabled = false;
-  playBtn.textContent = 'DEPLOY TO MISTFALL VALLEY';
+  updateSoloSetupUi();
   setMpControlsDisabled(false);
 
   if (deepLinkRoomCode.length === 4) {

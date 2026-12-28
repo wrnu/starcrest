@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import type { TerrainKtx2Set } from './assets';
 import { applyAerialPerspectiveFog, type AtmosphereUniforms } from './atmosphere';
-import { MAP } from './config';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
 
 export interface PhotorealisticTerrainMaterial {
   material: THREE.MeshStandardMaterial;
   applyTerrainShader: (shader: THREE.WebGLProgramParametersWithUniforms) => void;
   setSunDirection: (dir: THREE.Vector3) => void;
+  setMapTheme: (map: MapDefinition) => void;
   dispose: () => void;
 }
 
@@ -373,7 +374,8 @@ export function createPhotorealisticTerrainMaterial(
   terrainTextures: TerrainKtx2Set,
   maxAnisotropy: number,
   atmoUniforms?: AtmosphereUniforms,
-  microDetailTex?: THREE.DataTexture
+  microDetailTex?: THREE.DataTexture,
+  initialMap: MapDefinition = DEFAULT_MAP
 ): PhotorealisticTerrainMaterial {
   const fallbacks: THREE.Texture[] = [];
 
@@ -444,7 +446,13 @@ export function createPhotorealisticTerrainMaterial(
       return t;
     })();
 
-  const sunDirUniform = { value: new THREE.Vector3(0.56, 0.37, 0.74).normalize() };
+  const sunDirUniform = { value: new THREE.Vector3(...initialMap.theme.sunDir).normalize() };
+  const baseZUniform = { value: initialMap.baseZ };
+  const baseFlatRadiusUniform = { value: initialMap.baseFlatRadius };
+  const tintSnowUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintSnow) };
+  const tintRockUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintRock) };
+  const tintGrassUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintGrass) };
+  const sparkleGainUniform = { value: initialMap.theme.biome === 'mesa' ? 0.0 : initialMap.theme.biome === 'canyon' ? 0.35 : 1.0 };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -459,9 +467,13 @@ export function createPhotorealisticTerrainMaterial(
     shader.uniforms.uAlbedoArray = { value: albedoTex };
     shader.uniforms.uNormalArray = { value: normalTex };
     shader.uniforms.uORHArray = { value: orhTex };
-    shader.uniforms.uBaseZ = { value: MAP.BASE_Z };
-    shader.uniforms.uBaseFlatRadius = { value: MAP.BASE_FLAT_RADIUS };
+    shader.uniforms.uBaseZ = baseZUniform;
+    shader.uniforms.uBaseFlatRadius = baseFlatRadiusUniform;
     shader.uniforms.uSunDir = sunDirUniform;
+    shader.uniforms.uTintSnow = tintSnowUniform;
+    shader.uniforms.uTintRock = tintRockUniform;
+    shader.uniforms.uTintGrass = tintGrassUniform;
+    shader.uniforms.uSparkleGain = sparkleGainUniform;
     shader.uniforms.uTerrainDetailTex = { value: detailFallbackTex };
     shader.uniforms.uHasDetailTex = { value: microDetailTex ? 1.0 : 0.0 };
 
@@ -495,6 +507,10 @@ export function createPhotorealisticTerrainMaterial(
         uniform float uBaseZ;
         uniform float uBaseFlatRadius;
         uniform vec3 uSunDir;
+        uniform vec3 uTintSnow;
+        uniform vec3 uTintRock;
+        uniform vec3 uTintGrass;
+        uniform float uSparkleGain;
         uniform sampler2D uTerrainDetailTex;
         uniform float uHasDetailTex;
 
@@ -726,15 +742,15 @@ export function createPhotorealisticTerrainMaterial(
 
         if (wSnow > 0.005) {
           colSnow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.145, 0.034, tDistBlend, 0.0).rgb;
-          // Glacial-blue subsurface shadow tint on shaded snow slopes
           float shadowFacing = 1.0 - smoothstep(-0.08, 0.48, dot(tWorldN, uSunDir));
-          colSnow = mix(colSnow, colSnow * vec3(0.76, 0.88, 1.06), shadowFacing * 0.65);
+          colSnow = mix(colSnow, colSnow * vec3(0.76, 0.88, 1.06), shadowFacing * 0.65 * uSparkleGain);
+          colSnow *= uTintSnow;
         }
         if (wRock > 0.005) {
-          colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, tCamDist, 1.0).rgb;
+          colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, tCamDist, 1.0).rgb * uTintRock;
         }
         if (wMeadow > 0.005) {
-          colMeadow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb;
+          colMeadow = sampleDualFreqArray(uAlbedoArray, tXZ, dXZdx, dXZdy, 0.15, 0.038, tDistBlend, 2.0).rgb * uTintGrass;
         }
         if (wConcrete > 0.005) {
           colConcrete = textureGrad(uAlbedoArray, vec3(tXZ * 0.16, 3.0), dXZdx * 0.16, dXZdy * 0.16).rgb;
@@ -858,7 +874,7 @@ export function createPhotorealisticTerrainMaterial(
             float glint = pow(max(0.0001, dot(microN, halfVec)), 48.0);
             float sunLit = smoothstep(0.15, 0.55, dot(finalWorldN, uSunDir));
             float sparkleMask = step(0.86, spHash.x * spHash.y + 0.12);
-            totalEmissiveRadiance += vec3(0.88, 0.96, 1.08) * glint * sparkleMask * sunLit * sparkleFade * wSnow * 0.72;
+            totalEmissiveRadiance += vec3(0.88, 0.96, 1.08) * glint * sparkleMask * sunLit * sparkleFade * wSnow * 0.72 * uSparkleGain;
           }
         }`
       );
@@ -877,6 +893,16 @@ export function createPhotorealisticTerrainMaterial(
     applyTerrainShader,
     setSunDirection: (dir: THREE.Vector3) => {
       sunDirUniform.value.copy(dir).normalize();
+    },
+    setMapTheme: (map: MapDefinition) => {
+      baseZUniform.value = map.baseZ;
+      baseFlatRadiusUniform.value = map.baseFlatRadius;
+      sunDirUniform.value.set(...map.theme.sunDir).normalize();
+      tintSnowUniform.value.set(...map.theme.terrainTintSnow);
+      tintRockUniform.value.set(...map.theme.terrainTintRock);
+      tintGrassUniform.value.set(...map.theme.terrainTintGrass);
+      sparkleGainUniform.value =
+        map.theme.biome === 'mesa' ? 0.0 : map.theme.biome === 'canyon' ? 0.35 : 1.0;
     },
     dispose: () => {
       material.dispose();

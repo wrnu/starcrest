@@ -1,4 +1,4 @@
-import type { ActorState, ArmorClassId, BeltGrenadeKind, PackId, Team, Vec3, WeaponId, WorldColliders } from './types';
+import type { ActorState, ArmorClassId, BaseLayoutConfig, BeltGrenadeKind, PackId, Team, Vec3, WeaponId, WorldColliders } from './types';
 
 export const PHYSICS = {
   FIXED_DT: 1 / 60,
@@ -101,101 +101,96 @@ export const MIDFIELD_STATION: Vec3 = {
   z: 0,
 };
 
-export const BASES: Record<
-  Team,
-  {
-    name: string;
-    shortName: string;
-    colorHex: number;
-    accentHex: number;
-    cssColor: string;
-    center: Vec3;
-    flagStand: Vec3;
-    repairPad: Vec3;
-    inventoryStations: [Vec3, Vec3];
-    generator: Vec3;
-    turrets: [Vec3, Vec3, Vec3];
-    radarSensor: Vec3;
-    spawns: Vec3[];
-  }
-> = {
-  crimson_talon: {
-    name: 'Crimson Talon',
-    shortName: 'CT',
-    colorHex: 0xd93848,
-    accentHex: 0xff6b7a,
-    cssColor: '#ff4d5e',
-    center: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z },
-    flagStand: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.PLATFORM_HEIGHT, z: MAP.BASE_Z },
-    repairPad: { x: -24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z - 14 },
-    inventoryStations: [
-      { x: -13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z + 32.0 },
-      { x: 13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: MAP.BASE_Z + 32.0 },
-    ],
-    generator: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: MAP.BASE_Z + BASE_GEOMETRY.GEN_OFFSET_Z },
-    turrets: [
-      { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: MAP.BASE_Z },
-      { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: MAP.BASE_Z },
-      {
-        x: 0,
-        y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.INDOOR_TURRET_Y_OFF,
-        z: MAP.BASE_Z + BASE_GEOMETRY.INDOOR_TURRET_Z_LOCAL,
+export function createBaseLayoutForMap(
+  baseZ: number,
+  plateauY: number
+): Record<Team, BaseLayoutConfig> {
+  return {
+    crimson_talon: {
+      name: 'Crimson Talon',
+      shortName: 'CT',
+      colorHex: 0xd93848,
+      accentHex: 0xff6b7a,
+      cssColor: '#ff4d5e',
+      center: { x: 0, y: plateauY, z: baseZ },
+      flagStand: { x: 0, y: plateauY + BASE_GEOMETRY.PLATFORM_HEIGHT, z: baseZ },
+      repairPad: { x: -24, y: plateauY + 0.1, z: baseZ - 14 },
+      inventoryStations: [
+        { x: -13.2, y: plateauY + 0.1, z: baseZ + 32.0 },
+        { x: 13.2, y: plateauY + 0.1, z: baseZ + 32.0 },
+      ],
+      generator: { x: 0, y: plateauY, z: baseZ + BASE_GEOMETRY.GEN_OFFSET_Z },
+      turrets: [
+        { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: plateauY + BASE_GEOMETRY.TOWER_HEIGHT, z: baseZ },
+        { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: plateauY + BASE_GEOMETRY.TOWER_HEIGHT, z: baseZ },
+        {
+          x: 0,
+          y: plateauY + BASE_GEOMETRY.INDOOR_TURRET_Y_OFF,
+          z: baseZ + BASE_GEOMETRY.INDOOR_TURRET_Z_LOCAL,
+        },
+      ],
+      radarSensor: {
+        x: -11.0,
+        y: plateauY + BASE_GEOMETRY.BUNKER_HEIGHT,
+        z: baseZ + 38.0,
       },
-    ],
-    radarSensor: {
-      x: -11.0,
-      y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.BUNKER_HEIGHT,
-      z: MAP.BASE_Z + 38.0,
+      spawns: [
+        { x: -14, y: plateauY + 0.2, z: baseZ - 24 },
+        { x: 14, y: plateauY + 0.2, z: baseZ - 24 },
+        { x: -28, y: plateauY + 0.2, z: baseZ - 8 },
+        { x: 28, y: plateauY + 0.2, z: baseZ - 8 },
+        { x: -12.5, y: plateauY + 0.2, z: baseZ + 25.5 },
+        { x: 12.5, y: plateauY + 0.2, z: baseZ + 25.5 },
+      ],
     },
-    spawns: [
-      { x: -14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 24 },
-      { x: 14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 24 },
-      { x: -28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 8 },
-      { x: 28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z - 8 },
-      { x: -12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 25.5 },
-      { x: 12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: MAP.BASE_Z + 25.5 },
-    ],
-  },
-  azure_spire: {
-    name: 'Azure Spire',
-    shortName: 'AS',
-    colorHex: 0x2b8ae6,
-    accentHex: 0x52e5ff,
-    cssColor: '#4aa8ff',
-    center: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z },
-    flagStand: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.PLATFORM_HEIGHT, z: -MAP.BASE_Z },
-    repairPad: { x: 24, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z + 14 },
-    inventoryStations: [
-      { x: -13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z - 32.0 },
-      { x: 13.2, y: MAP.BASE_PLATEAU_HEIGHT + 0.1, z: -MAP.BASE_Z - 32.0 },
-    ],
-    generator: { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: -MAP.BASE_Z - BASE_GEOMETRY.GEN_OFFSET_Z },
-    turrets: [
-      { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: -MAP.BASE_Z },
-      { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.TOWER_HEIGHT, z: -MAP.BASE_Z },
-      {
-        x: 0,
-        y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.INDOOR_TURRET_Y_OFF,
-        z: -MAP.BASE_Z - BASE_GEOMETRY.INDOOR_TURRET_Z_LOCAL,
+    azure_spire: {
+      name: 'Azure Spire',
+      shortName: 'AS',
+      colorHex: 0x2b8ae6,
+      accentHex: 0x52e5ff,
+      cssColor: '#4aa8ff',
+      center: { x: 0, y: plateauY, z: -baseZ },
+      flagStand: { x: 0, y: plateauY + BASE_GEOMETRY.PLATFORM_HEIGHT, z: -baseZ },
+      repairPad: { x: 24, y: plateauY + 0.1, z: -baseZ + 14 },
+      inventoryStations: [
+        { x: -13.2, y: plateauY + 0.1, z: -baseZ - 32.0 },
+        { x: 13.2, y: plateauY + 0.1, z: -baseZ - 32.0 },
+      ],
+      generator: { x: 0, y: plateauY, z: -baseZ - BASE_GEOMETRY.GEN_OFFSET_Z },
+      turrets: [
+        { x: -BASE_GEOMETRY.TOWER_OFFSET_X, y: plateauY + BASE_GEOMETRY.TOWER_HEIGHT, z: -baseZ },
+        { x: BASE_GEOMETRY.TOWER_OFFSET_X, y: plateauY + BASE_GEOMETRY.TOWER_HEIGHT, z: -baseZ },
+        {
+          x: 0,
+          y: plateauY + BASE_GEOMETRY.INDOOR_TURRET_Y_OFF,
+          z: -baseZ - BASE_GEOMETRY.INDOOR_TURRET_Z_LOCAL,
+        },
+      ],
+      radarSensor: {
+        x: 11.0,
+        y: plateauY + BASE_GEOMETRY.BUNKER_HEIGHT,
+        z: -baseZ - 38.0,
       },
-    ],
-    radarSensor: {
-      x: 11.0,
-      y: MAP.BASE_PLATEAU_HEIGHT + BASE_GEOMETRY.BUNKER_HEIGHT,
-      z: -MAP.BASE_Z - 38.0,
+      spawns: [
+        { x: 14, y: plateauY + 0.2, z: -baseZ + 24 },
+        { x: -14, y: plateauY + 0.2, z: -baseZ + 24 },
+        { x: 28, y: plateauY + 0.2, z: -baseZ + 8 },
+        { x: -28, y: plateauY + 0.2, z: -baseZ + 8 },
+        { x: 12.5, y: plateauY + 0.2, z: -baseZ - 25.5 },
+        { x: -12.5, y: plateauY + 0.2, z: -baseZ - 25.5 },
+      ],
     },
-    spawns: [
-      { x: 14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 24 },
-      { x: -14, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 24 },
-      { x: 28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 8 },
-      { x: -28, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z + 8 },
-      { x: 12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 25.5 },
-      { x: -12.5, y: MAP.BASE_PLATEAU_HEIGHT + 0.2, z: -MAP.BASE_Z - 25.5 },
-    ],
-  },
-};
+  };
+}
 
-export function createBaseColliders(): WorldColliders {
+export const BASES: Record<Team, BaseLayoutConfig> = createBaseLayoutForMap(
+  MAP.BASE_Z,
+  MAP.BASE_PLATEAU_HEIGHT
+);
+
+export function createBaseCollidersForBases(
+  bases: Record<Team, BaseLayoutConfig>
+): WorldColliders {
   const colliders: WorldColliders = { boxes: [], ramps: [] };
   const teams: Team[] = ['crimson_talon', 'azure_spire'];
   const {
@@ -210,7 +205,7 @@ export function createBaseColliders(): WorldColliders {
   } = BASE_GEOMETRY;
 
   for (const team of teams) {
-    const cfg = BASES[team];
+    const cfg = bases[team];
     const cx = cfg.center.x;
     const baseY = cfg.center.y;
     const cz = cfg.center.z;
@@ -261,7 +256,6 @@ export function createBaseColliders(): WorldColliders {
       });
     }
 
-    // Fortified Multi-Room Command & Generator Bunker (36m wide x 22m deep x 6.8m tall, 5.6m clear interior ceiling)
     const zSign = team === 'crimson_talon' ? 1 : -1;
     const addLocalBox = (
       id: string,
@@ -287,22 +281,19 @@ export function createBaseColliders(): WorldColliders {
       });
     };
 
-    const ceilH = BASE_GEOMETRY.BUNKER_CEILING_HEIGHT; // 5.6m
-    const roofH = BASE_GEOMETRY.BUNKER_HEIGHT; // 6.8m
+    const ceilH = BASE_GEOMETRY.BUNKER_CEILING_HEIGHT;
+    const roofH = BASE_GEOMETRY.BUNKER_HEIGHT;
 
-    // 1. Front outer wall (z_local 21.0..22.2) with twin ALWAYS-OPEN 5.0m x 4.2m Front Airlocks
     addLocalBox('bunker_front_l', -18.0, -8.5, 0, ceilH, 21.0, 22.2);
     addLocalBox('bunker_front_hdr_l', -8.5, -3.5, 4.2, ceilH, 21.0, 22.2);
     addLocalBox('bunker_front_pier', -3.5, 3.5, 0, ceilH, 21.0, 22.2);
     addLocalBox('bunker_front_hdr_r', 3.5, 8.5, 4.2, ceilH, 21.0, 22.2);
     addLocalBox('bunker_front_r', 8.5, 18.0, 0, ceilH, 21.0, 22.2);
 
-    // 2. Rear outer wall (z_local 41.8..43.0) with ALWAYS-OPEN 5.0m x 4.0m Rear Flank Tunnel
     addLocalBox('bunker_rear_l', -18.0, -2.5, 0, ceilH, 41.8, 43.0);
     addLocalBox('bunker_rear_hdr', -2.5, 2.5, 4.0, ceilH, 41.8, 43.0);
     addLocalBox('bunker_rear_r', 2.5, 18.0, 0, ceilH, 41.8, 43.0);
 
-    // 3. West & East outer Armory walls with power-linked Team Force-Field Portals (z_local 29.8..34.2)
     addLocalBox('bunker_west_front', -18.0, -16.8, 0, ceilH, 22.2, 29.8);
     addLocalBox('bunker_west_hdr', -18.0, -16.8, 4.0, ceilH, 29.8, 34.2);
     addLocalBox('bunker_west_rear', -18.0, -16.8, 0, ceilH, 34.2, 41.8);
@@ -313,7 +304,6 @@ export function createBaseColliders(): WorldColliders {
     addLocalBox('bunker_east_rear', 16.8, 18.0, 0, ceilH, 34.2, 41.8);
     addLocalBox('bunker_forcefield_e', 17.0, 17.8, 0, 4.0, 29.8, 34.2, team);
 
-    // 4. Interior partition bulkheads separating Generator Core Chamber from Armory Wings (8.8m x 4.2m wide archways)
     addLocalBox('bunker_part_w_front', -9.6, -8.6, 0, ceilH, 22.2, 27.6);
     addLocalBox('bunker_part_w_hdr', -9.6, -8.6, 4.2, ceilH, 27.6, 36.4);
     addLocalBox('bunker_part_w_rear', -9.6, -8.6, 0, ceilH, 36.4, 41.8);
@@ -322,7 +312,6 @@ export function createBaseColliders(): WorldColliders {
     addLocalBox('bunker_part_e_hdr', 8.6, 9.6, 4.2, ceilH, 27.6, 36.4);
     addLocalBox('bunker_part_e_rear', 8.6, 9.6, 0, ceilH, 36.4, 41.8);
 
-    // 5. Walkable Roof Deck (y_off 5.6..6.8) split into 4 slabs framing central 4.8m x 4.8m Skylight Drop-Shaft
     addLocalBox('bunker_roof_front', -18.0, 18.0, ceilH, roofH, 21.0, 27.6);
     addLocalBox('bunker_roof_rear', -18.0, 18.0, ceilH, roofH, 32.4, 43.0);
     addLocalBox('bunker_roof_west', -18.0, -2.4, ceilH, roofH, 27.6, 32.4);
@@ -330,6 +319,10 @@ export function createBaseColliders(): WorldColliders {
   }
 
   return colliders;
+}
+
+export function createBaseColliders(): WorldColliders {
+  return createBaseCollidersForBases(BASES);
 }
 
 export interface ArmorClassConfig {

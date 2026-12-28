@@ -1,4 +1,5 @@
 import { ARMOR_CLASSES, getActorMaxEnergy, isEnergyOnlyWeapon, PHYSICS, sanitizeLoadoutWeapons, WEAPON_ORDER, WEAPONS } from '../game/config';
+import { DEFAULT_MAP, type MapDefinition } from '../game/maps';
 import { getLookDirection, stepActorPhysics } from '../game/physics';
 import type {
   ActiveForceFields,
@@ -41,6 +42,11 @@ export class ClientPredictor {
   private nextSeq = 1;
   private localTick = 0;
   private nextCosmeticId = -1;
+  private map: MapDefinition = DEFAULT_MAP;
+
+  setMap(map: MapDefinition): void {
+    this.map = map;
+  }
 
   lastAckSeq = 0;
   lastReconcileErrorM = 0;
@@ -111,11 +117,12 @@ export class ClientPredictor {
           dt,
           colliders,
           undefined,
-          activeForceFields
+          activeForceFields,
+          this.map
         );
         updateWeaponCooldowns(actor, false, dt);
       } else {
-        stepActorPhysics(actor, cmd, dt, colliders, undefined, activeForceFields);
+        stepActorPhysics(actor, cmd, dt, colliders, undefined, activeForceFields, this.map);
         updateWeaponCooldowns(actor, cmd.fire, dt);
         const lookDir = getLookDirection(actor.yaw, actor.pitch);
         stepActorPack(actor, Boolean(cmd.packToggle), lookDir, [], dt, []);

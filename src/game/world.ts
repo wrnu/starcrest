@@ -19,13 +19,16 @@ import {
   type GameAssets,
   type ModelKey,
 } from './assets';
-import { ARMOR_CLASSES, BASE_GEOMETRY, BASES, createBaseColliders, MAP, MIDFIELD_STATION } from './config';
+import { ARMOR_CLASSES, BASE_GEOMETRY } from './config';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { MODE_META } from './modes';
 import type { BaseSystemsState } from './baseSystems';
 import type { AudioTelemetry } from './audio';
 import type { TelemetrySessionReport } from './telemetry';
 import type { VoiceLoadedStats } from './voice';
 import {
   applyAerialPerspectiveFog,
+  applyThemeToAtmosphereUniforms,
   buildSeamlessAlpineVistaGeometry,
   createAtmosphereUniforms,
   type AtmosphereUniforms,
@@ -47,7 +50,7 @@ import {
 
 export { buildSeamlessAlpineVistaGeometry };
 import { getSurfaceType } from './surface';
-import { getHeight, getNormal } from './terrain';
+
 import { TacticalObjectsRenderer } from './tacticalVisuals';
 import { VfxSystem, type VfxTelemetry } from './vfx';
 import { createJetpackFlameMaterial, createMuzzleStarMaterial } from './vfxShaders';
@@ -68,7 +71,9 @@ import type {
   DeployableState,
   DroppedPackState,
   FlagState,
+  GameModeId,
   MineState,
+  ModeRuntimeState,
   PaintedTargetState,
   GraphicsQuality,
   ProjectileState,
@@ -154,8 +159,8 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function createSeamlessAlpineVista(material: THREE.Material): THREE.Mesh {
-  const geo = buildSeamlessAlpineVistaGeometry();
+function createSeamlessAlpineVista(material: THREE.Material, map: MapDefinition): THREE.Mesh {
+  const geo = buildSeamlessAlpineVistaGeometry({}, map);
   const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = false;
   mesh.castShadow = false;
@@ -163,16 +168,16 @@ function createSeamlessAlpineVista(material: THREE.Material): THREE.Mesh {
   return mesh;
 }
 
-function createTerrainMesh(material: THREE.Material): THREE.Mesh {
-  const segs = MAP.TERRAIN_SEGMENTS;
-  const geo = new THREE.PlaneGeometry(MAP.SIZE, MAP.SIZE, segs, segs);
+function createTerrainMesh(material: THREE.Material, map: MapDefinition): THREE.Mesh {
+  const segs = map.terrainSegments;
+  const geo = new THREE.PlaneGeometry(map.size, map.size, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < posAttr.count; i++) {
     const x = posAttr.getX(i);
     const z = posAttr.getZ(i);
-    posAttr.setY(i, getHeight(x, z));
+    posAttr.setY(i, map.getHeight(x, z));
   }
   geo.computeVertexNormals();
 
@@ -305,7 +310,8 @@ export class GameWorld {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
-  readonly colliders: WorldColliders;
+  colliders: WorldColliders;
+  currentMap: MapDefinition = DEFAULT_MAP;
   readonly vfx: VfxSystem;
 
   private readonly assets: GameAssets;
@@ -422,6 +428,18 @@ export class GameWorld {
     >
   > = {};
   private readonly extraDisposables: Array<{ dispose(): void }> = [];
+  private readonly mapRoot = new THREE.Group();
+  private readonly mapOwnedDisposables: Array<{ dispose(): void }> = [];
+  private hemiLight!: THREE.HemisphereLight;
+  private rimLight!: THREE.DirectionalLight;
+  private sunSprite: THREE.Sprite | null = null;
+  private biomeSkyDome: THREE.Mesh | null = null;
+  private biomeSkyMat: THREE.ShaderMaterial | null = null;
+  private baseTrimMaterialRef: THREE.Material | null = null;
+  private cpPylonInst: THREE.InstancedMesh | null = null;
+  private cpRingInst: THREE.InstancedMesh | null = null;
+  private skiGateInst: THREE.InstancedMesh | null = null;
+  private readonly tmpObjColor = new THREE.Color();
   private thirdPersonWeaponTemplates: Record<WeaponId, THREE.Group> | null = null;
 
   // GPU-instanced projectile pools (<= 6 draw calls total regardless of firefight density)
@@ -498,7 +516,9 @@ export class GameWorld {
     this.assets = assets;
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0xc4d8ea, 0.00055);
-    this.colliders = createBaseColliders();
+    this.colliders = this.currentMap.createColliders();
+    this.mapRoot.name = 'MapRoot';
+    this.scene.add(this.mapRoot);
 
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
@@ -516,6 +536,7 @@ export class GameWorld {
 
     // Cool glacial alpine hemisphere bounce fill (HDRI IBL provides primary specular & sky irradiance)
     const hemi = new THREE.HemisphereLight(0x9ad0ff, 0x36485c, 0.55);
+    this.hemiLight = hemi;
     this.scene.add(hemi);
 
     // 3-Cascade Shadow Maps (CSM) — crisper golden-morning alpine sun (22 deg elev, 38 deg azim)
@@ -544,6 +565,7 @@ export class GameWorld {
     // Subtle cool alpine bounce rim light
     const rim = new THREE.DirectionalLight(0x7cc8ff, 0.42);
     rim.position.set(-190, 95, -160);
+    this.rimLight = rim;
     this.scene.add(rim);
 
     // 256x256 3-Binding 1K sampler2DArray PBR Terrain + Seamless Alpine Vista Skirt (shared shader!)
@@ -551,19 +573,13 @@ export class GameWorld {
       this.assets.terrainTextures,
       maxAniso,
       this.atmoUniforms,
-      this.microDetailTex
+      this.microDetailTex,
+      this.currentMap
     );
     this.terrainMaterialBundle.setSunDirection(this.sunDir);
     this.registerTerrainMaterialWithCsm(this.terrainMaterialBundle);
-    this.scene.add(createTerrainMesh(this.terrainMaterialBundle.material));
-    this.scene.add(createSeamlessAlpineVista(this.terrainMaterialBundle.material));
-
-    // Instanced branch-card pines + BatchedMesh sculpted granite boulders
-    this.scatterAlpineScenery();
-
-    // Symmetrical Crimson Talon & Azure Spire Trim-Sheet PBR Bases (cross-base instanced)
-    this.buildAllBases();
-    this.buildMidfieldStation();
+    this.buildBiomeSkyDome();
+    this.buildMapContent(this.currentMap);
 
     // CTF Flags (machined lance + vertex-waving cloth)
     this.flagVisuals = {
@@ -810,7 +826,355 @@ export class GameWorld {
     const sunSprite = new THREE.Sprite(sunSpriteMat);
     sunSprite.position.copy(this.sunDir).multiplyScalar(2200);
     sunSprite.scale.setScalar(420);
+    this.sunSprite = sunSprite;
     this.scene.add(sunSprite);
+  }
+
+  private buildBiomeSkyDome(): void {
+    const geo = new THREE.SphereGeometry(3100, 24, 16);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTopColor: { value: new THREE.Color(0x1a2846) },
+        uHorizonColor: { value: new THREE.Color(0xd98a64) },
+        uSunColor: { value: new THREE.Color(0xffcfa0) },
+        uSunDir: { value: this.sunDir.clone() },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        uniform vec3 uTopColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        void main() {
+          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.58));
+          float sunDot = max(0.0, dot(normalize(vDir), normalize(uSunDir)));
+          col += uSunColor * (pow(sunDot, 24.0) * 0.45 + pow(sunDot, 320.0) * 1.4);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    const dome = new THREE.Mesh(geo, mat);
+    dome.name = 'BiomeSkyDome';
+    dome.visible = false;
+    dome.renderOrder = -10;
+    this.biomeSkyDome = dome;
+    this.biomeSkyMat = mat;
+    this.extraDisposables.push(geo, mat);
+    this.scene.add(dome);
+  }
+
+  private applyMapTheme(map: MapDefinition): void {
+    const theme = map.theme;
+    this.sunDir.set(theme.sunDir[0], theme.sunDir[1], theme.sunDir[2]).normalize();
+    this.hemiLight.color.setHex(theme.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(theme.hemiGroundHex);
+    this.rimLight.color.setHex(theme.hemiSkyHex);
+    this.csm.lightDirection.copy(this.sunDir).negate();
+    for (let i = 0; i < this.csm.lights.length; i++) {
+      const light = this.csm.lights[i];
+      light.color.setHex(theme.sunColorHex);
+      light.intensity = theme.sunIntensity;
+    }
+    this.csm.updateFrustums();
+
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(theme.fogColorHex);
+      this.scene.fog.density =
+        theme.biome === 'mesa' ? 0.00038 : theme.biome === 'canyon' ? 0.00058 : 0.00055;
+    }
+    applyThemeToAtmosphereUniforms(this.atmoUniforms, this.sunDir, theme);
+    this.terrainMaterialBundle.setMapTheme(map);
+
+    if (this.sunSprite) {
+      this.sunSprite.position.copy(this.sunDir).multiplyScalar(2200);
+      const sm = this.sunSprite.material as THREE.SpriteMaterial;
+      sm.color.setHex(theme.sunColorHex).multiplyScalar(2.0);
+    }
+
+    if (this.biomeSkyDome && this.biomeSkyMat) {
+      if (theme.biome === 'alpine' && this.assets.envHdr) {
+        this.biomeSkyDome.visible = false;
+        this.scene.background = this.assets.envHdr;
+      } else {
+        this.biomeSkyMat.uniforms.uTopColor.value.setHex(theme.skyTopHex);
+        this.biomeSkyMat.uniforms.uHorizonColor.value.setHex(theme.skyHorizonHex);
+        this.biomeSkyMat.uniforms.uSunColor.value.setHex(theme.sunColorHex);
+        this.biomeSkyMat.uniforms.uSunDir.value.copy(this.sunDir);
+        this.biomeSkyDome.visible = true;
+        this.scene.background = new THREE.Color(theme.skyHorizonHex);
+      }
+    }
+  }
+
+  disposeMapMeshes(): void {
+    while (this.mapRoot.children.length > 0) {
+      this.mapRoot.remove(this.mapRoot.children[0]);
+    }
+    for (let i = 0; i < this.mapOwnedDisposables.length; i++) {
+      this.mapOwnedDisposables[i].dispose();
+    }
+    this.mapOwnedDisposables.length = 0;
+    this.repairEmitters.length = 0;
+    this.radarDishSlots.length = 0;
+    this.radarDishInst = null;
+    this.radarTipInstByTeam.crimson_talon = undefined;
+    this.radarTipInstByTeam.azure_spire = undefined;
+    this.beaconBeams.length = 0;
+    this.terminalStatusInst = null;
+    this.terminalStatusEntries.length = 0;
+    this.forceFieldVisuals.crimson_talon = undefined;
+    this.forceFieldVisuals.azure_spire = undefined;
+    this.generatorVisuals.crimson_talon = undefined;
+    this.generatorVisuals.azure_spire = undefined;
+    this.turretVisuals.crimson_talon = undefined;
+    this.turretVisuals.azure_spire = undefined;
+    this.cpPylonInst = null;
+    this.cpRingInst = null;
+    this.skiGateInst = null;
+    this.exhaustVents.length = 0;
+    this.cpPylonInst = null;
+    this.cpRingInst = null;
+    this.skiGateInst = null;
+  }
+
+  private buildMapContent(map: MapDefinition): void {
+    this.currentMap = map;
+    this.colliders = map.createColliders();
+    this.applyMapTheme(map);
+
+    const terrainMesh = createTerrainMesh(this.terrainMaterialBundle.material, map);
+    const vistaMesh = createSeamlessAlpineVista(this.terrainMaterialBundle.material, map);
+    this.mapOwnedDisposables.push(terrainMesh.geometry, vistaMesh.geometry);
+    this.mapRoot.add(terrainMesh);
+    this.mapRoot.add(vistaMesh);
+
+    this.scatterAlpineScenery();
+    this.buildAllBases();
+    this.buildMidfieldStation();
+    if (map.hasSkybridge) {
+      this.buildSkybridgeStructure();
+    }
+    this.buildModeObjectives(map);
+  }
+
+  rebuildForMap(map: MapDefinition): void {
+    if (this.currentMap.id === map.id && this.mapRoot.children.length > 0) {
+      return;
+    }
+    this.disposeMapMeshes();
+    this.buildMapContent(map);
+    this.vfx.setMap(map);
+  }
+
+  private buildSkybridgeStructure(): void {
+    const geos: THREE.BufferGeometry[] = [];
+    const addBox = (
+      x0: number,
+      x1: number,
+      y0: number,
+      y1: number,
+      z0: number,
+      z1: number
+    ): void => {
+      const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0);
+      g.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+      const clean = normalizeGeometryForMerge(g, new THREE.Matrix4());
+      g.dispose();
+      if (clean) geos.push(clean);
+    };
+
+    // Main deck slab (16m x 1.6m x 112m)
+    addBox(-8.0, 8.0, 24.4, 26.0, -56.0, 56.0);
+    // 8 paired support piers leaving 10m central underpass
+    for (const pz of [-44, -18, 18, 44]) {
+      addBox(-7.6, -5.0, 0.0, 24.4, pz - 1.5, pz + 1.5);
+      addBox(5.0, 7.6, 0.0, 24.4, pz - 1.5, pz + 1.5);
+    }
+    // Outer parapet rails with central drop-off opening [-10, 10]
+    for (const [z0, z1] of [[-56.0, -10.0], [10.0, 56.0]] as const) {
+      addBox(-8.0, -7.35, 26.0, 27.1, z0, z1);
+      addBox(7.35, 8.0, 26.0, 27.1, z0, z1);
+    }
+
+    // North & South angled ski ramps (z = -92..-56 and z = 56..92, y = 2..26)
+    const buildRampPrism = (zLo: number, zHi: number, yLo: number, yHi: number): void => {
+      const w = 14.4;
+      const run = zHi - zLo;
+      const rise = yHi - yLo;
+      const hyp = Math.hypot(run, rise);
+      const thick = 1.4;
+      const angle = Math.atan2(rise, run);
+      const g = new THREE.BoxGeometry(w, thick, hyp);
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(0, (yLo + yHi) * 0.5 - thick * 0.5, (zLo + zHi) * 0.5),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(-angle, 0, 0)),
+        new THREE.Vector3(1, 1, 1)
+      );
+      const clean = normalizeGeometryForMerge(g, m);
+      g.dispose();
+      if (clean) geos.push(clean);
+    };
+    buildRampPrism(-92.0, -56.0, 2.0, 26.0);
+    buildRampPrism(56.0, 92.0, 26.0, 2.0);
+
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) return;
+
+    const mat =
+      this.baseTrimMaterialRef ??
+      new THREE.MeshStandardMaterial({ color: 0x5c6674, roughness: 0.65, metalness: 0.35 });
+    if (!this.baseTrimMaterialRef) this.mapOwnedDisposables.push(mat);
+    this.setupCsmForMaterial(mat);
+    this.mapOwnedDisposables.push(merged);
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = 'SkybridgeStructure';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.mapRoot.add(mesh);
+  }
+
+  private buildModeObjectives(map: MapDefinition): void {
+    // 1. Capture & Hold Control Point Pylons + Ground Rings (2 DC total when mode === 'cnh')
+    const cpCount = map.controlPoints.length;
+    if (cpCount > 0) {
+      const pylonGeo = new THREE.CylinderGeometry(0.45, 0.75, 11.0, 10);
+      pylonGeo.translate(0, 5.5, 0);
+      const pylonMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.78,
+        toneMapped: false,
+      });
+      const pylonInst = new THREE.InstancedMesh(pylonGeo, pylonMat, cpCount);
+      pylonInst.name = 'CnHPylons';
+      pylonInst.visible = false;
+
+      const ringGeo = new THREE.RingGeometry(4.6, 5.5, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const ringInst = new THREE.InstancedMesh(ringGeo, ringMat, cpCount);
+      ringInst.name = 'CnHRings';
+      ringInst.visible = false;
+
+      const neutralCol = new THREE.Color(0xd6e6f5);
+      const mat4 = new THREE.Matrix4();
+      for (let i = 0; i < cpCount; i++) {
+        const cp = map.controlPoints[i];
+        mat4.makeTranslation(cp.pos.x, cp.pos.y, cp.pos.z);
+        pylonInst.setMatrixAt(i, mat4);
+        pylonInst.setColorAt(i, neutralCol);
+        mat4.makeTranslation(cp.pos.x, cp.pos.y + 0.18, cp.pos.z);
+        ringInst.setMatrixAt(i, mat4);
+        ringInst.setColorAt(i, neutralCol);
+      }
+      pylonInst.instanceMatrix.needsUpdate = true;
+      ringInst.instanceMatrix.needsUpdate = true;
+      if (pylonInst.instanceColor) pylonInst.instanceColor.needsUpdate = true;
+      if (ringInst.instanceColor) ringInst.instanceColor.needsUpdate = true;
+      this.cpPylonInst = pylonInst;
+      this.cpRingInst = ringInst;
+      this.mapOwnedDisposables.push(pylonGeo, pylonMat, ringGeo, ringMat, pylonInst, ringInst);
+      this.mapRoot.add(pylonInst, ringInst);
+    }
+
+    // 2. Ski Time-Trial Holographic Gate Rings (1 DC total when mode === 'time_trial')
+    const gateCount = map.skiGates.length;
+    if (gateCount > 0) {
+      const gateGeo = new THREE.TorusGeometry(9.5, 0.42, 8, 28);
+      const gateMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.82,
+        toneMapped: false,
+      });
+      const gateInst = new THREE.InstancedMesh(gateGeo, gateMat, gateCount);
+      gateInst.name = 'SkiTrialGates';
+      gateInst.visible = false;
+
+      const q = new THREE.Quaternion();
+      const up = new THREE.Vector3(0, 1, 0);
+      const sc = new THREE.Vector3(1, 1, 1);
+      const pos = new THREE.Vector3();
+      const m = new THREE.Matrix4();
+      const col = new THREE.Color(0x45e8ff);
+      for (let i = 0; i < gateCount; i++) {
+        const g = map.skiGates[i];
+        pos.set(g.pos.x, g.pos.y, g.pos.z);
+        q.setFromAxisAngle(up, g.yaw);
+        m.compose(pos, q, sc);
+        gateInst.setMatrixAt(i, m);
+        gateInst.setColorAt(i, col);
+      }
+      gateInst.instanceMatrix.needsUpdate = true;
+      if (gateInst.instanceColor) gateInst.instanceColor.needsUpdate = true;
+      this.skiGateInst = gateInst;
+      this.mapOwnedDisposables.push(gateGeo, gateMat, gateInst);
+      this.mapRoot.add(gateInst);
+    }
+  }
+
+  syncModeObjectives(mode: GameModeId, modeState: ModeRuntimeState): void {
+    const showCnh = mode === 'cnh';
+    if (this.cpPylonInst && this.cpRingInst) {
+      this.cpPylonInst.visible = showCnh;
+      this.cpRingInst.visible = showCnh;
+      if (showCnh) {
+        const cps = modeState.controlPoints;
+        for (let i = 0; i < cps.length && i < this.cpPylonInst.count; i++) {
+          const owner = cps[i].owner;
+          if (owner === 'crimson_talon') this.tmpObjColor.setRGB(1.8, 0.35, 0.42);
+          else if (owner === 'azure_spire') this.tmpObjColor.setRGB(0.32, 1.15, 2.0);
+          else this.tmpObjColor.setRGB(0.95, 1.0, 1.1);
+          this.cpPylonInst.setColorAt(i, this.tmpObjColor);
+          this.cpRingInst.setColorAt(i, this.tmpObjColor);
+        }
+        if (this.cpPylonInst.instanceColor) this.cpPylonInst.instanceColor.needsUpdate = true;
+        if (this.cpRingInst.instanceColor) this.cpRingInst.instanceColor.needsUpdate = true;
+      }
+    }
+
+    const showGates = mode === 'time_trial';
+    if (this.skiGateInst) {
+      this.skiGateInst.visible = showGates;
+      if (showGates) {
+        const nextIdx = modeState.timeTrial.nextGateIndex;
+        for (let i = 0; i < this.skiGateInst.count; i++) {
+          if (i < nextIdx) {
+            this.tmpObjColor.setRGB(0.25, 0.72, 0.65); // completed dim teal
+          } else if (i === nextIdx) {
+            this.tmpObjColor.setRGB(1.9, 1.65, 0.25); // active next gate bright gold!
+          } else {
+            this.tmpObjColor.setRGB(0.35, 1.25, 1.75); // upcoming cyan
+          }
+          this.skiGateInst.setColorAt(i, this.tmpObjColor);
+        }
+        if (this.skiGateInst.instanceColor) this.skiGateInst.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  setViewmodelVisible(visible: boolean): void {
+    this.viewmodelRoot.visible = visible;
+    this.viewmodelRenderPass.enabled = visible;
   }
 
   registerDebugHooks(hooks: {
@@ -933,17 +1297,19 @@ export class GameWorld {
   }
 
   private isExcludedForScenery(x: number, z: number): boolean {
-    const dSouth = Math.hypot(x, z - MAP.BASE_Z);
-    const dNorth = Math.hypot(x, z + MAP.BASE_Z);
-    if (Math.min(dSouth, dNorth) < MAP.BASE_BLEND_RADIUS + 10) return true;
+    const m = this.currentMap;
+    const dSouth = Math.hypot(x, z - m.baseZ);
+    const dNorth = Math.hypot(x, z + m.baseZ);
+    if (Math.min(dSouth, dNorth) < m.baseBlendRadius + 10) return true;
 
-    if (Math.hypot(x, z) < MAP.MIDFIELD_FLAT_RADIUS + 18) return true;
+    if (Math.hypot(x, z) < m.midfieldFlatRadius + 18) return true;
 
     const ax = Math.abs(x);
     const az = Math.abs(z);
+    if (m.hasSkybridge && ax < 38 && az < 115) return true;
     if (ax >= 175 && ax <= 305 && az < 340) return true;
-    if (ax < 36 && az < MAP.BASE_Z - 10) return true;
-    if (ax > MAP.SOFT_BOUNDARY - 12 || az > MAP.SOFT_BOUNDARY - 12) return true;
+    if (ax < 36 && az < m.baseZ - 10) return true;
+    if (ax > m.softBoundary - 12 || az > m.softBoundary - 12) return true;
 
     return false;
   }
@@ -998,7 +1364,7 @@ export class GameWorld {
           side: THREE.DoubleSide,
         });
         inst.customDepthMaterial = depthMat;
-        this.extraDisposables.push(depthMat);
+        this.mapOwnedDisposables.push(depthMat);
       }
 
       childLocal.copy(srcMesh.matrixWorld);
@@ -1008,7 +1374,8 @@ export class GameWorld {
       }
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
-      this.scene.add(inst);
+      this.mapOwnedDisposables.push(inst);
+      this.mapRoot.add(inst);
     }
   }
 
@@ -1078,29 +1445,30 @@ export class GameWorld {
 
     batched.computeBoundingBox();
     batched.computeBoundingSphere();
-    this.scene.add(batched);
+    this.mapOwnedDisposables.push(batched);
+    this.mapRoot.add(batched);
   }
 
   private scatterAlpineScenery(): void {
-    const rng = mulberry32(20261224);
+    const m = this.currentMap;
+    const rng = mulberry32(m.theme.propsSeed);
 
-    // 1. ~180 Alpha-Tested Branch-Card Alpine Pines (near LOD0 + outer LOD1)
     const pineLod0Transforms: THREE.Matrix4[] = [];
     const pineLod1Transforms: THREE.Matrix4[] = [];
     const pinePositions: Array<{ x: number; z: number }> = [];
-    const targetPines = 180;
+    const targetPines = Math.round(180 * m.theme.treeDensity);
 
     for (
       let attempt = 0;
       attempt < 2600 && pinePositions.length < targetPines;
       attempt++
     ) {
-      const x = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 18);
-      const z = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 18);
+      const x = (rng() * 2 - 1) * (m.softBoundary - 18);
+      const z = (rng() * 2 - 1) * (m.softBoundary - 18);
       if (this.isExcludedForScenery(x, z)) continue;
 
-      const y = getHeight(x, z);
-      const n = getNormal(x, z);
+      const y = m.getHeight(x, z);
+      const n = m.getNormal(x, z);
       if (y > 27 || n.y < 0.78) continue;
 
       let tooClose = false;
@@ -1138,20 +1506,19 @@ export class GameWorld {
       }
     }
 
-    // 2. ~220 Sculpted Granite Boulders & Ridge Outcrops across 3 variants in 1 BatchedMesh (0 extra draw calls)
     const rockTransforms: Array<{ matrix: THREE.Matrix4; variant: number }> = [];
-    const targetRocks = 220;
+    const targetRocks = Math.round(220 * m.theme.rockDensity);
 
     for (
       let attempt = 0;
       attempt < 4200 && rockTransforms.length < targetRocks;
       attempt++
     ) {
-      const x = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 16);
-      const z = (rng() * 2 - 1) * (MAP.SOFT_BOUNDARY - 16);
+      const x = (rng() * 2 - 1) * (m.softBoundary - 16);
+      const z = (rng() * 2 - 1) * (m.softBoundary - 16);
       if (this.isExcludedForScenery(x, z)) continue;
 
-      const y = getHeight(x, z);
+      const y = m.getHeight(x, z);
       const s = 0.65 + rng() * 1.15;
       const rotY = rng() * Math.PI * 2;
       const rotX = (rng() - 0.5) * 0.24;
@@ -1199,7 +1566,7 @@ export class GameWorld {
     const radarTipMatByTeam: Partial<Record<Team, THREE.Material>> = {};
 
     for (const team of teams) {
-      const cfg = BASES[team];
+      const cfg = this.currentMap.bases[team];
       const cx = cfg.center.x;
       const baseY = cfg.center.y;
       const cz = cfg.center.z;
@@ -1226,7 +1593,7 @@ export class GameWorld {
           if (!mat) return;
           const matName = (mat.name || mat.uuid).toLowerCase();
           const isPrimaryTrim = matName.includes('basetrimsheet');
-          if (isPrimaryTrim && !primaryTrimMat) primaryTrimMat = mat;
+          if (isPrimaryTrim && !primaryTrimMat) { primaryTrimMat = mat; this.baseTrimMaterialRef = mat; }
           const key = isPrimaryTrim ? 'basetrimsheet' : mat.uuid;
           let bucket = staticBuckets.get(key);
           if (!bucket) {
@@ -1359,7 +1726,7 @@ export class GameWorld {
             const m = mats[mIdx];
             if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('sensorglow')) {
               const cm = m.clone();
-              this.extraDisposables.push(cm);
+              this.mapOwnedDisposables.push(cm);
               if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
               else obj.material = cm;
               sensorMats.push(cm);
@@ -1367,7 +1734,7 @@ export class GameWorld {
           }
         });
         this.setupCsmForObject(turret);
-        this.scene.add(turret);
+        this.mapRoot.add(turret);
         if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
         this.turretVisuals[team]!.push({
           id: `${team}_turret_${i}`,
@@ -1401,7 +1768,7 @@ export class GameWorld {
           const m = mats[mIdx];
           if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('coreglow')) {
             const cm = m.clone();
-            this.extraDisposables.push(cm);
+            this.mapOwnedDisposables.push(cm);
             if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
             else obj.material = cm;
             coreMats.push(cm);
@@ -1409,7 +1776,7 @@ export class GameWorld {
         }
       });
       this.setupCsmForObject(genModel);
-      this.scene.add(genModel);
+      this.mapRoot.add(genModel);
       this.generatorVisuals[team] = {
         root: genModel,
         rings: genModel.getObjectByName('ContainmentRings') ?? null,
@@ -1454,7 +1821,7 @@ export class GameWorld {
             const m = mats[mIdx];
             if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('sensorglow')) {
               const cm = m.clone();
-              this.extraDisposables.push(cm);
+              this.mapOwnedDisposables.push(cm);
               if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
               else obj.material = cm;
               iSensorMats.push(cm);
@@ -1462,7 +1829,7 @@ export class GameWorld {
           }
         });
         this.setupCsmForObject(iTurret);
-        this.scene.add(iTurret);
+        this.mapRoot.add(iTurret);
         if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
         this.turretVisuals[team]!.push({
           id: `${team}_turret_2`,
@@ -1551,7 +1918,7 @@ export class GameWorld {
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
       });
-      this.extraDisposables.push(ffMat);
+      this.mapOwnedDisposables.push(ffMat);
 
       const ffGeos: THREE.BufferGeometry[] = [];
       for (const side of [-1, 1] as const) {
@@ -1563,12 +1930,12 @@ export class GameWorld {
       const mergedFf = mergeGeometries(ffGeos, false);
       for (const g of ffGeos) g.dispose();
       if (mergedFf) {
-        this.extraDisposables.push(mergedFf);
+        this.mapOwnedDisposables.push(mergedFf);
         const ffMesh = new THREE.Mesh(mergedFf, ffMat);
         ffMesh.castShadow = false;
         ffMesh.receiveShadow = false;
         ffMesh.renderOrder = 2;
-        this.scene.add(ffMesh);
+        this.mapRoot.add(ffMesh);
         this.forceFieldVisuals[team] = { mesh: ffMesh, mat: ffMat, opacity: 1.0 };
       }
 
@@ -1578,12 +1945,12 @@ export class GameWorld {
         const merged = mergeGeometries(bucket.geos, false);
         for (const g of bucket.geos) g.dispose();
         if (!merged) continue;
-        this.extraDisposables.push(merged);
+        this.mapOwnedDisposables.push(merged);
         this.setupCsmForMaterial(bucket.mat);
         const mesh = new THREE.Mesh(merged, bucket.mat);
         mesh.castShadow = bucket.castShadow;
         mesh.receiveShadow = true;
-        this.scene.add(mesh);
+        this.mapRoot.add(mesh);
       }
 
       // 5. Subtle Translucent Vertical Base Beacon Beam
@@ -1595,12 +1962,11 @@ export class GameWorld {
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
       });
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.65, 1.55, 130, 14, 1, true),
-        beamMat
-      );
+      const beamGeo = new THREE.CylinderGeometry(0.65, 1.55, 130, 14, 1, true);
+      const beam = new THREE.Mesh(beamGeo, beamMat);
       beam.position.set(cx, baseY + 69, cz);
-      this.scene.add(beam);
+      this.mapOwnedDisposables.push(beamGeo, beamMat);
+      this.mapRoot.add(beam);
       this.beaconBeams.push(beam);
     }
 
@@ -1612,7 +1978,8 @@ export class GameWorld {
       inst.receiveShadow = true;
       inst.frustumCulled = false;
       this.radarDishInst = inst;
-      this.scene.add(inst);
+      this.mapOwnedDisposables.push(inst);
+      this.mapRoot.add(inst);
     }
     if (radarTipGeo) {
       for (const team of teams) {
@@ -1625,7 +1992,8 @@ export class GameWorld {
         inst.receiveShadow = false;
         inst.frustumCulled = false;
         this.radarTipInstByTeam[team] = inst;
-        this.scene.add(inst);
+        this.mapOwnedDisposables.push(inst);
+        this.mapRoot.add(inst);
       }
     }
     this.syncRadarDishMatrices();
@@ -1660,26 +2028,23 @@ export class GameWorld {
   }
 
   private buildMidfieldStation(): void {
-    // Place architectural Midfield Relay Outpost canopy around the neutral resupply station
-    const midY = getHeight(MIDFIELD_STATION.x, MIDFIELD_STATION.z);
+    const midPos = this.currentMap.midfieldStation;
+    const midY = midPos.y;
     const outpost = cloneAssetScene(this.assets.models.midfield_outpost, false, true);
-    outpost.position.set(MIDFIELD_STATION.x, midY, MIDFIELD_STATION.z);
+    outpost.position.set(midPos.x, midY, midPos.z);
     this.setupCsmForObject(outpost);
-    this.scene.add(outpost);
+    this.mapRoot.add(outpost);
 
-    // Batch all 5 Inventory Terminals (2 CT indoor Armory + 2 AS indoor Armory + 1 neutral midfield):
-    // 1 InstancedMesh for all 5 chassis + per-terminal status strips for individual destructibility!
     const placements: Array<{ pos: Vec3; rotY: number; team: Team | 'neutral'; index: number }> = [];
     for (const team of ['crimson_talon', 'azure_spire'] as const) {
-      const cfg = BASES[team];
+      const cfg = this.currentMap.bases[team];
       for (let idx = 0; idx < cfg.inventoryStations.length; idx++) {
         const st = cfg.inventoryStations[idx];
-        // Face inward toward the central bunker corridor (x=0)
         placements.push({ pos: st, rotY: st.x < 0 ? Math.PI * 0.5 : -Math.PI * 0.5, team, index: idx });
       }
     }
     placements.push({
-      pos: { x: MIDFIELD_STATION.x, y: midY, z: MIDFIELD_STATION.z },
+      pos: { x: midPos.x, y: midY, z: midPos.z },
       rotY: 0,
       team: 'neutral',
       index: 0,
@@ -1718,14 +2083,14 @@ export class GameWorld {
       }
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
-      this.scene.add(inst);
+      this.mapOwnedDisposables.push(inst);
+      this.mapRoot.add(inst);
     }
 
     if (glowMesh) {
       const gm = glowMesh as THREE.Mesh;
-      // Single instanced mesh for all 5 terminal status strips (1 draw call total, per-instance HDR color)
       const statusMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
-      this.extraDisposables.push(statusMat);
+      this.mapOwnedDisposables.push(statusMat);
       const statusInst = new THREE.InstancedMesh(gm.geometry, statusMat, placements.length);
       statusInst.castShadow = false;
       statusInst.receiveShadow = false;
@@ -1740,12 +2105,13 @@ export class GameWorld {
       if (statusInst.instanceColor) statusInst.instanceColor.needsUpdate = true;
       statusInst.computeBoundingSphere();
       this.terminalStatusInst = statusInst;
-      this.scene.add(statusInst);
+      this.mapOwnedDisposables.push(statusInst);
+      this.mapRoot.add(statusInst);
     }
   }
 
   private createFlagVisual(team: Team): FlagVisual {
-    const cfg = BASES[team];
+    const cfg = this.currentMap.bases[team];
     const group = new THREE.Group();
 
     const poleModel = cloneTeamModel(this.assets.models.flag_pole, team, false, true);
@@ -2672,7 +3038,7 @@ export class GameWorld {
     }
   }
 
-  syncFlags(flags: Record<Team, FlagState>, dt = 1 / 60): void {
+  syncFlags(flags: Record<Team, FlagState>, dt = 1 / 60, mode: GameModeId = 'ctf'): void {
     const t = performance.now() * 0.0055;
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
 
@@ -2680,6 +3046,18 @@ export class GameWorld {
       const team = teams[i];
       const f = flags[team];
       const vis = this.flagVisuals[team];
+      const visible = mode === 'ctf' || (mode === 'rabbit' && team === 'crimson_talon');
+      vis.group.visible = visible;
+      if (!visible) continue;
+      const clothMat = vis.cloth.material as THREE.MeshStandardMaterial;
+      if (mode === 'rabbit') {
+        clothMat.color.setHex(0xffc93c);
+        clothMat.emissive.setHex(0xaa7410);
+      } else {
+        const cfg = this.currentMap.bases[team];
+        clothMat.color.setHex(cfg.colorHex);
+        clothMat.emissive.setHex(cfg.accentHex);
+      }
       vis.group.position.set(f.pos.x, f.pos.y, f.pos.z);
 
       const moveSpeed =
@@ -2719,7 +3097,13 @@ export class GameWorld {
     }
   }
 
-  syncBaseSystems(state: BaseSystemsState, dt: number, pilotedTurretId?: string | null): void {
+  syncBaseSystems(
+    state: BaseSystemsState,
+    dt: number,
+    pilotedTurretId?: string | null,
+    mode?: GameModeId
+  ): void {
+    const usesBase = mode ? MODE_META[mode].usesBaseSystems : true;
     const t = performance.now() * 0.006;
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
 
@@ -2806,16 +3190,22 @@ export class GameWorld {
         }
       }
 
-      // Animate & dissolve hexagonal Fresnel Team Force Fields based on Generator power
+      // Animate & dissolve hexagonal Fresnel Team Force Fields based on Generator power & mode
       const ff = this.forceFieldVisuals[team];
       if (ff) {
-        const targetOp = sys.generator.online ? 1.0 : 0.0;
-        ff.opacity += (targetOp - ff.opacity) * Math.min(1, dt * 6.5);
-        ff.mat.uniforms.uTime.value += dt;
-        ff.mat.uniforms.uOpacity.value = ff.opacity;
-        const fDx = sys.generator.pos.x - camPos.x;
-        const fDz = sys.generator.pos.z - camPos.z;
-        ff.mesh.visible = ff.opacity > 0.02 && fDx * fDx + fDz * fDz < 240 * 240;
+        if (!usesBase) {
+          ff.opacity = 0;
+          ff.mat.uniforms.uOpacity.value = 0;
+          ff.mesh.visible = false;
+        } else {
+          const targetOp = sys.generator.online ? 1.0 : 0.0;
+          ff.opacity += (targetOp - ff.opacity) * Math.min(1, dt * 6.5);
+          ff.mat.uniforms.uTime.value += dt;
+          ff.mat.uniforms.uOpacity.value = ff.opacity;
+          const fDx = sys.generator.pos.x - camPos.x;
+          const fDz = sys.generator.pos.z - camPos.z;
+          ff.mesh.visible = ff.opacity > 0.02 && fDx * fDx + fDz * fDz < 240 * 240;
+        }
       }
 
       // Rotate instanced radar dishes only while radar is online
@@ -3232,6 +3622,7 @@ export class GameWorld {
   dispose(): void {
     delete window.__STARCREST_DEBUG__;
 
+    this.disposeMapMeshes();
     this.tacticalVisuals.dispose();
     this.vfx.dispose();
     this.csm.remove();

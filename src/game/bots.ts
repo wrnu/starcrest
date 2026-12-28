@@ -1,24 +1,25 @@
 import {
   ARMOR_CLASSES,
-  BASES,
   createDefaultAmmo,
   getActorMaxEnergy,
   getActorMaxMines,
   isEnergyOnlyWeapon,
-  MAP,
   PHYSICS,
   REPAIR_KIT,
   WEAPONS,
 } from './config';
 import type { BaseSystemsState } from './baseSystems';
 import { getEnemyTeam, type CtfState } from './ctf';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { areActorsHostile, getBotDifficultyTuning } from './modes';
 import { getAltitudeAboveTerrain } from './physics';
-import { getHeight, getNormal } from './terrain';
 import type {
   ActorState,
   ArmorClassId,
+  BotDifficulty,
   BotRole,
   DeployableState,
+  ModeRuntimeState,
   MoveInput,
   PackId,
   Team,
@@ -55,15 +56,16 @@ export function createSingleBot(
   team: Team,
   slotIndex: number,
   existingIds?: Set<string>,
-  spawnOffset = 0
+  spawnOffset = 0,
+  map: MapDefinition = DEFAULT_MAP
 ): ActorState {
   const roster = BOT_ROSTERS[team];
   const idx = ((slotIndex % roster.length) + roster.length) % roster.length;
   const entry = roster[idx];
   const cls = ARMOR_CLASSES[entry.armorClass];
-  const spawns = BASES[team].spawns;
+  const spawns = map.bases[team].spawns;
   const spawn = spawns[(idx + spawnOffset) % spawns.length];
-  const groundY = getHeight(spawn.x, spawn.z);
+  const groundY = map.getHeight(spawn.x, spawn.z);
 
   let idNum = idx + 1;
   let id = `${team}_bot_${idNum}`;
@@ -126,40 +128,56 @@ export function createSingleBot(
     outOfBounds: false,
     botTimer: idx * 1.3,
     botWaypointIndex: 0,
+    score: 0,
+    flagCaps: 0,
+    flagReturns: 0,
+    bluePlates: 0,
+    midairHits: 0,
+    genKills: 0,
+    topSpeedMs: 0,
+    lastAttackerId: null,
+    lastAttackerWeapon: null,
+    lastAttackerDistM: 0,
   };
 }
 
-export function createTeamBots(): ActorState[] {
+export function createTeamBots(map: MapDefinition = DEFAULT_MAP): ActorState[] {
   const bots: ActorState[] = [];
   for (let i = 0; i < 4; i++) {
-    bots.push(createSingleBot('crimson_talon', i, undefined, 1));
+    bots.push(createSingleBot('crimson_talon', i, undefined, 1, map));
   }
   for (let i = 0; i < 5; i++) {
-    bots.push(createSingleBot('azure_spire', i, undefined, 0));
+    bots.push(createSingleBot('azure_spire', i, undefined, 0, map));
   }
   return bots;
 }
 
-function getCapperRoute(team: Team, flankSign: number, returning: boolean): Vec3[] {
+function getCapperRoute(
+  team: Team,
+  flankSign: number,
+  returning: boolean,
+  map: MapDefinition = DEFAULT_MAP
+): Vec3[] {
   const zSign = team === 'crimson_talon' ? 1 : -1;
-  const enemyStand = BASES[getEnemyTeam(team)].flagStand;
-  const homeStand = BASES[team].flagStand;
+  const enemyStand = map.bases[getEnemyTeam(team)].flagStand;
+  const homeStand = map.bases[team].flagStand;
   const xFlank = flankSign * 210;
+  const midZ = Math.round(map.baseZ * 0.62);
 
   if (!returning) {
     return [
-      { x: xFlank * 0.38, y: 0, z: zSign * 285 },
+      { x: xFlank * 0.38, y: 0, z: zSign * midZ },
       { x: xFlank * 0.92, y: 6, z: 0 },
-      { x: xFlank * 0.32, y: 0, z: -zSign * 285 },
-      { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: enemyStand.z + zSign * 22 },
+      { x: xFlank * 0.32, y: 0, z: -zSign * midZ },
+      { x: 0, y: map.basePlateauHeight, z: enemyStand.z + zSign * 22 },
       enemyStand,
     ];
   }
   return [
-    { x: -xFlank * 0.38, y: 0, z: -zSign * 285 },
+    { x: -xFlank * 0.38, y: 0, z: -zSign * midZ },
     { x: -xFlank * 0.92, y: 6, z: 0 },
-    { x: -xFlank * 0.32, y: 0, z: zSign * 285 },
-    { x: 0, y: MAP.BASE_PLATEAU_HEIGHT, z: homeStand.z - zSign * 22 },
+    { x: -xFlank * 0.32, y: 0, z: zSign * midZ },
+    { x: 0, y: map.basePlateauHeight, z: homeStand.z - zSign * 22 },
     homeStand,
   ];
 }
@@ -225,7 +243,8 @@ function selectBotWeapon(
 export function computeLeadAim(
   shooter: ActorState,
   target: ActorState,
-  weapon: WeaponId
+  weapon: WeaponId,
+  leadFactor = 0.85
 ): { yaw: number; pitch: number; dist: number } {
   const cfg = WEAPONS[weapon];
   const sx = shooter.pos.x;
@@ -242,13 +261,13 @@ export function computeLeadAim(
       ? 0
       : Math.min(2.2, dist / Math.max(1, cfg.muzzleSpeed));
 
-  const leadX = tx + target.vel.x * tHit * 0.85 - shooter.vel.x * cfg.inheritance * tHit;
+  const leadX = tx + target.vel.x * tHit * leadFactor - shooter.vel.x * cfg.inheritance * tHit;
   const leadY =
     ty +
-    target.vel.y * tHit * 0.85 -
+    target.vel.y * tHit * leadFactor -
     shooter.vel.y * cfg.inheritance * tHit +
     0.5 * cfg.gravity * tHit * tHit;
-  const leadZ = tz + target.vel.z * tHit * 0.85 - shooter.vel.z * cfg.inheritance * tHit;
+  const leadZ = tz + target.vel.z * tHit * leadFactor - shooter.vel.z * cfg.inheritance * tHit;
 
   const dx = leadX - sx;
   const dy = leadY - sy;
@@ -260,6 +279,11 @@ export function computeLeadAim(
   return { yaw, pitch, dist };
 }
 
+export interface BotModeContext {
+  modeState?: ModeRuntimeState;
+  difficulty?: BotDifficulty;
+}
+
 export function computeBotInput(
   bot: ActorState,
   actors: ActorState[],
@@ -267,7 +291,9 @@ export function computeBotInput(
   dt: number,
   baseSystems?: BaseSystemsState,
   teamOrder?: TeamOrderState | null,
-  deployables?: readonly DeployableState[]
+  deployables?: readonly DeployableState[],
+  map: MapDefinition = DEFAULT_MAP,
+  modeCtx?: BotModeContext
 ): MoveInput {
   bot.botTimer += dt;
   const ownTeam = bot.team;
@@ -276,7 +302,10 @@ export function computeBotInput(
   const enemyFlag = ctf.flags[enemyTeam];
   const isCarryingFlag = enemyFlag.status === 'CARRIED' && enemyFlag.carrierId === bot.id;
   const zSign = ownTeam === 'crimson_talon' ? 1 : -1;
-  const altitude = getAltitudeAboveTerrain(bot.pos);
+  const altitude = getAltitudeAboveTerrain(bot.pos, map);
+  const activeMode = modeCtx?.modeState?.mode ?? 'ctf';
+  const rabbitCarrierId = modeCtx?.modeState?.rabbitCarrierId ?? null;
+  const diffTuning = getBotDifficultyTuning(modeCtx?.difficulty ?? 'veteran');
 
   let navTarget: Vec3;
   let isPreciseObjective = false;
@@ -301,15 +330,15 @@ export function computeBotInput(
   const enemySys = baseSystems?.teams[enemyTeam];
 
   // Check if home inventory terminal is powered and nearby when wounded or low ammo
-  const homeTerminal = BASES[ownTeam].inventoryStations[0];
+  const homeTerminal = map.bases[ownTeam].inventoryStations[0];
   const distToHomePad = Math.hypot(homeTerminal.x - bot.pos.x, homeTerminal.z - bot.pos.z);
   const homePowered = ownSys ? ownSys.generator.online : true;
   const lowAmmo = !isEnergyOnlyWeapon(bot.loadoutSlots[0]) && bot.ammo[bot.loadoutSlots[0]] <= 2;
 
   // Bot Flag-Passing: pass enemy flag to nearby faster / healthier / requesting allied human
-  if (isCarryingFlag) {
+  if (activeMode === 'ctf' && isCarryingFlag) {
     const botSpeed = Math.hypot(bot.vel.x, bot.vel.z);
-    const homeCenter = BASES[ownTeam].center;
+    const homeCenter = map.bases[ownTeam].center;
     for (let i = 0; i < actors.length; i++) {
       const ally = actors[i];
       if (!ally.alive || ally.id === bot.id || ally.team !== ownTeam || ally.controller !== 'human') {
@@ -348,7 +377,7 @@ export function computeBotInput(
   // or friendly Armory Force-Field Portals (x = ±17.4, z_local = 32) instead of hitting exterior walls.
   const routeIntoBunker = (targetTeam: Team, dest: Vec3): { wp: Vec3; inside: boolean } => {
     const tSign = targetTeam === 'crimson_talon' ? 1 : -1;
-    const baseZ = BASES[targetTeam].center.z;
+    const baseZ = map.bases[targetTeam].center.z;
     const botLocalZ = (bot.pos.z - baseZ) * tSign;
     const destLocalZ = (dest.z - baseZ) * tSign;
     const destIsIndoor = destLocalZ > 21.5 && destLocalZ < 42.5 && Math.abs(dest.x) < 17.5;
@@ -360,7 +389,7 @@ export function computeBotInput(
       const botInArmory = Math.abs(bot.pos.x) > 9.6;
       if (destInArmory !== botInArmory && (botLocalZ < 28.2 || botLocalZ > 35.8)) {
         return {
-          wp: { x: bot.pos.x, y: MAP.BASE_PLATEAU_HEIGHT, z: baseZ + tSign * 32.0 },
+          wp: { x: bot.pos.x, y: map.basePlateauHeight, z: baseZ + tSign * 32.0 },
           inside: false,
         };
       }
@@ -371,7 +400,7 @@ export function computeBotInput(
       const sideSign = dest.x < 0 ? -1 : 1;
       const portalOuter: Vec3 = {
         x: sideSign * 20.5,
-        y: MAP.BASE_PLATEAU_HEIGHT,
+        y: map.basePlateauHeight,
         z: baseZ + tSign * 32.0,
       };
       if (Math.hypot(bot.pos.x - portalOuter.x, bot.pos.z - portalOuter.z) > 4.5 && bot.pos.x * sideSign > 17.2) {
@@ -383,8 +412,8 @@ export function computeBotInput(
     }
 
     const airlockX = bot.pos.x < 0 ? -6.0 : 6.0;
-    const airlockOuter: Vec3 = { x: airlockX, y: MAP.BASE_PLATEAU_HEIGHT, z: baseZ + tSign * 18.5 };
-    const airlockInner: Vec3 = { x: airlockX, y: MAP.BASE_PLATEAU_HEIGHT, z: baseZ + tSign * 25.5 };
+    const airlockOuter: Vec3 = { x: airlockX, y: map.basePlateauHeight, z: baseZ + tSign * 18.5 };
+    const airlockInner: Vec3 = { x: airlockX, y: map.basePlateauHeight, z: baseZ + tSign * 25.5 };
     if (botLocalZ < 20.5 && Math.abs(bot.pos.x - airlockX) > 2.4) {
       return { wp: airlockOuter, inside: false };
     }
@@ -406,7 +435,7 @@ export function computeBotInput(
   let orderPrecise = false;
   if (teamOrder && !isCarryingFlag) {
     if (teamOrder.kind === 'defend_flag' && (bot.role === 'defender' || bot.role === 'chaser')) {
-      const stand = BASES[ownTeam].flagStand;
+      const stand = map.bases[ownTeam].flagStand;
       const angle = bot.botTimer * 0.65 + (bot.id.charCodeAt(bot.id.length - 1) % 5);
       orderTarget = {
         x: stand.x + Math.cos(angle) * 18,
@@ -431,7 +460,7 @@ export function computeBotInput(
       }
       orderPrecise = Math.hypot(orderTarget.x - bot.pos.x, orderTarget.z - bot.pos.z) < 55;
     } else if (teamOrder.kind === 'attack_base' && (bot.role === 'raider' || bot.role === 'capper')) {
-      orderTarget = BASES[enemyTeam].flagStand;
+      orderTarget = map.bases[enemyTeam].flagStand;
       orderPrecise = Math.hypot(orderTarget.x - bot.pos.x, orderTarget.z - bot.pos.z) < 48;
     } else if (teamOrder.kind === 'retrieve_flag' && (bot.role === 'chaser' || bot.role === 'capper')) {
       if (enemyFlag.status === 'DROPPED') {
@@ -470,7 +499,7 @@ export function computeBotInput(
       repairTargetPos = damagedOwnStructure;
     }
   } else if (isCarryingFlag) {
-    const route = getCapperRoute(ownTeam, flankSign, true);
+    const route = getCapperRoute(ownTeam, flankSign, true, map);
     if (bot.botWaypointIndex < 3 && bot.pos.z * zSign > 220) {
       bot.botWaypointIndex = 3;
     }
@@ -485,8 +514,8 @@ export function computeBotInput(
 
     const activeIdx = Math.min(bot.botWaypointIndex, route.length - 1);
     const distFromEnemyBase = Math.hypot(
-      bot.pos.x - BASES[enemyTeam].center.x,
-      bot.pos.z - BASES[enemyTeam].center.z
+      bot.pos.x - map.bases[enemyTeam].center.x,
+      bot.pos.z - map.bases[enemyTeam].center.z
     );
     if (activeIdx === 0 && distFromEnemyBase < 75) {
       escapeBurst = true;
@@ -503,7 +532,7 @@ export function computeBotInput(
         isElevatedStand = true;
       }
     } else if (activeIdx === route.length - 1 && ownFlag.status === 'CARRIED') {
-      const base = BASES[ownTeam].center;
+      const base = map.bases[ownTeam].center;
       const angle = bot.botTimer * 0.7;
       navTarget = {
         x: base.x + Math.cos(angle) * 24,
@@ -528,7 +557,7 @@ export function computeBotInput(
       navTarget = enemyFlag.pos;
       isPreciseObjective = true;
     } else if (enemyFlag.status === 'AT_BASE') {
-      const route = getCapperRoute(ownTeam, flankSign, false);
+      const route = getCapperRoute(ownTeam, flankSign, false, map);
       const idx = Math.min(bot.botWaypointIndex, route.length - 1);
       const wp = route[idx];
       const advanceRadius = idx === route.length - 2 ? 9.5 : 68;
@@ -555,12 +584,12 @@ export function computeBotInput(
       }
       isPreciseObjective = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z) < 55;
     } else {
-      const stand = BASES[ownTeam].flagStand;
+      const stand = map.bases[ownTeam].flagStand;
       navTarget = { x: stand.x + 8, y: stand.y, z: stand.z - zSign * 14 };
       isPreciseObjective = true;
     }
   } else if (bot.role === 'defender') {
-    const base = BASES[ownTeam].center;
+    const base = map.bases[ownTeam].center;
     const angle = bot.botTimer * 0.45 + (bot.id.endsWith('4') ? Math.PI : 0);
     navTarget = {
       x: base.x + Math.cos(angle) * 38,
@@ -577,8 +606,8 @@ export function computeBotInput(
   }
 
   // Defenders periodically mine their home flag stand when patrolling nearby
-  if (bot.role === 'defender' && bot.mines > 0 && bot.mineCooldown <= 0 && !isCarryingFlag) {
-    const stand = BASES[ownTeam].flagStand;
+  if (activeMode === 'ctf' && bot.role === 'defender' && bot.mines > 0 && bot.mineCooldown <= 0 && !isCarryingFlag) {
+    const stand = map.bases[ownTeam].flagStand;
     const dStand = Math.hypot(bot.pos.x - stand.x, bot.pos.z - stand.z);
     if (dStand < 14 && Math.sin(bot.botTimer * 0.8) > 0.94) {
       dropMine = true;
@@ -595,6 +624,84 @@ export function computeBotInput(
         siegeTargetPos = { x: dep.pos.x, y: dep.pos.y + 0.9, z: dep.pos.z };
         break;
       }
+    }
+  }
+
+  // Mode-aware objectives for Rabbit, Capture & Hold, Defend & Destroy, and Deathmatch
+  if (activeMode === 'rabbit' && modeCtx?.modeState) {
+    const rabbitFlag = ctf.flags.crimson_talon;
+    if (rabbitCarrierId === bot.id) {
+      const ang = bot.botTimer * 0.35 + (bot.id.charCodeAt(0) % 7);
+      navTarget = {
+        x: Math.cos(ang) * 235,
+        y: map.getHeight(Math.cos(ang) * 235, Math.sin(ang) * 235),
+        z: Math.sin(ang) * 235,
+      };
+      isPreciseObjective = false;
+      isElevatedStand = false;
+    } else if (rabbitCarrierId) {
+      const carrier = actors.find((a) => a.id === rabbitCarrierId && a.alive);
+      navTarget = carrier ? carrier.pos : rabbitFlag.pos;
+      isPreciseObjective = false;
+      isElevatedStand = false;
+    } else {
+      navTarget = rabbitFlag.pos;
+      isPreciseObjective = true;
+      isElevatedStand = false;
+    }
+  } else if (activeMode === 'cnh' && modeCtx?.modeState && modeCtx.modeState.controlPoints.length > 0) {
+    const cps = modeCtx.modeState.controlPoints;
+    const hash = bot.id.charCodeAt(bot.id.length - 1) || 0;
+    const targetCp =
+      cps.find((cp, idx) => cp.owner !== ownTeam && (idx + hash) % cps.length === 0) ??
+      cps.find((cp) => cp.owner !== ownTeam) ??
+      cps[hash % cps.length];
+    navTarget = targetCp.pos;
+    isPreciseObjective = Math.hypot(targetCp.pos.x - bot.pos.x, targetCp.pos.z - bot.pos.z) < 28;
+    isElevatedStand = targetCp.pos.y > map.getHeight(targetCp.pos.x, targetCp.pos.z) + 2;
+  } else if (activeMode === 'dnd' && baseSystems) {
+    if (bot.role === 'defender' && ownSys && (!ownSys.generator.online || ownSys.generator.health < ownSys.generator.maxHealth * 0.75)) {
+      const routed = routeIntoBunker(ownTeam, ownSys.generator.pos);
+      navTarget = routed.wp;
+      if (routed.inside) {
+        repairTargetPos = ownSys.generator.pos;
+      }
+      isPreciseObjective = true;
+    } else if (enemySys) {
+      if (enemySys.generator.online) {
+        const gen = enemySys.generator.pos;
+        const raidSpot: Vec3 = { x: flankSign * 3.8, y: gen.y, z: gen.z + zSign * 6.5 };
+        const routed = routeIntoBunker(enemyTeam, raidSpot);
+        navTarget = routed.wp;
+        if (routed.inside) {
+          siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+        }
+        isPreciseObjective = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z) < 55;
+      } else {
+        const targetStruct = enemySys.radar.online
+          ? enemySys.radar.pos
+          : enemySys.turrets.find((t) => t.online)?.pos ?? enemySys.generator.pos;
+        navTarget = targetStruct;
+        siegeTargetPos = { x: targetStruct.x, y: targetStruct.y + 1.4, z: targetStruct.z };
+        isPreciseObjective = false;
+      }
+    }
+  } else if (activeMode === 'dm') {
+    let nearestOpp: ActorState | null = null;
+    let nearestD = Infinity;
+    for (let i = 0; i < actors.length; i++) {
+      const o = actors[i];
+      if (!o.alive || o.id === bot.id) continue;
+      const d = Math.hypot(o.pos.x - bot.pos.x, o.pos.z - bot.pos.z);
+      if (d < nearestD) {
+        nearestD = d;
+        nearestOpp = o;
+      }
+    }
+    if (nearestOpp) {
+      navTarget = nearestOpp.pos;
+      isPreciseObjective = false;
+      isElevatedStand = false;
     }
   }
 
@@ -642,7 +749,7 @@ export function computeBotInput(
   const maxEngageRange = bot.loadoutSlots.includes('laser') ? 210 : 135;
   for (let i = 0; i < actors.length; i++) {
     const other = actors[i];
-    if (!other.alive || other.team === ownTeam) continue;
+    if (!other.alive || !areActorsHostile(bot, other, activeMode, rabbitCarrierId)) continue;
     const d = Math.hypot(
       other.pos.x - bot.pos.x,
       other.pos.y - bot.pos.y,
@@ -682,15 +789,15 @@ export function computeBotInput(
     }
 
     if (bestTarget) {
-      const targetAlt = getAltitudeAboveTerrain(bestTarget.pos);
+      const targetAlt = getAltitudeAboveTerrain(bestTarget.pos, map);
       const dist = Math.hypot(
         bestTarget.pos.x - bot.pos.x,
         bestTarget.pos.y - bot.pos.y,
         bestTarget.pos.z - bot.pos.z
       );
       bot.weapon = selectBotWeapon(bot, dist, !bestTarget.grounded || targetAlt > 3.5, false);
-      const lead = computeLeadAim(bot, bestTarget, bot.weapon);
-      const sway = 0.055 * Math.sin(bot.botTimer * 3.7 + (bot.id.charCodeAt(0) % 7));
+      const lead = computeLeadAim(bot, bestTarget, bot.weapon, diffTuning.leadFactor);
+      const sway = diffTuning.aimJitterRad * Math.sin(bot.botTimer * 3.7 + (bot.id.charCodeAt(0) % 7));
       desiredYaw = lead.yaw + sway;
       desiredPitch = Math.max(-1.25, Math.min(1.25, lead.pitch + sway * 0.45));
 
@@ -721,14 +828,15 @@ export function computeBotInput(
             const sx = bot.pos.x + dx * dCheck;
             const sy = eyeY + dy * dCheck;
             const sz = bot.pos.z + dz * dCheck;
-            if (sy <= getHeight(sx, sz) + 0.35) {
+            if (sy <= map.getHeight(sx, sz) + 0.35) {
               clearShot = false;
               break;
             }
           }
         }
         if (clearShot) {
-          shouldFire = true;
+          const cadenceGate = diffTuning.fireCooldownMult <= 1.0 || Math.sin(bot.botTimer * 4.1) > -0.25;
+          shouldFire = cadenceGate;
         }
       }
 
@@ -779,7 +887,7 @@ export function computeBotInput(
   const forward = moveDist > stopDist ? Math.cos(relAngle) : 0;
   const right = moveDist > stopDist ? -Math.sin(relAngle) : 0;
 
-  const n = getNormal(bot.pos.x, bot.pos.z);
+  const n = map.getNormal(bot.pos.x, bot.pos.z);
   const slopeDot = n.x * dirX + n.z * dirZ;
 
   let wantsSki: boolean;

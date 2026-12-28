@@ -1,6 +1,6 @@
-import { ARMOR_CLASSES, BASES, createDefaultAmmo, CTF, MAP, PHYSICS, WEAPON_ORDER } from './config';
+import { ARMOR_CLASSES, createDefaultAmmo, CTF, PHYSICS, WEAPON_ORDER } from './config';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { EMPTY_COLLIDERS, isColliderSolidForTeam } from './physics';
-import { getHeight } from './terrain';
 import type { ActiveForceFields, ActorState, FlagState, Team, Vec3, WorldColliders } from './types';
 
 export type CtfEvent =
@@ -25,15 +25,18 @@ function cloneVec(v: Vec3): Vec3 {
   return { x: v.x, y: v.y, z: v.z };
 }
 
-export function createCtfState(): CtfState {
+export function createCtfState(
+  map: MapDefinition = DEFAULT_MAP,
+  timeLimitSec: number = CTF.MATCH_DURATION_SEC
+): CtfState {
   return {
     flags: {
       crimson_talon: {
         team: 'crimson_talon',
         status: 'AT_BASE',
-        pos: cloneVec(BASES.crimson_talon.flagStand),
+        pos: cloneVec(map.bases.crimson_talon.flagStand),
         vel: { x: 0, y: 0, z: 0 },
-        basePos: cloneVec(BASES.crimson_talon.flagStand),
+        basePos: cloneVec(map.bases.crimson_talon.flagStand),
         carrierId: null,
         dropTimer: 0,
         pickupLockoutId: null,
@@ -42,9 +45,9 @@ export function createCtfState(): CtfState {
       azure_spire: {
         team: 'azure_spire',
         status: 'AT_BASE',
-        pos: cloneVec(BASES.azure_spire.flagStand),
+        pos: cloneVec(map.bases.azure_spire.flagStand),
         vel: { x: 0, y: 0, z: 0 },
-        basePos: cloneVec(BASES.azure_spire.flagStand),
+        basePos: cloneVec(map.bases.azure_spire.flagStand),
         carrierId: null,
         dropTimer: 0,
         pickupLockoutId: null,
@@ -55,7 +58,7 @@ export function createCtfState(): CtfState {
       crimson_talon: 0,
       azure_spire: 0,
     },
-    matchTimeRemaining: CTF.MATCH_DURATION_SEC,
+    matchTimeRemaining: timeLimitSec,
     winner: null,
   };
 }
@@ -74,8 +77,8 @@ export function returnFlagToBase(flag: FlagState): void {
   flag.vel.z = 0;
 }
 
-function isOutOfBoundsPos(pos: Vec3): boolean {
-  return Math.abs(pos.x) > MAP.SOFT_BOUNDARY || Math.abs(pos.z) > MAP.SOFT_BOUNDARY;
+function isOutOfBoundsPos(pos: Vec3, map: MapDefinition = DEFAULT_MAP): boolean {
+  return Math.abs(pos.x) > map.softBoundary || Math.abs(pos.z) > map.softBoundary;
 }
 
 const FLAG_RADIUS = 0.35;
@@ -85,9 +88,10 @@ function sampleFlagSupportHeight(
   prevY: number,
   z: number,
   colliders: WorldColliders,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): number {
-  let bestY = getHeight(x, z);
+  let bestY = map.getHeight(x, z);
 
   for (let i = 0; i < colliders.ramps.length; i++) {
     const r = colliders.ramps[i];
@@ -119,6 +123,34 @@ function sampleFlagSupportHeight(
   }
 
   return bestY;
+}
+
+export function stepDroppedFlagPhysics(
+  flag: FlagState,
+  dt: number,
+  colliders: WorldColliders,
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
+): boolean {
+  const prevY = flag.pos.y;
+  flag.vel.y -= PHYSICS.GRAVITY * dt;
+  flag.pos.x += flag.vel.x * dt;
+  flag.pos.y += flag.vel.y * dt;
+  flag.pos.z += flag.vel.z * dt;
+  resolveFlagBoxSides(flag, prevY, colliders, activeForceFields);
+  const supportY = sampleFlagSupportHeight(flag.pos.x, prevY, flag.pos.z, colliders, activeForceFields, map);
+  if (flag.pos.y <= supportY + 0.1) {
+    flag.pos.y = supportY + 0.1;
+    flag.vel.y = 0;
+    flag.vel.x *= Math.max(0, 1 - 6 * dt);
+    flag.vel.z *= Math.max(0, 1 - 6 * dt);
+  }
+  if (flag.pickupLockoutTimer && flag.pickupLockoutTimer > 0) {
+    flag.pickupLockoutTimer = Math.max(0, flag.pickupLockoutTimer - dt);
+    if (flag.pickupLockoutTimer <= 0) flag.pickupLockoutId = null;
+  }
+  flag.dropTimer -= dt;
+  return flag.dropTimer <= 0 || isOutOfBoundsPos(flag.pos, map);
 }
 
 function resolveFlagBoxSides(
@@ -226,13 +258,14 @@ export function dropFlagForActor(
   actor: ActorState,
   events: CtfEvent[],
   colliders: WorldColliders = EMPTY_COLLIDERS,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): void {
   const enemyTeam = getEnemyTeam(actor.team);
   const flag = ctf.flags[enemyTeam];
   if (flag.status !== 'CARRIED' || flag.carrierId !== actor.id) return;
 
-  if (isOutOfBoundsPos(actor.pos)) {
+  if (isOutOfBoundsPos(actor.pos, map)) {
     returnFlagToBase(flag);
     events.push({
       type: 'flag_drop',
@@ -249,7 +282,7 @@ export function dropFlagForActor(
   flag.carrierId = null;
   flag.dropTimer = CTF.FLAG_DROP_RETURN_SEC;
   const dropStartY = actor.pos.y + 1.2;
-  const supportY = sampleFlagSupportHeight(actor.pos.x, dropStartY, actor.pos.z, colliders, activeForceFields);
+  const supportY = sampleFlagSupportHeight(actor.pos.x, dropStartY, actor.pos.z, colliders, activeForceFields, map);
   flag.pos.x = actor.pos.x;
   flag.pos.y = Math.max(dropStartY, supportY + 0.5);
   flag.pos.z = actor.pos.z;
@@ -271,12 +304,13 @@ export function concussFlagForActor(
   victim: ActorState,
   events: CtfEvent[],
   colliders: WorldColliders = EMPTY_COLLIDERS,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): boolean {
   const enemyTeam = getEnemyTeam(victim.team);
   const flag = ctf.flags[enemyTeam];
   if (flag.status !== 'CARRIED' || flag.carrierId !== victim.id) return false;
-  dropFlagForActor(ctf, victim, events, colliders, activeForceFields);
+  dropFlagForActor(ctf, victim, events, colliders, activeForceFields, map);
   flag.pickupLockoutId = victim.id;
   flag.pickupLockoutTimer = 1.2;
   const last = events[events.length - 1];
@@ -292,7 +326,8 @@ export function passFlagForActor(
   lookDir: Vec3,
   events: CtfEvent[],
   colliders: WorldColliders = EMPTY_COLLIDERS,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): boolean {
   if (!actor.alive) return false;
   const enemyTeam = getEnemyTeam(actor.team);
@@ -311,7 +346,7 @@ export function passFlagForActor(
   flag.pickupLockoutTimer = 0.5;
 
   const startY = actor.pos.y + 1.5;
-  const supportY = sampleFlagSupportHeight(actor.pos.x, startY, actor.pos.z, colliders, activeForceFields);
+  const supportY = sampleFlagSupportHeight(actor.pos.x, startY, actor.pos.z, colliders, activeForceFields, map);
   flag.pos.x = actor.pos.x + lx * 1.1;
   flag.pos.y = Math.max(startY, supportY + 0.5);
   flag.pos.z = actor.pos.z + lz * 1.1;
@@ -340,7 +375,9 @@ export function stepCtf(
   dt: number,
   colliders: WorldColliders = EMPTY_COLLIDERS,
   handleLegacyRepairPad = true,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP,
+  scoreLimit: number = CTF.WIN_SCORE
 ): CtfEvent[] {
   const events: CtfEvent[] = [];
   if (ctf.winner !== null) return events;
@@ -374,7 +411,7 @@ export function stepCtf(
       const carrier = flag.carrierId ? actorById.get(flag.carrierId) : undefined;
       if (!carrier || !carrier.alive) {
         if (carrier) {
-          dropFlagForActor(ctf, carrier, events, colliders, activeForceFields);
+          dropFlagForActor(ctf, carrier, events, colliders, activeForceFields, map);
         } else {
           returnFlagToBase(flag);
           events.push({ type: 'flag_return', team, byActorName: null });
@@ -399,7 +436,8 @@ export function stepCtf(
         prevY,
         flag.pos.z,
         colliders,
-        activeForceFields
+        activeForceFields,
+        map
       );
       if (flag.pos.y <= supportY + 0.1) {
         flag.pos.y = supportY + 0.1;
@@ -413,7 +451,7 @@ export function stepCtf(
         if (flag.pickupLockoutTimer <= 0) flag.pickupLockoutId = null;
       }
       flag.dropTimer -= dt;
-      if (flag.dropTimer <= 0 || isOutOfBoundsPos(flag.pos)) {
+      if (flag.dropTimer <= 0 || isOutOfBoundsPos(flag.pos, map)) {
         returnFlagToBase(flag);
         events.push({ type: 'flag_return', team, byActorName: null });
       }
@@ -426,7 +464,7 @@ export function stepCtf(
     if (!actor.alive) continue;
 
     // 1. Friendly repair / inventory pad (handled by stepBaseSystems when integrated in MatchSimulation)
-    const pad = BASES[actor.team].repairPad;
+    const pad = map.bases[actor.team].repairPad;
     const padDist = Math.hypot(actor.pos.x - pad.x, actor.pos.z - pad.z);
     if (handleLegacyRepairPad && padDist <= CTF.REPAIR_PAD_RADIUS && Math.abs(actor.pos.y - pad.y) <= 3.0) {
       actor.health = Math.min(actor.maxHealth, actor.health + CTF.REPAIR_HP_PER_SEC * dt);
@@ -448,6 +486,8 @@ export function stepCtf(
     // 2. Touching friendly dropped flag -> instant return
     if (ownFlag.status === 'DROPPED' && dist3(actorCenter, ownFlag.pos) <= CTF.FLAG_TOUCH_RADIUS) {
       returnFlagToBase(ownFlag);
+      actor.flagReturns = (actor.flagReturns ?? 0) + 1;
+      actor.score = (actor.score ?? 0) + 15;
       events.push({ type: 'flag_return', team: actor.team, byActorName: actor.name });
     }
 
@@ -484,6 +524,8 @@ export function stepCtf(
     ) {
       ctf.score[actor.team] += 1;
       actor.caps += 1;
+      actor.flagCaps = (actor.flagCaps ?? 0) + 1;
+      actor.score = (actor.score ?? 0) + 50;
       actor.botWaypointIndex = 0;
       returnFlagToBase(enemyFlag);
       const newScore = ctf.score[actor.team];
@@ -495,7 +537,7 @@ export function stepCtf(
         newScore,
       });
 
-      if (newScore >= CTF.WIN_SCORE) {
+      if (newScore >= scoreLimit) {
         ctf.winner = actor.team;
         events.push({ type: 'match_end', winner: actor.team });
       }

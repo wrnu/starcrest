@@ -1,5 +1,5 @@
-import { ARMOR_CLASSES, getActorMaxEnergy, MAP, PACKS, PHYSICS } from './config';
-import { getHeight, getNormal } from './terrain';
+import { ARMOR_CLASSES, getActorMaxEnergy, PACKS, PHYSICS } from './config';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
 import type { AABBCollider, ActiveForceFields, ActorState, MoveInput, Team, Vec3, WorldColliders } from './types';
 
 export const EMPTY_COLLIDERS: WorldColliders = { boxes: [], ramps: [] };
@@ -121,10 +121,11 @@ export function sampleSupportSurface(
   z: number,
   colliders: WorldColliders,
   actorTeam?: Team | null,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): SurfaceHit {
-  let bestY = getHeight(x, z);
-  let bestNormal = getNormal(x, z);
+  let bestY = map.getHeight(x, z);
+  let bestNormal = map.getNormal(x, z);
 
   // Check walkable ramps
   for (let i = 0; i < colliders.ramps.length; i++) {
@@ -466,7 +467,8 @@ export function stepActorPhysics(
   dt: number,
   colliders: WorldColliders = EMPTY_COLLIDERS,
   outResult?: PhysicsStepResult,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): void {
   if (outResult) {
     outResult.impactSpeed = 0;
@@ -537,7 +539,8 @@ export function stepActorPhysics(
     actor.pos.z,
     colliders,
     actor.team,
-    activeForceFields
+    activeForceFields,
+    map
   );
   const wasGrounded = actor.grounded && actor.pos.y <= preSurface.y + PHYSICS.GROUND_SNAP_DIST;
   if (wasGrounded) {
@@ -675,15 +678,15 @@ export function stepActorPhysics(
 
   // Soft boundary pushback beyond map soft boundary
   let oob = false;
-  if (Math.abs(actor.pos.x) > MAP.SOFT_BOUNDARY) {
+  if (Math.abs(actor.pos.x) > map.softBoundary) {
     oob = true;
-    const over = Math.abs(actor.pos.x) - MAP.SOFT_BOUNDARY;
+    const over = Math.abs(actor.pos.x) - map.softBoundary;
     const sign = Math.sign(actor.pos.x);
     actor.vel.x -= sign * (32 + over * 5.5) * dt;
   }
-  if (Math.abs(actor.pos.z) > MAP.SOFT_BOUNDARY) {
+  if (Math.abs(actor.pos.z) > map.softBoundary) {
     oob = true;
-    const over = Math.abs(actor.pos.z) - MAP.SOFT_BOUNDARY;
+    const over = Math.abs(actor.pos.z) - map.softBoundary;
     const sign = Math.sign(actor.pos.z);
     actor.vel.z -= sign * (32 + over * 5.5) * dt;
   }
@@ -698,18 +701,18 @@ export function stepActorPhysics(
   actor.pos.z += actor.vel.z * dt;
 
   // Hard boundary safety clamp inside mesh
-  if (actor.pos.x > MAP.HARD_BOUNDARY) {
-    actor.pos.x = MAP.HARD_BOUNDARY;
+  if (actor.pos.x > map.hardBoundary) {
+    actor.pos.x = map.hardBoundary;
     if (actor.vel.x > 0) actor.vel.x *= -0.35;
-  } else if (actor.pos.x < -MAP.HARD_BOUNDARY) {
-    actor.pos.x = -MAP.HARD_BOUNDARY;
+  } else if (actor.pos.x < -map.hardBoundary) {
+    actor.pos.x = -map.hardBoundary;
     if (actor.vel.x < 0) actor.vel.x *= -0.35;
   }
-  if (actor.pos.z > MAP.HARD_BOUNDARY) {
-    actor.pos.z = MAP.HARD_BOUNDARY;
+  if (actor.pos.z > map.hardBoundary) {
+    actor.pos.z = map.hardBoundary;
     if (actor.vel.z > 0) actor.vel.z *= -0.35;
-  } else if (actor.pos.z < -MAP.HARD_BOUNDARY) {
-    actor.pos.z = -MAP.HARD_BOUNDARY;
+  } else if (actor.pos.z < -map.hardBoundary) {
+    actor.pos.z = -map.hardBoundary;
     if (actor.vel.z < 0) actor.vel.z *= -0.35;
   }
 
@@ -725,7 +728,8 @@ export function stepActorPhysics(
     actor.pos.z,
     colliders,
     actor.team,
-    activeForceFields
+    activeForceFields,
+    map
   );
   const n = postSurface.normal;
   const distAbove = actor.pos.y - postSurface.y;
@@ -794,17 +798,18 @@ export function stepActorPhysics(
   }
 }
 
-export function getAltitudeAboveTerrain(pos: Vec3): number {
-  return Math.max(0, pos.y - getHeight(pos.x, pos.z));
+export function getAltitudeAboveTerrain(pos: Vec3, map: MapDefinition = DEFAULT_MAP): number {
+  return Math.max(0, pos.y - map.getHeight(pos.x, pos.z));
 }
 
 export function getAltitudeAboveSupport(
   pos: Vec3,
   colliders: WorldColliders = EMPTY_COLLIDERS,
   actorTeam?: Team | null,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): number {
-  let supportY = getHeight(pos.x, pos.z);
+  let supportY = map.getHeight(pos.x, pos.z);
 
   for (let i = 0; i < colliders.ramps.length; i++) {
     const r = colliders.ramps[i];

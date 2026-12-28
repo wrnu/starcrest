@@ -5,12 +5,19 @@ import {
   sanitizeLoadoutWeapons,
 } from '../game/config';
 import type { SimEvent } from '../game/sim';
+import { isMapId } from '../game/maps';
+import { GAME_MODE_ORDER, isBotDifficulty, isGameModeId } from '../game/modes';
 import type {
   ActorController,
   ArmorClassId,
+  BotDifficulty,
   BotRole,
   DeployableKind,
   FlagStatus,
+  GameModeId,
+  MapId,
+  MatchSettings,
+  MatchSummaryPayload,
   PackId,
   PlayerCommand,
   QuickCommKey,
@@ -23,7 +30,7 @@ import type {
   WeaponId,
 } from '../game/types';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export const PACKET_CLIENT_INPUT = 0x01;
 export const PACKET_SERVER_SNAPSHOT = 0x02;
@@ -42,6 +49,9 @@ export const SNAPSHOT_BEACON_BYTES = 16;
 export const SNAPSHOT_DEPLOYABLE_BYTES = 20;
 export const SNAPSHOT_DROP_BYTES = 16;
 export const SNAPSHOT_PAINTED_BYTES = 16;
+export const SNAPSHOT_MODE_HEADER_BYTES = 6;
+export const SNAPSHOT_CP_BYTES = 2;
+export const MAX_SNAPSHOT_CONTROL_POINTS = 8;
 
 export const MAX_SNAPSHOT_ACTORS = 32;
 export const MAX_SNAPSHOT_PROJECTILES = 128;
@@ -150,6 +160,18 @@ export interface SnapshotPaintedTarget {
   pos: Vec3;
 }
 
+export interface SnapshotControlPoint {
+  owner: Team | null;
+  flipCooldown: number;
+}
+
+export interface SnapshotModeState {
+  mode: GameModeId;
+  rabbitCarrierSlot: number; // -1 if none
+  controlPoints: SnapshotControlPoint[];
+  flagsBitfield?: number;
+}
+
 export interface SnapshotActor {
   slotId: number;
   team: Team;
@@ -221,13 +243,32 @@ export interface ServerSnapshot {
   deployables?: SnapshotDeployable[];
   droppedPacks?: SnapshotDroppedPack[];
   paintedTargets?: Record<Team, SnapshotPaintedTarget>;
+  modeState?: SnapshotModeState;
 }
 
 export type ClientControlMessage =
   | { type: 'hello'; protocolVersion: number; callsign: string }
   | { type: 'room_list' }
-  | { type: 'room_create'; name?: string; privacy: RoomPrivacy; botBackfill: boolean }
-  | { type: 'room_join'; code?: string; quickPlay?: boolean; preferredTeam?: Team }
+  | {
+      type: 'room_create';
+      name?: string;
+      privacy: RoomPrivacy;
+      botBackfill: boolean;
+      mapId?: MapId;
+      mode?: GameModeId;
+      teamSize?: number;
+      botDifficulty?: BotDifficulty;
+      scoreLimit?: number;
+      timeLimitSec?: number;
+      friendlyFire?: boolean;
+    }
+  | {
+      type: 'room_join';
+      code?: string;
+      quickPlay?: boolean;
+      preferredTeam?: Team;
+      spectator?: boolean;
+    }
   | { type: 'room_leave' }
   | { type: 'team_switch'; team: Team }
   | { type: 'quick_comms'; key: QuickCommKey }
@@ -235,6 +276,8 @@ export type ClientControlMessage =
   | { type: 'turret_control'; turretId: string | null }
   | { type: 'team_order'; kind: TeamOrderKind | null; waypoint?: Vec3 | null }
   | { type: 'k_out' }
+  | { type: 'chat'; scope: 'all' | 'team'; text: string }
+  | { type: 'spectate_toggle'; spectate: boolean }
   | { type: 'ping'; clientTimeMs: number };
 
 export type ServerControlMessage =
@@ -243,13 +286,25 @@ export type ServerControlMessage =
   | {
       type: 'room_joined';
       room: RoomSummary;
-      localActorId: string;
+      localActorId: string | null;
       localSlotId: number;
+      isSpectator?: boolean;
+      settings?: MatchSettings;
       roster: RosterEntry[];
       seed: number;
     }
   | { type: 'roster_update'; roster: RosterEntry[]; room?: RoomSummary }
   | { type: 'sim_events'; events: SimEvent[] }
+  | {
+      type: 'chat';
+      senderId: string;
+      senderName: string;
+      senderTeam: Team | 'spectator';
+      scope: 'all' | 'team';
+      text: string;
+      serverTimeMs: number;
+    }
+  | { type: 'match_summary'; summary: MatchSummaryPayload }
   | { type: 'pong'; clientTimeMs: number; serverTimeMs: number }
   | { type: 'error'; code: string; message: string };
 
@@ -297,6 +352,24 @@ function flagStatusToIndex(s: FlagStatus): number {
   if (s === 'CARRIED') return 1;
   if (s === 'DROPPED') return 2;
   return 0;
+}
+
+function modeToIndex(m: GameModeId | undefined): number {
+  if (!m) return 0;
+  const idx = GAME_MODE_ORDER.indexOf(m);
+  return idx >= 0 ? idx : 0;
+}
+
+function ownerToByte(owner: Team | null): number {
+  if (owner === 'crimson_talon') return 1;
+  if (owner === 'azure_spire') return 2;
+  return 0;
+}
+
+function byteToOwner(b: number): Team | null {
+  if (b === 1) return 'crimson_talon';
+  if (b === 2) return 'azure_spire';
+  return null;
 }
 
 function toDataView(data: ArrayBuffer | Uint8Array): DataView | null {
@@ -450,6 +523,8 @@ export function encodeServerSnapshot(
   const beaconCount = Math.min(MAX_SNAPSHOT_BEACONS, snap.beacons?.length ?? 0);
   const deployCount = Math.min(MAX_SNAPSHOT_DEPLOYABLES, snap.deployables?.length ?? 0);
   const dropCount = Math.min(MAX_SNAPSHOT_DROPS, snap.droppedPacks?.length ?? 0);
+  const cpList = snap.modeState?.controlPoints ?? [];
+  const cpCount = Math.min(MAX_SNAPSHOT_CONTROL_POINTS, cpList.length);
 
   const totalBytes =
     SNAPSHOT_HEADER_BYTES +
@@ -461,7 +536,9 @@ export function encodeServerSnapshot(
     beaconCount * SNAPSHOT_BEACON_BYTES +
     deployCount * SNAPSHOT_DEPLOYABLE_BYTES +
     dropCount * SNAPSHOT_DROP_BYTES +
-    2 * SNAPSHOT_PAINTED_BYTES;
+    2 * SNAPSHOT_PAINTED_BYTES +
+    SNAPSHOT_MODE_HEADER_BYTES +
+    cpCount * SNAPSHOT_CP_BYTES;
 
   const buf = scratch && scratch.byteLength >= totalBytes ? scratch : new ArrayBuffer(totalBytes);
   const view = new DataView(buf, 0, totalBytes);
@@ -484,8 +561,10 @@ export function encodeServerSnapshot(
   view.setUint32(8, snap.serverTick >>> 0, true);
   view.setUint32(12, snap.ackInputSeq >>> 0, true);
   view.setFloat32(16, clamp(snap.matchTimeRemaining, 0, 86400), true);
-  view.setUint8(20, Math.round(clamp(snap.score.crimson_talon, 0, 255)));
-  view.setUint8(21, Math.round(clamp(snap.score.azure_spire, 0, 255)));
+  const scoreCrimson16 = Math.round(clamp(snap.score.crimson_talon, 0, 65535));
+  const scoreAzure16 = Math.round(clamp(snap.score.azure_spire, 0, 65535));
+  view.setUint8(20, scoreCrimson16 & 0xff);
+  view.setUint8(21, scoreAzure16 & 0xff);
   view.setUint16(22, Math.round(clamp(snap.rematchCountdownSec, 0, 6000) * 10), true);
   view.setUint8(24, mineCount);
   view.setUint8(25, beaconCount);
@@ -718,6 +797,21 @@ export function encodeServerSnapshot(
     off += SNAPSHOT_PAINTED_BYTES;
   }
 
+  // Protocol v4 compact mode block (6B header incl. score high-bytes + 2B per control point)
+  view.setUint8(off, modeToIndex(snap.modeState?.mode));
+  view.setInt8(off + 1, clamp(Math.round(snap.modeState?.rabbitCarrierSlot ?? -1), -1, 127));
+  view.setUint8(off + 2, cpCount);
+  view.setUint8(off + 3, clamp(Math.round(snap.modeState?.flagsBitfield ?? 0), 0, 255));
+  view.setUint8(off + 4, (scoreCrimson16 >> 8) & 0xff);
+  view.setUint8(off + 5, (scoreAzure16 >> 8) & 0xff);
+  off += SNAPSHOT_MODE_HEADER_BYTES;
+  for (let i = 0; i < cpCount; i++) {
+    const cp = cpList[i];
+    view.setUint8(off, ownerToByte(cp.owner));
+    view.setUint8(off + 1, Math.round(clamp(cp.flipCooldown * 10, 0, 255)));
+    off += SNAPSHOT_CP_BYTES;
+  }
+
   return new Uint8Array(buf, 0, totalBytes);
 }
 
@@ -727,7 +821,8 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     SNAPSHOT_HEADER_BYTES +
     2 * SNAPSHOT_FLAG_BYTES +
     2 * SNAPSHOT_BASE_SYSTEM_BYTES +
-    2 * SNAPSHOT_PAINTED_BYTES;
+    2 * SNAPSHOT_PAINTED_BYTES +
+    SNAPSHOT_MODE_HEADER_BYTES;
   if (!view || view.byteLength < minBytes) return null;
   if (view.getUint8(0) !== PACKET_SERVER_SNAPSHOT) return null;
 
@@ -762,7 +857,7 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     return null;
   }
 
-  const expectedBytes =
+  const baseBytes =
     minBytes +
     actorCount * SNAPSHOT_ACTOR_BYTES +
     projCount * SNAPSHOT_PROJ_BYTES +
@@ -770,15 +865,19 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     beaconCount * SNAPSHOT_BEACON_BYTES +
     deployCount * SNAPSHOT_DEPLOYABLE_BYTES +
     dropCount * SNAPSHOT_DROP_BYTES;
-  if (view.byteLength !== expectedBytes) return null;
+  if (view.byteLength < baseBytes) return null;
+  const modeHeaderOff = baseBytes - SNAPSHOT_MODE_HEADER_BYTES;
+  const cpCount = view.getUint8(modeHeaderOff + 2);
+  if (cpCount > MAX_SNAPSHOT_CONTROL_POINTS) return null;
+  if (view.byteLength !== baseBytes + cpCount * SNAPSHOT_CP_BYTES) return null;
 
   const serverTick = view.getUint32(8, true);
   const ackInputSeq = view.getUint32(12, true);
   const matchTimeRemaining = view.getFloat32(16, true);
   if (!Number.isFinite(matchTimeRemaining) || matchTimeRemaining < 0) return null;
 
-  const scoreCrimson = view.getUint8(20);
-  const scoreAzure = view.getUint8(21);
+  const scoreCrimsonLo = view.getUint8(20);
+  const scoreAzureLo = view.getUint8(21);
   const rematchCountdownSec = view.getUint16(22, true) / 10;
 
   let off = SNAPSHOT_HEADER_BYTES;
@@ -1074,6 +1173,23 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
     off += SNAPSHOT_PAINTED_BYTES;
   }
 
+  const modeIdx = view.getUint8(off);
+  if (modeIdx >= GAME_MODE_ORDER.length) return null;
+  const mode: GameModeId = GAME_MODE_ORDER[modeIdx];
+  const rabbitCarrierSlot = view.getInt8(off + 1);
+  const decodedCpCount = view.getUint8(off + 2);
+  const flagsBitfield = view.getUint8(off + 3);
+  const scoreCrimson = scoreCrimsonLo | (view.getUint8(off + 4) << 8);
+  const scoreAzure = scoreAzureLo | (view.getUint8(off + 5) << 8);
+  off += SNAPSHOT_MODE_HEADER_BYTES;
+  const controlPoints: SnapshotControlPoint[] = [];
+  for (let i = 0; i < decodedCpCount; i++) {
+    const owner = byteToOwner(view.getUint8(off));
+    const flipCooldown = view.getUint8(off + 1) / 10;
+    controlPoints.push({ owner, flipCooldown });
+    off += SNAPSHOT_CP_BYTES;
+  }
+
   return {
     serverTick,
     ackInputSeq,
@@ -1103,6 +1219,12 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       crimson_talon: decodedPainted.crimson_talon!,
       azure_spire: decodedPainted.azure_spire!,
     },
+    modeState: {
+      mode,
+      rabbitCarrierSlot,
+      controlPoints,
+      flagsBitfield,
+    },
   };
 }
 
@@ -1121,6 +1243,11 @@ export function sanitizeRoomName(raw: unknown): string {
 export function sanitizeRoomCode(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+}
+
+export function sanitizeChatText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 160);
 }
 
 const VALID_COMM_KEYS = new Set<string>(['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H', 'R', 'E']);
@@ -1164,7 +1291,36 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
       const privacy: RoomPrivacy = rec.privacy === 'private' ? 'private' : 'public';
       const botBackfill = privacy === 'private' ? Boolean(rec.botBackfill) : true;
       const name = typeof rec.name === 'string' ? sanitizeRoomName(rec.name) : undefined;
-      return { type: 'room_create', name, privacy, botBackfill };
+      const mapId = isMapId(rec.mapId) ? rec.mapId : undefined;
+      const mode = isGameModeId(rec.mode) ? rec.mode : undefined;
+      const teamSize =
+        typeof rec.teamSize === 'number' && Number.isFinite(rec.teamSize)
+          ? Math.max(1, Math.min(8, Math.floor(rec.teamSize)))
+          : undefined;
+      const botDifficulty = isBotDifficulty(rec.botDifficulty) ? rec.botDifficulty : undefined;
+      const scoreLimit =
+        typeof rec.scoreLimit === 'number' && Number.isFinite(rec.scoreLimit)
+          ? Math.max(1, Math.min(1000, Math.floor(rec.scoreLimit)))
+          : undefined;
+      const timeLimitSec =
+        typeof rec.timeLimitSec === 'number' && Number.isFinite(rec.timeLimitSec)
+          ? Math.max(60, Math.min(3600, Math.floor(rec.timeLimitSec)))
+          : undefined;
+      const friendlyFire =
+        typeof rec.friendlyFire === 'boolean' ? rec.friendlyFire : undefined;
+      return {
+        type: 'room_create',
+        name,
+        privacy,
+        botBackfill,
+        mapId,
+        mode,
+        teamSize,
+        botDifficulty,
+        scoreLimit,
+        timeLimitSec,
+        friendlyFire,
+      };
     }
     case 'room_join': {
       const preferredTeam: Team | undefined =
@@ -1176,6 +1332,7 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
         code: typeof rec.code === 'string' ? sanitizeRoomCode(rec.code) : undefined,
         quickPlay: Boolean(rec.quickPlay),
         preferredTeam,
+        spectator: Boolean(rec.spectator),
       };
     }
     case 'room_leave':
@@ -1243,6 +1400,14 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
     }
     case 'k_out':
       return { type: 'k_out' };
+    case 'chat': {
+      const scope = rec.scope === 'team' ? 'team' : 'all';
+      const text = sanitizeChatText(rec.text);
+      if (!text) return null;
+      return { type: 'chat', scope, text };
+    }
+    case 'spectate_toggle':
+      return { type: 'spectate_toggle', spectate: Boolean(rec.spectate) };
     case 'ping': {
       const t =
         typeof rec.clientTimeMs === 'number' && Number.isFinite(rec.clientTimeMs)
@@ -1264,6 +1429,8 @@ export function isServerControlMessage(raw: unknown): raw is ServerControlMessag
     t === 'room_joined' ||
     t === 'roster_update' ||
     t === 'sim_events' ||
+    t === 'chat' ||
+    t === 'match_summary' ||
     t === 'pong' ||
     t === 'error'
   );

@@ -3,6 +3,9 @@ import type { TelemetryStore } from './telemetryStore';
 import { HITSCAN_INTERP_BUFFER_SEC, MAX_HITSCAN_REWIND_SEC, MatchSimulation, type SimEvent } from '../../src/game/sim';
 import type {
   ArmorClassId,
+  BotDifficulty,
+  GameModeId,
+  MapId,
   PackId,
   PlayerCommand,
   QuickCommKey,
@@ -16,6 +19,7 @@ import type {
 } from '../../src/game/types';
 import {
   encodeServerSnapshot,
+  sanitizeChatText,
   type ServerControlMessage,
   type ServerSnapshot,
   type SnapshotActor,
@@ -33,6 +37,9 @@ const RATE_LIMIT_MAX_BURST = 24;
 const MAX_COMMANDS_PER_TICK = 2;
 const CATCHUP_QUEUE_THRESHOLD = 3;
 const MAX_QUEUE_LEN = 16;
+const MAX_SPECTATORS = 8;
+const CHAT_RATE_TOKENS_PER_SEC = 1.25; // 1 msg / 800ms
+const CHAT_RATE_MAX_BURST = 4;
 
 export interface RoomClientSocket {
   readonly clientId: string;
@@ -53,6 +60,14 @@ interface ConnectedPlayer {
   lastTokenRefillMs: number;
   lastTeamOrderMs: number;
   lastTurretControlMs: number;
+  chatTokens: number;
+  lastChatRefillMs: number;
+}
+
+interface ConnectedSpectator {
+  socket: RoomClientSocket;
+  chatTokens: number;
+  lastChatRefillMs: number;
 }
 
 export interface MatchRoomOptions {
@@ -62,6 +77,12 @@ export interface MatchRoomOptions {
   botBackfill: boolean;
   seed?: number;
   teamSize?: number;
+  mapId?: MapId;
+  mode?: GameModeId;
+  botDifficulty?: BotDifficulty;
+  scoreLimit?: number;
+  timeLimitSec?: number;
+  friendlyFire?: boolean;
   autoStart?: boolean;
   telemetryStore?: TelemetryStore;
 }
@@ -75,6 +96,7 @@ export class MatchRoom {
   readonly sim: MatchSimulation;
 
   private readonly clients = new Map<string, ConnectedPlayer>();
+  private readonly spectators = new Map<string, ConnectedSpectator>();
   private readonly slotByActorId = new Map<string, number>();
   private readonly usedSlots = new Set<number>();
   private readonly snapshotScratch = new ArrayBuffer(8192);
@@ -99,12 +121,18 @@ export class MatchRoom {
     // Enforce spec invariant: botBackfill=false only honored for private rooms
     this.botBackfill = opts.privacy === 'private' ? opts.botBackfill : true;
     this.telemetryStore = opts.telemetryStore;
-    const teamSize = opts.teamSize ?? 5;
-    this.maxHumans = teamSize * 2;
+    const teamSize = opts.mode === 'time_trial' ? 1 : Math.max(1, Math.min(8, opts.teamSize ?? 5));
+    this.maxHumans = opts.mode === 'time_trial' ? 1 : teamSize * 2;
     this.sim = new MatchSimulation({
       seed: opts.seed ?? Math.floor(Math.random() * 0x7fffffff),
       teamSize,
       botBackfill: this.botBackfill,
+      mapId: opts.mapId,
+      mode: opts.mode,
+      botDifficulty: opts.botDifficulty,
+      scoreLimit: opts.scoreLimit,
+      timeLimitSec: opts.timeLimitSec,
+      friendlyFire: opts.friendlyFire,
     });
     this.syncSlotAssignments();
     if (opts.autoStart !== false) {
@@ -116,34 +144,62 @@ export class MatchRoom {
     return this.clients.size;
   }
 
+  get spectatorCount(): number {
+    return this.spectators.size;
+  }
+
   isFull(): boolean {
     return this.clients.size >= this.maxHumans;
   }
 
+  isSpectatorsFull(): boolean {
+    return this.spectators.size >= MAX_SPECTATORS;
+  }
+
   getEmptyDurationMs(nowMs = Date.now()): number {
-    if (this.clients.size > 0 || this.emptySinceMs === null) return 0;
+    if (this.clients.size > 0 || this.spectators.size > 0 || this.emptySinceMs === null) return 0;
     return Math.max(0, nowMs - this.emptySinceMs);
   }
 
   getEmptySinceMs(): number | null {
-    if (this.clients.size > 0) return null;
+    if (this.clients.size > 0 || this.spectators.size > 0) return null;
     return this.emptySinceMs;
   }
 
   resendRoomJoined(clientId: string): boolean {
     const player = this.clients.get(clientId);
-    if (!player) return false;
-    this.syncSlotAssignments();
-    player.socket.sendJson({
-      type: 'room_joined',
-      room: this.getSummary(),
-      localActorId: player.actorId,
-      localSlotId: player.slotId,
-      roster: this.getRoster(),
-      seed: this.sim.config.seed,
-    });
-    this.sendSnapshotToClient(player);
-    return true;
+    if (player) {
+      this.syncSlotAssignments();
+      player.socket.sendJson({
+        type: 'room_joined',
+        room: this.getSummary(),
+        localActorId: player.actorId,
+        localSlotId: player.slotId,
+        isSpectator: false,
+        settings: this.sim.settings,
+        roster: this.getRoster(),
+        seed: this.sim.config.seed,
+      });
+      this.sendSnapshotToClient(player);
+      return true;
+    }
+    const spec = this.spectators.get(clientId);
+    if (spec) {
+      this.syncSlotAssignments();
+      spec.socket.sendJson({
+        type: 'room_joined',
+        room: this.getSummary(),
+        localActorId: null,
+        localSlotId: -1,
+        isSpectator: true,
+        settings: this.sim.settings,
+        roster: this.getRoster(),
+        seed: this.sim.config.seed,
+      });
+      this.sendSnapshotToSpectator(spec);
+      return true;
+    }
+    return false;
   }
 
   getSummary(): RoomSummary {
@@ -159,6 +215,14 @@ export class MatchRoom {
         azure_spire: this.sim.ctf.score.azure_spire,
       },
       matchTimeRemaining: this.sim.ctf.matchTimeRemaining,
+      mapId: this.sim.settings.mapId,
+      mode: this.sim.settings.mode,
+      botDifficulty: this.sim.settings.botDifficulty,
+      scoreLimit: this.sim.settings.scoreLimit,
+      timeLimitSec: this.sim.settings.timeLimitSec,
+      friendlyFire: this.sim.settings.friendlyFire,
+      spectatorCount: this.spectators.size,
+      maxSpectators: MAX_SPECTATORS,
     };
   }
 
@@ -205,19 +269,63 @@ export class MatchRoom {
       armorClass: a.armorClass,
       pack: a.pack,
       loadoutSlots: [...a.loadoutSlots],
+      score: Math.round(a.score ?? 0),
+      flagCaps: a.flagCaps ?? a.caps,
+      flagReturns: a.flagReturns ?? 0,
+      bluePlates: a.bluePlates ?? 0,
+      midairHits: a.midairHits ?? 0,
+      genKills: a.genKills ?? 0,
+      topSpeedMs: Math.round((a.topSpeedMs ?? 0) * 10) / 10,
     }));
+  }
+
+  addSpectator(
+    socket: RoomClientSocket
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    if (this.spectators.has(socket.clientId)) return { ok: true };
+    if (this.isSpectatorsFull()) {
+      return { ok: false, code: 'SPECTATORS_FULL', message: 'Spectator slots are full (8/8).' };
+    }
+    const nowMs = Date.now();
+    const spec: ConnectedSpectator = {
+      socket,
+      chatTokens: CHAT_RATE_MAX_BURST,
+      lastChatRefillMs: nowMs,
+    };
+    this.spectators.set(socket.clientId, spec);
+    this.emptySinceMs = null;
+    this.syncSlotAssignments();
+    socket.sendJson({
+      type: 'room_joined',
+      room: this.getSummary(),
+      localActorId: null,
+      localSlotId: -1,
+      isSpectator: true,
+      settings: this.sim.settings,
+      roster: this.getRoster(),
+      seed: this.sim.config.seed,
+    });
+    this.broadcastRoster(socket.clientId);
+    this.sendSnapshotToSpectator(spec);
+    return { ok: true };
   }
 
   addClient(
     socket: RoomClientSocket,
-    preferredTeam?: Team
-  ): { ok: true; actorId: string; slotId: number } | { ok: false; code: string; message: string } {
+    preferredTeam?: Team,
+    spectator = false
+  ): { ok: true; actorId: string | null; slotId: number } | { ok: false; code: string; message: string } {
+    if (spectator) {
+      const res = this.addSpectator(socket);
+      if (!res.ok) return res;
+      return { ok: true, actorId: null, slotId: -1 };
+    }
     if (this.clients.has(socket.clientId)) {
       const existing = this.clients.get(socket.clientId)!;
       return { ok: true, actorId: existing.actorId, slotId: existing.slotId };
     }
     if (this.isFull()) {
-      return { ok: false, code: 'ROOM_FULL', message: 'Room is full (10/10 players).' };
+      return { ok: false, code: 'ROOM_FULL', message: `Room is full (${this.maxHumans}/${this.maxHumans} players).` };
     }
 
     const actorId = `human_${socket.clientId}`;
@@ -243,6 +351,8 @@ export class MatchRoom {
       lastTokenRefillMs: nowMs,
       lastTeamOrderMs: 0,
       lastTurretControlMs: 0,
+      chatTokens: CHAT_RATE_MAX_BURST,
+      lastChatRefillMs: nowMs,
     });
     this.emptySinceMs = null;
 
@@ -254,6 +364,8 @@ export class MatchRoom {
       room: summary,
       localActorId: actor.id,
       localSlotId: slotId,
+      isSpectator: false,
+      settings: this.sim.settings,
       roster,
       seed: this.sim.config.seed,
     });
@@ -267,6 +379,17 @@ export class MatchRoom {
   }
 
   removeClient(clientId: string): boolean {
+    const spec = this.spectators.get(clientId);
+    if (spec) {
+      this.spectators.delete(clientId);
+      if (this.clients.size === 0 && this.spectators.size === 0) {
+        this.emptySinceMs = Date.now();
+      } else {
+        this.broadcastRoster();
+      }
+      return true;
+    }
+
     const player = this.clients.get(clientId);
     if (!player) return false;
     this.clients.delete(clientId);
@@ -274,13 +397,109 @@ export class MatchRoom {
     this.sim.removeHumanPlayer(player.actorId);
     this.syncSlotAssignments();
 
-    if (this.clients.size === 0) {
+    if (this.clients.size === 0 && this.spectators.size === 0) {
       this.emptySinceMs = Date.now();
     } else {
       this.broadcastRoster();
       this.flushImmediateEvents(this.sim.drainPendingEvents());
     }
     return true;
+  }
+
+  handleSpectateToggle(clientId: string, spectate: boolean): void {
+    if (spectate) {
+      const player = this.clients.get(clientId);
+      if (!player) return;
+      if (this.isSpectatorsFull()) {
+        player.socket.sendJson({
+          type: 'error',
+          code: 'SPECTATORS_FULL',
+          message: 'Spectator slots are full.',
+        });
+        return;
+      }
+      const sock = player.socket;
+      this.clients.delete(clientId);
+      this.sim.removeHumanPlayer(player.actorId);
+      this.syncSlotAssignments();
+      this.flushImmediateEvents(this.sim.drainPendingEvents());
+      this.addSpectator(sock);
+      this.broadcastSnapshots();
+    } else {
+      const spec = this.spectators.get(clientId);
+      if (!spec) return;
+      if (this.isFull()) {
+        spec.socket.sendJson({
+          type: 'error',
+          code: 'ROOM_FULL',
+          message: 'Room is full — cannot rejoin active team.',
+        });
+        return;
+      }
+      const sock = spec.socket;
+      this.spectators.delete(clientId);
+      const joined = this.addClient(sock, undefined, false);
+      if (!joined.ok) {
+        this.spectators.set(clientId, spec);
+        sock.sendJson({
+          type: 'error',
+          code: joined.code,
+          message: joined.message,
+        });
+      }
+    }
+  }
+
+  handleChat(clientId: string, scope: 'all' | 'team', rawText: string): void {
+    const text = sanitizeChatText(rawText);
+    if (!text) return;
+
+    const player = this.clients.get(clientId);
+    const spec = !player ? this.spectators.get(clientId) : undefined;
+    const holder = player ?? spec;
+    if (!holder) return;
+
+    const nowMs = Date.now();
+    const elapsedSec = Math.max(0, (nowMs - holder.lastChatRefillMs) / 1000);
+    holder.lastChatRefillMs = nowMs;
+    holder.chatTokens = Math.min(
+      CHAT_RATE_MAX_BURST,
+      holder.chatTokens + elapsedSec * CHAT_RATE_TOKENS_PER_SEC
+    );
+    if (holder.chatTokens < 1) {
+      return;
+    }
+    holder.chatTokens -= 1;
+
+    const senderTeam: Team | 'spectator' = player
+      ? (this.sim.getActorById(player.actorId)?.team ?? 'crimson_talon')
+      : 'spectator';
+    const msg: ServerControlMessage = {
+      type: 'chat',
+      senderId: clientId,
+      senderName: holder.socket.callsign,
+      senderTeam,
+      scope,
+      text,
+      serverTimeMs: nowMs,
+    };
+
+    if (scope === 'all') {
+      for (const p of this.clients.values()) p.socket.sendJson(msg);
+      for (const s of this.spectators.values()) s.socket.sendJson(msg);
+      return;
+    }
+    // Team-scoped chat
+    if (senderTeam === 'spectator') {
+      for (const s of this.spectators.values()) s.socket.sendJson(msg);
+    } else {
+      for (const p of this.clients.values()) {
+        const team = this.sim.getActorById(p.actorId)?.team;
+        if (team === senderTeam) {
+          p.socket.sendJson(msg);
+        }
+      }
+    }
   }
 
   handleTeamSwitch(clientId: string, targetTeam: Team): void {
@@ -423,10 +642,23 @@ export class MatchRoom {
       if (id === excludeClientId) continue;
       p.socket.sendJson(msg);
     }
+    for (const [id, s] of this.spectators) {
+      if (id === excludeClientId) continue;
+      s.socket.sendJson(msg);
+    }
+  }
+
+  private broadcastMatchSummary(): void {
+    const msg: ServerControlMessage = {
+      type: 'match_summary',
+      summary: this.sim.getMatchSummary(),
+    };
+    for (const p of this.clients.values()) p.socket.sendJson(msg);
+    for (const s of this.spectators.values()) s.socket.sendJson(msg);
   }
 
   private flushImmediateEvents(events: SimEvent[]): void {
-    if (events.length === 0 || this.clients.size === 0) return;
+    if (events.length === 0 || (this.clients.size === 0 && this.spectators.size === 0)) return;
     let hasTeamScopedOrder = false;
     for (let i = 0; i < events.length; i++) {
       if (events[i].kind === 'team_order') {
@@ -439,6 +671,9 @@ export class MatchRoom {
       for (const p of this.clients.values()) {
         p.socket.sendJson(msg);
       }
+      for (const s of this.spectators.values()) {
+        s.socket.sendJson(msg);
+      }
       return;
     }
     for (const p of this.clients.values()) {
@@ -448,6 +683,12 @@ export class MatchRoom {
       );
       if (filtered.length > 0) {
         p.socket.sendJson({ type: 'sim_events', events: filtered });
+      }
+    }
+    const specFiltered = events.filter((ev) => ev.kind !== 'team_order');
+    if (specFiltered.length > 0) {
+      for (const s of this.spectators.values()) {
+        s.socket.sendJson({ type: 'sim_events', events: specFiltered });
       }
     }
   }
@@ -466,8 +707,8 @@ export class MatchRoom {
     const deltaNs = nowNs - this.lastHrNs;
     this.lastHrNs = nowNs;
 
-    // Pause simulation when no humans are in the room (saves CPU & preserves clean initial state)
-    if (this.clients.size === 0) {
+    // Pause simulation when no humans or spectators are in the room
+    if (this.clients.size === 0 && this.spectators.size === 0) {
       this.accumNs = 0n;
       return;
     }
@@ -570,6 +811,7 @@ export class MatchRoom {
         ev.kind === 'team_order' ||
         ev.kind === 'roster' ||
         ev.kind === 'base' ||
+        ev.kind === 'mode' ||
         (ev.kind === 'weapon' && ev.event.type === 'kill') ||
         (ev.kind === 'ctf' &&
           (ev.event.type === 'flag_capture' || ev.event.type === 'match_end'))
@@ -578,6 +820,8 @@ export class MatchRoom {
       }
       if (ev.kind === 'ctf' && ev.event.type === 'match_end') {
         this.rematchCountdownSec = REMATCH_DELAY_SEC;
+        this.broadcastRoster();
+        this.broadcastMatchSummary();
         if (this.telemetryStore) {
           let tickP95 = 0;
           if (this.tickDurationsMs.length > 0) {
@@ -604,6 +848,10 @@ export class MatchRoom {
       const batch = this.pendingEvents;
       this.pendingEvents = [];
       this.flushImmediateEvents(batch);
+    }
+
+    if (this.sim.tick % 60 === 0 && (this.clients.size > 0 || this.spectators.size > 0)) {
+      this.broadcastRoster();
     }
 
     if (this.sim.tick % SNAPSHOT_EVERY_N_TICKS === 0) {
@@ -840,6 +1088,17 @@ export class MatchRoom {
           pos: this.sim.paintedTargets.azure_spire.pos,
         },
       },
+      modeState: {
+        mode: this.sim.settings.mode,
+        rabbitCarrierSlot: this.sim.modeState.rabbitCarrierId
+          ? (this.slotByActorId.get(this.sim.modeState.rabbitCarrierId) ?? -1)
+          : -1,
+        controlPoints: this.sim.modeState.controlPoints.map((cp) => ({
+          owner: cp.owner,
+          flipCooldown: cp.flipCooldown,
+        })),
+        flagsBitfield: this.sim.settings.friendlyFire ? 1 : 0,
+      },
     };
   }
 
@@ -851,11 +1110,21 @@ export class MatchRoom {
     player.socket.sendBinary(encoded.slice());
   }
 
+  private sendSnapshotToSpectator(spec: ConnectedSpectator, base?: ServerSnapshot): void {
+    const snap = base ?? this.buildSnapshotBase();
+    snap.ackInputSeq = 0;
+    const encoded = encodeServerSnapshot(snap, this.snapshotScratch);
+    spec.socket.sendBinary(encoded.slice());
+  }
+
   private broadcastSnapshots(): void {
-    if (this.clients.size === 0) return;
+    if (this.clients.size === 0 && this.spectators.size === 0) return;
     const base = this.buildSnapshotBase();
     for (const player of this.clients.values()) {
       this.sendSnapshotToClient(player, base);
+    }
+    for (const spec of this.spectators.values()) {
+      this.sendSnapshotToSpectator(spec, base);
     }
   }
 
@@ -866,5 +1135,6 @@ export class MatchRoom {
       this.timer = null;
     }
     this.clients.clear();
+    this.spectators.clear();
   }
 }

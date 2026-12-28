@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getHeight } from './terrain';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
 import type { GraphicsQuality, ProjectileState, SurfaceType, Team, Vec3, WeaponId } from './types';
 import {
   createGpuParticleMaterial,
@@ -337,6 +337,11 @@ export class VfxSystem {
   private muzzleLightPeak = 0;
 
   private quality: GraphicsQuality = 'high';
+  private map: MapDefinition = DEFAULT_MAP;
+
+  setMap(map: MapDefinition): void {
+    this.map = map;
+  }
   private elapsed = 0;
   private trauma = 0;
   private activeRibbonTrails = 0;
@@ -1636,7 +1641,7 @@ export class VfxSystem {
 
       // Physical terrain bounce for molten sparks & shrapnel debris!
       if (batch.bounce[i] === 1 && batch.vels[i3 + 1] < 0) {
-        const groundY = getHeight(nx, nz) + 0.08;
+        const groundY = this.map.getHeight(nx, nz) + 0.08;
         if (ny < groundY) {
           ny = groundY;
           batch.vels[i3 + 1] = -batch.vels[i3 + 1] * 0.42;
@@ -1788,7 +1793,7 @@ export class VfxSystem {
       sh.pos.x += sh.vel.x * dt;
       sh.pos.y += sh.vel.y * dt;
       sh.pos.z += sh.vel.z * dt;
-      const gy = getHeight(sh.pos.x, sh.pos.z) + 0.03;
+      const gy = this.map.getHeight(sh.pos.x, sh.pos.z) + 0.03;
       if (sh.pos.y < gy && sh.vel.y < 0) {
         sh.pos.y = gy;
         sh.vel.y = -sh.vel.y * 0.35;

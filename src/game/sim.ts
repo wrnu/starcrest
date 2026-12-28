@@ -15,8 +15,6 @@ import { createSingleBot, computeBotInput, BOT_ROSTERS } from './bots';
 import {
   applyArmorClassToActor,
   ARMOR_CLASSES,
-  BASES,
-  createBaseColliders,
   createDefaultAmmo,
   CTF,
   DEATH_DROPS,
@@ -25,7 +23,6 @@ import {
   getActorMaxEnergy,
   getActorMaxMines,
   isEnergyOnlyWeapon,
-  MAP,
   PACKS,
   PHYSICS,
   REPAIR_KIT,
@@ -38,7 +35,9 @@ import {
   dropFlagForActor,
   getEnemyTeam,
   passFlagForActor,
+  returnFlagToBase,
   stepCtf,
+  stepDroppedFlagPhysics,
   type CtfEvent,
   type CtfState,
 } from './ctf';
@@ -62,15 +61,32 @@ import {
   sampleSupportSurface,
   stepActorPhysics,
 } from './physics';
-import { getHeight } from './terrain';
+import { getMapDefinition, type MapDefinition } from './maps';
+import {
+  buildMatchSummary,
+  computeTimeTrialMedal,
+  createModeRuntimeState,
+  DND_SCORING,
+  MODE_META,
+  RABBIT_SCORING,
+  sanitizeMatchSettings,
+  type CombatRulesContext,
+  type ModeEvent,
+} from './modes';
 import type {
   ActorState,
   ArmorClassId,
   BeaconState,
+  BotDifficulty,
   BotRole,
   DeployableState,
   DroppedPackState,
+  GameModeId,
+  MapId,
+  MatchSettings,
+  MatchSummaryPayload,
   MineState,
+  ModeRuntimeState,
   MoveInput,
   PackId,
   PaintedTargetState,
@@ -101,6 +117,12 @@ export interface MatchSimConfig {
   seed?: number;
   teamSize?: number; // default 5
   botBackfill?: boolean; // default true; false for Private "No Bots" duels
+  mapId?: MapId;
+  mode?: GameModeId;
+  botDifficulty?: BotDifficulty;
+  scoreLimit?: number;
+  timeLimitSec?: number;
+  friendlyFire?: boolean;
 }
 
 export const QUICK_COMMS: Record<QuickCommKey, { text: string; lineId: string }> = {
@@ -146,6 +168,7 @@ export type SimEvent =
   | { id: number; tick: number; kind: 'weapon'; event: WeaponEvent }
   | { id: number; tick: number; kind: 'ctf'; event: CtfEvent }
   | { id: number; tick: number; kind: 'base'; event: BaseSystemEvent }
+  | { id: number; tick: number; kind: 'mode'; event: ModeEvent }
   | {
       id: number;
       tick: number;
@@ -217,9 +240,22 @@ function createEmptyPaintedTarget(team: Team): PaintedTargetState {
 }
 
 export class MatchSimulation {
+  readonly map: MapDefinition;
+  readonly settings: MatchSettings;
   readonly colliders: WorldColliders;
-  readonly config: Required<MatchSimConfig>;
+  readonly config: {
+    seed: number;
+    teamSize: number;
+    botBackfill: boolean;
+    mapId: MapId;
+    mode: GameModeId;
+    botDifficulty: BotDifficulty;
+    scoreLimit: number;
+    timeLimitSec: number;
+    friendlyFire: boolean;
+  };
   tick = 0;
+  modeState: ModeRuntimeState;
   actors: ActorState[] = [];
   projectiles: ProjectileState[] = [];
   droppedPacks: DroppedPackState[] = [];
@@ -259,16 +295,66 @@ export class MatchSimulation {
   private readonly scratchRewoundPoses = new Map<string, RewoundActorPose>();
 
   constructor(config: MatchSimConfig = {}) {
-    this.colliders = createBaseColliders();
+    this.settings = sanitizeMatchSettings({
+      mapId: config.mapId,
+      mode: config.mode,
+      teamSize: config.teamSize,
+      botDifficulty: config.botDifficulty,
+      scoreLimit: config.scoreLimit,
+      timeLimitSec: config.timeLimitSec,
+      friendlyFire: config.friendlyFire,
+    });
+    this.map = getMapDefinition(this.settings.mapId);
+    this.colliders = this.map.createColliders();
+    const allowBots = MODE_META[this.settings.mode].allowsBots;
     this.config = {
       seed: config.seed ?? 1337,
-      teamSize: Math.max(1, Math.min(8, Math.floor(config.teamSize ?? 5))),
-      botBackfill: config.botBackfill ?? true,
+      teamSize: this.settings.teamSize,
+      botBackfill: allowBots ? (config.botBackfill ?? true) : false,
+      mapId: this.settings.mapId,
+      mode: this.settings.mode,
+      botDifficulty: this.settings.botDifficulty,
+      scoreLimit: this.settings.scoreLimit,
+      timeLimitSec: this.settings.timeLimitSec,
+      friendlyFire: this.settings.friendlyFire,
     };
     this.rng = createRng(this.config.seed);
-    this.ctf = createCtfState();
-    this.baseSystems = createBaseSystemsState();
+    this.ctf = createCtfState(this.map, this.settings.timeLimitSec);
+    this.baseSystems = createBaseSystemsState(this.map);
+    this.modeState = createModeRuntimeState(this.settings.mode, this.map);
     this.reset(this.config.seed);
+  }
+
+  getCombatRules(): CombatRulesContext {
+    return {
+      mode: this.settings.mode,
+      rabbitCarrierId: this.modeState.rabbitCarrierId,
+      friendlyFire: this.settings.friendlyFire,
+    };
+  }
+
+  getMatchSummary(personalBestSec?: number | null): MatchSummaryPayload {
+    return buildMatchSummary({
+      map: this.map,
+      mode: this.settings.mode,
+      actors: this.actors,
+      score: this.ctf.score,
+      winnerTeam: this.ctf.winner,
+      winnerActorId: this.modeState.winnerActorId,
+      winnerActorName: this.modeState.winnerActorName,
+      durationSec: this.tick * PHYSICS.FIXED_DT,
+      timeTrial: this.modeState.timeTrial,
+      personalBestSec,
+    });
+  }
+
+  private initModeFlags(): void {
+    if (this.settings.mode === 'rabbit') {
+      const mid = this.map.midfieldStation;
+      const rf = this.ctf.flags.crimson_talon;
+      rf.basePos = { x: mid.x, y: mid.y + 0.2, z: mid.z };
+      returnFlagToBase(rf);
+    }
   }
 
   reset(seed?: number): void {
@@ -295,8 +381,10 @@ export class MatchSimulation {
       crimson_talon: null,
       azure_spire: null,
     };
-    this.ctf = createCtfState();
-    this.baseSystems = createBaseSystemsState();
+    this.ctf = createCtfState(this.map, this.settings.timeLimitSec);
+    this.baseSystems = createBaseSystemsState(this.map);
+    this.modeState = createModeRuntimeState(this.settings.mode, this.map);
+    this.initModeFlags();
     this.pendingEvents = [];
     this.lastCommTimeSec.clear();
     this.actors = [];
@@ -306,7 +394,7 @@ export class MatchSimulation {
       const teams: Team[] = ['crimson_talon', 'azure_spire'];
       for (const team of teams) {
         for (let i = 0; i < this.config.teamSize; i++) {
-          const bot = createSingleBot(team, i, existingIds);
+          const bot = createSingleBot(team, i, existingIds, 0, this.map);
           existingIds.add(bot.id);
           this.actors.push(bot);
         }
@@ -490,11 +578,50 @@ export class MatchSimulation {
     return 'crimson_talon';
   }
 
-  private createHumanActor(id: string, name: string, team: Team): ActorState {
-    const spawns = BASES[team].spawns;
+  private pickSpawnPoint(team: Team, excludeActorId?: string): { pos: Vec3; yaw: number } {
+    if (this.settings.mode === 'time_trial') {
+      const st = this.map.timeTrialStart;
+      return { pos: { ...st.pos }, yaw: st.yaw };
+    }
+    if (this.settings.mode === 'dm') {
+      const pool: Vec3[] = [
+        ...this.map.bases.crimson_talon.spawns,
+        ...this.map.bases.azure_spire.spawns,
+        { x: this.map.midfieldStation.x + 18, y: this.map.midfieldStation.y + 0.2, z: this.map.midfieldStation.z },
+        { x: this.map.midfieldStation.x - 18, y: this.map.midfieldStation.y + 0.2, z: this.map.midfieldStation.z },
+      ];
+      let bestSp = pool[this.spawnCounter++ % pool.length];
+      let bestMinDist = -1;
+      for (let i = 0; i < pool.length; i++) {
+        const sp = pool[i];
+        let minD = Infinity;
+        for (let a = 0; a < this.actors.length; a++) {
+          const other = this.actors[a];
+          if (!other.alive || other.id === excludeActorId) continue;
+          const d = Math.hypot(other.pos.x - sp.x, other.pos.z - sp.z);
+          if (d < minD) minD = d;
+        }
+        if (minD > bestMinDist) {
+          bestMinDist = minD;
+          bestSp = sp;
+        }
+      }
+      const gy = this.map.getHeight(bestSp.x, bestSp.z);
+      const yaw = Math.atan2(bestSp.x, bestSp.z);
+      return { pos: { x: bestSp.x, y: Math.max(bestSp.y, gy), z: bestSp.z }, yaw };
+    }
+    const spawns = this.map.bases[team].spawns;
     const sp = spawns[this.spawnCounter++ % spawns.length];
-    const gy = getHeight(sp.x, sp.z);
-    const cls = ARMOR_CLASSES.medium;
+    const gy = this.map.getHeight(sp.x, sp.z);
+    return {
+      pos: { x: sp.x, y: Math.max(sp.y, gy), z: sp.z },
+      yaw: team === 'crimson_talon' ? 0 : Math.PI,
+    };
+  }
+
+  private createHumanActor(id: string, name: string, team: Team): ActorState {
+    const spInfo = this.pickSpawnPoint(team, id);
+    const cls = this.settings.mode === 'time_trial' ? ARMOR_CLASSES.light : ARMOR_CLASSES.medium;
     const maxEnergy = getActorMaxEnergy(cls.id, cls.defaultPack);
     return {
       id,
@@ -518,9 +645,9 @@ export class MatchSimulation {
       beaconCooldown: 0,
       controlledTurretId: null,
       loadoutSlots: [...cls.defaultWeapons],
-      pos: { x: sp.x, y: Math.max(sp.y, gy), z: sp.z },
+      pos: spInfo.pos,
       vel: { x: 0, y: 0, z: 0 },
-      yaw: team === 'crimson_talon' ? 0 : Math.PI,
+      yaw: spInfo.yaw,
       pitch: -0.05,
       grounded: true,
       skiing: false,
@@ -546,7 +673,68 @@ export class MatchSimulation {
       outOfBounds: false,
       botTimer: 0,
       botWaypointIndex: 0,
+      score: 0,
+      flagCaps: 0,
+      flagReturns: 0,
+      bluePlates: 0,
+      midairHits: 0,
+      genKills: 0,
+      topSpeedMs: 0,
+      lastAttackerId: null,
+      lastAttackerWeapon: null,
+      lastAttackerDistM: 0,
     };
+  }
+
+  private dropAnyCarriedFlag(
+    actor: ActorState,
+    ctfEvents: CtfEvent[],
+    activeFF?: { crimson_talon: boolean; azure_spire: boolean },
+    lookDir?: Vec3
+  ): boolean {
+    if (this.settings.mode === 'rabbit') {
+      const rf = this.ctf.flags.crimson_talon;
+      if (rf.status === 'CARRIED' && rf.carrierId === actor.id) {
+        rf.status = 'DROPPED';
+        rf.carrierId = null;
+        rf.dropTimer = RABBIT_SCORING.DROP_RETURN_SEC;
+        this.modeState.rabbitCarrierId = null;
+        if (lookDir) {
+          const norm = Math.hypot(lookDir.x, lookDir.y, lookDir.z) || 1;
+          const lx = lookDir.x / norm;
+          const ly = lookDir.y / norm;
+          const lz = lookDir.z / norm;
+          rf.pickupLockoutId = actor.id;
+          rf.pickupLockoutTimer = 0.6;
+          rf.pos.x = actor.pos.x + lx * 1.1;
+          rf.pos.y = actor.pos.y + 1.5;
+          rf.pos.z = actor.pos.z + lz * 1.1;
+          rf.vel.x = lx * 24 + actor.vel.x * 0.85;
+          rf.vel.y = Math.max(4.5, ly * 24 + actor.vel.y * 0.85 + 3.0);
+          rf.vel.z = lz * 24 + actor.vel.z * 0.85;
+        } else {
+          rf.pos.x = actor.pos.x;
+          rf.pos.y = actor.pos.y + 1.2;
+          rf.pos.z = actor.pos.z;
+          rf.vel.x = actor.vel.x * 0.45;
+          rf.vel.y = Math.max(4.5, actor.vel.y * 0.35 + 4.0);
+          rf.vel.z = actor.vel.z * 0.45;
+        }
+        this.pendingEvents.push({
+          ...this.nextEventBase(),
+          kind: 'mode',
+          event: { type: 'rabbit_drop', actorId: actor.id, actorName: actor.name, passed: Boolean(lookDir) },
+        });
+        return true;
+      }
+      return false;
+    }
+    if (this.settings.mode !== 'ctf') return false;
+    if (lookDir) {
+      return passFlagForActor(this.ctf, actor, lookDir, ctfEvents, this.colliders, activeFF, this.map);
+    }
+    dropFlagForActor(this.ctf, actor, ctfEvents, this.colliders, activeFF, this.map);
+    return true;
   }
 
   private removeOneBotFromTeam(team: Team): boolean {
@@ -566,7 +754,7 @@ export class MatchSimulation {
 
     const bot = this.actors[victimIdx];
     const dropEvents: CtfEvent[] = [];
-    dropFlagForActor(this.ctf, bot, dropEvents, this.colliders);
+    this.dropAnyCarriedFlag(bot, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
       this.pendingEvents.push({
         ...this.nextEventBase(),
@@ -591,7 +779,7 @@ export class MatchSimulation {
         break;
       }
     }
-    const bot = createSingleBot(team, slotIndex, existingIds);
+    const bot = createSingleBot(team, slotIndex, existingIds, 0, this.map);
     this.actors.push(bot);
     return bot;
   }
@@ -629,7 +817,7 @@ export class MatchSimulation {
     actor.controlledTurretId = null;
 
     const dropEvents: CtfEvent[] = [];
-    dropFlagForActor(this.ctf, actor, dropEvents, this.colliders);
+    this.dropAnyCarriedFlag(actor, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
       this.pendingEvents.push({
         ...this.nextEventBase(),
@@ -676,7 +864,7 @@ export class MatchSimulation {
 
     actor.controlledTurretId = null;
     const dropEvents: CtfEvent[] = [];
-    dropFlagForActor(this.ctf, actor, dropEvents, this.colliders);
+    this.dropAnyCarriedFlag(actor, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
       this.pendingEvents.push({
         ...this.nextEventBase(),
@@ -721,8 +909,9 @@ export class MatchSimulation {
   ): { ok: boolean; reason?: string } {
     const actor = this.getActorById(actorId);
     if (!actor) return { ok: false, reason: 'Player not found' };
-    if (!canActorSwapLoadout(this.baseSystems, actor, this.deployables)) {
-      const hit = findActorTerminal(this.baseSystems, actor, this.deployables);
+    const ffaMode = !MODE_META[this.settings.mode].usesBaseSystems;
+    if (!canActorSwapLoadout(this.baseSystems, actor, this.deployables, ffaMode)) {
+      const hit = findActorTerminal(this.baseSystems, actor, this.deployables, ffaMode);
       return {
         ok: false,
         reason:
@@ -762,9 +951,9 @@ export class MatchSimulation {
       issuerId: actor.id,
       waypoint: waypoint
         ? {
-            x: clamp(waypoint.x, -MAP.SOFT_BOUNDARY, MAP.SOFT_BOUNDARY),
-            y: Number.isFinite(waypoint.y) ? waypoint.y : getHeight(waypoint.x, waypoint.z),
-            z: clamp(waypoint.z, -MAP.SOFT_BOUNDARY, MAP.SOFT_BOUNDARY),
+            x: clamp(waypoint.x, -this.map.softBoundary, this.map.softBoundary),
+            y: Number.isFinite(waypoint.y) ? waypoint.y : this.map.getHeight(waypoint.x, waypoint.z),
+            z: clamp(waypoint.z, -this.map.softBoundary, this.map.softBoundary),
           }
         : null,
       expiresAtSec: this.tick * PHYSICS.FIXED_DT + TEAM_ORDER_DURATION_SEC,
@@ -826,10 +1015,11 @@ export class MatchSimulation {
     fireCooldown: number;
     muzzleYOffset: number;
   } | null {
-    const sys = this.baseSystems.teams[team];
-    for (let i = 0; i < sys.turrets.length; i++) {
-      const t = sys.turrets[i];
-      if (t.id === turretId) {
+    if (MODE_META[this.settings.mode].usesBaseSystems) {
+      const sys = this.baseSystems.teams[team];
+      for (let i = 0; i < sys.turrets.length; i++) {
+        const t = sys.turrets[i];
+        if (t.id === turretId) {
         return {
           kind: 'base',
           id: t.id,
@@ -850,6 +1040,7 @@ export class MatchSimulation {
           muzzleYOffset: t.indoor ? -0.45 : 1.85,
         };
       }
+    }
     }
     for (let i = 0; i < this.deployables.length; i++) {
       const d = this.deployables[i];
@@ -885,9 +1076,9 @@ export class MatchSimulation {
     if (this.droppedPacks.length >= DEATH_DROPS.MAX_ACTIVE) {
       this.droppedPacks.shift();
     }
-    const clampedX = clamp(victim.pos.x, -MAP.HARD_BOUNDARY + 2, MAP.HARD_BOUNDARY - 2);
-    const clampedZ = clamp(victim.pos.z, -MAP.HARD_BOUNDARY + 2, MAP.HARD_BOUNDARY - 2);
-    const surf = sampleSupportSurface(clampedX, victim.pos.y + 1.0, clampedZ, this.colliders);
+    const clampedX = clamp(victim.pos.x, -this.map.hardBoundary + 2, this.map.hardBoundary - 2);
+    const clampedZ = clamp(victim.pos.z, -this.map.hardBoundary + 2, this.map.hardBoundary - 2);
+    const surf = sampleSupportSurface(clampedX, victim.pos.y + 1.0, clampedZ, this.colliders, null, undefined, this.map);
     let dropWeapon: WeaponId = victim.weapon;
     if (isEnergyOnlyWeapon(dropWeapon)) {
       dropWeapon = victim.loadoutSlots.find((w) => !isEnergyOnlyWeapon(w)) ?? 'discus';
@@ -1002,12 +1193,39 @@ export class MatchSimulation {
   /**
    * Tactical Respawn / K-Out ([K]): drops any carried flag, spawns death drop, and initiates respawn.
    */
+  restartTimeTrial(actor?: ActorState): void {
+    const tt = this.modeState.timeTrial;
+    tt.active = true;
+    tt.started = false;
+    tt.finished = false;
+    tt.nextGateIndex = 0;
+    tt.totalGates = this.map.skiGates.length;
+    tt.elapsedSec = 0;
+    tt.splitTimes = [];
+    tt.peakSpeedMs = 0;
+    tt.speedSumMs = 0;
+    tt.speedSamples = 0;
+    tt.medal = 'none';
+    this.ctf.winner = null;
+    this.modeState.winnerActorId = null;
+    this.modeState.winnerActorName = null;
+    const target = actor ?? this.actors.find((a) => a.controller === 'human') ?? this.actors[0];
+    if (target) {
+      this.respawnActor(target);
+    }
+  }
+
   kOutActor(actorId: string): boolean {
     const actor = this.getActorById(actorId);
-    if (!actor || !actor.alive) return false;
+    if (!actor) return false;
+    if (this.settings.mode === 'time_trial') {
+      this.restartTimeTrial(actor);
+      return true;
+    }
+    if (!actor.alive) return false;
     actor.controlledTurretId = null;
     const dropEvents: CtfEvent[] = [];
-    dropFlagForActor(this.ctf, actor, dropEvents, this.colliders);
+    this.dropAnyCarriedFlag(actor, dropEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
     for (let i = 0; i < dropEvents.length; i++) {
       this.pendingEvents.push({
         ...this.nextEventBase(),
@@ -1084,17 +1302,15 @@ export class MatchSimulation {
   }
 
   respawnActor(actor: ActorState): void {
-    const spawns = BASES[actor.team].spawns;
-    const sp = spawns[this.spawnCounter++ % spawns.length];
-    const gy = getHeight(sp.x, sp.z);
+    const spInfo = this.pickSpawnPoint(actor.team, actor.id);
     const cls = ARMOR_CLASSES[actor.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium;
-    actor.pos.x = sp.x;
-    actor.pos.y = Math.max(sp.y, gy);
-    actor.pos.z = sp.z;
+    actor.pos.x = spInfo.pos.x;
+    actor.pos.y = spInfo.pos.y;
+    actor.pos.z = spInfo.pos.z;
     actor.vel.x = 0;
     actor.vel.y = 0;
     actor.vel.z = 0;
-    actor.yaw = actor.team === 'crimson_talon' ? 0 : Math.PI;
+    actor.yaw = spInfo.yaw;
     actor.pitch = 0;
     actor.grounded = true;
     actor.skiing = false;
@@ -1237,7 +1453,7 @@ export class MatchSimulation {
       actor.controlledTurretId = null;
       actor.respawnTimer = CTF.RESPAWN_DELAY_SEC;
       actor.deaths += 1;
-      dropFlagForActor(this.ctf, actor, actionCtfEvents, this.colliders);
+      this.dropAnyCarriedFlag(actor, actionCtfEvents, getActiveForceFields(this.baseSystems, this.settings.mode));
       this.spawnDeathDrop(actor);
     }
   }
@@ -1296,13 +1512,15 @@ export class MatchSimulation {
     const leadEvents: WeaponEvent[] = [];
     const baseEvents: BaseSystemEvent[] = [];
     const actionCtfEvents: CtfEvent[] = [];
-    const activeForceFields = getActiveForceFields(this.baseSystems);
+    const activeForceFields = getActiveForceFields(this.baseSystems, this.settings.mode);
+    const combatRules = this.getCombatRules();
 
     const structureHooks = createStructureDamageHooks(this.baseSystems, baseEvents, {
       colliders: this.colliders,
       deployables: this.deployables,
       beacons: this.beacons,
       weaponEvents: fireEvents,
+      mode: this.settings.mode,
       checkMineShot: (from, to, shooterId, shooterTeam, weapon, evs) =>
         checkMineShotDetonation(
           from,
@@ -1315,7 +1533,8 @@ export class MatchSimulation {
           this.colliders,
           structureHooks,
           evs,
-          getActiveForceFields(this.baseSystems)
+          getActiveForceFields(this.baseSystems, this.settings.mode),
+          combatRules
         ),
       getBeaconDamageMult: (victim, attackerTeam) =>
         isActorTaggedByBeacon(victim, attackerTeam, this.beacons) ? BEACON.damageBonusMult : 1.0,
@@ -1384,7 +1603,8 @@ export class MatchSimulation {
                 dt,
                 this.colliders,
                 this.scratchPhysicsResult,
-                activeForceFields
+                activeForceFields,
+                this.map
               );
               this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
               updateWeaponCooldowns(actor, false, dt);
@@ -1450,7 +1670,8 @@ export class MatchSimulation {
             dt,
             this.colliders,
             this.scratchPhysicsResult,
-            activeForceFields
+            activeForceFields,
+            this.map
           );
           this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
           if (!actor.alive) break;
@@ -1468,7 +1689,8 @@ export class MatchSimulation {
               this.colliders,
               this.baseSystems,
               this.nextDeployId,
-              fireEvents
+              fireEvents,
+              this.map
             );
           } else {
             stepActorPack(
@@ -1483,14 +1705,7 @@ export class MatchSimulation {
           }
 
           if (rawInput.passFlag) {
-            passFlagForActor(
-              this.ctf,
-              actor,
-              lookDir,
-              actionCtfEvents,
-              this.colliders,
-              activeForceFields
-            );
+            this.dropAnyCarriedFlag(actor, actionCtfEvents, activeForceFields, lookDir);
           }
           if (rawInput.throwGrenade) {
             tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
@@ -1499,7 +1714,7 @@ export class MatchSimulation {
             tryThrowMine(actor, lookDir, this.mines, this.nextMineId, fireEvents);
           }
           if (rawInput.placeBeacon) {
-            tryPlaceBeacon(actor, lookDir, this.beacons, this.colliders, this.nextBeaconId, fireEvents);
+            tryPlaceBeacon(actor, lookDir, this.beacons, this.colliders, this.nextBeaconId, fireEvents, this.map);
           }
 
           if (rawInput.fire) {
@@ -1513,7 +1728,9 @@ export class MatchSimulation {
                 dt,
                 fireEvents,
                 structureHooks,
-                activeForceFields
+                activeForceFields,
+                this.map,
+                combatRules
               );
             } else if (actor.weapon === 'targeter') {
               stepTargeterBeam(
@@ -1525,7 +1742,9 @@ export class MatchSimulation {
                 this.paintedTargets,
                 fireEvents,
                 structureHooks,
-                activeForceFields
+                activeForceFields,
+                this.map,
+                combatRules
               );
             } else {
               let rewoundForShot: ReadonlyMap<string, RewoundActorPose> | undefined;
@@ -1546,7 +1765,9 @@ export class MatchSimulation {
                 this.colliders,
                 structureHooks,
                 rewoundForShot,
-                activeForceFields
+                activeForceFields,
+                this.map,
+                combatRules
               );
 
               if (proj) {
@@ -1564,7 +1785,9 @@ export class MatchSimulation {
                     this.colliders,
                     leadSec,
                     structureHooks,
-                    activeForceFields
+                    activeForceFields,
+                    this.map,
+                    combatRules
                   );
                   for (let k = 0; k < evs.length; k++) {
                     leadEvents.push(evs[k]);
@@ -1586,7 +1809,9 @@ export class MatchSimulation {
           dt,
           this.baseSystems,
           this.teamOrders[actor.team],
-          this.deployables
+          this.deployables,
+          this.map,
+          { modeState: this.modeState, difficulty: this.settings.botDifficulty }
         );
         stepActorPhysics(
           actor,
@@ -1594,7 +1819,8 @@ export class MatchSimulation {
           dt,
           this.colliders,
           this.scratchPhysicsResult,
-          activeForceFields
+          activeForceFields,
+          this.map
         );
         this.applyCrateringIfNeeded(actor, fireEvents, actionCtfEvents);
         if (!actor.alive) continue;
@@ -1606,14 +1832,7 @@ export class MatchSimulation {
         stepActorPack(actor, Boolean(input.packToggle), lookDir, this.actors, dt, fireEvents, structureHooks);
 
         if (input.passFlag) {
-          passFlagForActor(
-            this.ctf,
-            actor,
-            lookDir,
-            actionCtfEvents,
-            this.colliders,
-            activeForceFields
-          );
+          this.dropAnyCarriedFlag(actor, actionCtfEvents, activeForceFields, lookDir);
         }
         if (input.throwGrenade) {
           tryThrowBeltGrenade(actor, lookDir, this.projectiles, this.nextProjId, fireEvents);
@@ -1633,7 +1852,9 @@ export class MatchSimulation {
               dt,
               fireEvents,
               structureHooks,
-              activeForceFields
+              activeForceFields,
+              this.map,
+              combatRules
             );
           } else if (actor.weapon === 'targeter') {
             stepTargeterBeam(
@@ -1645,7 +1866,9 @@ export class MatchSimulation {
               this.paintedTargets,
               fireEvents,
               structureHooks,
-              activeForceFields
+              activeForceFields,
+              this.map,
+              combatRules
             );
           } else {
             tryFireWeapon(
@@ -1659,10 +1882,22 @@ export class MatchSimulation {
               this.colliders,
               structureHooks,
               undefined,
-              activeForceFields
+              activeForceFields,
+              this.map,
+              combatRules
             );
           }
         }
+      }
+    }
+
+    // Update per-actor top speed telemetry
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      if (!a.alive) continue;
+      const spd = Math.hypot(a.vel.x, a.vel.z);
+      if (spd > (a.topSpeedMs ?? 0)) {
+        a.topSpeedMs = spd;
       }
     }
 
@@ -1675,7 +1910,9 @@ export class MatchSimulation {
       dt,
       fireEvents,
       this.deployables,
-      this.pilotedTurretScratch
+      this.pilotedTurretScratch,
+      this.map,
+      combatRules
     );
     for (let i = 0; i < stepBaseEvents.length; i++) {
       baseEvents.push(stepBaseEvents[i]);
@@ -1690,10 +1927,12 @@ export class MatchSimulation {
       this.colliders,
       dt,
       fireEvents,
-      this.pilotedTurretScratch
+      this.pilotedTurretScratch,
+      this.map,
+      combatRules
     );
-    const postBaseFF = getActiveForceFields(this.baseSystems);
-    stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents, postBaseFF);
+    const postBaseFF = getActiveForceFields(this.baseSystems, this.settings.mode);
+    stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents, postBaseFF, this.map, combatRules);
     stepBeacons(this.beacons, dt);
     stepPaintedTargets(this.paintedTargets, dt);
 
@@ -1703,7 +1942,9 @@ export class MatchSimulation {
       this.colliders,
       dt,
       structureHooks,
-      postBaseFF
+      postBaseFF,
+      this.map,
+      combatRules
     );
 
     const allWeaponEvents: WeaponEvent[] = [...fireEvents, ...leadEvents, ...projEvents];
@@ -1711,22 +1952,65 @@ export class MatchSimulation {
 
     for (let i = 0; i < allWeaponEvents.length; i++) {
       const ev = allWeaponEvents[i];
-      if (ev.type === 'kill') {
+      if (ev.type === 'hit') {
+        if (ev.airshot && ev.attackerId !== ev.victimId) {
+          const attacker = this.getActorById(ev.attackerId);
+          if (attacker) {
+            attacker.midairHits = (attacker.midairHits ?? 0) + 1;
+            if (ev.weapon === 'discus') {
+              attacker.bluePlates = (attacker.bluePlates ?? 0) + 1;
+              if (this.settings.mode !== 'dm' && this.settings.mode !== 'rabbit') {
+                attacker.score = (attacker.score ?? 0) + 20;
+              }
+            }
+          }
+        }
+      } else if (ev.type === 'kill') {
         const attacker = this.getActorById(ev.attackerId);
         const victim = this.getActorById(ev.victimId);
+        const killedRabbit = Boolean(
+          this.settings.mode === 'rabbit' &&
+            victim &&
+            this.modeState.rabbitCarrierId === victim.id
+        );
         if (attacker && victim && attacker.id !== victim.id) {
-          attacker.kills += 1;
+          if (ev.teamkill) {
+            attacker.kills = Math.max(0, attacker.kills - 1);
+            attacker.score = Math.max(0, (attacker.score ?? 0) - 10);
+          } else {
+            attacker.kills += 1;
+            if (this.settings.mode === 'dm') {
+              attacker.score = attacker.kills;
+            } else if (this.settings.mode === 'rabbit') {
+              if (killedRabbit) {
+                attacker.score = (attacker.score ?? 0) + RABBIT_SCORING.KILL_RABBIT_BONUS;
+              }
+            } else {
+              attacker.score = (attacker.score ?? 0) + 10;
+            }
+          }
         }
         if (victim) {
           victim.repairKitTimer = 0;
           victim.controlledTurretId = null;
-          dropFlagForActor(this.ctf, victim, killDropEvents, this.colliders, postBaseFF);
+          this.dropAnyCarriedFlag(victim, killDropEvents, postBaseFF);
           this.spawnDeathDrop(victim);
         }
       } else if (ev.type === 'flag_concuss') {
         const victim = this.getActorById(ev.victimId);
         if (victim) {
-          concussFlagForActor(this.ctf, victim, killDropEvents, this.colliders, postBaseFF);
+          if (this.settings.mode === 'rabbit') {
+            if (this.modeState.rabbitCarrierId === victim.id) {
+              const dropped = this.dropAnyCarriedFlag(victim, killDropEvents, postBaseFF);
+              if (dropped) {
+                const rf = this.ctf.flags.crimson_talon;
+                rf.pickupLockoutId = victim.id;
+                rf.pickupLockoutTimer = 1.2;
+              }
+            }
+          } else {
+            concussFlagForActor(this.ctf, victim, killDropEvents, this.colliders, postBaseFF, this.map);
+          }
         }
       }
       outEvents.push({
@@ -1758,10 +2042,76 @@ export class MatchSimulation {
     }
 
     for (let i = 0; i < baseEvents.length; i++) {
+      const bev = baseEvents[i];
+      if (
+        bev.type === 'generator_down' ||
+        bev.type === 'radar_down' ||
+        bev.type === 'turret_down' ||
+        bev.type === 'terminal_down'
+      ) {
+        const attacker = bev.attackerId ? this.getActorById(bev.attackerId) : undefined;
+        if (attacker && attacker.team !== bev.team) {
+          attacker.genKills = (attacker.genKills ?? 0) + 1;
+          const pts =
+            bev.type === 'generator_down'
+              ? DND_SCORING.GENERATOR
+              : bev.type === 'radar_down'
+                ? DND_SCORING.RADAR
+                : bev.type === 'turret_down'
+                  ? DND_SCORING.TURRET
+                  : DND_SCORING.TERMINAL;
+          if (this.settings.mode !== 'dm' && this.settings.mode !== 'rabbit') {
+            attacker.score = (attacker.score ?? 0) + pts;
+          }
+        }
+        if (this.settings.mode === 'dnd') {
+          const structKey =
+            bev.type === 'generator_down'
+              ? `${bev.team}_gen`
+              : bev.type === 'radar_down'
+                ? `${bev.team}_radar`
+                : bev.type === 'turret_down'
+                  ? bev.turretId
+                  : bev.terminalId;
+          const cd = this.modeState.dndStructureCooldowns[structKey] ?? 0;
+          if (cd <= 0 && this.ctf.winner === null) {
+            const scoringTeam = getEnemyTeam(bev.team);
+            const pts =
+              bev.type === 'generator_down'
+                ? DND_SCORING.GENERATOR
+                : bev.type === 'radar_down'
+                  ? DND_SCORING.RADAR
+                  : bev.type === 'turret_down'
+                    ? DND_SCORING.TURRET
+                    : DND_SCORING.TERMINAL;
+            const kind =
+              bev.type === 'generator_down'
+                ? 'generator'
+                : bev.type === 'radar_down'
+                  ? 'radar'
+                  : bev.type === 'turret_down'
+                    ? 'turret'
+                    : 'terminal';
+            this.ctf.score[scoringTeam] += pts;
+            this.modeState.dndStructureCooldowns[structKey] = DND_SCORING.STRUCTURE_COOLDOWN_SEC;
+            outEvents.push({
+              ...this.nextEventBase(),
+              kind: 'mode',
+              event: {
+                type: 'dnd_structure_scored',
+                scoringTeam,
+                structureKind: kind,
+                points: pts,
+                newScore: this.ctf.score[scoringTeam],
+              },
+            });
+          }
+        }
+      }
       outEvents.push({
         ...this.nextEventBase(),
         kind: 'base',
-        event: baseEvents[i],
+        event: bev,
       });
     }
 
@@ -1773,23 +2123,343 @@ export class MatchSimulation {
       });
     }
 
-    const ctfEvents = stepCtf(
-      this.ctf,
-      this.actors,
-      dt,
-      this.colliders,
-      false,
-      getActiveForceFields(this.baseSystems)
-    );
-    for (let i = 0; i < ctfEvents.length; i++) {
-      outEvents.push({
-        ...this.nextEventBase(),
-        kind: 'ctf',
-        event: ctfEvents[i],
-      });
-    }
+    this.stepActiveMode(dt, postBaseFF, outEvents);
 
     this.recordPoseHistory();
     return outEvents;
+  }
+
+  private declareModeWinner(
+    winnerTeam: Team | 'draw',
+    winnerActorId: string | null,
+    winnerActorName: string | null,
+    outEvents: SimEvent[]
+  ): void {
+    this.ctf.winner = winnerTeam;
+    this.modeState.winnerActorId = winnerActorId;
+    this.modeState.winnerActorName = winnerActorName;
+    outEvents.push({
+      ...this.nextEventBase(),
+      kind: 'mode',
+      event: {
+        type: 'mode_match_end',
+        mode: this.settings.mode,
+        winnerTeam,
+        winnerActorId,
+        winnerActorName,
+      },
+    });
+    outEvents.push({
+      ...this.nextEventBase(),
+      kind: 'ctf',
+      event: { type: 'match_end', winner: winnerTeam },
+    });
+  }
+
+  private stepActiveMode(
+    dt: number,
+    activeFF: { crimson_talon: boolean; azure_spire: boolean },
+    outEvents: SimEvent[]
+  ): void {
+    if (this.ctf.winner !== null) return;
+    const mode = this.settings.mode;
+
+    if (mode === 'ctf') {
+      const ctfEvents = stepCtf(
+        this.ctf,
+        this.actors,
+        dt,
+        this.colliders,
+        false,
+        activeFF,
+        this.map,
+        this.settings.scoreLimit
+      );
+      for (let i = 0; i < ctfEvents.length; i++) {
+        outEvents.push({
+          ...this.nextEventBase(),
+          kind: 'ctf',
+          event: ctfEvents[i],
+        });
+      }
+      return;
+    }
+
+    // Time-Trial mode
+    if (mode === 'time_trial') {
+      const tt = this.modeState.timeTrial;
+      const runner = this.actors.find((a) => a.controller === 'human' && a.alive) ?? this.actors.find((a) => a.alive);
+      if (!runner || tt.finished) return;
+      const gates = this.map.skiGates;
+      if (tt.started) {
+        tt.elapsedSec += dt;
+        const spd = Math.hypot(runner.vel.x, runner.vel.z);
+        if (spd > tt.peakSpeedMs) tt.peakSpeedMs = spd;
+        tt.speedSumMs += spd;
+        tt.speedSamples += 1;
+      }
+      const nextGate = gates[tt.nextGateIndex];
+      if (nextGate) {
+        const dist = Math.hypot(
+          runner.pos.x - nextGate.pos.x,
+          runner.pos.y + 1.0 - nextGate.pos.y,
+          runner.pos.z - nextGate.pos.z
+        );
+        if (dist <= nextGate.radius) {
+          if (tt.nextGateIndex === 0) {
+            tt.started = true;
+            tt.elapsedSec = 0;
+            tt.splitTimes = [0];
+          } else {
+            tt.splitTimes.push(tt.elapsedSec);
+          }
+          outEvents.push({
+            ...this.nextEventBase(),
+            kind: 'mode',
+            event: {
+              type: 'time_trial_gate',
+              gateIndex: tt.nextGateIndex,
+              totalGates: gates.length,
+              elapsedSec: tt.elapsedSec,
+            },
+          });
+          tt.nextGateIndex += 1;
+          if (tt.nextGateIndex >= gates.length) {
+            tt.finished = true;
+            tt.medal = computeTimeTrialMedal(tt.elapsedSec, this.map.timeTrialParSec);
+            outEvents.push({
+              ...this.nextEventBase(),
+              kind: 'mode',
+              event: {
+                type: 'time_trial_finish',
+                elapsedSec: tt.elapsedSec,
+                medal: tt.medal,
+                peakSpeedMs: tt.peakSpeedMs,
+              },
+            });
+            this.declareModeWinner(runner.team, runner.id, runner.name, outEvents);
+          }
+        }
+      }
+      return;
+    }
+
+    // Shared countdown for Rabbit, C&H, D&D, DM
+    this.ctf.matchTimeRemaining = Math.max(0, this.ctf.matchTimeRemaining - dt);
+
+    if (mode === 'rabbit') {
+      const rf = this.ctf.flags.crimson_talon;
+      if (rf.status === 'CARRIED') {
+        const carrier = rf.carrierId ? this.getActorById(rf.carrierId) : undefined;
+        if (!carrier || !carrier.alive) {
+          if (carrier) {
+            this.dropAnyCarriedFlag(carrier, [], activeFF);
+          } else {
+            returnFlagToBase(rf);
+            this.modeState.rabbitCarrierId = null;
+          }
+        } else {
+          this.modeState.rabbitCarrierId = carrier.id;
+          rf.pos.x = carrier.pos.x;
+          rf.pos.y = carrier.pos.y + 2.3;
+          rf.pos.z = carrier.pos.z;
+          this.modeState.rabbitScoreAccumSec += dt;
+          while (this.modeState.rabbitScoreAccumSec >= RABBIT_SCORING.HOLD_TICK_INTERVAL_SEC) {
+            this.modeState.rabbitScoreAccumSec -= RABBIT_SCORING.HOLD_TICK_INTERVAL_SEC;
+            carrier.score = (carrier.score ?? 0) + 1;
+          }
+        }
+      } else if (rf.status === 'DROPPED') {
+        this.modeState.rabbitCarrierId = null;
+        const expired = stepDroppedFlagPhysics(rf, dt, this.colliders, activeFF, this.map);
+        if (expired) {
+          returnFlagToBase(rf);
+          outEvents.push({
+            ...this.nextEventBase(),
+            kind: 'mode',
+            event: { type: 'rabbit_return' },
+          });
+        }
+      } else {
+        this.modeState.rabbitCarrierId = null;
+      }
+
+      // Check Rabbit pickup if flag is loose
+      if (rf.status !== 'CARRIED') {
+        for (let i = 0; i < this.actors.length; i++) {
+          const a = this.actors[i];
+          if (!a.alive) continue;
+          const lockedOut =
+            rf.status === 'DROPPED' &&
+            rf.pickupLockoutId === a.id &&
+            (rf.pickupLockoutTimer ?? 0) > 0;
+          if (lockedOut) continue;
+          const d = Math.hypot(a.pos.x - rf.pos.x, a.pos.y + 1.0 - rf.pos.y, a.pos.z - rf.pos.z);
+          if (d <= CTF.FLAG_TOUCH_RADIUS) {
+            rf.status = 'CARRIED';
+            rf.carrierId = a.id;
+            rf.dropTimer = 0;
+            this.modeState.rabbitCarrierId = a.id;
+            this.modeState.rabbitScoreAccumSec = 0;
+            outEvents.push({
+              ...this.nextEventBase(),
+              kind: 'mode',
+              event: { type: 'rabbit_grab', actorId: a.id, actorName: a.name, team: a.team },
+            });
+            break;
+          }
+        }
+      }
+
+      // Check Rabbit score limit or timeout
+      let leader: ActorState | null = null;
+      for (let i = 0; i < this.actors.length; i++) {
+        const a = this.actors[i];
+        if (!leader || (a.score ?? 0) > (leader.score ?? 0)) {
+          leader = a;
+        }
+      }
+      if (leader && (leader.score ?? 0) >= this.settings.scoreLimit) {
+        this.declareModeWinner(leader.team, leader.id, leader.name, outEvents);
+        return;
+      }
+      if (this.ctf.matchTimeRemaining <= 0) {
+        if (leader && (leader.score ?? 0) > 0) {
+          this.declareModeWinner(leader.team, leader.id, leader.name, outEvents);
+        } else {
+          this.declareModeWinner('draw', null, null, outEvents);
+        }
+      }
+      return;
+    }
+
+    if (mode === 'cnh') {
+      const cps = this.modeState.controlPoints;
+      let ctOwned = 0;
+      let asOwned = 0;
+      for (let i = 0; i < cps.length; i++) {
+        const cp = cps[i];
+        if (cp.flipCooldown > 0) cp.flipCooldown = Math.max(0, cp.flipCooldown - dt);
+        if (cp.flipCooldown <= 0) {
+          for (let a = 0; a < this.actors.length; a++) {
+            const actor = this.actors[a];
+            if (!actor.alive || cp.owner === actor.team) continue;
+            const hd = Math.hypot(actor.pos.x - cp.pos.x, actor.pos.z - cp.pos.z);
+            if (hd <= cp.captureRadius && Math.abs(actor.pos.y - cp.pos.y) <= 4.5) {
+              cp.owner = actor.team;
+              cp.flipCooldown = 2.0;
+              actor.score = (actor.score ?? 0) + 25;
+              outEvents.push({
+                ...this.nextEventBase(),
+                kind: 'mode',
+                event: {
+                  type: 'control_point_captured',
+                  cpId: cp.id,
+                  label: cp.label,
+                  team: actor.team,
+                  actorId: actor.id,
+                  actorName: actor.name,
+                },
+              });
+              break;
+            }
+          }
+        }
+        if (cp.owner === 'crimson_talon') ctOwned += 1;
+        else if (cp.owner === 'azure_spire') asOwned += 1;
+      }
+
+      const ctRate = ctOwned + (cps.length > 0 && ctOwned === cps.length ? 1 : 0);
+      const asRate = asOwned + (cps.length > 0 && asOwned === cps.length ? 1 : 0);
+      this.modeState.cnhAccum.crimson_talon += ctRate * dt;
+      this.modeState.cnhAccum.azure_spire += asRate * dt;
+      if (this.modeState.cnhAccum.crimson_talon >= 1.0) {
+        const add = Math.floor(this.modeState.cnhAccum.crimson_talon);
+        this.modeState.cnhAccum.crimson_talon -= add;
+        this.ctf.score.crimson_talon += add;
+      }
+      if (this.modeState.cnhAccum.azure_spire >= 1.0) {
+        const add = Math.floor(this.modeState.cnhAccum.azure_spire);
+        this.modeState.cnhAccum.azure_spire -= add;
+        this.ctf.score.azure_spire += add;
+      }
+      if (this.ctf.score.crimson_talon >= this.settings.scoreLimit) {
+        this.declareModeWinner('crimson_talon', null, null, outEvents);
+        return;
+      }
+      if (this.ctf.score.azure_spire >= this.settings.scoreLimit) {
+        this.declareModeWinner('azure_spire', null, null, outEvents);
+        return;
+      }
+      if (this.ctf.matchTimeRemaining <= 0) {
+        const w: Team | 'draw' =
+          this.ctf.score.crimson_talon > this.ctf.score.azure_spire
+            ? 'crimson_talon'
+            : this.ctf.score.azure_spire > this.ctf.score.crimson_talon
+              ? 'azure_spire'
+              : 'draw';
+        this.declareModeWinner(w, null, null, outEvents);
+      }
+      return;
+    }
+
+    if (mode === 'dnd') {
+      for (const k of Object.keys(this.modeState.dndStructureCooldowns)) {
+        const next = Math.max(0, this.modeState.dndStructureCooldowns[k] - dt);
+        if (next <= 0) delete this.modeState.dndStructureCooldowns[k];
+        else this.modeState.dndStructureCooldowns[k] = next;
+      }
+      const teams: Team[] = ['crimson_talon', 'azure_spire'];
+      for (let t = 0; t < teams.length; t++) {
+        const defending = teams[t];
+        const attacking = getEnemyTeam(defending);
+        if (!this.baseSystems.teams[defending].generator.online) {
+          this.modeState.dndBleedAccum[attacking] += dt;
+          while (this.modeState.dndBleedAccum[attacking] >= DND_SCORING.GEN_DOWN_BLEED_INTERVAL_SEC) {
+            this.modeState.dndBleedAccum[attacking] -= DND_SCORING.GEN_DOWN_BLEED_INTERVAL_SEC;
+            this.ctf.score[attacking] += 1;
+          }
+        }
+      }
+      if (this.ctf.score.crimson_talon >= this.settings.scoreLimit) {
+        this.declareModeWinner('crimson_talon', null, null, outEvents);
+        return;
+      }
+      if (this.ctf.score.azure_spire >= this.settings.scoreLimit) {
+        this.declareModeWinner('azure_spire', null, null, outEvents);
+        return;
+      }
+      if (this.ctf.matchTimeRemaining <= 0) {
+        const w: Team | 'draw' =
+          this.ctf.score.crimson_talon > this.ctf.score.azure_spire
+            ? 'crimson_talon'
+            : this.ctf.score.azure_spire > this.ctf.score.crimson_talon
+              ? 'azure_spire'
+              : 'draw';
+        this.declareModeWinner(w, null, null, outEvents);
+      }
+      return;
+    }
+
+    if (mode === 'dm') {
+      let leader: ActorState | null = null;
+      for (let i = 0; i < this.actors.length; i++) {
+        const a = this.actors[i];
+        if (!leader || a.kills > leader.kills) {
+          leader = a;
+        }
+      }
+      if (leader && leader.kills >= this.settings.scoreLimit) {
+        this.declareModeWinner(leader.team, leader.id, leader.name, outEvents);
+        return;
+      }
+      if (this.ctf.matchTimeRemaining <= 0) {
+        if (leader && leader.kills > 0) {
+          this.declareModeWinner(leader.team, leader.id, leader.name, outEvents);
+        } else {
+          this.declareModeWinner('draw', null, null, outEvents);
+        }
+      }
+    }
   }
 }

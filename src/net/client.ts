@@ -1,9 +1,14 @@
 import type { SimEvent } from '../game/sim';
 import type {
-  NetConnectionState,
-  PlayerCommand,
   ArmorClassId,
+  BotDifficulty,
+  GameModeId,
+  MapId,
+  MatchSettings,
+  MatchSummaryPayload,
+  NetConnectionState,
   PackId,
+  PlayerCommand,
   QuickCommKey,
   RoomPrivacy,
   RoomSummary,
@@ -27,11 +32,15 @@ import { BrowserWebSocketTransport, type INetTransport } from './transport';
 
 export interface RoomJoinedPayload {
   room: RoomSummary;
-  localActorId: string;
+  localActorId: string | null;
   localSlotId: number;
+  isSpectator?: boolean;
+  settings?: MatchSettings;
   roster: RosterEntry[];
   seed: number;
 }
+
+export type NetChatPayload = Extract<ServerControlMessage, { type: 'chat' }>;
 
 export interface NetClientCallbacks {
   onStateChange?: (state: NetConnectionState, reason?: string) => void;
@@ -40,6 +49,8 @@ export interface NetClientCallbacks {
   onRosterUpdate?: (roster: RosterEntry[], room?: RoomSummary) => void;
   onRejoined?: (payload: RoomJoinedPayload) => void;
   onRoomList?: (rooms: RoomSummary[]) => void;
+  onChat?: (msg: NetChatPayload) => void;
+  onMatchSummary?: (summary: MatchSummaryPayload) => void;
   onError?: (code: string, message: string) => void;
 }
 
@@ -289,6 +300,8 @@ export class NetClient {
           room: msg.room,
           localActorId: msg.localActorId,
           localSlotId: msg.localSlotId,
+          isSpectator: msg.isSpectator,
+          settings: msg.settings,
           roster: msg.roster,
           seed: msg.seed,
         };
@@ -309,6 +322,14 @@ export class NetClient {
       }
       case 'sim_events': {
         this.callbacks.onSimEvents?.(msg.events);
+        break;
+      }
+      case 'chat': {
+        this.callbacks.onChat?.(msg);
+        break;
+      }
+      case 'match_summary': {
+        this.callbacks.onMatchSummary?.(msg.summary);
         break;
       }
       case 'pong': {
@@ -405,6 +426,13 @@ export class NetClient {
     name?: string;
     privacy: RoomPrivacy;
     botBackfill: boolean;
+    mapId?: MapId;
+    mode?: GameModeId;
+    teamSize?: number;
+    botDifficulty?: BotDifficulty;
+    scoreLimit?: number;
+    timeLimitSec?: number;
+    friendlyFire?: boolean;
   }): Promise<RoomJoinedPayload> {
     if (!this.transport || this.transport.readyState !== 'open') {
       throw new Error('Not connected');
@@ -420,6 +448,13 @@ export class NetClient {
         name: opts.name,
         privacy: opts.privacy,
         botBackfill: opts.botBackfill,
+        mapId: opts.mapId,
+        mode: opts.mode,
+        teamSize: opts.teamSize,
+        botDifficulty: opts.botDifficulty,
+        scoreLimit: opts.scoreLimit,
+        timeLimitSec: opts.timeLimitSec,
+        friendlyFire: opts.friendlyFire,
       });
     });
   }
@@ -428,6 +463,7 @@ export class NetClient {
     code?: string;
     quickPlay?: boolean;
     preferredTeam?: Team;
+    spectator?: boolean;
   }): Promise<RoomJoinedPayload> {
     if (!this.transport || this.transport.readyState !== 'open') {
       throw new Error('Not connected');
@@ -443,6 +479,7 @@ export class NetClient {
         code: opts.code,
         quickPlay: opts.quickPlay,
         preferredTeam: opts.preferredTeam,
+        spectator: opts.spectator,
       });
     });
   }
@@ -474,6 +511,16 @@ export class NetClient {
 
   sendKOut(): void {
     this.sendControl({ type: 'k_out' });
+  }
+
+  sendChat(scope: 'all' | 'team', text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.sendControl({ type: 'chat', scope, text: trimmed.slice(0, 160) });
+  }
+
+  sendSpectateToggle(spectate: boolean): void {
+    this.sendControl({ type: 'spectate_toggle', spectate });
   }
 
   sendInputPacket(commands: readonly PlayerCommand[]): void {

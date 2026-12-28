@@ -384,6 +384,13 @@ export function createStarcrestServer(
             name: msg.name,
             privacy: msg.privacy,
             botBackfill: msg.botBackfill,
+            mapId: msg.mapId,
+            mode: msg.mode,
+            teamSize: msg.teamSize,
+            botDifficulty: msg.botDifficulty,
+            scoreLimit: msg.scoreLimit,
+            timeLimitSec: msg.timeLimitSec,
+            friendlyFire: msg.friendlyFire,
           });
           if (!created.ok) {
             session.sendJson({
@@ -438,17 +445,25 @@ export function createStarcrestServer(
             return;
           }
 
-          if (target.isFull()) {
+          if (!msg.spectator && target.isFull()) {
             session.sendJson({
               type: 'error',
               code: 'ROOM_FULL',
-              message: 'Room is full (10/10 players).',
+              message: 'Room is full.',
+            });
+            return;
+          }
+          if (msg.spectator && target.isSpectatorsFull()) {
+            session.sendJson({
+              type: 'error',
+              code: 'SPECTATORS_FULL',
+              message: 'Spectator slots are full (8/8).',
             });
             return;
           }
 
           leaveCurrentRoom();
-          const joined = target.addClient(session, msg.preferredTeam);
+          const joined = target.addClient(session, msg.preferredTeam, Boolean(msg.spectator));
           if (!joined.ok) {
             session.sendJson({
               type: 'error',
@@ -492,6 +507,16 @@ export function createStarcrestServer(
         case 'k_out': {
           if (!session.room) return;
           session.room.handleKOut(session.clientId);
+          break;
+        }
+        case 'chat': {
+          if (!session.room) return;
+          session.room.handleChat(session.clientId, msg.scope, msg.text);
+          break;
+        }
+        case 'spectate_toggle': {
+          if (!session.room) return;
+          session.room.handleSpectateToggle(session.clientId, msg.spectate);
           break;
         }
         case 'ping': {

@@ -1,21 +1,21 @@
 import {
-  BASES,
   CTF,
   getActorMaxAmmo,
   getActorMaxBeltGrenades,
   getActorMaxEnergy,
   getActorMaxMines,
-  MIDFIELD_STATION,
   REPAIR_KIT,
   WEAPON_ORDER,
 } from './config';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { MODE_META, type CombatRulesContext } from './modes';
 import { isColliderSolidForTeam } from './physics';
-import { getHeight } from './terrain';
 import type {
   ActiveForceFields,
   ActorState,
   BeaconState,
   DeployableState,
+  GameModeId,
   ProjectileState,
   Team,
   Vec3,
@@ -132,8 +132,8 @@ function wrapAngle(a: number): number {
   return out;
 }
 
-function createTeamSystems(team: Team): TeamBaseSystems {
-  const cfg = BASES[team];
+function createTeamSystems(team: Team, map: MapDefinition = DEFAULT_MAP): TeamBaseSystems {
+  const cfg = map.bases[team];
   const defaultYaw = team === 'crimson_talon' ? 0 : Math.PI;
   return {
     team,
@@ -224,16 +224,16 @@ function createTeamSystems(team: Team): TeamBaseSystems {
   };
 }
 
-export function createBaseSystemsState(): BaseSystemsState {
+export function createBaseSystemsState(map: MapDefinition = DEFAULT_MAP): BaseSystemsState {
   return {
     teams: {
-      crimson_talon: createTeamSystems('crimson_talon'),
-      azure_spire: createTeamSystems('azure_spire'),
+      crimson_talon: createTeamSystems('crimson_talon', map),
+      azure_spire: createTeamSystems('azure_spire', map),
     },
     midfieldTerminal: {
       id: 'midfield_terminal',
       team: 'neutral',
-      pos: cloneVec(MIDFIELD_STATION),
+      pos: cloneVec(map.midfieldStation),
       powered: true,
       health: TERMINAL_MAX_HP,
       maxHealth: TERMINAL_MAX_HP,
@@ -242,7 +242,13 @@ export function createBaseSystemsState(): BaseSystemsState {
   };
 }
 
-export function getActiveForceFields(state: BaseSystemsState): ActiveForceFields {
+export function getActiveForceFields(
+  state: BaseSystemsState,
+  mode: CombatRulesContext['mode'] = 'ctf'
+): ActiveForceFields {
+  if (mode && !MODE_META[mode].usesBaseSystems) {
+    return { crimson_talon: false, azure_spire: false };
+  }
   return {
     crimson_talon: state.teams.crimson_talon.generator.online,
     azure_spire: state.teams.azure_spire.generator.online,
@@ -278,14 +284,20 @@ export function getTeamRadarRange(state: BaseSystemsState, team: Team): number {
 export function findActorTerminal(
   state: BaseSystemsState,
   actor: ActorState,
-  deployables?: readonly DeployableState[]
+  deployables?: readonly DeployableState[],
+  allowAnyTeamTerminals = false
 ): { terminal: InventoryTerminalState; powered: boolean } | null {
-  const teamTerms = state.teams[actor.team].terminals;
-  for (let i = 0; i < teamTerms.length; i++) {
-    const term = teamTerms[i];
-    const hDist = Math.hypot(actor.pos.x - term.pos.x, actor.pos.z - term.pos.z);
-    if (hDist <= TERMINAL_HORIZ_RADIUS && Math.abs(actor.pos.y - term.pos.y) <= TERMINAL_VERT_TOLERANCE) {
-      return { terminal: term, powered: term.powered };
+  const checkTeams: Team[] = allowAnyTeamTerminals
+    ? ['crimson_talon', 'azure_spire']
+    : [actor.team];
+  for (let t = 0; t < checkTeams.length; t++) {
+    const teamTerms = state.teams[checkTeams[t]].terminals;
+    for (let i = 0; i < teamTerms.length; i++) {
+      const term = teamTerms[i];
+      const hDist = Math.hypot(actor.pos.x - term.pos.x, actor.pos.z - term.pos.z);
+      if (hDist <= TERMINAL_HORIZ_RADIUS && Math.abs(actor.pos.y - term.pos.y) <= TERMINAL_VERT_TOLERANCE) {
+        return { terminal: term, powered: allowAnyTeamTerminals ? true : term.powered };
+      }
     }
   }
   const mid = state.midfieldTerminal;
@@ -326,10 +338,11 @@ export function findActorTerminal(
 export function canActorSwapLoadout(
   state: BaseSystemsState,
   actor: ActorState,
-  deployables?: readonly DeployableState[]
+  deployables?: readonly DeployableState[],
+  allowAnyTeamTerminals = false
 ): boolean {
   if (!actor.alive) return true;
-  const hit = findActorTerminal(state, actor, deployables);
+  const hit = findActorTerminal(state, actor, deployables, allowAnyTeamTerminals);
   return hit !== null && hit.powered;
 }
 
@@ -516,7 +529,8 @@ function hasLineOfSight(
   to: Vec3,
   colliders: WorldColliders,
   team?: Team,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -530,7 +544,7 @@ function hasLineOfSight(
     const x = from.x + dx * t;
     const y = from.y + dy * t;
     const z = from.z + dz * t;
-    if (y <= getHeight(x, z) + 0.25) return false;
+    if (y <= map.getHeight(x, z) + 0.25) return false;
     for (let b = 0; b < colliders.boxes.length; b++) {
       const box = colliders.boxes[b];
       if (!isColliderSolidForTeam(box, team, activeForceFields)) continue;
@@ -556,6 +570,7 @@ export interface TacticalHooksExtra {
   weaponEvents?: WeaponEvent[];
   checkMineShot?: StructureDamageHooks['checkMineShot'];
   getBeaconDamageMult?: StructureDamageHooks['getBeaconDamageMult'];
+  mode?: GameModeId;
 }
 
 export function createStructureDamageHooks(
@@ -563,10 +578,11 @@ export function createStructureDamageHooks(
   baseEvents: BaseSystemEvent[],
   extra?: TacticalHooksExtra
 ): StructureDamageHooks {
+  const usesBase = extra?.mode ? MODE_META[extra.mode].usesBaseSystems : true;
   return {
     onExplosion: (pos, radius, baseDamage, structureMult, attackerId, attackerTeam) => {
       const colliders = extra?.colliders;
-      const activeFF = colliders ? getActiveForceFields(state) : undefined;
+      const activeFF = colliders ? getActiveForceFields(state, extra?.mode) : undefined;
       const hasClearBlastLos = (targetX: number, targetY: number, targetZ: number): boolean => {
         if (!colliders) return true;
         const dx = targetX - pos.x;
@@ -591,7 +607,7 @@ export function createStructureDamageHooks(
         );
       };
 
-      const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
+      const teamIds: Team[] = usesBase ? ['crimson_talon', 'azure_spire'] : [];
       for (let t = 0; t < teamIds.length; t++) {
         const team = teamIds[t];
         if (team === attackerTeam) continue; // No friendly fire on own base structures
@@ -730,7 +746,7 @@ export function createStructureDamageHooks(
       };
 
       let best: StructureHitResult | null = null;
-      const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
+      const teamIds: Team[] = usesBase ? ['crimson_talon', 'azure_spire'] : [];
       for (let t = 0; t < teamIds.length; t++) {
         const team = teamIds[t];
         if (team === attackerTeam) continue;
@@ -790,6 +806,9 @@ export function createStructureDamageHooks(
     },
 
     applyStructureHit: (hit, damage, attackerId) => {
+      if (!usesBase && hit.targetKind !== 'deployable' && hit.targetKind !== 'beacon') {
+        return;
+      }
       if (hit.targetKind === 'generator') {
         damageGenerator(state, hit.team, damage, attackerId, baseEvents);
       } else if (hit.targetKind === 'turret' && hit.turretIndex !== undefined) {
@@ -906,7 +925,9 @@ export function stepBaseSystems(
   dt: number,
   weaponEvents: WeaponEvent[],
   deployables?: readonly DeployableState[],
-  pilotedTurretIds?: ReadonlySet<string>
+  pilotedTurretIds?: ReadonlySet<string>,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): BaseSystemEvent[] {
   const baseEvents: BaseSystemEvent[] = [];
   const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
@@ -932,7 +953,8 @@ export function stepBaseSystems(
     actor.atTerminalPowered = false;
     if (!actor.alive) continue;
 
-    const hit = findActorTerminal(state, actor, deployables);
+    const ffaMode = Boolean(rules?.mode && !MODE_META[rules.mode].usesBaseSystems);
+    const hit = findActorTerminal(state, actor, deployables, ffaMode);
     if (!hit) continue;
 
     actor.atTerminal = true;
@@ -988,7 +1010,10 @@ export function stepBaseSystems(
   }
 
   // 3. Step Watchtower & Indoor Gen-Room Auto-Defense Turrets
-  const activeFF = getActiveForceFields(state);
+  if (rules?.mode && !MODE_META[rules.mode].usesBaseSystems) {
+    return baseEvents;
+  }
+  const activeFF = getActiveForceFields(state, rules?.mode);
   for (let t = 0; t < teamIds.length; t++) {
     const team = teamIds[t];
     const sys = state.teams[team];
@@ -1023,7 +1048,7 @@ export function stepBaseSystems(
           targetPos.z - muzzleOrigin.z
         );
         if (dist >= bestDist) continue;
-        if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF)) continue;
+        if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF, map)) continue;
         bestDist = dist;
         bestTarget = enemy;
       }

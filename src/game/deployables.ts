@@ -1,16 +1,15 @@
 import {
   ARMOR_CLASSES,
-  BASES,
   getActorMaxAmmo,
   getActorMaxBeltGrenades,
   getActorMaxMines,
-  MAP,
   PHYSICS,
   WEAPON_ORDER,
 } from './config';
 import type { BaseSystemsState } from './baseSystems';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { areActorsHostile, canDamageActor, type CombatRulesContext } from './modes';
 import { applyRadialImpulse } from './physics';
-import { getHeight, getNormal } from './terrain';
 import type {
   ActiveForceFields,
   ActorState,
@@ -113,7 +112,8 @@ function hasDeployableLos(
   to: Vec3,
   colliders: WorldColliders,
   team?: Team,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -128,7 +128,7 @@ function hasDeployableLos(
     const x = from.x + dx * t;
     const y = from.y + dy * t;
     const z = from.z + dz * t;
-    if (y <= getHeight(x, z) + 0.25) return false;
+    if (y <= map.getHeight(x, z) + 0.25) return false;
   }
   return true;
 }
@@ -210,6 +210,7 @@ export function detonateMine(
     attackerTeam?: Team;
     weapon?: WeaponId;
     visited?: Set<number>;
+    rules?: CombatRulesContext;
   }
 ): void {
   if (!mine.active) return;
@@ -250,8 +251,9 @@ export function detonateMine(
     const target = actors[i];
     if (!target.alive) continue;
     const isSelf = target.id === attackerId;
-    const isEnemy = target.team !== attackerTeam;
-    if (!isSelf && !isEnemy) continue;
+    const rules = opts?.rules;
+    const isEnemy = !isSelf && areActorsHostile({ id: attackerId, team: attackerTeam }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null);
+    if (!canDamageActor({ id: attackerId, team: attackerTeam }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
 
     const impScale = (ARMOR_CLASSES[target.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
     const falloff = applyRadialImpulse(
@@ -278,7 +280,8 @@ export function detonateMine(
         blastPos,
         blastPos,
         false,
-        mineDisc && isEnemy
+        mineDisc && isEnemy,
+        rules
       );
     }
   }
@@ -301,6 +304,7 @@ export function detonateMine(
         attackerTeam,
         weapon,
         visited,
+        rules: opts?.rules,
       });
     }
   }
@@ -313,7 +317,9 @@ export function stepMines(
   dt: number,
   hooks: StructureDamageHooks | undefined,
   events: WeaponEvent[],
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): void {
   if (mines.length === 0) return;
 
@@ -334,12 +340,12 @@ export function stepMines(
       m.pos.z += m.vel.z * dt;
 
       // Clamp to hard boundary
-      if (Math.abs(m.pos.x) > MAP.HARD_BOUNDARY) {
-        m.pos.x = Math.sign(m.pos.x) * MAP.HARD_BOUNDARY;
+      if (Math.abs(m.pos.x) > map.hardBoundary) {
+        m.pos.x = Math.sign(m.pos.x) * map.hardBoundary;
         m.vel.x *= -0.3;
       }
-      if (Math.abs(m.pos.z) > MAP.HARD_BOUNDARY) {
-        m.pos.z = Math.sign(m.pos.z) * MAP.HARD_BOUNDARY;
+      if (Math.abs(m.pos.z) > map.hardBoundary) {
+        m.pos.z = Math.sign(m.pos.z) * map.hardBoundary;
         m.vel.z *= -0.3;
       }
 
@@ -362,7 +368,7 @@ export function stepMines(
           m.vel.z = (m.vel.z - 2 * vn * hit.normal.z) * 0.35;
         }
       } else {
-        const gy = getHeight(m.pos.x, m.pos.z);
+        const gy = map.getHeight(m.pos.x, m.pos.z);
         if (m.pos.y <= gy + 0.06) {
           m.pos.y = gy + 0.06;
           m.vel.x = 0;
@@ -386,7 +392,8 @@ export function stepMines(
     if (m.armed && m.active) {
       for (let j = 0; j < actors.length; j++) {
         const a = actors[j];
-        if (!a.alive || a.team === m.team) continue;
+        if (!a.alive) continue;
+        if (!areActorsHostile({ id: m.ownerId, team: m.team }, a, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null)) continue;
         const d = Math.hypot(
           a.pos.x - m.pos.x,
           (a.pos.y + 0.9) - m.pos.y,
@@ -398,6 +405,7 @@ export function stepMines(
             attackerId: m.ownerId,
             attackerTeam: m.team,
             weapon: 'grenade',
+            rules,
           });
           break;
         }
@@ -429,7 +437,8 @@ export function checkMineShotDetonation(
   colliders: WorldColliders,
   hooks: StructureDamageHooks | undefined,
   events: WeaponEvent[],
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  rules?: CombatRulesContext
 ): { t: number; point: Vec3 } | null {
   let bestMine: MineState | null = null;
   let bestT = Infinity;
@@ -453,6 +462,7 @@ export function checkMineShotDetonation(
     attackerId: shooterId,
     attackerTeam: shooterTeam,
     weapon,
+    rules,
   });
   return { t: bestT, point: bestPoint };
 }
@@ -463,7 +473,8 @@ export function tryPlaceBeacon(
   beacons: BeaconState[],
   colliders: WorldColliders,
   nextId: { value: number },
-  events: WeaponEvent[]
+  events: WeaponEvent[],
+  map: MapDefinition = DEFAULT_MAP
 ): BeaconState | null {
   if (!actor.alive || actor.beacons <= 0 || actor.beaconCooldown > 0) return null;
 
@@ -507,15 +518,15 @@ export function tryPlaceBeacon(
   if (!hitPos) {
     const fx = actor.pos.x + dir.x * 2.2;
     const fz = actor.pos.z + dir.z * 2.2;
-    const gy = getHeight(fx, fz);
+    const gy = map.getHeight(fx, fz);
     if (Math.abs(actor.pos.y - gy) <= 3.5) {
       hitPos = { x: fx, y: gy + 0.05, z: fz };
-      hitNormal = getNormal(fx, fz);
+      hitNormal = map.getNormal(fx, fz);
     }
   }
 
   if (!hitPos) return null;
-  if (Math.abs(hitPos.x) > MAP.SOFT_BOUNDARY || Math.abs(hitPos.z) > MAP.SOFT_BOUNDARY) {
+  if (Math.abs(hitPos.x) > map.softBoundary || Math.abs(hitPos.z) > map.softBoundary) {
     return null;
   }
 
@@ -599,7 +610,8 @@ export function findDeploySurface(
   aimDir: Vec3,
   colliders: WorldColliders,
   _baseSystems: BaseSystemsState,
-  deployables: readonly DeployableState[]
+  deployables: readonly DeployableState[],
+  map: MapDefinition = DEFAULT_MAP
 ): { ok: true; pos: Vec3; normal: Vec3 } | { ok: false; reason: string } {
   const maxRange = 10.0;
   const norm = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
@@ -643,10 +655,10 @@ export function findDeploySurface(
     const horizLen = Math.hypot(dir.x, dir.z) || 1;
     const fx = actor.pos.x + (dir.x / horizLen) * 2.6;
     const fz = actor.pos.z + (dir.z / horizLen) * 2.6;
-    const gy = getHeight(fx, fz);
+    const gy = map.getHeight(fx, fz);
     if (Math.abs(actor.pos.y - gy) <= 3.0) {
       hitPos = { x: fx, y: gy, z: fz };
-      hitNormal = getNormal(fx, fz);
+      hitNormal = map.getNormal(fx, fz);
     }
   }
 
@@ -656,12 +668,12 @@ export function findDeploySurface(
   if (hitNormal.y < 0.82) {
     return { ok: false, reason: 'SURFACE TOO STEEP TO DEPLOY' };
   }
-  if (Math.abs(hitPos.x) > MAP.SOFT_BOUNDARY || Math.abs(hitPos.z) > MAP.SOFT_BOUNDARY) {
+  if (Math.abs(hitPos.x) > map.softBoundary || Math.abs(hitPos.z) > map.softBoundary) {
     return { ok: false, reason: 'CANNOT DEPLOY OUT OF BOUNDS' };
   }
 
   // Clearance >= 4.0m from both flag stands
-  const stands = [BASES.crimson_talon.flagStand, BASES.azure_spire.flagStand];
+  const stands = [map.bases.crimson_talon.flagStand, map.bases.azure_spire.flagStand];
   for (let i = 0; i < stands.length; i++) {
     const st = stands[i];
     if (Math.hypot(hitPos.x - st.x, hitPos.y - st.y, hitPos.z - st.z) < 4.0) {
@@ -688,7 +700,8 @@ export function tryDeployPack(
   colliders: WorldColliders,
   baseSystems: BaseSystemsState,
   nextId: { value: number },
-  events: WeaponEvent[]
+  events: WeaponEvent[],
+  map: MapDefinition = DEFAULT_MAP
 ): DeployableState | null {
   if (!actor.alive) return null;
   const kind = packToDeployableKind(actor.pack);
@@ -703,7 +716,7 @@ export function tryDeployPack(
     return null;
   }
 
-  const surf = findDeploySurface(actor, aimDir, colliders, baseSystems, deployables);
+  const surf = findDeploySurface(actor, aimDir, colliders, baseSystems, deployables, map);
   if (!surf.ok) {
     events.push({
       type: 'deploy_fail',
@@ -794,7 +807,9 @@ export function stepDeployables(
   colliders: WorldColliders,
   dt: number,
   events: WeaponEvent[],
-  pilotedTurretIds?: ReadonlySet<string>
+  pilotedTurretIds?: ReadonlySet<string>,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): void {
   if (deployables.length === 0) return;
 
@@ -895,7 +910,8 @@ export function stepDeployables(
       let bestDist: number = DEPLOYABLES.turret.range;
       for (let a = 0; a < actors.length; a++) {
         const enemy = actors[a];
-        if (!enemy.alive || enemy.team === d.team) continue;
+        if (!enemy.alive) continue;
+      if (!areActorsHostile({ id: d.ownerId, team: d.team }, enemy, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null)) continue;
         const tPos: Vec3 = { x: enemy.pos.x, y: enemy.pos.y + 1.1, z: enemy.pos.z };
         const dist = Math.hypot(
           tPos.x - muzzleOrigin.x,
@@ -907,7 +923,7 @@ export function stepDeployables(
           crimson_talon: baseSystems.teams.crimson_talon.generator.online,
           azure_spire: baseSystems.teams.azure_spire.generator.online,
         };
-        if (!hasDeployableLos(muzzleOrigin, tPos, colliders, d.team, activeFF)) continue;
+        if (!hasDeployableLos(muzzleOrigin, tPos, colliders, d.team, activeFF, map)) continue;
         bestDist = dist;
         bestTarget = enemy;
       }

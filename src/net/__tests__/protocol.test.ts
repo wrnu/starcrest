@@ -171,7 +171,7 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(bytes[0]).toBe(PACKET_SERVER_SNAPSHOT);
     // <= 1,750 bytes guarantees <= 35 KB/s @ 20 Hz
     expect(bytes.byteLength).toBeLessThanOrEqual(1750);
-    expect(bytes.byteLength).toBe(28 + 56 + 56 + 10 * 56 + 16 * 28 + 32);
+    expect(bytes.byteLength).toBe(28 + 56 + 56 + 10 * 56 + 16 * 28 + 32 + 6);
 
     const decoded = decodeServerSnapshot(bytes);
     expect(decoded).not.toBeNull();
@@ -430,8 +430,8 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(ordMsg?.type).toBe('team_order');
   });
 
-  it('preserves PROTOCOL_VERSION=3 and 28-byte base-system struct while syncing turrets[2] & terminals[0..1] with backwards-compatible extFlag=0 decode (STARCREST-074)', () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+  it('preserves 28-byte base-system struct under PROTOCOL_VERSION=4 while syncing turrets[2] & terminals[0..1] with backwards-compatible extFlag=0 decode (STARCREST-074)', () => {
+    expect(PROTOCOL_VERSION).toBe(4);
     expect(SNAPSHOT_BASE_SYSTEM_BYTES).toBe(28);
 
     const bytes = encodeServerSnapshot({
@@ -506,5 +506,93 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(decLegacy!.baseSystems!.crimson_talon.turrets.length).toBe(3);
     expect(decLegacy!.baseSystems!.crimson_talon.turrets[2]!.hp).toBe(220);
     expect(decLegacy!.baseSystems!.crimson_talon.terminals?.[0]).toEqual({ hp: 220, destroyed: false });
+  });
+
+  it('STARCREST-080 Protocol v4 round-trips 16-bit team scores, modeState (C&H control points / Rabbit carrier), room settings, sanitized chat, and spectate_toggle', () => {
+    expect(PROTOCOL_VERSION).toBe(4);
+    const bytes = encodeServerSnapshot({
+      serverTick: 999,
+      ackInputSeq: 42,
+      matchTimeRemaining: 315.5,
+      matchEnded: false,
+      rematchCountdownSec: 0,
+      winner: null,
+      score: { crimson_talon: 400, azure_spire: 312 },
+      flags: {
+        crimson_talon: { team: 'crimson_talon', status: 'AT_BASE', carrierSlotId: -1, dropTimer: 0, pos: { x: 0, y: 18, z: 300 }, vel: { x: 0, y: 0, z: 0 } },
+        azure_spire: { team: 'azure_spire', status: 'AT_BASE', carrierSlotId: -1, dropTimer: 0, pos: { x: 0, y: 18, z: -300 }, vel: { x: 0, y: 0, z: 0 } },
+      },
+      actors: [],
+      projectiles: [],
+      modeState: {
+        mode: 'cnh',
+        rabbitCarrierSlot: 3,
+        flagsBitfield: 1,
+        controlPoints: [
+          { owner: 'crimson_talon', flipCooldown: 1.8 },
+          { owner: 'azure_spire', flipCooldown: 0 },
+          { owner: null, flipCooldown: 0.5 },
+        ],
+      },
+    });
+    // Base empty snapshot + 6B mode header + 3 * 2B control points = 12B mode block
+    expect(bytes.byteLength).toBe(28 + 56 + 56 + 32 + 6 + 6);
+    const dec = decodeServerSnapshot(bytes);
+    expect(dec).not.toBeNull();
+    expect(dec!.score.crimson_talon).toBe(400);
+    expect(dec!.score.azure_spire).toBe(312);
+    expect(dec!.modeState?.mode).toBe('cnh');
+    expect(dec!.modeState?.rabbitCarrierSlot).toBe(3);
+    expect(dec!.modeState?.controlPoints.length).toBe(3);
+    expect(dec!.modeState?.controlPoints[0].owner).toBe('crimson_talon');
+    expect(dec!.modeState?.controlPoints[0].flipCooldown).toBeCloseTo(1.8, 1);
+    expect(dec!.modeState?.controlPoints[1].owner).toBe('azure_spire');
+    expect(dec!.modeState?.controlPoints[2].owner).toBeNull();
+
+    // room_create settings parsing
+    const createMsg = parseClientControlMessage(JSON.stringify({
+      type: 'room_create',
+      name: 'Skybridge CNH',
+      privacy: 'public',
+      botBackfill: true,
+      mapId: 'skybridge_canyon',
+      mode: 'cnh',
+      teamSize: 5,
+      botDifficulty: 'ace',
+      scoreLimit: 300,
+      timeLimitSec: 480,
+      friendlyFire: true,
+    }));
+    expect(createMsg?.type).toBe('room_create');
+    if (createMsg?.type === 'room_create') {
+      expect(createMsg.mapId).toBe('skybridge_canyon');
+      expect(createMsg.mode).toBe('cnh');
+      expect(createMsg.botDifficulty).toBe('ace');
+      expect(createMsg.friendlyFire).toBe(true);
+    }
+
+    // chat control-char stripping & 160-char clamp
+    const longRaw = 'Hello\u0000\u0007World ' + 'x'.repeat(200);
+    const chatMsg = parseClientControlMessage(JSON.stringify({
+      type: 'chat',
+      scope: 'team',
+      text: longRaw,
+    }));
+    expect(chatMsg?.type).toBe('chat');
+    if (chatMsg?.type === 'chat') {
+      expect(chatMsg.scope).toBe('team');
+      expect(chatMsg.text.includes('\u0000')).toBe(false);
+      expect(chatMsg.text.length).toBeLessThanOrEqual(160);
+    }
+    expect(parseClientControlMessage(JSON.stringify({ type: 'chat', scope: 'all', text: '   \u0000  ' }))).toBeNull();
+
+    // spectate_toggle & room_join spectator flag
+    const specMsg = parseClientControlMessage(JSON.stringify({ type: 'spectate_toggle', spectate: true }));
+    expect(specMsg).toEqual({ type: 'spectate_toggle', spectate: true });
+    const joinSpec = parseClientControlMessage(JSON.stringify({ type: 'room_join', code: 'ABCD', spectator: true }));
+    expect(joinSpec?.type).toBe('room_join');
+    if (joinSpec?.type === 'room_join') {
+      expect(joinSpec.spectator).toBe(true);
+    }
   });
 });

@@ -1,16 +1,18 @@
-import { getHeight, getNormal } from './terrain';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
 import type { SurfaceType, Vec3, WorldColliders } from './types';
 
 const STRUCTURE_MARGIN_XZ = 0.45;
 const STRUCTURE_MARGIN_Y = 0.45;
-const ROCK_NORMAL_Y_THRESHOLD = 0.78;
-const SNOW_ELEVATION_THRESHOLD = 10.5;
 
 /**
  * Deterministic surface classification shared by 3D audio foley and ski/impact VFX.
- * Checks base AABB platforms/towers and ramps first, then falls back to terrain slope & altitude.
+ * Checks base AABB platforms/towers and ramps first, then falls back to map biome slope & altitude.
  */
-export function getSurfaceType(pos: Vec3, colliders: WorldColliders): SurfaceType {
+export function getSurfaceType(
+  pos: Vec3,
+  colliders: WorldColliders,
+  map: MapDefinition = DEFAULT_MAP
+): SurfaceType {
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
     if (b.teamGate) continue;
@@ -45,19 +47,19 @@ export function getSurfaceType(pos: Vec3, colliders: WorldColliders): SurfaceTyp
     }
   }
 
-  // Indoor Command & Generator Bunker concrete/metal floor apron (both bases symmetrical across z = 0)
+  // Indoor Command & Generator Bunker concrete/metal floor apron for either base on active map
   const absZ = Math.abs(pos.z);
-  if (Math.abs(pos.x) <= 18.0 && absZ >= 481.0 && absZ <= 503.0 && pos.y >= 17.5 && pos.y <= 18.8) {
+  const bunkerZMin = map.baseZ + 21.0;
+  const bunkerZMax = map.baseZ + 43.0;
+  if (
+    Math.abs(pos.x) <= 18.0 &&
+    absZ >= bunkerZMin &&
+    absZ <= bunkerZMax &&
+    pos.y >= map.basePlateauHeight - 0.5 &&
+    pos.y <= map.basePlateauHeight + 0.8
+  ) {
     return 'metal';
   }
 
-  const normal = getNormal(pos.x, pos.z);
-  if (normal.y < ROCK_NORMAL_Y_THRESHOLD) {
-    return 'rock';
-  }
-  const terrainY = getHeight(pos.x, pos.z);
-  if (terrainY > SNOW_ELEVATION_THRESHOLD) {
-    return 'snow';
-  }
-  return 'grass';
+  return map.getSurfaceType(pos.x, pos.z, pos.y);
 }

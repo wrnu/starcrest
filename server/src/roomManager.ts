@@ -1,4 +1,4 @@
-import type { RoomPrivacy, RoomSummary } from '../../src/game/types';
+import type { BotDifficulty, GameModeId, MapId, RoomPrivacy, RoomSummary } from '../../src/game/types';
 import { sanitizeRoomCode, sanitizeRoomName } from '../../src/net/protocol';
 import { MatchRoom } from './room';
 import type { TelemetryStore } from './telemetryStore';
@@ -69,6 +69,13 @@ export class RoomManager {
     name?: string;
     privacy: RoomPrivacy;
     botBackfill: boolean;
+    mapId?: MapId;
+    mode?: GameModeId;
+    teamSize?: number;
+    botDifficulty?: BotDifficulty;
+    scoreLimit?: number;
+    timeLimitSec?: number;
+    friendlyFire?: boolean;
   }): { ok: true; room: MatchRoom } | { ok: false; code: string; message: string } {
     this.sweepEmptyRooms();
     if (this.rooms.size >= this.maxRooms) {
@@ -92,6 +99,13 @@ export class RoomManager {
       name,
       privacy,
       botBackfill,
+      mapId: opts.mapId,
+      mode: opts.mode,
+      teamSize: opts.teamSize,
+      botDifficulty: opts.botDifficulty,
+      scoreLimit: opts.scoreLimit,
+      timeLimitSec: opts.timeLimitSec,
+      friendlyFire: opts.friendlyFire,
       telemetryStore: this.telemetryStore,
     });
     this.rooms.set(code, room);
@@ -103,7 +117,7 @@ export class RoomManager {
     | { ok: false; code: string; message: string } {
     let best: MatchRoom | null = null;
     for (const room of this.rooms.values()) {
-      if (room.privacy !== 'public' || room.isFull()) continue;
+      if (room.privacy !== 'public' || room.sim.settings.mode === 'time_trial' || room.isFull()) continue;
       if (!best || room.humanCount > best.humanCount) {
         best = room;
       }
@@ -120,7 +134,7 @@ export class RoomManager {
     let oldestCode: string | null = null;
     let oldestEmptySince = Infinity;
     for (const [code, room] of this.rooms) {
-      if (room.humanCount > 0) continue;
+      if (room.humanCount > 0 || room.spectatorCount > 0) continue;
       const emptySince = room.getEmptySinceMs() ?? 0;
       if (emptySince < oldestEmptySince) {
         oldestEmptySince = emptySince;

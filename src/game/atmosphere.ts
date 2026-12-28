@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { MAP } from './config';
-import { getHeight, getNormal } from './terrain';
+import { DEFAULT_MAP, type MapDefinition, type MapVisualTheme } from './maps';
 
 export interface AtmosphereUniforms {
   uAtmoSunDir: { value: THREE.Vector3 };
@@ -16,18 +15,35 @@ export interface AtmosphereUniforms {
 
 const ATMO_MARKER = '// [starcrest-aerial-perspective-v5]';
 
-export function createAtmosphereUniforms(sunDir: THREE.Vector3): AtmosphereUniforms {
+export function createAtmosphereUniforms(
+  sunDir: THREE.Vector3,
+  theme?: MapVisualTheme
+): AtmosphereUniforms {
   return {
     uAtmoSunDir: { value: sunDir.clone().normalize() },
-    uAtmoHorizonColor: { value: new THREE.Color('#b8cfe6') },
-    uAtmoZenithColor: { value: new THREE.Color('#6f9fd4') },
-    uAtmoSunScatterColor: { value: new THREE.Color('#ffe2ba') },
+    uAtmoHorizonColor: { value: new THREE.Color(theme ? theme.skyHorizonHex : 0xb8cfe6) },
+    uAtmoZenithColor: { value: new THREE.Color(theme ? theme.skyTopHex : 0x6f9fd4) },
+    uAtmoSunScatterColor: { value: new THREE.Color(theme ? theme.sunColorHex : 0xffe2ba) },
     uAtmoHeightFalloff: { value: 0.018 },
     uAtmoDensity: { value: 0.00042 },
-    uAtmoFadeStart: { value: 1250.0 },
-    uAtmoFadeEnd: { value: 2450.0 },
+    uAtmoFadeStart: { value: theme ? theme.fogNear : 1250.0 },
+    uAtmoFadeEnd: { value: theme ? theme.fogFar : 2450.0 },
     uAtmoBaseY: { value: 6.0 },
   };
+}
+
+export function applyThemeToAtmosphereUniforms(
+  uniforms: AtmosphereUniforms,
+  sunDir: THREE.Vector3,
+  theme: MapVisualTheme
+): void {
+  uniforms.uAtmoSunDir.value.copy(sunDir).normalize();
+  uniforms.uAtmoHorizonColor.value.setHex(theme.skyHorizonHex);
+  uniforms.uAtmoZenithColor.value.setHex(theme.skyTopHex);
+  uniforms.uAtmoSunScatterColor.value.setHex(theme.sunColorHex);
+  uniforms.uAtmoFadeStart.value = theme.fogNear;
+  uniforms.uAtmoFadeEnd.value = theme.fogFar;
+  uniforms.uAtmoDensity.value = theme.biome === 'mesa' ? 0.00032 : theme.biome === 'canyon' ? 0.00048 : 0.00042;
 }
 
 /**
@@ -198,11 +214,12 @@ export interface SeamlessAlpineVistaConfig {
  *   jetpacking at y = 120m never see underneath the world.
  */
 export function buildSeamlessAlpineVistaGeometry(
-  cfg: SeamlessAlpineVistaConfig = {}
+  cfg: SeamlessAlpineVistaConfig = {},
+  map: MapDefinition = DEFAULT_MAP
 ): THREE.BufferGeometry {
-  const half = cfg.halfSize ?? MAP.HALF_SIZE;
+  const half = cfg.halfSize ?? map.halfSize;
   const size = half * 2;
-  const sideSegs = cfg.sideSegments ?? MAP.TERRAIN_SEGMENTS;
+  const sideSegs = cfg.sideSegments ?? map.terrainSegments;
   const rings = cfg.rings ?? 28;
   const outerR = cfg.outerRadius ?? 2600;
 
@@ -247,7 +264,7 @@ export function buildSeamlessAlpineVistaGeometry(
 
     perimX[s] = sx;
     perimZ[s] = sz;
-    perimY[s] = getHeight(sx, sz);
+    perimY[s] = map.getHeight(sx, sz);
     const sqR = Math.hypot(sx, sz);
     perimR[s] = sqR;
     perimCos[s] = sx / sqR;
@@ -333,7 +350,7 @@ export function buildSeamlessAlpineVistaGeometry(
   // Stitch ring-0 vertex normals to exact MistfallTerrain getNormal(x, z) so there is zero lighting crease at +-350m
   const normAttr = geo.attributes.normal as THREE.BufferAttribute;
   for (let s = 0; s <= perimSegs; s++) {
-    const n = getNormal(perimX[s], perimZ[s]);
+    const n = map.getNormal(perimX[s], perimZ[s]);
     normAttr.setXYZ(s, n.x, n.y, n.z);
   }
   normAttr.needsUpdate = true;

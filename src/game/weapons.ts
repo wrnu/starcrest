@@ -1,7 +1,8 @@
 import { ARMOR_CLASSES, BELT_GRENADES, CTF, getActorMaxEnergy, isEnergyOnlyWeapon, PACKS, PHYSICS, WEAPONS } from './config';
 import { applyRadialImpulse, getAltitudeAboveSupport, isColliderSolidForTeam } from './physics';
 import { getSurfaceType } from './surface';
-import { getHeight, getNormal } from './terrain';
+import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { areActorsHostile, canDamageActor, type CombatRulesContext } from './modes';
 import type {
   ActiveForceFields,
   ActorState,
@@ -59,6 +60,7 @@ export type WeaponEvent =
       weapon: WeaponId;
       airshot: boolean;
       victimPos?: Vec3;
+      teamkill?: boolean;
     }
   | {
       type: 'beam';
@@ -412,7 +414,8 @@ export function computeMortarBallisticAim(
   target: Vec3,
   speed: number,
   gravity: number,
-  maxRange = 220
+  maxRange = 220,
+  map: MapDefinition = DEFAULT_MAP
 ): MortarBallisticSolution | null {
   if (!Number.isFinite(speed) || speed <= 1 || !Number.isFinite(gravity) || gravity <= 0.1) {
     return null;
@@ -463,7 +466,7 @@ export function computeMortarBallisticAim(
       const sx = origin.x + vx * t;
       const sy = origin.y + vy * t - 0.5 * gravity * t * t;
       const sz = origin.z + vz * t;
-      if (sy <= getHeight(sx, sz) + 0.4) return false;
+      if (sy <= map.getHeight(sx, sz) + 0.4) return false;
     }
     return true;
   };
@@ -947,22 +950,27 @@ export function stepActorPack(
   }
 }
 
-export function raycastTerrain(from: Vec3, dir: Vec3, maxDist: number): { dist: number; point: Vec3; normal: Vec3 } | null {
+export function raycastTerrain(
+  from: Vec3,
+  dir: Vec3,
+  maxDist: number,
+  map: MapDefinition = DEFAULT_MAP
+): { dist: number; point: Vec3; normal: Vec3 } | null {
   const step = 4.0;
   let prevD = 0;
-  let prevClear = from.y - getHeight(from.x, from.z);
+  let prevClear = from.y - map.getHeight(from.x, from.z);
   for (let d = step; d <= maxDist; d += step) {
     const x = from.x + dir.x * d;
     const y = from.y + dir.y * d;
     const z = from.z + dir.z * d;
-    const clear = y - getHeight(x, z);
+    const clear = y - map.getHeight(x, z);
     if (clear <= 0) {
       const frac = prevClear <= 0 ? 0 : prevClear / Math.max(1e-6, prevClear - clear);
       const hitD = prevD + (d - prevD) * Math.max(0, Math.min(1, frac));
       const hx = from.x + dir.x * hitD;
       const hz = from.z + dir.z * hitD;
-      const hy = getHeight(hx, hz) + 0.05;
-      return { dist: hitD, point: { x: hx, y: hy, z: hz }, normal: getNormal(hx, hz) };
+      const hy = map.getHeight(hx, hz) + 0.05;
+      return { dist: hitD, point: { x: hx, y: hy, z: hz }, normal: map.getNormal(hx, hz) };
     }
     prevD = d;
     prevClear = clear;
@@ -975,7 +983,8 @@ function hasBeamLineOfSight(
   to: Vec3,
   colliders?: WorldColliders,
   actorTeam?: Team | null,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP
 ): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -990,7 +999,7 @@ function hasBeamLineOfSight(
     const x = from.x + dx * t;
     const y = from.y + dy * t;
     const z = from.z + dz * t;
-    if (y <= getHeight(x, z) + 0.15) return false;
+    if (y <= map.getHeight(x, z) + 0.15) return false;
   }
   return true;
 }
@@ -1009,7 +1018,9 @@ export function stepElfBeam(
   dt: number,
   events: WeaponEvent[],
   structureHooks?: StructureDamageHooks,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): boolean {
   if (!actor.alive || actor.weapon !== 'elf' || !firing || dt <= 0) return false;
   const cfg = WEAPONS.elf;
@@ -1035,7 +1046,8 @@ export function stepElfBeam(
   let bestDist = maxRange;
   for (let i = 0; i < actors.length; i++) {
     const other = actors[i];
-    if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+    if (!other.alive || other.id === actor.id) continue;
+    if (!canDamageActor(actor, other, rules?.mode, rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
     const cx = other.pos.x;
     const cy = other.pos.y + PHYSICS.PLAYER_HEIGHT * 0.55;
     const cz = other.pos.z;
@@ -1046,7 +1058,7 @@ export function stepElfBeam(
     if (dist > bestDist || dist < 0.2) continue;
     const dot = (dx * lx + dy * ly + dz * lz) / dist;
     if (dot < minDot) continue;
-    if (!hasBeamLineOfSight(muzzlePos, { x: cx, y: cy, z: cz }, colliders, actor.team, activeForceFields)) continue;
+    if (!hasBeamLineOfSight(muzzlePos, { x: cx, y: cy, z: cz }, colliders, actor.team, activeForceFields, map)) continue;
     bestDist = dist;
     bestTarget = other;
   }
@@ -1071,7 +1083,9 @@ export function stepElfBeam(
       events,
       muzzlePos,
       actor.pos,
-      true // ELF bypasses Shield Pack absorption
+      true,
+      false,
+      rules
     );
 
     // Gentle grounding tug toward shooter with downward bias
@@ -1111,7 +1125,7 @@ export function stepElfBeam(
     const rHit = segmentRampHit(muzzlePos, rawEndPos, colliders);
     if (rHit && rHit.t < bestObsT) bestObsT = rHit.t;
   }
-  const tHit = raycastTerrain(muzzlePos, { x: lx, y: ly, z: lz }, maxRange * bestObsT);
+  const tHit = raycastTerrain(muzzlePos, { x: lx, y: ly, z: lz }, maxRange * bestObsT, map);
   if (tHit && tHit.dist / maxRange < bestObsT) {
     bestObsT = tHit.dist / maxRange;
   }
@@ -1168,7 +1182,9 @@ export function stepTargeterBeam(
   paintedTargets: Record<Team, PaintedTargetState>,
   events: WeaponEvent[],
   structureHooks?: StructureDamageHooks,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): boolean {
   if (!actor.alive || actor.weapon !== 'targeter' || !firing) return false;
   const cfg = WEAPONS.targeter;
@@ -1200,7 +1216,7 @@ export function stepTargeterBeam(
       bestHitPos = rHit.point;
     }
   }
-  const tHit = raycastTerrain(muzzlePos, dir, maxRange * bestT);
+  const tHit = raycastTerrain(muzzlePos, dir, maxRange * bestT, map);
   if (tHit) {
     const tt = tHit.dist / maxRange;
     if (tt < bestT) {
@@ -1217,7 +1233,8 @@ export function stepTargeterBeam(
   }
   for (let i = 0; i < actors.length; i++) {
     const other = actors[i];
-    if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+    if (!other.alive || other.id === actor.id) continue;
+    if (!areActorsHostile(actor, other, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null)) continue;
     const hit = segmentSphereHit(
       muzzlePos,
       endPos,
@@ -1276,7 +1293,9 @@ export function tryFireWeapon(
   colliders?: WorldColliders,
   structureHooks?: StructureDamageHooks,
   rewoundPoses?: ReadonlyMap<string, RewoundActorPose>,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): ProjectileState | null {
   if (!actor.alive) return null;
   const cfg = WEAPONS[actor.weapon];
@@ -1340,7 +1359,7 @@ export function tryFireWeapon(
         bestHitPos = rampHit.point;
       }
     }
-    const terHit = raycastTerrain(muzzlePos, dir, maxRange * bestT);
+    const terHit = raycastTerrain(muzzlePos, dir, maxRange * bestT, map);
     if (terHit) {
       const tTer = terHit.dist / maxRange;
       if (tTer < bestT) {
@@ -1365,7 +1384,8 @@ export function tryFireWeapon(
     let hitVictimPose: RewoundActorPose | null = null;
     for (let i = 0; i < actors.length; i++) {
       const other = actors[i];
-      if (!other.alive || other.id === actor.id || other.team === actor.team) continue;
+      if (!other.alive || other.id === actor.id) continue;
+      if (!canDamageActor(actor, other, rules?.mode, rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
       const rewound = rewoundPoses?.get(other.id);
       const useRewound = Boolean(rewound && rewound.alive);
       const px = useRewound ? rewound!.x : other.pos.x;
@@ -1409,8 +1429,14 @@ export function tryFireWeapon(
         alive: hitVictim.alive,
         grounded: hitVictim.grounded,
       };
-      const alt = getAltitudeAboveSupport(evalPose, colliders);
-      const airshot = !evalPose.grounded && alt > CTF.AIRSHOT_MIN_ALTITUDE;
+      const alt = getAltitudeAboveSupport(evalPose, colliders, hitVictim.team, activeForceFields, map);
+      const isHostile = areActorsHostile(
+        actor,
+        hitVictim,
+        rules?.mode ?? 'ctf',
+        rules?.rabbitCarrierId ?? null
+      );
+      const airshot = isHostile && !evalPose.grounded && alt > CTF.AIRSHOT_MIN_ALTITUDE;
       const baseDmg = airshot && cfg.airshotDamage ? cfg.airshotDamage : cfg.directDamage;
       const beaconMult = structureHooks?.getBeaconDamageMult?.(hitVictim, actor.team) ?? 1.0;
       applyDamageToActor(
@@ -1423,7 +1449,10 @@ export function tryFireWeapon(
         airshot,
         events,
         actor.pos,
-        actor.pos
+        actor.pos,
+        false,
+        false,
+        rules
       );
     } else if (hitStructure && structureHooks?.applyStructureHit) {
       structureHooks.applyStructureHit(
@@ -1568,13 +1597,20 @@ export function applyDamageToActor(
   sourcePos?: Vec3,
   distanceOriginPos?: Vec3,
   bypassShield = false,
-  mineDisc = false
+  mineDisc = false,
+  rules?: CombatRulesContext
 ): void {
   if (!victim.alive || damage <= 0) return;
 
-  // Prevent friendly fire on teammates (self-damage is allowed & capped for disc-boosting)
   const isSelf = victim.id === attackerId;
-  if (!isSelf && victim.team === attackerTeam) return;
+  const mode = rules?.mode ?? 'ctf';
+  const rabbitId = rules?.rabbitCarrierId ?? null;
+  const friendlyFire = rules?.friendlyFire ?? false;
+  if (!canDamageActor({ id: attackerId, team: attackerTeam }, victim, mode, rabbitId, friendlyFire)) {
+    return;
+  }
+  const isHostile = !isSelf && areActorsHostile({ id: attackerId, team: attackerTeam }, victim, mode, rabbitId);
+  const isTeamkill = !isSelf && !isHostile;
 
   let finalDamage = damage;
   let shieldAbsorbed = false;
@@ -1597,6 +1633,11 @@ export function applyDamageToActor(
     : undefined;
   const victimSpeed = Math.hypot(victim.vel.x, victim.vel.y, victim.vel.z);
 
+  if (!isSelf) {
+    victim.lastAttackerId = attackerId;
+    victim.lastAttackerWeapon = weapon;
+    victim.lastAttackerDistM = hitDistance !== undefined ? Math.round(hitDistance) : 0;
+  }
   victim.health = Math.max(0, victim.health - finalDamage);
   events.push({
     type: 'hit',
@@ -1623,8 +1664,9 @@ export function applyDamageToActor(
       attackerId,
       victimId: victim.id,
       weapon,
-      airshot,
+      airshot: isTeamkill ? false : airshot,
       victimPos: { ...victim.pos },
+      ...(isTeamkill ? { teamkill: true } : {}),
     });
   }
 }
@@ -1638,7 +1680,9 @@ function detonateProjectile(
   events: WeaponEvent[],
   impactNormal: Vec3 = { x: 0, y: 1, z: 0 },
   structureHooks?: StructureDamageHooks,
-  directStructureHit: StructureHitResult | null = null
+  directStructureHit: StructureHitResult | null = null,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): void {
   proj.active = false;
   const baseCfg = WEAPONS[proj.weapon];
@@ -1679,8 +1723,8 @@ function detonateProjectile(
 
   if (directVictim && directVictim.alive) {
     const isSelf = directVictim.id === proj.ownerId;
-    const isEnemy = directVictim.team !== proj.team;
-    const altitude = getAltitudeAboveSupport(directVictim.pos, colliders);
+    const isEnemy = !isSelf && areActorsHostile({ id: proj.ownerId, team: proj.team }, directVictim, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null);
+    const altitude = getAltitudeAboveSupport(directVictim.pos, colliders, directVictim.team, undefined, map);
     const airshot =
       (proj.weapon === 'discus' ||
         proj.weapon === 'plasma' ||
@@ -1703,7 +1747,10 @@ function detonateProjectile(
       airshot,
       events,
       proj.prevPos,
-      proj.originPos ?? shooterActor?.pos ?? proj.prevPos
+      proj.originPos ?? shooterActor?.pos ?? proj.prevPos,
+      false,
+      false,
+      rules
     );
 
     if (cfg.knockback > 0 && (isSelf || isEnemy)) {
@@ -1731,8 +1778,8 @@ function detonateProjectile(
       if (directVictim && target.id === directVictim.id) continue;
 
       const isSelf = target.id === proj.ownerId;
-      const isEnemy = target.team !== proj.team;
-      if (!isSelf && !isEnemy) continue;
+      const isEnemy = !isSelf && areActorsHostile({ id: proj.ownerId, team: proj.team }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null);
+      if (!canDamageActor({ id: proj.ownerId, team: proj.team }, target, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
 
       const impScale = (ARMOR_CLASSES[target.armorClass ?? 'medium'] ?? ARMOR_CLASSES.medium).impulseScale;
       const falloff = applyRadialImpulse(
@@ -1766,7 +1813,11 @@ function detonateProjectile(
           false,
           false,
           events,
-          impactPos
+          impactPos,
+          undefined,
+          false,
+          false,
+          rules
         );
       }
     }
@@ -1801,7 +1852,9 @@ export function stepProjectiles(
   colliders: WorldColliders,
   dt: number,
   structureHooks?: StructureDamageHooks,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  map: MapDefinition = DEFAULT_MAP,
+  rules?: CombatRulesContext
 ): WeaponEvent[] {
   const events: WeaponEvent[] = [];
 
@@ -1842,9 +1895,9 @@ export function stepProjectiles(
         bestStructureHit = sHit;
       }
     }
-    const groundY = getHeight(p.pos.x, p.pos.z);
+    const groundY = map.getHeight(p.pos.x, p.pos.z);
     if (p.pos.y <= groundY) {
-      const prevGroundY = getHeight(p.prevPos.x, p.prevPos.z);
+      const prevGroundY = map.getHeight(p.prevPos.x, p.prevPos.z);
       const prevClear = p.prevPos.y - prevGroundY;
       const currClear = p.pos.y - groundY;
       const terrainT =
@@ -1854,11 +1907,11 @@ export function stepProjectiles(
       if (!bestWorldHit || terrainT < bestWorldHit.t) {
         const hx = p.prevPos.x + (p.pos.x - p.prevPos.x) * terrainT;
         const hz = p.prevPos.z + (p.pos.z - p.prevPos.z) * terrainT;
-        const hy = getHeight(hx, hz) + 0.05;
+        const hy = map.getHeight(hx, hz) + 0.05;
         bestWorldHit = {
           t: terrainT,
           point: { x: hx, y: hy, z: hz },
-          normal: getNormal(hx, hz),
+          normal: map.getNormal(hx, hz),
         };
         bestStructureHit = null;
       }
@@ -1874,7 +1927,7 @@ export function stepProjectiles(
       if (!actor.alive) continue;
       const selfSafeAge = p.weapon === 'blaster' ? 0.12 : 0.1;
       if (actor.id === p.ownerId && p.age < selfSafeAge) continue;
-      if (actor.id !== p.ownerId && actor.team === p.team) continue;
+      if (actor.id !== p.ownerId && !canDamageActor({ id: p.ownerId, team: p.team }, actor, rules?.mode ?? 'ctf', rules?.rabbitCarrierId ?? null, rules?.friendlyFire ?? false)) continue;
 
       const center: Vec3 = {
         x: actor.pos.x,
@@ -1910,7 +1963,7 @@ export function stepProjectiles(
 
     // 3. Resolve whichever impact occurred first along the swept segment
     if (bestVictim && bestHitPoint && (!bestWorldHit || bestActorT <= bestWorldHit.t)) {
-      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null);
+      detonateProjectile(p, bestHitPoint, bestVictim, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules);
       continue;
     }
 
@@ -1926,17 +1979,17 @@ export function stepProjectiles(
         p.pos.x = bestWorldHit.point.x + n.x * 0.15;
         p.pos.y = bestWorldHit.point.y + n.y * 0.15;
         p.pos.z = bestWorldHit.point.z + n.z * 0.15;
-        events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders), weapon: p.weapon });
+        events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders, map), weapon: p.weapon });
         continue;
       }
-      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit);
+      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit, map, rules);
       continue;
     }
 
     // 4. Fuse / max age expiry
     if (p.age >= p.maxAge) {
       if (cfg.splashRadius > 0) {
-        detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks);
+        detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules);
       } else {
         p.active = false;
       }
