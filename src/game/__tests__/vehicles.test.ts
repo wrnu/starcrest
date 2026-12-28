@@ -200,4 +200,33 @@ describe('Starcrest v14 Aerial Vehicles & Base Vehicle Pads (STARCREST-085)', ()
     void tryBoardVehicle;
     void tryFireVehicleWeapon;
   });
+
+  it('hover-climbs smoothly on Scout, LPC, and HPC when Space/jumpPressed is held continuously (P1-V14-1)', () => {
+    for (const kind of ['scout', 'lpc', 'hpc'] as const) {
+      const sim = new MatchSimulation({ seed: 306, teamSize: 2, botBackfill: false, mode: 'ctf' });
+      const pilot = sim.addHumanPlayer('pilot_hover', 'HoverPilot', 'crimson_talon');
+      const pad = sim.baseSystems.teams.crimson_talon.vehiclePad;
+      pilot.pos = { x: pad.pos.x, y: pad.pos.y, z: pad.pos.z };
+      const spawn = sim.spawnVehicle(pilot.id, kind);
+      expect(spawn.ok).toBe(true);
+      const v = spawn.vehicle!;
+      const yBefore = v.pos.y;
+
+      // Hold jumpPressed continuously for 0.65s (39 ticks @ 60Hz)
+      for (let i = 0; i < 39; i++) {
+        sim.step(
+          PHYSICS.FIXED_DT,
+          new Map([[pilot.id, makeInput({ seq: i + 1, tick: i + 1, jumpPressed: true, yaw: v.yaw, pitch: 0 })]])
+        );
+      }
+      expect(v.pos.y - yBefore).toBeGreaterThan(3.5);
+    }
+
+    // Verify LPC & HPC passenger seat offsets sit flush on boarding skids / gunwale decks (P1-V14-2)
+    expect(VEHICLE_CONFIGS.lpc.seatOffsets[1].y).toBeCloseTo(-0.13, 2);
+    expect(VEHICLE_CONFIGS.lpc.seatOffsets[2].y).toBeCloseTo(-0.13, 2);
+    for (let s = 1; s <= 4; s++) {
+      expect(VEHICLE_CONFIGS.hpc.seatOffsets[s].y).toBeCloseTo(0.07, 2);
+    }
+  });
 });

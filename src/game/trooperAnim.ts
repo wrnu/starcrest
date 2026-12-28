@@ -126,6 +126,7 @@ export interface TrooperAnimInput {
   yaw: number;
   pitch: number;
   voicePulse?: number;
+  ridingVehicle?: boolean;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -643,7 +644,7 @@ export function updateTrooperAnimation(
   const lateralSpeed = input.vel.x * rightX + input.vel.z * rightZ;
 
   // Touchdown detection -> spring-damped landing squat impulse
-  if (!state.wasGrounded && input.grounded && state.lastVelY < -4.0) {
+  if (!input.ridingVehicle && !state.wasGrounded && input.grounded && state.lastVelY < -4.0) {
     const impact = clamp(Math.abs(state.lastVelY) / 18.0, 0.25, 1.0);
     state.landingCompression = Math.max(state.landingCompression, impact);
     state.landingVel = 0;
@@ -676,7 +677,11 @@ export function updateTrooperAnimation(
   let tSki = 0;
   let tJet = 0;
   let tAir = 0;
-  if (input.jetting) {
+  if (input.ridingVehicle) {
+    // Braced combat crouch on LPC/HPC side skids & gunwales (feet planted, knees bent)
+    tSki = 0.65;
+    tIdle = 0.35;
+  } else if (input.jetting) {
     tJet = 1;
   } else if (input.skiing && horizSpeed > 5.0) {
     tSki = 1;

@@ -316,10 +316,12 @@ interface VehicleVisual {
   kind: VehicleKind;
   team: Team;
   group: THREE.Group;
-  hullGeo: THREE.BufferGeometry;
-  hullMat: THREE.MeshStandardMaterial;
-  glowGeo: THREE.BufferGeometry;
-  glowMat: THREE.MeshBasicMaterial;
+  chassisGeo: THREE.BufferGeometry;
+  chassisMat: THREE.MeshStandardMaterial;
+  liveryGeo: THREE.BufferGeometry;
+  liveryMat: THREE.MeshStandardMaterial;
+  canopyGeo: THREE.BufferGeometry;
+  canopyMat: THREE.MeshStandardMaterial;
   thrusterGroup: THREE.Group;
   thrusterGeo: THREE.BufferGeometry;
   thrusterMat: THREE.MeshBasicMaterial;
@@ -3082,7 +3084,7 @@ export class GameWorld {
     if (maxBotLod0 > 0) {
       for (let i = 0; i < actors.length; i++) {
         const a = actors[i];
-        if (!a.alive || a.id === localPlayerId) continue;
+        if (!a.alive || a.id === localPlayerId || (a.vehicleId != null && a.vehicleSeat === 0)) continue;
         const dx = a.pos.x - camPos.x;
         const dy = a.pos.y - camPos.y;
         const dz = a.pos.z - camPos.z;
@@ -3103,7 +3105,8 @@ export class GameWorld {
 
     for (let i = 0; i < actors.length; i++) {
       const actor = actors[i];
-      if (actor.id === localPlayerId && !showLocalActor) continue;
+      // Never skip a dead local actor so 1P deaths render the 0.65s momentum ragdoll tumble (P1-V14-3)
+      if (actor.id === localPlayerId && !showLocalActor && actor.alive) continue;
       this.activeActorIds.add(actor.id);
       const actorCls: ArmorClassId = actor.armorClass ?? 'medium';
 
@@ -3118,6 +3121,19 @@ export class GameWorld {
         this.actorVisuals.set(actor.id, vis);
       }
 
+      // Pilots sit inside the enclosed armored canopy (classic Tribes cockpit) — hide external trooper mesh (P1-V14-2)
+      if (actor.alive && actor.vehicleId != null && actor.vehicleSeat === 0) {
+        vis.anim.wasAlive = true;
+        vis.group.visible = false;
+        vis.muzzleFlash.visible = false;
+        vis.flameL.visible = false;
+        vis.flameR.visible = false;
+        vis.shieldMesh.visible = false;
+        vis.jammerMesh.visible = false;
+        continue;
+      }
+
+      const ridingVehicle = actor.alive && actor.vehicleId != null && (actor.vehicleSeat ?? 0) >= 1;
       const voicePulse = voicePulseGetter ? voicePulseGetter(actor.id) : 0;
       const shouldShow = updateTrooperAnimation(
         vis.rig,
@@ -3132,6 +3148,7 @@ export class GameWorld {
           yaw: actor.yaw,
           pitch: actor.pitch,
           voicePulse,
+          ridingVehicle,
         },
         dt,
         this.currentMap,
@@ -3258,7 +3275,7 @@ export class GameWorld {
         vis.jetEmberAccum = 0;
       }
 
-      if (actor.alive && actor.skiing && actor.grounded && horizSpeed > 12) {
+      if (actor.alive && actor.vehicleId == null && actor.skiing && actor.grounded && horizSpeed > 12) {
         vis.skiSprayAccum += dt;
         if (vis.skiSprayAccum >= 0.055) {
           vis.skiSprayAccum = 0;
@@ -3343,10 +3360,13 @@ export class GameWorld {
     const group = new THREE.Group();
     group.rotation.order = 'YXZ';
 
-    const teamHex = v.team === 'crimson_talon' ? 0xd93848 : 0x2b8ae6;
-    const accentHex = v.team === 'crimson_talon' ? 0xff7048 : 0x48e8ff;
-    const hullParts: THREE.BufferGeometry[] = [];
-    const glowParts: THREE.BufferGeometry[] = [];
+    // Multi-tone aerospace PBR materials (dark gunmetal titanium frame + faction livery trim + dark reflective canopy)
+    const chassisHex = 0x2a323e;
+    const teamHex = v.team === 'crimson_talon' ? 0xc82e3d : 0x267ee0;
+    const accentHex = v.team === 'crimson_talon' ? 0xff7848 : 0x4ce8ff;
+    const chassisParts: THREE.BufferGeometry[] = [];
+    const liveryParts: THREE.BufferGeometry[] = [];
+    const canopyParts: THREE.BufferGeometry[] = [];
     const thrusterParts: THREE.BufferGeometry[] = [];
 
     const addBox = (
@@ -3378,85 +3398,157 @@ export class GameWorld {
       z: number,
       rx = Math.PI * 0.5
     ) => {
-      const g = new THREE.CylinderGeometry(rt, rb, h, 8);
+      const g = new THREE.CylinderGeometry(rt, rb, h, 10);
       if (rx) g.rotateX(rx);
       g.translate(x, y, z);
       list.push(g);
     };
 
     if (v.kind === 'scout') {
-      // Shrike Scout: sleek swept-forward interceptor fuselage + canted twin fins + nose lasers
-      addBox(hullParts, 1.35, 0.72, 4.4, 0, 0, 0);
-      addBox(hullParts, 0.82, 0.48, 1.6, 0, -0.05, -2.55); // nose cone
-      addBox(hullParts, 1.85, 0.16, 1.65, -1.35, -0.05, -0.45, 0, 0.32, -0.14); // left forward wing
-      addBox(hullParts, 1.85, 0.16, 1.65, 1.35, -0.05, -0.45, 0, -0.32, 0.14); // right forward wing
-      addBox(hullParts, 0.16, 1.05, 1.35, -0.82, 0.45, 1.55, 0, 0, -0.28); // left canted tail fin
-      addBox(hullParts, 0.16, 1.05, 1.35, 0.82, 0.45, 1.55, 0, 0, 0.28); // right canted tail fin
-      addCyl(hullParts, 0.1, 0.12, 1.3, -0.45, -0.28, -2.6); // under-nose pulse laser L
-      addCyl(hullParts, 0.1, 0.12, 1.3, 0.45, -0.28, -2.6); // under-nose pulse laser R
-      addBox(glowParts, 0.92, 0.42, 1.75, 0, 0.42, -0.65); // glowing cockpit canopy
-      addCyl(thrusterParts, 0.24, 0.08, 1.25, -0.48, 0.0, 2.7);
-      addCyl(thrusterParts, 0.24, 0.08, 1.25, 0.48, 0.0, 2.7);
+      // Shrike Scout: sleek dark-titanium interceptor with forward-swept crimson/azure wings & enclosed fighter canopy
+      addBox(chassisParts, 1.24, 0.62, 4.1, 0, 0, 0.05); // main airframe
+      addBox(chassisParts, 0.86, 0.44, 1.65, 0, -0.06, -2.35, 0.06, 0, 0); // tapered armored nose
+      addBox(chassisParts, 0.48, 0.28, 1.15, 0, -0.14, -3.45, 0.1, 0, 0); // needle prow
+      addBox(chassisParts, 0.82, 0.22, 3.2, 0, -0.34, -0.2); // ventral keel
+      addBox(chassisParts, 0.46, 0.44, 1.95, -0.64, 0.02, 1.35); // left engine pod
+      addBox(chassisParts, 0.46, 0.44, 1.95, 0.64, 0.02, 1.35); // right engine pod
+      addCyl(chassisParts, 0.22, 0.24, 0.55, -0.64, 0.02, 2.38); // left exhaust ring
+      addCyl(chassisParts, 0.22, 0.24, 0.55, 0.64, 0.02, 2.38); // right exhaust ring
+      addCyl(chassisParts, 0.09, 0.11, 1.45, -0.44, -0.26, -2.85); // under-nose pulse laser L
+      addCyl(chassisParts, 0.09, 0.11, 1.45, 0.44, -0.26, -2.85); // under-nose pulse laser R
+
+      // Faction metallic armor trim plates & forward-swept wings
+      addBox(liveryParts, 2.15, 0.13, 1.45, -1.48, -0.04, -0.55, 0, 0.36, -0.12); // left swept wing
+      addBox(liveryParts, 2.15, 0.13, 1.45, 1.48, -0.04, -0.55, 0, -0.36, 0.12); // right swept wing
+      addBox(liveryParts, 0.16, 0.38, 0.95, -2.42, 0.02, -0.95, 0, 0.15, -0.25); // left winglet
+      addBox(liveryParts, 0.16, 0.38, 0.95, 2.42, 0.02, -0.95, 0, -0.15, 0.25); // right winglet
+      addBox(liveryParts, 0.64, 0.14, 1.55, 0, 0.19, -2.2, 0.08, 0, 0); // nose livery cowling
+      addBox(liveryParts, 0.52, 0.14, 1.25, -0.64, 0.26, 1.15); // nacelle stripe L
+      addBox(liveryParts, 0.52, 0.14, 1.25, 0.64, 0.26, 1.15); // nacelle stripe R
+      addBox(liveryParts, 0.14, 1.08, 1.38, -0.82, 0.52, 1.55, 0, 0, -0.32); // canted tail fin L
+      addBox(liveryParts, 0.14, 1.08, 1.38, 0.82, 0.52, 1.55, 0, 0, 0.32); // canted tail fin R
+
+      // Dark reflective enclosed fighter canopy
+      addBox(canopyParts, 0.88, 0.36, 1.65, 0, 0.38, -0.55);
+      addBox(canopyParts, 0.78, 0.26, 0.92, 0, 0.30, -1.55, 0.28, 0, 0);
+
+      addCyl(thrusterParts, 0.04, 0.20, 1.35, -0.64, 0.02, 3.05);
+      addCyl(thrusterParts, 0.04, 0.20, 1.35, 0.64, 0.02, 3.05);
     } else if (v.kind === 'lpc') {
-      // Valkyrie LPC: angular 3-seat troop dropship with side skids & twin VTOL nacelles
-      addBox(hullParts, 2.45, 1.15, 5.6, 0, 0.1, 0);
-      addBox(hullParts, 1.85, 0.82, 1.65, 0, -0.05, -3.15); // armored nose
-      addBox(hullParts, 0.95, 0.24, 3.2, -1.75, -0.25, 0.55); // left boarding skid
-      addBox(hullParts, 0.95, 0.24, 3.2, 1.75, -0.25, 0.55); // right boarding skid
-      addBox(hullParts, 0.72, 0.65, 2.4, -1.95, 0.68, 1.15); // left VTOL nacelle
-      addBox(hullParts, 0.72, 0.65, 2.4, 1.95, 0.68, 1.15); // right VTOL nacelle
-      addCyl(hullParts, 0.14, 0.16, 1.4, -0.52, -0.32, -3.55); // twin plasma L
-      addCyl(hullParts, 0.14, 0.16, 1.4, 0.52, -0.32, -3.55); // twin plasma R
-      addBox(glowParts, 1.45, 0.52, 1.75, 0, 0.58, -1.85); // wide cockpit glass
-      addCyl(thrusterParts, 0.34, 0.12, 1.5, -1.95, 0.62, 2.85);
-      addCyl(thrusterParts, 0.34, 0.12, 1.5, 1.95, 0.62, 2.85);
+      // Valkyrie LPC: angular 3-seat tactical troop dropship with armored side skids & twin VTOL nacelles
+      addBox(chassisParts, 2.24, 1.08, 5.4, 0, 0.12, 0.05); // armored main hull
+      addBox(chassisParts, 1.72, 0.76, 1.68, 0, -0.04, -3.05, 0.06, 0, 0); // sloped prow
+      addBox(chassisParts, 1.04, 0.24, 3.4, -1.75, -0.25, 0.55); // left boarding skid (top y = -0.13)
+      addBox(chassisParts, 1.04, 0.24, 3.4, 1.75, -0.25, 0.55); // right boarding skid (top y = -0.13)
+      addBox(chassisParts, 0.08, 0.32, 3.1, -2.23, 0.03, 0.55); // left outer safety rail
+      addBox(chassisParts, 0.08, 0.32, 3.1, 2.23, 0.03, 0.55); // right outer safety rail
+      addBox(chassisParts, 1.35, 0.22, 1.15, -1.55, 0.56, 0.95, 0, 0, 0.12); // VTOL wing pylon L
+      addBox(chassisParts, 1.35, 0.22, 1.15, 1.55, 0.56, 0.95, 0, 0, -0.12); // VTOL wing pylon R
+      addBox(chassisParts, 0.76, 0.66, 2.55, -2.05, 0.68, 1.15); // left VTOL nacelle
+      addBox(chassisParts, 0.76, 0.66, 2.55, 2.05, 0.68, 1.15); // right VTOL nacelle
+      addCyl(chassisParts, 0.32, 0.36, 0.6, -2.05, 0.64, 2.52); // nacelle exhaust nozzle L
+      addCyl(chassisParts, 0.32, 0.36, 0.6, 2.05, 0.64, 2.52); // nacelle exhaust nozzle R
+      addCyl(chassisParts, 0.13, 0.15, 1.5, -0.52, -0.32, -3.65); // twin plasma L
+      addCyl(chassisParts, 0.13, 0.15, 1.5, 0.52, -0.32, -3.65); // twin plasma R
+
+      // Faction armor trim & dorsal tail fins
+      addBox(liveryParts, 1.65, 0.18, 3.4, 0, 0.72, 0.55); // dorsal spine armor
+      addBox(liveryParts, 1.32, 0.16, 1.25, 0, 0.38, -2.95, 0.14, 0, 0); // nose livery cowl
+      addBox(liveryParts, 0.84, 0.20, 1.75, -2.05, 0.98, 1.05); // nacelle livery cowl L
+      addBox(liveryParts, 0.84, 0.20, 1.75, 2.05, 0.98, 1.05); // nacelle livery cowl R
+      addBox(liveryParts, 0.16, 1.05, 1.55, -1.12, 0.92, 2.15, 0, 0, -0.22); // tail fin L
+      addBox(liveryParts, 0.16, 1.05, 1.55, 1.12, 0.92, 2.15, 0, 0, 0.22); // tail fin R
+
+      // Dark reflective wide panoramic cockpit canopy
+      addBox(canopyParts, 1.48, 0.46, 1.72, 0, 0.62, -1.72);
+      addBox(canopyParts, 1.34, 0.32, 0.82, 0, 0.48, -2.72, 0.32, 0, 0);
+
+      addCyl(thrusterParts, 0.05, 0.30, 1.55, -2.05, 0.64, 3.25);
+      addCyl(thrusterParts, 0.05, 0.30, 1.55, 2.05, 0.64, 3.25);
+      addCyl(thrusterParts, 0.04, 0.22, 1.15, 0, 0.05, 3.15);
     } else {
       // Goliath HPC: heavy twin-boom 5-seat armored gunship carrier + chin mortar
-      addBox(hullParts, 3.2, 1.65, 6.8, 0, 0.2, 0);
-      addBox(hullParts, 2.35, 1.15, 2.0, 0, 0.05, -3.8); // heavy armored nose
-      addBox(hullParts, 1.15, 0.34, 4.8, -2.3, -0.1, 0.5); // left 2-seat gunwale bay
-      addBox(hullParts, 1.15, 0.34, 4.8, 2.3, -0.1, 0.5); // right 2-seat gunwale bay
-      addBox(hullParts, 0.9, 1.05, 4.4, -2.75, 0.75, 1.4); // left twin boom
-      addBox(hullParts, 0.9, 1.05, 4.4, 2.75, 0.75, 1.4); // right twin boom
-      addBox(hullParts, 5.4, 0.32, 1.1, 0, 1.15, 3.3); // rear bridge stabilizer
-      addCyl(hullParts, 0.34, 0.4, 1.8, 0, -0.68, -4.35); // chin heavy mortar cannon
-      addBox(glowParts, 1.95, 0.62, 1.85, 0, 0.85, -2.55); // armored bridge canopy
-      addCyl(thrusterParts, 0.42, 0.14, 1.8, -2.75, 0.68, 4.1);
-      addCyl(thrusterParts, 0.42, 0.14, 1.8, 2.75, 0.68, 4.1);
-      addCyl(thrusterParts, 0.32, 0.1, 1.2, -1.2, -0.35, 3.9);
-      addCyl(thrusterParts, 0.32, 0.1, 1.2, 1.2, -0.35, 3.9);
+      addBox(chassisParts, 3.05, 1.55, 6.7, 0, 0.2, 0); // main armored fuselage
+      addBox(chassisParts, 2.24, 1.08, 2.05, 0, 0.05, -3.75, 0.05, 0, 0); // heavy armored prow
+      addBox(chassisParts, 1.24, 0.34, 4.9, -2.25, -0.1, 0.5); // left 2-seat gunwale bay (top y = +0.07)
+      addBox(chassisParts, 1.24, 0.34, 4.9, 2.25, -0.1, 0.5); // right 2-seat gunwale bay (top y = +0.07)
+      addBox(chassisParts, 0.10, 0.38, 4.6, -2.82, 0.24, 0.5); // left gunwale parapet rail
+      addBox(chassisParts, 0.10, 0.38, 4.6, 2.82, 0.24, 0.5); // right gunwale parapet rail
+      addBox(chassisParts, 0.90, 0.98, 4.6, -2.78, 0.72, 1.35); // left twin boom
+      addBox(chassisParts, 0.90, 0.98, 4.6, 2.78, 0.72, 1.35); // right twin boom
+      addBox(chassisParts, 5.5, 0.28, 1.05, 0, 1.15, 3.3); // rear bridge spar
+      addBox(chassisParts, 0.95, 0.55, 1.15, 0, -0.62, -3.35); // chin turret gimbal housing
+      addCyl(chassisParts, 0.30, 0.38, 1.95, 0, -0.68, -4.45); // chin heavy mortar barrel
+      addCyl(chassisParts, 0.38, 0.42, 0.65, -2.78, 0.68, 3.72); // main boom nozzle L
+      addCyl(chassisParts, 0.38, 0.42, 0.65, 2.78, 0.68, 3.72); // main boom nozzle R
+
+      // Faction heavy gunship armor trim plates & twin boom stabilizers
+      addBox(liveryParts, 2.25, 0.24, 4.2, 0, 1.06, 0.55); // dorsal carapace armor
+      addBox(liveryParts, 1.82, 0.18, 1.55, 0, 0.62, -3.65, 0.12, 0, 0); // prow livery plate
+      addBox(liveryParts, 0.98, 0.24, 3.2, -2.78, 1.24, 1.25); // boom top livery L
+      addBox(liveryParts, 0.98, 0.24, 3.2, 2.78, 1.24, 1.25); // boom top livery R
+      addBox(liveryParts, 5.1, 0.14, 0.85, 0, 1.32, 3.3); // rear bridge stripe
+      addBox(liveryParts, 0.18, 1.15, 1.45, -2.78, 1.62, 3.05, 0, 0, -0.14); // rear vertical stabilizer L
+      addBox(liveryParts, 0.18, 1.15, 1.45, 2.78, 1.62, 3.05, 0, 0, 0.14); // rear vertical stabilizer R
+
+      // Dark reflective armored bridge canopy
+      addBox(canopyParts, 1.92, 0.56, 1.85, 0, 0.86, -2.42);
+      addBox(canopyParts, 1.76, 0.38, 0.88, 0, 0.68, -3.48, 0.30, 0, 0);
+
+      addCyl(thrusterParts, 0.06, 0.36, 1.85, -2.78, 0.68, 4.55);
+      addCyl(thrusterParts, 0.06, 0.36, 1.85, 2.78, 0.68, 4.55);
+      addCyl(thrusterParts, 0.05, 0.26, 1.25, -1.15, -0.35, 3.95);
+      addCyl(thrusterParts, 0.05, 0.26, 1.25, 1.15, -0.35, 3.95);
     }
 
-    const hullGeo = mergeGeometries(hullParts, false) ?? new THREE.BoxGeometry(2, 1, 4);
-    for (let i = 0; i < hullParts.length; i++) hullParts[i].dispose();
-    const glowGeo = mergeGeometries(glowParts, false) ?? new THREE.BoxGeometry(1, 0.4, 1);
-    for (let i = 0; i < glowParts.length; i++) glowParts[i].dispose();
+    const chassisGeo = mergeGeometries(chassisParts, false) ?? new THREE.BoxGeometry(2, 1, 4);
+    for (let i = 0; i < chassisParts.length; i++) chassisParts[i].dispose();
+    const liveryGeo = mergeGeometries(liveryParts, false) ?? new THREE.BoxGeometry(2, 0.2, 2);
+    for (let i = 0; i < liveryParts.length; i++) liveryParts[i].dispose();
+    const canopyGeo = mergeGeometries(canopyParts, false) ?? new THREE.BoxGeometry(1, 0.4, 1);
+    for (let i = 0; i < canopyParts.length; i++) canopyParts[i].dispose();
     const thrusterGeo = mergeGeometries(thrusterParts, false) ?? new THREE.CylinderGeometry(0.25, 0.1, 1, 8);
     for (let i = 0; i < thrusterParts.length; i++) thrusterParts[i].dispose();
 
-    const hullMat = new THREE.MeshStandardMaterial({
-      color: teamHex,
-      metalness: 0.72,
-      roughness: 0.32,
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: chassisHex,
+      metalness: 0.80,
+      roughness: 0.28,
     });
-    this.setupCsmForMaterial(hullMat);
-    const hullMesh = new THREE.Mesh(hullGeo, hullMat);
-    hullMesh.castShadow = false;
-    hullMesh.receiveShadow = true;
-    group.add(hullMesh);
+    this.setupCsmForMaterial(chassisMat);
+    const chassisMesh = new THREE.Mesh(chassisGeo, chassisMat);
+    chassisMesh.castShadow = false;
+    chassisMesh.receiveShadow = true;
+    group.add(chassisMesh);
 
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: accentHex,
-      transparent: true,
-      opacity: 0.88,
+    const liveryMat = new THREE.MeshStandardMaterial({
+      color: teamHex,
+      metalness: 0.58,
+      roughness: 0.34,
     });
-    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
-    group.add(glowMesh);
+    this.setupCsmForMaterial(liveryMat);
+    const liveryMesh = new THREE.Mesh(liveryGeo, liveryMat);
+    liveryMesh.castShadow = false;
+    liveryMesh.receiveShadow = true;
+    group.add(liveryMesh);
+
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0x0d1b2c,
+      emissive: accentHex,
+      emissiveIntensity: 0.22,
+      metalness: 0.92,
+      roughness: 0.08,
+    });
+    this.setupCsmForMaterial(canopyMat);
+    const canopyMesh = new THREE.Mesh(canopyGeo, canopyMat);
+    canopyMesh.castShadow = false;
+    canopyMesh.receiveShadow = false;
+    group.add(canopyMesh);
 
     const thrusterMat = new THREE.MeshBasicMaterial({
       color: accentHex,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.80,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -3470,10 +3562,12 @@ export class GameWorld {
       kind: v.kind,
       team: v.team,
       group,
-      hullGeo,
-      hullMat,
-      glowGeo,
-      glowMat,
+      chassisGeo,
+      chassisMat,
+      liveryGeo,
+      liveryMat,
+      canopyGeo,
+      canopyMat,
       thrusterGroup,
       thrusterGeo,
       thrusterMat,
@@ -3482,10 +3576,12 @@ export class GameWorld {
 
   private disposeVehicleVisual(vis: VehicleVisual): void {
     this.scene.remove(vis.group);
-    vis.hullGeo.dispose();
-    vis.hullMat.dispose();
-    vis.glowGeo.dispose();
-    vis.glowMat.dispose();
+    vis.chassisGeo.dispose();
+    vis.chassisMat.dispose();
+    vis.liveryGeo.dispose();
+    vis.liveryMat.dispose();
+    vis.canopyGeo.dispose();
+    vis.canopyMat.dispose();
     vis.thrusterGeo.dispose();
     vis.thrusterMat.dispose();
   }

@@ -310,11 +310,13 @@ export class GameEngine {
   private gamepadMoveRight = 0;
   private gamepadFire = false;
   private gamepadJet = false;
+  private gamepadJumpHeld = false;
   private gamepadScoreboardHeld = false;
   private touchMoveForward = 0;
   private touchMoveRight = 0;
   private touchFire = false;
   private touchJet = false;
+  private touchJumpHeld = false;
   private lastGamepadStatusSig = '';
   private menuGamepadRafId = 0;
   private menuGamepadLastMs = 0;
@@ -829,6 +831,11 @@ export class GameEngine {
       getRagdollState: (actorId?: string) => this.world.getActorRagdollDebug(actorId ?? this.localPlayerId),
       triggerRagdollDeathTest: (vx = 60, vy = 8, vz = 0) => {
         const killer = this.actors.find((a) => a.alive && a.id !== this.localPlayerId);
+        if (this.player.vehicleId != null) {
+          this.sim.interactVehicle(this.player.id);
+          this.player.vehicleId = null;
+          this.player.vehicleSeat = undefined;
+        }
         this.player.vel.x = vx;
         this.player.vel.y = vy;
         this.player.vel.z = vz;
@@ -2127,12 +2134,14 @@ export class GameEngine {
     this.gamepadMoveRight = 0;
     this.gamepadFire = false;
     this.gamepadJet = false;
+    this.gamepadJumpHeld = false;
     this.gamepadScoreboardHeld = false;
     this.touchControls?.resetInputs();
     this.touchMoveForward = 0;
     this.touchMoveRight = 0;
     this.touchFire = false;
     this.touchJet = false;
+    this.touchJumpHeld = false;
   };
 
   private readonly handleGlobalPointerDown = (e: PointerEvent): void => {
@@ -2204,6 +2213,7 @@ export class GameEngine {
       !this.paused &&
       !this.matchOver &&
       !this.terminalMenuOpen &&
+      !this.vehiclePadMenuOpen &&
       !this.commandCircuitOpen;
     this.touchControls?.setVisible(showVirtualPad);
     if (!showVirtualPad) {
@@ -2211,6 +2221,7 @@ export class GameEngine {
       this.touchMoveRight = 0;
       this.touchFire = false;
       this.touchJet = false;
+      this.touchJumpHeld = false;
     }
   }
 
@@ -2529,11 +2540,13 @@ export class GameEngine {
       this.gamepadMoveRight = 0;
       this.gamepadFire = false;
       this.gamepadJet = false;
+      this.gamepadJumpHeld = false;
       this.gamepadScoreboardHeld = false;
       this.touchMoveForward = 0;
       this.touchMoveRight = 0;
       this.touchFire = false;
       this.touchJet = false;
+      this.touchJumpHeld = false;
 
       if (gp.uiBack) {
         if (this.commsOpen) {
@@ -2595,12 +2608,14 @@ export class GameEngine {
     this.gamepadMoveRight = gp.moveRight;
     this.gamepadFire = gp.fire;
     this.gamepadJet = gp.jet;
+    this.gamepadJumpHeld = gp.jumpHeld;
     this.gamepadScoreboardHeld = gp.scoreboardHeld;
 
     this.touchMoveForward = touch ? touch.moveForward : 0;
     this.touchMoveRight = touch ? touch.moveRight : 0;
     this.touchFire = touch ? touch.fire : false;
     this.touchJet = touch ? touch.jet : false;
+    this.touchJumpHeld = touch ? touch.jumpHeld : false;
 
     const dYaw = gp.lookDeltaYaw + (touch ? touch.lookDeltaYaw : 0);
     const dPitch = gp.lookDeltaPitch + (touch ? touch.lookDeltaPitch : 0);
@@ -2626,8 +2641,9 @@ export class GameEngine {
       }
       if (gp.interactOrPassPressed) {
         const termHit = findActorTerminal(this.baseSystems, this.player, this.deployables);
-        if (!this.player.alive || termHit) {
-          this.toggleTerminal();
+        const interactPrompt = this.buildInteractPrompt();
+        if (this.player.vehicleId != null || interactPrompt?.visible || !this.player.alive || termHit) {
+          this.handleInteract();
         } else if (this.isCarryingEnemyFlag()) {
           this.triggerPassFlag();
         }
@@ -2659,7 +2675,7 @@ export class GameEngine {
       if (touch.commandCircuitPressed) this.toggleCommandCircuit();
       if (touch.commsPressed) this.toggleComms();
       if (touch.cameraPressed) this.toggleCameraMode();
-      if (touch.terminalPressed) this.toggleTerminal();
+      if (touch.terminalPressed) this.handleInteract();
       if (touch.passFlagPressed) this.triggerPassFlag();
     }
   }
@@ -3178,7 +3194,17 @@ export class GameEngine {
         fire: false,
       };
     }
-    const jumpPressed = this.jumpTapQueued;
+    const pilotingVehicle =
+      this.player.alive &&
+      this.player.vehicleId != null &&
+      this.player.vehicleSeat === 0;
+    // On-foot Tap-to-Ski stays strictly edge-triggered; piloting a dropship allows continuous [Space] hover-climb (P1-V14-1)
+    const jumpPressed = pilotingVehicle
+      ? this.jumpTapQueued ||
+        this.keys.has(kb.jumpSki) ||
+        this.gamepadJumpHeld ||
+        this.touchJumpHeld
+      : this.jumpTapQueued;
     const packToggle = this.packToggleQueued;
     const throwGrenade = this.throwGrenadeQueued;
     const passFlag = this.passFlagQueued;
@@ -3792,17 +3818,24 @@ export class GameEngine {
           this.telemetry.recordDeath(victim.pos.x, victim.pos.z);
           this.sound.playDeath();
           this.damageIndicatorTimer = 0;
-          if (attacker && attacker.id !== victim.id && !this.localSpectating) {
+          if (!this.localSpectating) {
             this.killcamTimer = 2.5;
-            this.killcamKillerId = attacker.id;
-            this.killcamWeapon = ev.weapon;
-            this.killcamDistM = Math.round(
-              Math.hypot(
-                attacker.pos.x - victim.pos.x,
-                attacker.pos.y - victim.pos.y,
-                attacker.pos.z - victim.pos.z
-              )
-            );
+            if (attacker && attacker.id !== victim.id) {
+              this.killcamKillerId = attacker.id;
+              this.killcamWeapon = ev.weapon;
+              this.killcamDistM = Math.round(
+                Math.hypot(
+                  attacker.pos.x - victim.pos.x,
+                  attacker.pos.y - victim.pos.y,
+                  attacker.pos.z - victim.pos.z
+                )
+              );
+            } else {
+              // Self-kill / cratering / K-out: still run 3P ragdoll body-watch camera
+              this.killcamKillerId = null;
+              this.killcamWeapon = ev.weapon;
+              this.killcamDistM = 0;
+            }
           }
         }
         const weaponName = WEAPONS[ev.weapon].name;
@@ -4425,12 +4458,14 @@ export class GameEngine {
     }
 
     const effectiveThirdPerson = this.cameraMode === '3p' && this.zoomLevel === 1;
+    // Always sync local actor while dead so 1P deaths render the 0.65s momentum ragdoll tumble (P1-V14-3)
+    const showLocalActor = effectiveThirdPerson || !this.player.alive;
     this.world.syncActors(
       this.actors,
       dt,
       this.localPlayerId,
       (actorId) => this.voice.getActorVoicePulse(actorId),
-      effectiveThirdPerson
+      showLocalActor
     );
     this.world.syncFlags(this.ctf.flags, dt, this.activeSettings.mode);
     this.world.syncModeObjectives(this.activeSettings.mode, this.modeState);
@@ -4502,7 +4537,9 @@ export class GameEngine {
           cameraMode: hudSnap.cameraMode,
           pilotingTurret: Boolean(hudSnap.controlledTurretLabel),
           showTerminalPill: Boolean(
-            (hudSnap.terminalPrompt?.visible && hudSnap.terminalPrompt.powered && !hudSnap.terminalPrompt.menuOpen) ||
+            (hudSnap.interactPrompt?.visible && hudSnap.interactPrompt.powered && !hudSnap.interactPrompt.menuOpen) ||
+              Boolean(hudSnap.vehicleHud) ||
+              (hudSnap.terminalPrompt?.visible && hudSnap.terminalPrompt.powered && !hudSnap.terminalPrompt.menuOpen) ||
               !hudSnap.alive
           ),
           carryingEnemyFlag: hudSnap.carryingEnemyFlag,
@@ -4578,7 +4615,9 @@ export class GameEngine {
     // 2. Death Killcam: 0.65s Ragdoll Body-Watch lead-in -> smooth Killer orbit (STARCREST-089)
     if (!this.player.alive && this.killcamTimer > 0) {
       const elapsedDeath = 2.5 - this.killcamTimer;
-      const bodyPos = this.world.getActorDeathPos(this.localPlayerId);
+      const bodyPos =
+        this.world.getActorDeathPos(this.localPlayerId) ??
+        (elapsedDeath < 0.65 || !this.killcamKillerId ? this.player.pos : null);
       if (bodyPos && (elapsedDeath < 0.65 || !this.killcamKillerId)) {
         const look = getLookDirection(this.player.yaw, -0.15);
         let cx = bodyPos.x - look.x * 6.0;
@@ -5165,7 +5204,11 @@ export class GameEngine {
     }
     const hit = findActorTerminal(this.baseSystems, this.player, this.deployables);
     if (!this.player.alive) {
-      return { visible: true, powered: true, menuOpen: this.terminalMenuOpen };
+      // Death banner already prompts '([E] SWITCH LOADOUT)'; avoid duplicate bottom prompt over ragdoll view
+      return { visible: false, powered: true, menuOpen: this.terminalMenuOpen };
+    }
+    if (this.player.vehicleId != null) {
+      return { visible: false, powered: false, menuOpen: false };
     }
     if (!hit) {
       return { visible: false, powered: true, menuOpen: this.terminalMenuOpen };

@@ -29,6 +29,7 @@ export interface TouchInputFrame {
   fire: boolean;
   jet: boolean;
   jumpPressed: boolean;
+  jumpHeld: boolean;
   packPressed: boolean;
   grenadePressed: boolean;
   scopePressed: boolean;
@@ -213,6 +214,7 @@ export class TouchControlsOverlay {
   private activeSinceLastConsume = false;
 
   private jumpPressed = false;
+  private skiHeld = false;
   private packPressed = false;
   private grenadePressed = false;
   private scopePressed = false;
@@ -579,13 +581,33 @@ export class TouchControlsOverlay {
     this.jetBtn.addEventListener('pointercancel', endJet);
     this.jetBtn.addEventListener('lostpointercapture', endJet);
 
-    // 5. SKI button — Tap-to-Ski canon: strictly edge-triggered on pointerdown ONLY
-    this.bindTapButton(this.skiBtn, () => {
+    // 5. SKI button — Tap-to-Ski canon: strictly edge-triggered on pointerdown ONLY;
+    // also tracks skiHeld solely for continuous aerial vehicle hover-climb while piloting
+    this.skiBtn.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.skiHeld = true;
       this.jumpPressed = true;
+      this.skiBtn.classList.add('pressed');
       this.skiBtn.classList.remove('pulse');
       void this.skiBtn.offsetWidth;
       this.skiBtn.classList.add('pulse');
+      try {
+        this.skiBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic events
+      }
     });
+    const endSki = (e: PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.skiHeld = false;
+      this.skiBtn.classList.remove('pressed');
+    };
+    this.skiBtn.addEventListener('pointerup', endSki);
+    this.skiBtn.addEventListener('pointercancel', endSki);
+    this.skiBtn.addEventListener('lostpointercapture', endSki);
 
     // 6. Action & utility tap buttons
     this.bindTapButton(this.packBtn, () => {
@@ -653,6 +675,7 @@ export class TouchControlsOverlay {
     this.pendingLookDy = 0;
     this.fireHeld = false;
     this.jetHeld = false;
+    this.skiHeld = false;
     this.activeSinceLastConsume = false;
 
     this.jumpPressed = false;
@@ -752,6 +775,7 @@ export class TouchControlsOverlay {
       fire: this.fireHeld,
       jet: this.jetHeld,
       jumpPressed: this.jumpPressed,
+      jumpHeld: this.skiHeld,
       packPressed: this.packPressed,
       grenadePressed: this.grenadePressed,
       scopePressed: this.scopePressed,

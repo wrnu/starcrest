@@ -3390,7 +3390,7 @@ body.touch-controls-active .terminal-prompt {
   left: 50%;
   bottom: 126px;
   transform: translateX(-50%);
-  width: min(360px, 46vw);
+  width: min(480px, 58vw);
   padding: 10px 14px;
   display: none;
   flex-direction: column;
@@ -3428,14 +3428,23 @@ body.touch-controls-active .terminal-prompt {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  white-space: nowrap;
   font-size: 10px;
   color: #9ac4d6;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
 }
 .veh-seats {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #7eeeff;
   font-size: 11px;
+}
+.veh-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hud-vehicle-pad-menu {

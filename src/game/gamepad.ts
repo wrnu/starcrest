@@ -84,6 +84,7 @@ export interface GamepadFrame {
   jet: boolean;
   scoreboardHeld: boolean;
   jumpPressed: boolean;
+  jumpHeld: boolean;
   packPressed: boolean;
   grenadePressed: boolean;
   interactOrPassPressed: boolean;
@@ -207,6 +208,7 @@ function createEmptyFrame(): GamepadFrame {
     jet: false,
     scoreboardHeld: false,
     jumpPressed: false,
+    jumpHeld: false,
     packPressed: false,
     grenadePressed: false,
     interactOrPassPressed: false,
@@ -384,6 +386,8 @@ export class GamepadController {
 
     // Tap-to-Ski canon: strictly rising edge ONLY on LB (4) or A/Cross (0)
     frame.jumpPressed = rising(4) || rising(0);
+    // Held state exposed solely for continuous aerial vehicle hover-climb when piloting
+    frame.jumpHeld = Boolean(curButtons[4] || curButtons[0]);
     frame.packPressed = rising(1); // B / Circle
     frame.interactOrPassPressed = rising(2); // X / Square
     frame.nextWeaponPressed = rising(3); // Y / Triangle

@@ -8,10 +8,13 @@ import {
 } from '../baseSystems';
 import { applyArmorClassToActor, PACKS, PHYSICS } from '../config';
 import { MatchSimulation } from '../sim';
+import * as THREE from 'three';
 import {
+  bindTrooperRig,
   createTrooperAnimState,
   DEATH_COLLAPSE_DURATION,
   stepDeathTumble,
+  updateTrooperAnimation,
 } from '../trooperAnim';
 import { stepActorPack, stepProjectiles } from '../weapons';
 import type { BeaconState, PlayerCommand, ProjectileState } from '../types';
@@ -341,5 +344,79 @@ describe('Starcrest v14 Tactical Depth Suite (STARCREST-086..089)', () => {
     expect(PHYSICS.JUMP_VELOCITY).toBe(8.8);
     expect(PHYSICS.SKI_FRICTION).toBe(0.015);
     expect(PHYSICS.JET_UP_THRUST).toBe(29.5);
+  });
+
+  it('initializes local 1P death ragdoll on first newly-created visual frame & braces vehicle passengers (P1-V14-2 / P1-V14-3)', () => {
+    const sim = new MatchSimulation({ seed: 410, teamSize: 2, botBackfill: false, mode: 'ctf' });
+    const dummyRoot = new THREE.Group();
+    const rig = bindTrooperRig(dummyRoot);
+
+    const anim1p = createTrooperAnimState(0);
+    expect(anim1p.wasAlive).toBe(true);
+    const startY = sim.map.getHeight(0, 0) + 2.0;
+    const vis = updateTrooperAnimation(
+      rig,
+      anim1p,
+      {
+        alive: false,
+        grounded: false,
+        skiing: true,
+        jetting: false,
+        pos: { x: 0, y: startY, z: 0 },
+        vel: { x: 60, y: 8, z: 0 },
+        yaw: 0,
+        pitch: 0,
+      },
+      PHYSICS.FIXED_DT,
+      sim.map,
+      sim.colliders
+    );
+    expect(vis).toBe(true);
+    expect(anim1p.wasAlive).toBe(false);
+    expect(anim1p.deathDuration).toBeGreaterThan(2.5);
+    for (let i = 0; i < 30; i++) {
+      updateTrooperAnimation(
+        rig,
+        anim1p,
+        {
+          alive: false,
+          grounded: false,
+          skiing: false,
+          jetting: false,
+          pos: { x: 0, y: startY, z: 0 },
+          vel: { x: 60, y: 8, z: 0 },
+          yaw: 0,
+          pitch: 0,
+        },
+        PHYSICS.FIXED_DT,
+        sim.map,
+        sim.colliders
+      );
+    }
+    expect(anim1p.deathPos.x).toBeGreaterThan(20);
+
+    const paxAnim = createTrooperAnimState(1);
+    for (let i = 0; i < 30; i++) {
+      updateTrooperAnimation(
+        rig,
+        paxAnim,
+        {
+          alive: true,
+          grounded: false,
+          skiing: false,
+          jetting: false,
+          ridingVehicle: true,
+          pos: { x: 0, y: 30, z: 0 },
+          vel: { x: 40, y: 0, z: 0 },
+          yaw: 0,
+          pitch: 0,
+        },
+        PHYSICS.FIXED_DT,
+        sim.map,
+        sim.colliders
+      );
+    }
+    expect(paxAnim.wAir).toBeLessThan(0.05);
+    expect(paxAnim.wSki).toBeGreaterThan(0.5);
   });
 });

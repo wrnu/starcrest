@@ -160,9 +160,9 @@ export const VEHICLE_CONFIGS: Record<VehicleKind, VehicleConfig> = {
     weaponStructureMult: 1.1,
     weaponKind: 'lpc_plasma',
     seatOffsets: [
-      { x: 0, y: 0.55, z: -1.6 },
-      { x: -1.65, y: 0.35, z: 0.7 },
-      { x: 1.65, y: 0.35, z: 0.7 },
+      { x: 0, y: 0.35, z: -1.6 },
+      { x: -1.75, y: -0.13, z: 0.55 },
+      { x: 1.75, y: -0.13, z: 0.55 },
     ],
   },
   hpc: {
@@ -194,11 +194,11 @@ export const VEHICLE_CONFIGS: Record<VehicleKind, VehicleConfig> = {
     weaponStructureMult: 1.4,
     weaponKind: 'hpc_mortar',
     seatOffsets: [
-      { x: 0, y: 0.85, z: -2.5 },
-      { x: -2.1, y: 0.55, z: -0.3 },
-      { x: 2.1, y: 0.55, z: -0.3 },
-      { x: -2.0, y: 0.55, z: 1.8 },
-      { x: 2.0, y: 0.55, z: 1.8 },
+      { x: 0, y: 0.55, z: -2.4 },
+      { x: -2.25, y: 0.07, z: -0.45 },
+      { x: 2.25, y: 0.07, z: -0.45 },
+      { x: -2.25, y: 0.07, z: 1.55 },
+      { x: 2.25, y: 0.07, z: 1.55 },
     ],
   },
 };

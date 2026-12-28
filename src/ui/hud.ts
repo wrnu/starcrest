@@ -264,6 +264,7 @@ export class HudRenderer {
   private readonly vehicleEnValEl: HTMLElement;
   private readonly vehicleEnFillEl: HTMLElement;
   private readonly vehicleSeatsEl: HTMLElement;
+  private readonly vehicleHintEl: HTMLElement;
   private readonly vehiclePadMenuEl: HTMLElement;
   private readonly vehiclePadStatusEl: HTMLElement;
   private readonly vehiclePadGridEl: HTMLElement;
@@ -492,7 +493,7 @@ export class HudRenderer {
         </div>
         <div class="veh-footer">
           <div class="veh-seats" id="hud-veh-seats"></div>
-          <div class="veh-hint">[E] EJECT &bull; [C] CAM &bull; [SHIFT] BOOST</div>
+          <div class="veh-hint" id="hud-veh-hint">[E] EJECT &bull; [SPACE] CLIMB &bull; [SHIFT] BOOST</div>
         </div>
       </div>
 
@@ -637,6 +638,7 @@ export class HudRenderer {
     this.vehicleEnValEl = this.root.querySelector('#hud-veh-en-val') as HTMLElement;
     this.vehicleEnFillEl = this.root.querySelector('#hud-veh-en-fill') as HTMLElement;
     this.vehicleSeatsEl = this.root.querySelector('#hud-veh-seats') as HTMLElement;
+    this.vehicleHintEl = this.root.querySelector('#hud-veh-hint') as HTMLElement;
     this.vehiclePadMenuEl = this.root.querySelector('#hud-vehicle-pad-menu') as HTMLElement;
     this.vehiclePadStatusEl = this.root.querySelector('#vpad-status') as HTMLElement;
     this.vehiclePadGridEl = this.root.querySelector('#vpad-grid') as HTMLElement;
@@ -1886,6 +1888,9 @@ export class HudRenderer {
       this.vehicleSeatsEl.textContent = vh.seats
         .map((s) => (s.isLocal ? '[★]' : s.occupied ? '[●]' : '[○]'))
         .join(' ');
+      this.vehicleHintEl.textContent = vh.isPilot
+        ? '[E] EJECT • [SPACE] CLIMB • [SHIFT] BOOST'
+        : '[E] EJECT • [LMB] FIRE • [C] CAM';
     } else {
       this.vehicleHudEl.className = 'hud-panel hud-vehicle';
     }
