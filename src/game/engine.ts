@@ -37,7 +37,7 @@ import {
   type CtfEvent,
   type CtfState,
 } from './ctf';
-import { clampDelta, estimateAerodynamicDragDecel, getAerodynamicPostureMult, getLookDirection } from './physics';
+import { clampDelta, estimateAerodynamicDragDecel, getAerodynamicPostureMult, getLookDirection, isColliderSolidForTeam } from './physics';
 import { MatchSimulation, QUICK_COMMS, type SimEvent } from './sim';
 import { getSurfaceType } from './surface';
 import { getHeight } from './terrain';
@@ -591,6 +591,26 @@ export class GameEngine {
     }
   }
 
+  private seedAimFromTurret(turretId: string): void {
+    const sys = this.baseSystems.teams[this.player.team];
+    for (let i = 0; i < sys.turrets.length; i++) {
+      const t = sys.turrets[i];
+      if (t.id === turretId) {
+        this.player.yaw = t.yaw;
+        this.player.pitch = clamp(t.pitch, -0.85, 1.1);
+        return;
+      }
+    }
+    for (let i = 0; i < this.deployables.length; i++) {
+      const d = this.deployables[i];
+      if (d.active && d.kind === 'turret' && d.id === turretId) {
+        this.player.yaw = d.yaw;
+        this.player.pitch = clamp(d.pitch, -0.85, 1.1);
+        return;
+      }
+    }
+  }
+
   private controlTurret(turretId: string | null): void {
     this.resetScopeZoom();
     if (this.mode === 'offline') {
@@ -602,10 +622,14 @@ export class GameEngine {
         return;
       }
       if (turretId !== null) {
+        this.seedAimFromTurret(turretId);
         this.sound.playTacticalCue('turret_link', undefined, true);
         this.closeCommandCircuit();
       }
     } else if (this.netClient) {
+      if (turretId !== null) {
+        this.seedAimFromTurret(turretId);
+      }
       this.netClient.sendTurretControl(turretId);
       if (turretId !== null) {
         this.sound.playTacticalCue('turret_link', undefined, true);
@@ -3397,7 +3421,7 @@ export class GameEngine {
       effectiveThirdPerson
     );
     this.world.syncFlags(this.ctf.flags, dt);
-    this.world.syncBaseSystems(this.baseSystems, dt);
+    this.world.syncBaseSystems(this.baseSystems, dt, this.player.controlledTurretId);
     this.world.syncProjectiles(this.projectiles);
     this.world.syncTacticalObjects(
       this.mines,
@@ -3473,7 +3497,7 @@ export class GameEngine {
       const t = sys.turrets[i];
       if (t.id === tid && t.online && !t.destroyed) {
         if (t.indoor) {
-          return { pos: t.pos, label: 'INDOOR TURRET', yOff: -0.75, fwdOff: 1.1 };
+          return { pos: t.pos, label: 'INDOOR TURRET', yOff: -0.45, fwdOff: 0.45 };
         }
         // Offset cleanly above watchtower radar dish (y+1.0..2.5) and turret head (y+1.05..1.72)
         return { pos: t.pos, label: `BASE TURRET ${i + 1}`, yOff: 2.95, fwdOff: 1.55 };
@@ -3527,10 +3551,13 @@ export class GameEngine {
       let camZ = eyeZ - look.z * backDist + rightZ * shoulderOffset;
 
       // Swept raycast from eye -> desired 3P camera so thin bunker blast walls never occlude trooper
+      const activeFF = getActiveForceFields(this.baseSystems);
       const camWallHit = segmentBoxHit(
         { x: eyeX, y: eyeY, z: eyeZ },
         { x: camX, y: camY, z: camZ },
-        this.world.colliders
+        this.world.colliders,
+        this.player.team,
+        activeFF
       );
       if (camWallHit) {
         const safeT = Math.max(0.18, camWallHit.t - 0.10);
@@ -3540,6 +3567,7 @@ export class GameEngine {
       } else {
         for (let i = 0; i < this.world.colliders.boxes.length; i++) {
           const b = this.world.colliders.boxes[i];
+          if (!isColliderSolidForTeam(b, this.player.team, activeFF)) continue;
           if (
             camX >= b.minX - 0.35 &&
             camX <= b.maxX + 0.35 &&

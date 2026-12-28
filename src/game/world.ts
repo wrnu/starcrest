@@ -242,7 +242,8 @@ interface ViewmodelRig {
   discusArcMat: THREE.ShaderMaterial | null;
 }
 
-const TROOPER_LOD1_DIST_SQ = 36 * 36;
+const TROOPER_LOD1_DIST_SQ = 26 * 26;
+const MAX_NEARBY_BOT_LOD0 = 2;
 
 /**
  * Converts a (possibly indexed, interleaved, or KHR_mesh_quantization normalized Int16/Uint16)
@@ -391,7 +392,9 @@ export class GameWorld {
     tipLocal: THREE.Matrix4;
   }> = [];
   private readonly beaconBeams: THREE.Mesh[] = [];
-  private readonly terminalStatusMats: Array<{ team: Team | 'neutral'; index: number; mat: THREE.MeshStandardMaterial }> = [];
+  private terminalStatusInst: THREE.InstancedMesh | null = null;
+  private readonly terminalStatusEntries: Array<{ team: Team | 'neutral'; index: number }> = [];
+  private readonly tmpTermColor = new THREE.Color();
   private readonly forceFieldVisuals: Partial<
     Record<Team, { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; opacity: number }>
   > = {};
@@ -399,6 +402,7 @@ export class GameWorld {
     Record<
       Team,
       {
+        root: THREE.Object3D;
         rings: THREE.Object3D | null;
         coreMats: THREE.MeshStandardMaterial[];
         pos: Vec3;
@@ -409,6 +413,8 @@ export class GameWorld {
     Record<
       Team,
       Array<{
+        id: string;
+        root: THREE.Object3D;
         yawNode: THREE.Object3D | null;
         barrelNode: THREE.Object3D | null;
         sensorMats: THREE.MeshStandardMaterial[];
@@ -1364,6 +1370,8 @@ export class GameWorld {
         this.scene.add(turret);
         if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
         this.turretVisuals[team]!.push({
+          id: `${team}_turret_${i}`,
+          root: turret,
           yawNode,
           barrelNode: turret.getObjectByName('TurretBarrel') ?? null,
           sensorMats,
@@ -1403,6 +1411,7 @@ export class GameWorld {
       this.setupCsmForObject(genModel);
       this.scene.add(genModel);
       this.generatorVisuals[team] = {
+        root: genModel,
         rings: genModel.getObjectByName('ContainmentRings') ?? null,
         coreMats,
         pos: { x: gen.x, y: baseY + 2.2, z: gen.z },
@@ -1456,6 +1465,8 @@ export class GameWorld {
         this.scene.add(iTurret);
         if (!this.turretVisuals[team]) this.turretVisuals[team] = [];
         this.turretVisuals[team]!.push({
+          id: `${team}_turret_2`,
+          root: iTurret,
           yawNode: iYawNode,
           barrelNode: iTurret.getObjectByName('TurretBarrel') ?? null,
           sensorMats: iSensorMats,
@@ -1712,20 +1723,24 @@ export class GameWorld {
 
     if (glowMesh) {
       const gm = glowMesh as THREE.Mesh;
-      const baseGlowMat = Array.isArray(gm.material) ? gm.material[0] : gm.material;
+      // Single instanced mesh for all 5 terminal status strips (1 draw call total, per-instance HDR color)
+      const statusMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+      this.extraDisposables.push(statusMat);
+      const statusInst = new THREE.InstancedMesh(gm.geometry, statusMat, placements.length);
+      statusInst.castShadow = false;
+      statusInst.receiveShadow = false;
+      const initCol = new THREE.Color(0.35, 1.85, 0.95);
       for (let i = 0; i < placements.length; i++) {
         const p = placements[i];
-        const clonedMat = baseGlowMat instanceof THREE.MeshStandardMaterial ? baseGlowMat.clone() : baseGlowMat;
-        if (clonedMat instanceof THREE.MeshStandardMaterial) {
-          this.extraDisposables.push(clonedMat);
-          this.terminalStatusMats.push({ team: p.team, index: p.index, mat: clonedMat });
-        }
-        const m = new THREE.Mesh(gm.geometry, clonedMat);
-        m.applyMatrix4(makeMat(p, gm.matrixWorld));
-        m.castShadow = false;
-        m.receiveShadow = false;
-        this.scene.add(m);
+        statusInst.setMatrixAt(i, makeMat(p, gm.matrixWorld));
+        statusInst.setColorAt(i, initCol);
+        this.terminalStatusEntries.push({ team: p.team, index: p.index });
       }
+      statusInst.instanceMatrix.needsUpdate = true;
+      if (statusInst.instanceColor) statusInst.instanceColor.needsUpdate = true;
+      statusInst.computeBoundingSphere();
+      this.terminalStatusInst = statusInst;
+      this.scene.add(statusInst);
     }
   }
 
@@ -2256,8 +2271,10 @@ export class GameWorld {
     const isTeamLodMat = (mat: THREE.Material): boolean => {
       const n = (mat.name || '').toLowerCase();
       return (
+        n.includes('trooperlod1atlas') ||
         n.includes('armorprimary') ||
         n.includes('armorfaction') ||
+        n.includes('armortrim') ||
         n.includes('teamarmor') ||
         n.includes('teamaccent') ||
         n.includes('teambeacon') ||
@@ -2434,6 +2451,35 @@ export class GameWorld {
       heavy: { crimson_talon: 0, azure_spire: 0 },
     };
 
+    // Cap concurrent non-local alive LOD0 bots (1 when local 3P trooper is rendered, 2 in 1P)
+    // so peak draw calls stay comfortably <= 85 DC even looking across both bases + full squads.
+    const maxBotLod0 = showLocalActor ? 1 : MAX_NEARBY_BOT_LOD0;
+    let closestLod0Idx0 = -1;
+    let closestLod0Dist0 = TROOPER_LOD1_DIST_SQ;
+    let closestLod0Idx1 = -1;
+    let closestLod0Dist1 = TROOPER_LOD1_DIST_SQ;
+    if (maxBotLod0 > 0) {
+      for (let i = 0; i < actors.length; i++) {
+        const a = actors[i];
+        if (!a.alive || a.id === localPlayerId) continue;
+        const dx = a.pos.x - camPos.x;
+        const dy = a.pos.y - camPos.y;
+        const dz = a.pos.z - camPos.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < closestLod0Dist0) {
+          if (maxBotLod0 > 1) {
+            closestLod0Dist1 = closestLod0Dist0;
+            closestLod0Idx1 = closestLod0Idx0;
+          }
+          closestLod0Dist0 = d2;
+          closestLod0Idx0 = i;
+        } else if (maxBotLod0 > 1 && d2 < closestLod0Dist1) {
+          closestLod0Dist1 = d2;
+          closestLod0Idx1 = i;
+        }
+      }
+    }
+
     for (let i = 0; i < actors.length; i++) {
       const actor = actors[i];
       if (actor.id === localPlayerId && !showLocalActor) continue;
@@ -2495,11 +2541,17 @@ export class GameWorld {
         vis.group.rotation.y = vis.anim.deathDirYaw;
       }
 
-      // Distance-based LOD0 / LOD1 swap at 55m (keep LOD0 during death collapse!)
+      // Distance + budget capped LOD0 / LOD1 swap (keep LOD0 for local 3P, death collapses & showcase camera)
       const dx = vis.group.position.x - camPos.x;
       const dy = vis.group.position.y - camPos.y;
       const dz = vis.group.position.z - camPos.z;
-      const useLod1 = actor.alive && dx * dx + dy * dy + dz * dz >= TROOPER_LOD1_DIST_SQ;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      const isLocalActor = actor.id === localPlayerId;
+      const allowBotLod0 =
+        (this.showcaseCameraActive && distSq < 7.5 * 7.5) ||
+        i === closestLod0Idx0 ||
+        i === closestLod0Idx1;
+      const useLod1 = actor.alive && !isLocalActor && (distSq >= TROOPER_LOD1_DIST_SQ || !allowBotLod0);
 
       vis.lod0Root.visible = !useLod1;
 
@@ -2667,37 +2719,45 @@ export class GameWorld {
     }
   }
 
-  syncBaseSystems(state: BaseSystemsState, dt: number): void {
+  syncBaseSystems(state: BaseSystemsState, dt: number, pilotedTurretId?: string | null): void {
     const t = performance.now() * 0.006;
     const teams: Team[] = ['crimson_talon', 'azure_spire'];
 
-    // Update per-terminal status strips (emerald when powered & intact, pulsing crimson when damaged/unpowered)
-    for (let i = 0; i < this.terminalStatusMats.length; i++) {
-      const entry = this.terminalStatusMats[i];
-      const powered =
-        entry.team === 'neutral'
-          ? true
-          : Boolean(state.teams[entry.team].terminals[entry.index]?.powered);
-      if (powered) {
-        entry.mat.color.setHex(0x34ff9e);
-        entry.mat.emissive.setHex(0x34ff9e);
-        entry.mat.emissiveIntensity = 2.2 + 0.35 * Math.sin(t * 1.2);
-      } else {
-        const pulse = 0.55 + 0.45 * Math.sin(t * 3.0);
-        entry.mat.color.setHex(0xff3844);
-        entry.mat.emissive.setHex(0xff2a38);
-        entry.mat.emissiveIntensity = 0.7 + 1.8 * pulse;
+    // Update instanced per-terminal status strips (1 DC total; emerald when powered, pulsing crimson when down)
+    if (this.terminalStatusInst) {
+      const emGlow = 1.65 + 0.25 * Math.sin(t * 1.2);
+      const redPulse = 0.65 + 1.15 * (0.55 + 0.45 * Math.sin(t * 3.0));
+      for (let i = 0; i < this.terminalStatusEntries.length; i++) {
+        const entry = this.terminalStatusEntries[i];
+        const powered =
+          entry.team === 'neutral'
+            ? true
+            : Boolean(state.teams[entry.team].terminals[entry.index]?.powered);
+        if (powered) {
+          this.tmpTermColor.setRGB(0.24 * emGlow, 1.05 * emGlow, 0.62 * emGlow);
+        } else {
+          this.tmpTermColor.setRGB(1.15 * redPulse, 0.20 * redPulse, 0.24 * redPulse);
+        }
+        this.terminalStatusInst.setColorAt(i, this.tmpTermColor);
+      }
+      if (this.terminalStatusInst.instanceColor) {
+        this.terminalStatusInst.instanceColor.needsUpdate = true;
       }
     }
 
+    const camPos = this.camera.position;
     for (let ti = 0; ti < teams.length; ti++) {
       const team = teams[ti];
       const sys = state.teams[team];
 
-      // Generator spinning containment rings & glowing core
+      // Generator spinning containment rings & glowing core (distance-culled > 95m when hidden inside distant bunker)
       const genVis = this.generatorVisuals[team];
       if (genVis) {
-        if (genVis.rings && sys.generator.online) {
+        const gDx = genVis.pos.x - camPos.x;
+        const gDz = genVis.pos.z - camPos.z;
+        const genNear = gDx * gDx + gDz * gDz < 95 * 95;
+        genVis.root.visible = genNear;
+        if (genNear && genVis.rings && sys.generator.online) {
           genVis.rings.rotation.y += dt * 1.85;
         }
         for (let m = 0; m < genVis.coreMats.length; m++) {
@@ -2721,6 +2781,12 @@ export class GameWorld {
         for (let i = 0; i < sys.turrets.length && i < tVisList.length; i++) {
           const tur = sys.turrets[i];
           const tv = tVisList[i];
+          const tDx = tur.pos.x - camPos.x;
+          const tDz = tur.pos.z - camPos.z;
+          const maxVisDistSq = tur.indoor ? 85 * 85 : 380 * 380;
+          tv.root.visible =
+            !(pilotedTurretId && tur.id === pilotedTurretId) &&
+            tDx * tDx + tDz * tDz < maxVisDistSq;
           if (tv.yawNode) {
             tv.yawNode.rotation.y = tur.yaw;
           }
@@ -2747,7 +2813,9 @@ export class GameWorld {
         ff.opacity += (targetOp - ff.opacity) * Math.min(1, dt * 6.5);
         ff.mat.uniforms.uTime.value += dt;
         ff.mat.uniforms.uOpacity.value = ff.opacity;
-        ff.mesh.visible = ff.opacity > 0.02;
+        const fDx = sys.generator.pos.x - camPos.x;
+        const fDz = sys.generator.pos.z - camPos.z;
+        ff.mesh.visible = ff.opacity > 0.02 && fDx * fDx + fDz * fDz < 240 * 240;
       }
 
       // Rotate instanced radar dishes only while radar is online

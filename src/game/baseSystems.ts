@@ -21,7 +21,7 @@ import type {
   Vec3,
   WorldColliders,
 } from './types';
-import type { StructureDamageHooks, StructureHitResult, WeaponEvent } from './weapons';
+import { segmentBoxHit, type StructureDamageHooks, type StructureHitResult, type WeaponEvent } from './weapons';
 
 const ALL_TEAMS: readonly Team[] = ['crimson_talon', 'azure_spire'];
 
@@ -184,8 +184,8 @@ function createTeamSystems(team: Team): TeamBaseSystems {
         maxHealth: TURRET_MAX_HP,
         online: true,
         destroyed: false,
-        yaw: defaultYaw,
-        pitch: -0.18,
+        yaw: defaultYaw === 0 ? Math.PI : 0,
+        pitch: -0.22,
         cooldown: 0,
         targetId: null,
         indoor: true,
@@ -550,6 +550,7 @@ function hasLineOfSight(
 }
 
 export interface TacticalHooksExtra {
+  colliders?: WorldColliders;
   deployables?: DeployableState[];
   beacons?: BeaconState[];
   weaponEvents?: WeaponEvent[];
@@ -564,6 +565,32 @@ export function createStructureDamageHooks(
 ): StructureDamageHooks {
   return {
     onExplosion: (pos, radius, baseDamage, structureMult, attackerId, attackerTeam) => {
+      const colliders = extra?.colliders;
+      const activeFF = colliders ? getActiveForceFields(state) : undefined;
+      const hasClearBlastLos = (targetX: number, targetY: number, targetZ: number): boolean => {
+        if (!colliders) return true;
+        const dx = targetX - pos.x;
+        const dy = targetY - pos.y;
+        const dz = targetZ - pos.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < 0.12) return true;
+        const inv = 0.08 / dist;
+        const nudgedFrom: Vec3 = {
+          x: pos.x + dx * inv,
+          y: pos.y + dy * inv,
+          z: pos.z + dz * inv,
+        };
+        return (
+          segmentBoxHit(
+            nudgedFrom,
+            { x: targetX, y: targetY, z: targetZ },
+            colliders,
+            attackerTeam,
+            activeFF
+          ) === null
+        );
+      };
+
       const teamIds: Team[] = ['crimson_talon', 'azure_spire'];
       for (let t = 0; t < teamIds.length; t++) {
         const team = teamIds[t];
@@ -577,7 +604,7 @@ export function createStructureDamageHooks(
           pos.y - genCenterY,
           pos.z - sys.generator.pos.z
         );
-        if (gDist < radius + 2.6) {
+        if (gDist < radius + 2.6 && hasClearBlastLos(sys.generator.pos.x, genCenterY, sys.generator.pos.z)) {
           const falloff = Math.max(0.25, 1 - Math.max(0, gDist - 2.6) / Math.max(1, radius));
           damageGenerator(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
         }
@@ -591,7 +618,7 @@ export function createStructureDamageHooks(
             pos.y - turCenterY,
             pos.z - tur.pos.z
           );
-          if (tDist < radius + 1.9) {
+          if (tDist < radius + 1.9 && hasClearBlastLos(tur.pos.x, turCenterY, tur.pos.z)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, tDist - 1.9) / Math.max(1, radius));
             damageTurret(state, tur, baseDamage * structureMult * falloff, attackerId, baseEvents);
           }
@@ -603,7 +630,7 @@ export function createStructureDamageHooks(
           pos.y - (sys.radar.pos.y + 1.6),
           pos.z - sys.radar.pos.z
         );
-        if (rDist < radius + 1.9) {
+        if (rDist < radius + 1.9 && hasClearBlastLos(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z)) {
           const falloff = Math.max(0.25, 1 - Math.max(0, rDist - 1.9) / Math.max(1, radius));
           damageRadar(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
         }
@@ -616,7 +643,7 @@ export function createStructureDamageHooks(
             pos.y - (term.pos.y + 1.1),
             pos.z - term.pos.z
           );
-          if (termDist < radius + 1.6) {
+          if (termDist < radius + 1.6 && hasClearBlastLos(term.pos.x, term.pos.y + 1.1, term.pos.z)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, termDist - 1.6) / Math.max(1, radius));
             damageTerminal(state, term, baseDamage * structureMult * falloff, attackerId, baseEvents);
           }
@@ -627,7 +654,7 @@ export function createStructureDamageHooks(
           const dep = extra.deployables[i];
           if (!dep.active || dep.health <= 0 || dep.team === attackerTeam) continue;
           const dDist = Math.hypot(pos.x - dep.pos.x, pos.y - (dep.pos.y + 0.9), pos.z - dep.pos.z);
-          if (dDist < radius + 1.4) {
+          if (dDist < radius + 1.4 && hasClearBlastLos(dep.pos.x, dep.pos.y + 0.9, dep.pos.z)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, dDist - 1.4) / Math.max(1, radius));
             dep.health = Math.max(0, dep.health - baseDamage * structureMult * falloff);
             if (dep.health <= 0) {

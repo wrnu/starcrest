@@ -858,5 +858,42 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
     }
     expect(ctf.flags.azure_spire.pos.y).toBeGreaterThanOrEqual(17.9);
     expect(ctf.flags.azure_spire.pos.y).toBeLessThan(19.0);
+
+    // 6. Dropped flag sliding along floor (y = 18.1) bounces off floor-level bunker walls & active Force Fields (P1-REV-2)
+    const wallFlag = ctf.flags.azure_spire;
+    wallFlag.status = 'DROPPED';
+    wallFlag.dropTimer = 30;
+    wallFlag.pos = { x: 0, y: 18.1, z: ctBase.center.z + 20.0 };
+    wallFlag.vel = { x: 0, y: 0, z: 14.0 }; // sliding into bunker_front_pier (z_local 21.0..22.2)
+    for (let i = 0; i < 40; i++) {
+      stepCtf(ctf, [carrier], PHYSICS.FIXED_DT, colliders, false, ffOnline);
+    }
+    expect(wallFlag.pos.z).toBeLessThan(ctBase.center.z + 21.0);
+
+    // Sliding into active East Force Field (x = 17.0..17.8) bounces back outside
+    wallFlag.pos = { x: 18.8, y: 18.1, z: ctBase.center.z + 32.0 };
+    wallFlag.vel = { x: -14.0, y: 0, z: 0 };
+    for (let i = 0; i < 40; i++) {
+      stepCtf(ctf, [carrier], PHYSICS.FIXED_DT, colliders, false, ffOnline);
+    }
+    expect(wallFlag.pos.x).toBeGreaterThanOrEqual(17.75);
+
+    // Once Force Field is offline, sliding flag passes cleanly inside the Armory!
+    wallFlag.pos = { x: 18.8, y: 18.1, z: ctBase.center.z + 32.0 };
+    wallFlag.vel = { x: -14.0, y: 0, z: 0 };
+    for (let i = 0; i < 40; i++) {
+      stepCtf(ctf, [carrier], PHYSICS.FIXED_DT, colliders, false, ffOffline);
+    }
+    expect(wallFlag.pos.x).toBeLessThan(16.8);
+
+    // Tossing flag upward inside enclosed Armory clamps cleanly under the 23.6m bunker ceiling
+    wallFlag.pos = { x: 12.0, y: 22.8, z: ctBase.center.z + 32.0 };
+    wallFlag.vel = { x: 0, y: 14.0, z: 0 };
+    let peakY = wallFlag.pos.y;
+    for (let i = 0; i < 30; i++) {
+      stepCtf(ctf, [carrier], PHYSICS.FIXED_DT, colliders, false, ffOnline);
+      if (wallFlag.pos.y > peakY) peakY = wallFlag.pos.y;
+    }
+    expect(peakY).toBeLessThanOrEqual(23.6);
   });
 });

@@ -403,4 +403,80 @@ describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
     expect(indoorTur.targetId).toBe(raider.id);
     expect(proj.length).toBeGreaterThan(0);
   });
+
+  it('blocks exterior splash damage through solid bunker roof/walls & active Force Fields (P1-REV-1) and aims indoor turrets inward (P1-V12B-2)', () => {
+    const colliders = createBaseColliders();
+    const state = createBaseSystemsState();
+    const events: BaseSystemEvent[] = [];
+    const hooks = createStructureDamageHooks(state, events, { colliders });
+
+    // Indoor turrets default facing INWARD toward the Generator Chamber (never into the front concrete pier!)
+    expect(state.teams.crimson_talon.turrets[2].yaw).toBeCloseTo(Math.PI, 4);
+    expect(state.teams.azure_spire.turrets[2].yaw).toBeCloseTo(0, 4);
+    expect(state.teams.crimson_talon.turrets[2].pitch).toBeCloseTo(-0.22, 2);
+
+    const ctSys = state.teams.crimson_talon;
+    const genStartHp = ctSys.generator.health;
+    const indoorTurStartHp = ctSys.turrets[2].health;
+    const term0StartHp = ctSys.terminals[0].health;
+    const term1StartHp = ctSys.terminals[1].health;
+
+    // 1. Exterior Mortar splash on solid bunker roof slabs (bunker_roof_front & bunker_roof_rear): 0 wallbang damage!
+    hooks.onExplosion!(
+      { x: 0, y: 24.85, z: BASES.crimson_talon.center.z + 24.5 },
+      18.0,
+      140,
+      1.35,
+      'raider',
+      'azure_spire'
+    );
+    hooks.onExplosion!(
+      { x: 0, y: 24.85, z: BASES.crimson_talon.center.z + 36.0 },
+      18.0,
+      140,
+      1.35,
+      'raider',
+      'azure_spire'
+    );
+    expect(ctSys.generator.health).toBe(genStartHp);
+    expect(ctSys.turrets[2].health).toBe(indoorTurStartHp);
+    expect(ctSys.terminals[0].health).toBe(term0StartHp);
+    expect(ctSys.terminals[1].health).toBe(term1StartHp);
+
+    // 2. Exterior splash outside active East Force Field (x = 18.8) cannot damage East Terminal while Generator is online
+    hooks.onExplosion!(
+      { x: 18.8, y: 19.2, z: BASES.crimson_talon.center.z + 32.0 },
+      12.0,
+      110,
+      1.2,
+      'raider',
+      'azure_spire'
+    );
+    expect(ctSys.terminals[1].health).toBe(term1StartHp);
+
+    // 3. Interior splash inside Generator Chamber damages Generator & Indoor Turret normally
+    hooks.onExplosion!(
+      { x: 0, y: 19.5, z: BASES.crimson_talon.center.z + 29.5 },
+      9.0,
+      110,
+      1.2,
+      'raider',
+      'azure_spire'
+    );
+    expect(ctSys.generator.health).toBeLessThan(genStartHp);
+    expect(ctSys.turrets[2].health).toBeLessThan(indoorTurStartHp);
+
+    // 4. Once Generator drops (Force Field collapses), exterior splash through the open East portal damages East Terminal!
+    ctSys.generator.health = 0;
+    ctSys.generator.online = false;
+    hooks.onExplosion!(
+      { x: 18.8, y: 19.2, z: BASES.crimson_talon.center.z + 32.0 },
+      12.0,
+      110,
+      1.2,
+      'raider',
+      'azure_spire'
+    );
+    expect(ctSys.terminals[1].health).toBeLessThan(term1StartHp);
+  });
 });

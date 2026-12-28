@@ -1299,6 +1299,7 @@ export class MatchSimulation {
     const activeForceFields = getActiveForceFields(this.baseSystems);
 
     const structureHooks = createStructureDamageHooks(this.baseSystems, baseEvents, {
+      colliders: this.colliders,
       deployables: this.deployables,
       beacons: this.beacons,
       weaponEvents: fireEvents,

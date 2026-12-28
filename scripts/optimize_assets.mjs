@@ -41,6 +41,8 @@ const SHARED_MATERIAL_NAMES = new Set([
   'AlpineRockShared',
   'PineBark',
   'PineFoliage',
+  'ArmorTrim',
+  'TrooperLod1Atlas',
   'BrushedTitanium',
   'GunmetalBarrels',
   'GunmetalDrum',
@@ -304,7 +306,7 @@ function inspectAndAssertUVs(document, fileName) {
       const needsSharedUv = SHARED_MATERIAL_NAMES.has(matName);
       const needsTrooperLod1Uv =
         isTrooperLod1 &&
-        (lower.includes('teamarmor') || lower.includes('armorprimary') || lower.includes('armorfaction'));
+        (lower.includes('trooperlod1atlas') || lower.includes('teamarmor') || lower.includes('armorprimary') || lower.includes('armorfaction'));
       if ((needsSharedUv || needsTrooperLod1Uv) && !hasUv) {
         missing.push(`${mesh.getName() || 'mesh'}[${matName}]`);
       }

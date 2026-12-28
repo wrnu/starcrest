@@ -374,10 +374,10 @@ export function computeBotInput(
         y: MAP.BASE_PLATEAU_HEIGHT,
         z: baseZ + tSign * 32.0,
       };
-      if (Math.hypot(bot.pos.x - portalOuter.x, bot.pos.z - portalOuter.z) > 4.5 && Math.abs(bot.pos.x) > 17.2) {
+      if (Math.hypot(bot.pos.x - portalOuter.x, bot.pos.z - portalOuter.z) > 4.5 && bot.pos.x * sideSign > 17.2) {
         return { wp: portalOuter, inside: false };
       }
-      if (Math.abs(bot.pos.x) >= 16.5 && Math.abs(botLocalZ - 32.0) < 3.0) {
+      if (bot.pos.x * sideSign >= 16.5 && Math.abs(botLocalZ - 32.0) < 3.0) {
         return { wp: dest, inside: false };
       }
     }

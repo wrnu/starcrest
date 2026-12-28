@@ -130,20 +130,25 @@ function resolveFlagBoxSides(
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
     if (!isColliderSolidForTeam(b, null, activeForceFields)) continue;
-    // Ceiling clamp for flags tossed inside enclosed rooms
+    // Ceiling clamp for flags tossed upward into enclosed room roofs (never trigger on floor-level walls!)
     if (
+      flag.vel.y > 0 &&
       flag.pos.x + FLAG_RADIUS > b.minX &&
       flag.pos.x - FLAG_RADIUS < b.maxX &&
       flag.pos.z + FLAG_RADIUS > b.minZ &&
       flag.pos.z - FLAG_RADIUS < b.maxZ &&
-      prevY <= b.minY + 0.15 &&
+      prevY <= b.minY - 0.05 &&
       flag.pos.y > b.minY - 0.1
     ) {
       flag.pos.y = b.minY - 0.1;
-      if (flag.vel.y > 0) flag.vel.y = -flag.vel.y * 0.25;
+      flag.vel.y = -flag.vel.y * 0.25;
       continue;
     }
-    if (prevY >= b.maxY - 0.25 || flag.pos.y >= b.maxY - 0.25 || flag.pos.y <= b.minY) {
+    if (
+      prevY >= b.maxY - 0.25 ||
+      flag.pos.y >= b.maxY - 0.25 ||
+      (flag.pos.y <= b.minY - 0.15 && prevY <= b.minY - 0.15)
+    ) {
       continue;
     }
     const overlapX1 = flag.pos.x + FLAG_RADIUS - b.minX;

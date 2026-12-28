@@ -103,6 +103,7 @@ const TEAM_PALETTE: Record<
   {
     armorPrimaryHex: number;
     armorFactionHex: number;
+    armorTrimHex: number;
     armorHex: number;
     bakedArmorTint: number;
     accentHex: number;
@@ -112,18 +113,20 @@ const TEAM_PALETTE: Record<
   }
 > = {
   crimson_talon: {
-    armorPrimaryHex: 0x464e5a, // Obsidian-Charcoal Aerospace Composite
-    armorFactionHex: 0xc8242c, // Weathered Blood-Crimson war-paint plates
+    armorPrimaryHex: 0x3e4652, // Obsidian-Charcoal Aerospace Composite
+    armorFactionHex: 0xd0262e, // Weathered Blood-Crimson war-paint plates
+    armorTrimHex: 0xd49e42, // Burnished Bronze-Gold tactical trim (#cc963c calibrated for PBR)
     armorHex: 0x9e342c,
     bakedArmorTint: 0xa8382e,
     accentHex: 0xd94b3b,
     glowHex: 0xff623c,
-    visorHex: 0xffa028, // Polarized Molten Gold-Amber combat visor
+    visorHex: 0xffa828, // Polarized Molten Gold-Amber combat visor
     commsHex: 0xff5a36,
   },
   azure_spire: {
-    armorPrimaryHex: 0xdce4ee, // Arctic Ceramic-White composite
-    armorFactionHex: 0x1f6fd4, // Cobalt-Sapphire war-paint plates
+    armorPrimaryHex: 0xe4ecf4, // Arctic Ceramic-White composite
+    armorFactionHex: 0x1b6ed6, // Cobalt-Sapphire war-paint plates
+    armorTrimHex: 0x2cb8d8, // Anodized Glacier-Teal tactical trim (#26a6c9 calibrated for PBR)
     armorHex: 0x4c6e8e,
     bakedArmorTint: 0x566f86,
     accentHex: 0x3b8ed4,
@@ -139,6 +142,98 @@ const teamMaterialCache = new WeakMap<
   Partial<Record<Team, THREE.Material>>
 >();
 const createdTeamMaterials = new Set<THREE.MeshStandardMaterial>();
+const lod1AtlasTexCache: Partial<
+  Record<Team, { map: THREE.DataTexture; ormMap: THREE.DataTexture; emissiveMap: THREE.DataTexture }>
+> = {};
+
+function getOrCreateLod1AtlasMaps(team: Team): {
+  map: THREE.DataTexture;
+  ormMap: THREE.DataTexture;
+  emissiveMap: THREE.DataTexture;
+} {
+  const existing = lod1AtlasTexCache[team];
+  if (existing) return existing;
+
+  const palette = TEAM_PALETTE[team];
+  const W = 128;
+  const H = 16;
+  const alb = new Uint8Array(W * H * 4);
+  const orm = new Uint8Array(W * H * 4);
+  const emi = new Uint8Array(W * H * 4);
+
+  const hexRgb = (hex: number): [number, number, number] => [
+    (hex >> 16) & 255,
+    (hex >> 8) & 255,
+    hex & 255,
+  ];
+  // 5 horizontal U bands matching build_trooper.py LOD1 atlas UV layout:
+  // [0.0..0.2] ArmorPrimary | [0.2..0.4] ArmorFaction | [0.4..0.6] ArmorTrim
+  // [0.6..0.8] CarbonUndersuit | [0.8..1.0] VisorGlow (emissive)
+  const bands: Array<{
+    rgb: [number, number, number];
+    rough: number;
+    metal: number;
+    emissive: boolean;
+  }> = [
+    { rgb: hexRgb(palette.armorPrimaryHex), rough: 0.38, metal: 0.34, emissive: false },
+    { rgb: hexRgb(palette.armorFactionHex), rough: 0.36, metal: 0.30, emissive: false },
+    { rgb: hexRgb(palette.armorTrimHex), rough: 0.28, metal: 0.80, emissive: false },
+    { rgb: [34, 38, 45], rough: 0.80, metal: 0.14, emissive: false },
+    { rgb: hexRgb(palette.visorHex), rough: 0.06, metal: 0.65, emissive: true },
+  ];
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const u = (x + 0.5) / W;
+      const bIdx = Math.min(4, Math.floor(u * 5));
+      const b = bands[bIdx];
+      // Subtle deterministic micro-panel variation so distant LOD1 plates never look plastic
+      const grain = b.emissive ? 1.0 : 0.94 + (((x * 13 + y * 29) & 15) / 15) * 0.12;
+      const idx = (y * W + x) * 4;
+      alb[idx] = Math.min(255, Math.round(b.rgb[0] * grain));
+      alb[idx + 1] = Math.min(255, Math.round(b.rgb[1] * grain));
+      alb[idx + 2] = Math.min(255, Math.round(b.rgb[2] * grain));
+      alb[idx + 3] = 255;
+
+      orm[idx] = 230;
+      orm[idx + 1] = Math.round(b.rough * 255);
+      orm[idx + 2] = Math.round(b.metal * 255);
+      orm[idx + 3] = 255;
+
+      if (b.emissive) {
+        emi[idx] = b.rgb[0];
+        emi[idx + 1] = b.rgb[1];
+        emi[idx + 2] = b.rgb[2];
+        emi[idx + 3] = 255;
+      } else {
+        emi[idx] = 0;
+        emi[idx + 1] = 0;
+        emi[idx + 2] = 0;
+        emi[idx + 3] = 255;
+      }
+    }
+  }
+
+  const mkTex = (data: Uint8Array, srgb: boolean): THREE.DataTexture => {
+    const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  const bundle = {
+    map: mkTex(alb, true),
+    ormMap: mkTex(orm, false),
+    emissiveMap: mkTex(emi, true),
+  };
+  lod1AtlasTexCache[team] = bundle;
+  return bundle;
+}
 
 function createFallbackModel(key: ModelKey): THREE.Group {
   const group = new THREE.Group();
@@ -272,6 +367,14 @@ function bindSharedEnvironmentMaterials(
           metalness: 0.0,
           aoIntensity: 0.9,
         });
+      } else if (name.includes('armortrim')) {
+        applySharedPbrMaps(m, shared.mechSteel, {
+          normalScale: 0.9,
+          roughness: 0.30,
+          metalness: 0.82,
+          aoIntensity: 0.95,
+        });
+        m.color.setHex(0xd4dce6);
       } else if (name.includes('brushedtitanium')) {
         applySharedPbrMaps(m, shared.mechSteel, {
           normalScale: 0.85,
@@ -369,6 +472,8 @@ function getOrCreateTeamMaterial(
   const isTeamSensitive =
     name.includes('armorprimary') ||
     name.includes('armorfaction') ||
+    name.includes('armortrim') ||
+    name.includes('trooperlod1atlas') ||
     name.includes('teamarmor') ||
     name.includes('teamaccent') ||
     name.includes('teamtrim') ||
@@ -409,12 +514,35 @@ function getOrCreateTeamMaterial(
     mat.roughness = 0.05;
     mat.metalness = 0.65;
     mat.envMapIntensity = 2.2;
+  } else if (name.includes('trooperlod1atlas')) {
+    const atlas = getOrCreateLod1AtlasMaps(team);
+    mat.color.setHex(0xffffff);
+    mat.map = atlas.map;
+    mat.roughnessMap = atlas.ormMap;
+    mat.metalnessMap = atlas.ormMap;
+    mat.aoMap = null;
+    mat.normalMap = null;
+    mat.roughness = 1.0;
+    mat.metalness = 1.0;
+    mat.emissive.setHex(0xffffff);
+    mat.emissiveMap = atlas.emissiveMap;
+    mat.emissiveIntensity = 1.85;
+    mat.envMapIntensity = 1.25;
+  } else if (name.includes('armortrim')) {
+    mat.color.setHex(palette.armorTrimHex);
+    mat.roughness = 0.28;
+    mat.metalness = 0.80;
+    mat.envMapIntensity = 1.45;
   } else if (name.includes('armorprimary')) {
     mat.color.setHex(palette.armorPrimaryHex);
-    if (mat.aoMap) mat.aoMapIntensity = 0.85;
+    if (mat.aoMap) mat.aoMapIntensity = 1.0;
+    if (mat.normalMap) mat.normalScale.set(1.35, 1.35);
+    mat.envMapIntensity = 1.25;
   } else if (name.includes('armorfaction')) {
     mat.color.setHex(palette.armorFactionHex);
-    if (mat.aoMap) mat.aoMapIntensity = 0.85;
+    if (mat.aoMap) mat.aoMapIntensity = 1.0;
+    if (mat.normalMap) mat.normalScale.set(1.35, 1.35);
+    mat.envMapIntensity = 1.25;
   } else if (name.includes('teamaccent') || name.includes('teamtrim')) {
     mat.color.setHex(palette.accentHex);
     if (!mat.roughnessMap) mat.roughness = 0.34;
@@ -756,6 +884,15 @@ export function disposeGameAssets(assets: GameAssets): void {
     }
   }
   createdTeamMaterials.clear();
+  for (const team of ['crimson_talon', 'azure_spire'] as const) {
+    const atlas = lod1AtlasTexCache[team];
+    if (atlas) {
+      disposeTex(atlas.map);
+      disposeTex(atlas.ormMap);
+      disposeTex(atlas.emissiveMap);
+      delete lod1AtlasTexCache[team];
+    }
+  }
 
   assets.ktx2Loader.dispose();
 }

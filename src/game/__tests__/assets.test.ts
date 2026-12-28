@@ -86,24 +86,14 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       expect(matchedSharedMat, `${file} should reference at least one shared UV material`).toBeGreaterThan(0);
     }
 
-    // Verify all 3 class trooper_*_lod1.glb files retain TEXCOORD_0 for shared LOD0 ArmorPrimary/ArmorFaction maps
+    // Verify all 3 class trooper_*_lod1.glb files consolidate into 1-primitive TrooperLod1Atlas (P1-V12B-1 DC budget!)
     for (const cls of TROOPER_CLASSES) {
       const lod1File = `trooper_${cls}_lod1.glb`;
       const lod1Doc = await io.read(path.join(MODELS_DIR, lod1File));
-      let lod1ArmorPrims = 0;
-      for (const mesh of lod1Doc.getRoot().listMeshes()) {
-        for (const prim of mesh.listPrimitives()) {
-          const matName = (prim.getMaterial()?.getName() ?? '').toLowerCase();
-          if (matName.includes('armorprimary') || matName.includes('armorfaction')) {
-            lod1ArmorPrims++;
-            expect(
-              prim.getAttribute('TEXCOORD_0'),
-              `${lod1File} mesh "${mesh.getName()}" must retain TEXCOORD_0`
-            ).not.toBeNull();
-          }
-        }
-      }
-      expect(lod1ArmorPrims, `${lod1File} must contain ArmorPrimary/ArmorFaction primitives`).toBeGreaterThanOrEqual(2);
+      const lod1Prims = lod1Doc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+      expect(lod1Prims.length, `${lod1File} must be consolidated to 1 primitive`).toBe(1);
+      expect(lod1Prims[0].getMaterial()?.getName()).toBe('TrooperLod1Atlas');
+      expect(lod1Prims[0].getAttribute('TEXCOORD_0'), `${lod1File} must retain TEXCOORD_0`).not.toBeNull();
     }
 
     // Verify v5 shared mechanical CC0 KTX2 textures exist for weapon barrels/drums/clamps & trooper hardware
@@ -341,7 +331,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       }
 
       const matNames = new Set(trooperDoc.getRoot().listMaterials().map((m) => m.getName()));
-      for (const reqMat of ['ArmorPrimary', 'ArmorFaction', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow', 'CommsGlow']) {
+      for (const reqMat of ['ArmorPrimary', 'ArmorFaction', 'ArmorTrim', 'CarbonUndersuit', 'VisorGlow', 'CommsGlow']) {
         expect(matNames.has(reqMat), `trooper_${cls}.glb missing material ${reqMat}`).toBe(true);
       }
 
@@ -351,9 +341,8 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       expect(lod1Tris).toBeLessThanOrEqual(2_800);
 
       const lod1Mats = new Set(lod1Doc.getRoot().listMaterials().map((m) => m.getName()));
-      for (const reqLod1 of ['ArmorPrimary', 'ArmorFaction', 'CarbonUndersuit', 'BrushedTitanium', 'VisorGlow']) {
-        expect(lod1Mats.has(reqLod1), `trooper_${cls}_lod1.glb missing material ${reqLod1}`).toBe(true);
-      }
+      expect(lod1Mats.size, `trooper_${cls}_lod1.glb must use 1 atlas material`).toBe(1);
+      expect(lod1Mats.has('TrooperLod1Atlas'), `trooper_${cls}_lod1.glb missing TrooperLod1Atlas`).toBe(true);
 
       const lod1Bounds = measureBounds(lod1Doc);
       const headNode = trooperDoc.getRoot().listNodes().find((n) => n.getName() === 'Head')!;

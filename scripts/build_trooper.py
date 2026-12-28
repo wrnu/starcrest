@@ -201,64 +201,99 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     noise_macro.inputs["Roughness"].default_value = 0.52
     links.new(texcoord.outputs["Object"], noise_macro.inputs["Vector"])
 
-    # Hex-ceramic ballistic weave micro-pattern + directional tactical brush scuffs
+    # Crisp geometric armor panel-seam grooves (survives 1K KTX2 + mipmapping cleanly!)
+    panel_map = nodes.new("ShaderNodeMapping")
+    panel_map.inputs["Scale"].default_value = (1.0, 1.0, 1.0)
+    panel_map.inputs["Rotation"].default_value = (0.0, 0.0, 0.14)
+    links.new(texcoord.outputs["Object"], panel_map.inputs["Vector"])
+    brick = nodes.new("ShaderNodeTexBrick")
+    brick.offset = 0.35
+    brick.offset_frequency = 2
+    brick.squash = 1.0
+    brick.squash_frequency = 2
+    brick.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
+    brick.inputs["Color2"].default_value = (0.87, 0.89, 0.91, 1.0)
+    brick.inputs["Mortar"].default_value = (0.16, 0.18, 0.20, 1.0)
+    brick.inputs["Scale"].default_value = 3.4
+    brick.inputs["Mortar Size"].default_value = 0.017
+    brick.inputs["Mortar Smooth"].default_value = 0.22
+    brick.inputs["Brick Width"].default_value = 0.62
+    brick.inputs["Row Height"].default_value = 0.28
+    links.new(panel_map.outputs["Vector"], brick.inputs["Vector"])
+
+    # Crisp tactical ballistic hex-ceramic weave (scale 22.0 stays razor sharp at 1K KTX2!)
     voronoi = nodes.new("ShaderNodeTexVoronoi")
     voronoi.feature = "DISTANCE_TO_EDGE"
-    voronoi.inputs["Scale"].default_value = 68.0
-    voronoi.inputs["Randomness"].default_value = 0.18
+    voronoi.inputs["Scale"].default_value = 22.0
+    voronoi.inputs["Randomness"].default_value = 0.08
     links.new(texcoord.outputs["Object"], voronoi.inputs["Vector"])
 
+    hex_ramp = nodes.new("ShaderNodeValToRGB")
+    hex_ramp.color_ramp.elements[0].position = 0.02
+    hex_ramp.color_ramp.elements[0].color = (0.46, 0.48, 0.50, 1.0)
+    hex_ramp.color_ramp.elements[1].position = 0.16
+    hex_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+    links.new(voronoi.outputs["Distance"], hex_ramp.inputs["Fac"])
+
     scuff_map = nodes.new("ShaderNodeMapping")
-    scuff_map.inputs["Scale"].default_value = (18.0, 18.0, 5.5)
+    scuff_map.inputs["Scale"].default_value = (14.0, 14.0, 4.5)
     links.new(texcoord.outputs["Object"], scuff_map.inputs["Vector"])
     noise_scuff = nodes.new("ShaderNodeTexNoise")
-    noise_scuff.inputs["Scale"].default_value = 5.5
-    noise_scuff.inputs["Detail"].default_value = 6.0
-    noise_scuff.inputs["Roughness"].default_value = 0.68
+    noise_scuff.inputs["Scale"].default_value = 6.5
+    noise_scuff.inputs["Detail"].default_value = 7.0
+    noise_scuff.inputs["Roughness"].default_value = 0.72
     links.new(scuff_map.outputs["Vector"], noise_scuff.inputs["Vector"])
 
     ao = nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 4 if for_bake else 3
-    ao.inputs["Distance"].default_value = 0.15
+    ao.samples = 6 if for_bake else 3
+    ao.inputs["Distance"].default_value = 0.18
     ao.only_local = False
 
     ao_ramp = nodes.new("ShaderNodeValToRGB")
-    ao_ramp.color_ramp.elements[0].position = 0.16
-    ao_floor = 0.78 if for_bake else 0.34
+    ao_ramp.color_ramp.elements[0].position = 0.14
+    ao_floor = 0.36 if for_bake else 0.26
     ao_ramp.color_ramp.elements[0].color = (ao_floor, ao_floor, min(1.0, ao_floor + 0.02), 1.0)
-    ao_ramp.color_ramp.elements[1].position = 0.84
+    ao_ramp.color_ramp.elements[1].position = 0.88
     ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(ao.outputs["AO"], ao_ramp.inputs["Fac"])
 
     geom = nodes.new("ShaderNodeNewGeometry")
     edge_ramp = nodes.new("ShaderNodeValToRGB")
-    edge_ramp.color_ramp.elements[0].position = 0.518
+    edge_ramp.color_ramp.elements[0].position = 0.506
     edge_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    edge_ramp.color_ramp.elements[1].position = 0.595
+    edge_ramp.color_ramp.elements[1].position = 0.562
     edge_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(geom.outputs["Pointiness"], edge_ramp.inputs["Fac"])
 
-    # Modulate edge wear with high-frequency noise so chips look organic & battle-worn
+    # Combine deterministic machined edge highlight (0.35 base) + organic battle-scuff chipping!
+    scuff_boost = nodes.new("ShaderNodeMapRange")
+    scuff_boost.clamp = True
+    scuff_boost.inputs["From Min"].default_value = 0.25
+    scuff_boost.inputs["From Max"].default_value = 0.78
+    scuff_boost.inputs["To Min"].default_value = 0.35
+    scuff_boost.inputs["To Max"].default_value = 1.0
+    links.new(noise_scuff.outputs["Fac"], scuff_boost.inputs["Value"])
+
     chip_mul = nodes.new("ShaderNodeMath")
     chip_mul.operation = "MULTIPLY"
     links.new(edge_ramp.outputs["Color"], chip_mul.inputs[0])
-    links.new(noise_scuff.outputs["Fac"], chip_mul.inputs[1])
+    links.new(scuff_boost.outputs["Result"], chip_mul.inputs[1])
 
-    # Lower-boot alpine snow-frost dusting (world Z 0.00..0.30m)
+    # Lower-boot alpine snow-frost dusting (world Z 0.00..0.32m)
     sep_pos = nodes.new("ShaderNodeSeparateXYZ")
     links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
     frost_z = nodes.new("ShaderNodeMapRange")
     frost_z.clamp = True
     frost_z.inputs["From Min"].default_value = 0.04
-    frost_z.inputs["From Max"].default_value = 0.30
-    frost_z.inputs["To Min"].default_value = 0.16
+    frost_z.inputs["From Max"].default_value = 0.32
+    frost_z.inputs["To Min"].default_value = 0.22
     frost_z.inputs["To Max"].default_value = 0.0
     links.new(sep_pos.outputs["Z"], frost_z.inputs["Value"])
 
-    # Calibrated bright neutral ceramic-titanium composite for multi-tone runtime tinting
-    base_col = (0.76, 0.78, 0.80) if for_bake else tint_rgb
-    dark_col = tuple(c * 0.80 for c in base_col)
-    light_col = tuple(min(1.0, c * 1.18) for c in base_col)
+    # Calibrated high-contrast neutral aerospace ceramic-titanium for multi-tone runtime tinting
+    base_col = (0.82, 0.84, 0.86) if for_bake else tint_rgb
+    dark_col = tuple(c * 0.68 for c in base_col)
+    light_col = (1.0, 1.0, 1.0) if for_bake else tuple(min(1.0, c * 1.30) for c in base_col)
 
     mix_var = nodes.new("ShaderNodeMix")
     mix_var.data_type = "RGBA"
@@ -266,89 +301,115 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     mix_var.inputs["B"].default_value = (*base_col, 1.0)
     links.new(noise_macro.outputs["Fac"], mix_var.inputs["Factor"])
 
-    # Subtle micro-hex ballistic texture contrast in albedo
+    # Crisp geometric armor panel-seam grooves & sub-plate shading
+    panel_mix = nodes.new("ShaderNodeMix")
+    panel_mix.data_type = "RGBA"
+    panel_mix.blend_type = "MULTIPLY"
+    panel_mix.inputs["Factor"].default_value = 0.72
+    links.new(mix_var.outputs["Result"], panel_mix.inputs["A"])
+    links.new(brick.outputs["Color"], panel_mix.inputs["B"])
+
+    # Visible ballistic hex-ceramic micro-weave in albedo
     hex_mix = nodes.new("ShaderNodeMix")
     hex_mix.data_type = "RGBA"
     hex_mix.blend_type = "MULTIPLY"
-    hex_mix.inputs["Factor"].default_value = 0.14
-    links.new(mix_var.outputs["Result"], hex_mix.inputs["A"])
-    links.new(voronoi.outputs["Distance"], hex_mix.inputs["B"])
+    hex_mix.inputs["Factor"].default_value = 0.36
+    links.new(panel_mix.outputs["Result"], hex_mix.inputs["A"])
+    links.new(hex_ramp.outputs["Color"], hex_mix.inputs["B"])
 
+    # Pronounced chipped bare-titanium edge-wear highlights
     mix_edge = nodes.new("ShaderNodeMix")
     mix_edge.data_type = "RGBA"
     mix_edge.inputs["B"].default_value = (*light_col, 1.0)
     links.new(hex_mix.outputs["Result"], mix_edge.inputs["A"])
     scale_edge = nodes.new("ShaderNodeMath")
     scale_edge.operation = "MULTIPLY"
-    scale_edge.inputs[1].default_value = 0.58 if for_bake else 0.68
+    scale_edge.inputs[1].default_value = 0.85
     links.new(chip_mul.outputs["Value"], scale_edge.inputs[0])
     links.new(scale_edge.outputs["Value"], mix_edge.inputs["Factor"])
 
     mix_frost = nodes.new("ShaderNodeMix")
     mix_frost.data_type = "RGBA"
-    mix_frost.inputs["B"].default_value = (0.86, 0.90, 0.94, 1.0)
+    mix_frost.inputs["B"].default_value = (0.90, 0.94, 0.98, 1.0)
     links.new(mix_edge.outputs["Result"], mix_frost.inputs["A"])
     links.new(frost_z.outputs["Result"], mix_frost.inputs["Factor"])
 
     mix_ao = nodes.new("ShaderNodeMix")
     mix_ao.data_type = "RGBA"
     mix_ao.blend_type = "MULTIPLY"
-    mix_ao.inputs["Factor"].default_value = 0.28 if for_bake else 0.78
+    mix_ao.inputs["Factor"].default_value = 0.62 if for_bake else 0.82
     links.new(mix_frost.outputs["Result"], mix_ao.inputs["A"])
     links.new(ao_ramp.outputs["Color"], mix_ao.inputs["B"])
     links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
 
-    # Roughness: brushed satin 0.30..0.48, matte grime in crevices 0.56, polished bare-metal chips 0.22
+    # Roughness: crisp satin plates 0.24..0.52, matte panel seams/crevices 0.68, gleaming chipped titanium 0.16
     r_base = nodes.new("ShaderNodeMapRange")
     r_base.clamp = True
-    r_base.inputs["From Min"].default_value = 0.22
-    r_base.inputs["From Max"].default_value = 0.78
-    r_base.inputs["To Min"].default_value = 0.31
-    r_base.inputs["To Max"].default_value = 0.47
+    r_base.inputs["From Min"].default_value = 0.20
+    r_base.inputs["From Max"].default_value = 0.80
+    r_base.inputs["To Min"].default_value = 0.24
+    r_base.inputs["To Max"].default_value = 0.52
     links.new(noise_scuff.outputs["Fac"], r_base.inputs["Value"])
+
+    r_seam = nodes.new("ShaderNodeMix")
+    r_seam.data_type = "FLOAT"
+    r_seam.inputs["B"].default_value = 0.68
+    links.new(brick.outputs["Fac"], r_seam.inputs["Factor"])
+    links.new(r_base.outputs["Result"], r_seam.inputs["A"])
 
     r_crevice = nodes.new("ShaderNodeMix")
     r_crevice.data_type = "FLOAT"
-    r_crevice.inputs["A"].default_value = 0.56
+    r_crevice.inputs["A"].default_value = 0.64
     links.new(ao_ramp.outputs["Color"], r_crevice.inputs["Factor"])
-    links.new(r_base.outputs["Result"], r_crevice.inputs["B"])
+    links.new(r_seam.outputs["Result"], r_crevice.inputs["B"])
 
     r_frost = nodes.new("ShaderNodeMix")
     r_frost.data_type = "FLOAT"
-    r_frost.inputs["B"].default_value = 0.64
+    r_frost.inputs["B"].default_value = 0.70
     links.new(frost_z.outputs["Result"], r_frost.inputs["Factor"])
     links.new(r_crevice.outputs["Result"], r_frost.inputs["A"])
 
     r_final = nodes.new("ShaderNodeMix")
     r_final.data_type = "FLOAT"
-    r_final.inputs["B"].default_value = 0.22
+    r_final.inputs["B"].default_value = 0.16
     links.new(scale_edge.outputs["Value"], r_final.inputs["Factor"])
     links.new(r_frost.outputs["Result"], r_final.inputs["A"])
     links.new(r_final.outputs["Result"], bsdf.inputs["Roughness"])
 
-    # Metallic: painted tactical composite 0.24 -> bare chipped titanium bevels 0.78!
+    # Metallic: tactical ceramic composite 0.22 -> gleaming chipped bare-titanium edges 0.88!
     m_range = nodes.new("ShaderNodeMapRange")
     m_range.clamp = True
     m_range.inputs["From Min"].default_value = 0.0
-    m_range.inputs["From Max"].default_value = 0.70
-    m_range.inputs["To Min"].default_value = 0.24
-    m_range.inputs["To Max"].default_value = 0.78
+    m_range.inputs["From Max"].default_value = 0.62
+    m_range.inputs["To Min"].default_value = 0.22
+    m_range.inputs["To Max"].default_value = 0.88
     links.new(chip_mul.outputs["Value"], m_range.inputs["Value"])
     links.new(m_range.outputs["Result"], bsdf.inputs["Metallic"])
 
     bevel_node = nodes.new("ShaderNodeBevel")
     bevel_node.samples = 4 if for_bake else 2
-    bevel_node.inputs["Radius"].default_value = 0.0036
+    bevel_node.inputs["Radius"].default_value = 0.0045
+
+    seam_inv = nodes.new("ShaderNodeMath")
+    seam_inv.operation = "SUBTRACT"
+    seam_inv.inputs[0].default_value = 1.0
+    links.new(brick.outputs["Fac"], seam_inv.inputs[1])
+
+    bump_hex = nodes.new("ShaderNodeMix")
+    bump_hex.data_type = "FLOAT"
+    bump_hex.inputs["Factor"].default_value = 0.40
+    links.new(noise_micro.outputs["Fac"], bump_hex.inputs["A"])
+    links.new(hex_ramp.outputs["Color"], bump_hex.inputs["B"])
 
     bump_mix = nodes.new("ShaderNodeMix")
     bump_mix.data_type = "FLOAT"
-    bump_mix.inputs["Factor"].default_value = 0.42
-    links.new(noise_micro.outputs["Fac"], bump_mix.inputs["A"])
-    links.new(voronoi.outputs["Distance"], bump_mix.inputs["B"])
+    bump_mix.inputs["Factor"].default_value = 0.58
+    links.new(bump_hex.outputs["Result"], bump_mix.inputs["A"])
+    links.new(seam_inv.outputs["Value"], bump_mix.inputs["B"])
 
     bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.12
-    bump.inputs["Distance"].default_value = 0.0014
+    bump.inputs["Strength"].default_value = 0.38
+    bump.inputs["Distance"].default_value = 0.0026
     links.new(bump_mix.outputs["Result"], bump.inputs["Height"])
     links.new(bevel_node.outputs["Normal"], bump.inputs["Normal"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -2723,12 +2784,12 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
     ao_arr = np.array(img_ao.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
     r_arr = np.array(img_rough.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
     m_arr = np.array(img_metal.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
-    # Single-pass clean AO floor (0.56..1.0) so panel crevices stay crisp without crushing live N8AO!
-    ao_clean = np.clip(0.62 + 0.38 * ao_arr, 0.62, 1.0)
+    # Crisp crevice AO (0.36..1.0) + wide roughness/metallic contrast for gritty tactical armor!
+    ao_clean = np.clip(0.36 + 0.64 * ao_arr, 0.36, 1.0)
     orm_arr = np.ones((BAKE_RES, BAKE_RES, 4), dtype=np.float32)
     orm_arr[:, :, 0] = ao_clean
-    orm_arr[:, :, 1] = np.clip(r_arr, 0.22, 0.62)
-    orm_arr[:, :, 2] = np.clip(m_arr, 0.22, 0.80)
+    orm_arr[:, :, 1] = np.clip(r_arr, 0.16, 0.72)
+    orm_arr[:, :, 2] = np.clip(m_arr, 0.20, 0.88)
 
     valid_mask = alb_arr.mean(axis=2) > 0.05
     if np.any(valid_mask):
@@ -2741,9 +2802,9 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
             f"albedo p10/p50/p90={np.percentile(alb_luma_255, 10):.0f}/{alb_p50:.0f}/{np.percentile(alb_luma_255, 90):.0f} | "
             f"orm.R(AO) p10/p50/p90={np.percentile(ao_255, 10):.0f}/{ao_p50:.0f}/{np.percentile(ao_255, 90):.0f}"
         )
-        if alb_p50 < 195.0 or ao_p50 < 185.0:
+        if alb_p50 < 145.0 or ao_p50 < 145.0:
             raise RuntimeError(
-                f"Baked TeamArmor maps too dark (albedo p50={alb_p50:.1f} < 195 or orm.R p50={ao_p50:.1f} < 185)"
+                f"Baked TeamArmor maps too dark (albedo p50={alb_p50:.1f} < 145 or orm.R p50={ao_p50:.1f} < 145)"
             )
 
     img_orm = bpy.data.images.new("trooper_orm", width=BAKE_RES, height=BAKE_RES, alpha=False)
@@ -2993,9 +3054,10 @@ def point_camera(cam_obj, loc, target, lens=68.0):
     cam_obj.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
 
 
-def set_preview_team_tint(skinned_mesh, primary_hex, faction_hex, visor_hex, comms_hex):
+def set_preview_team_tint(skinned_mesh, primary_hex, faction_hex, trim_hex, visor_hex, comms_hex):
     primary_lin = srgb_hex_to_linear(primary_hex)
     faction_lin = srgb_hex_to_linear(faction_hex)
+    trim_lin = srgb_hex_to_linear(trim_hex)
     visor_lin = srgb_hex_to_linear(visor_hex)
     comms_lin = srgb_hex_to_linear(comms_hex)
 
@@ -3031,6 +3093,10 @@ def set_preview_team_tint(skinned_mesh, primary_hex, faction_hex, visor_hex, com
             apply_mul_tint(nt, bsdf, primary_lin)
         elif "armorfaction" in lname:
             apply_mul_tint(nt, bsdf, faction_lin)
+        elif "armortrim" in lname:
+            apply_mul_tint(nt, bsdf, trim_lin)
+            bsdf.inputs["Roughness"].default_value = 0.28
+            bsdf.inputs["Metallic"].default_value = 0.80
         elif "visorglow" in lname:
             bsdf.inputs["Base Color"].default_value = (*visor_lin, 1.0)
             bsdf.inputs["Emission Color"].default_value = (*visor_lin, 1.0)
@@ -3071,8 +3137,8 @@ def build_trooper_class(cls="medium", reuse_bake=False, render_dir=None):
         base_tint=srgb_hex_to_linear(0x282d34), roughness=0.92, metallic=0.12, normal_strength=0.45
     )
     titanium_mat = make_shared_submesh_material(
-        "BrushedTitanium", "sub_titanium",
-        base_tint=srgb_hex_to_linear(0xd8e0ea), roughness=0.28, metallic=0.92, normal_strength=0.65
+        "ArmorTrim", "sub_titanium",
+        base_tint=srgb_hex_to_linear(0xd8e0ea), roughness=0.28, metallic=0.82, normal_strength=0.75
     )
     visor_mat = make_solid_material(
         "VisorGlow", srgb_hex_to_linear(0x4cf0ff), roughness=0.05, metallic=0.65,
@@ -3149,13 +3215,13 @@ def build_trooper_class(cls="medium", reuse_bake=False, render_dir=None):
     bpy.data.materials.remove(armor_primary_src, do_unlink=True)
     bpy.data.materials.remove(armor_faction_src, do_unlink=True)
 
-    lod1_keep_mats = {"ArmorPrimary", "ArmorFaction", "CarbonUndersuit", "BrushedTitanium", "VisorGlow"}
+    lod1_keep_mats = {"ArmorPrimary", "ArmorFaction", "ArmorTrim", "BrushedTitanium", "CarbonUndersuit", "VisorGlow", "CommsGlow"}
     bpy.context.view_layer.update()
     lod1_snapshots = []
     for o, _, _ in parts:
         mname = o.data.materials[0].name if o.data.materials else ""
         if mname in lod1_keep_mats:
-            lod1_snapshots.append((o.name, o.data.copy(), o.matrix_world.copy(), o.data.materials[0]))
+            lod1_snapshots.append((o.name, o.data.copy(), o.matrix_world.copy(), mname))
 
     arm_obj = create_armature()
     skinned = skin_and_join_parts(parts, arm_obj)
@@ -3184,15 +3250,15 @@ def build_trooper_class(cls="medium", reuse_bake=False, render_dir=None):
         # Fixed framing for all 3 classes so Strider < Vanguard < Juggernaut height & bulk contrast pops!
         point_camera(cam, (-2.35, 4.15, 1.12), (0.0, 0.0, 1.02), lens=68.0)
 
-        # Crimson Talon: Obsidian-Charcoal + Blood-Crimson war-paint + Molten Gold-Amber visor
-        set_preview_team_tint(skinned, 0x424a56, 0xc8222a, 0xffa028, 0xff5a36)
+        # Crimson Talon: Obsidian-Charcoal + Blood-Crimson + Burnished Bronze-Gold trim + Molten Gold-Amber visor
+        set_preview_team_tint(skinned, 0x3e4652, 0xd0262e, 0xd49e42, 0xffa828, 0xff5a36)
         p_ct = os.path.join(render_dir, f"{cls}_crimson.png")
         scene.render.filepath = p_ct
         bpy.ops.render.render(write_still=True)
         rendered_panels["crimson_talon"] = p_ct
 
-        # Azure Spire: Arctic Ceramic-White + Cobalt-Sapphire war-paint + Electric Ice-Cyan visor
-        set_preview_team_tint(skinned, 0xd8e2ec, 0x1b6ed6, 0x4cf0ff, 0x46e8ff)
+        # Azure Spire: Arctic Ceramic-White + Cobalt-Sapphire + Anodized Glacier-Teal trim + Electric Ice-Cyan visor
+        set_preview_team_tint(skinned, 0xe4ecf4, 0x1b6ed6, 0x2cb8d8, 0x4cf0ff, 0x46e8ff)
         p_as = os.path.join(render_dir, f"{cls}_azure.png")
         scene.render.filepath = p_as
         bpy.ops.render.render(write_still=True)
@@ -3200,9 +3266,33 @@ def build_trooper_class(cls="medium", reuse_bake=False, render_dir=None):
 
         clear_armature_pose(arm_obj)
 
-    # Build UV-preserving LOD1 static mesh (<= 2,600 tris)
+    # Build 1-primitive UV-atlas LOD1 static mesh (<= 2,400 tris, 1 DC per class x team!)
+    # 5 horizontal UV bands matching assets.ts getOrCreateLod1AtlasMaps():
+    #   0: ArmorPrimary [0.04..0.16] | 1: ArmorFaction [0.24..0.36] | 2: ArmorTrim [0.44..0.56]
+    #   3: CarbonUndersuit [0.64..0.76] | 4: VisorGlow/CommsGlow [0.84..0.96]
+    lod1_band_ranges = {
+        "ArmorPrimary": (0.04, 0.16),
+        "ArmorFaction": (0.24, 0.36),
+        "ArmorTrim": (0.44, 0.56),
+        "BrushedTitanium": (0.44, 0.56),
+        "CarbonUndersuit": (0.64, 0.76),
+        "VisorGlow": (0.84, 0.96),
+        "CommsGlow": (0.84, 0.96),
+    }
+    lod1_atlas_mat = make_solid_material("TrooperLod1Atlas", (0.8, 0.8, 0.8), roughness=0.40, metallic=0.35)
     lod1_objs = []
-    for name, dup_mesh, mw, mat in lod1_snapshots:
+    for name, dup_mesh, mw, mname in lod1_snapshots:
+        u0, u1 = lod1_band_ranges.get(mname, (0.04, 0.16))
+        if not dup_mesh.uv_layers:
+            dup_mesh.uv_layers.new(name="UVMap")
+        uv_data = dup_mesh.uv_layers.active.data
+        for loop in uv_data:
+            ou = loop.uv.x % 1.0
+            ov = loop.uv.y % 1.0
+            loop.uv.x = u0 + ou * (u1 - u0)
+            loop.uv.y = 0.10 + ov * 0.80
+        dup_mesh.materials.clear()
+        dup_mesh.materials.append(lod1_atlas_mat)
         dup = bpy.data.objects.new(f"LOD1_{name}", dup_mesh)
         dup.matrix_world = mw
         bpy.context.collection.objects.link(dup)
@@ -3223,18 +3313,18 @@ def build_trooper_class(cls="medium", reuse_bake=False, render_dir=None):
     lod1.name = f"Trooper_{cls}_LOD1"
 
     cur_tris = sum(max(1, len(p.vertices) - 2) for p in lod1.data.polygons)
-    if cur_tris > 2350:
+    if cur_tris > 2200:
         dec = lod1.modifiers.new("DecimateLOD1", "DECIMATE")
         dec.decimate_type = "COLLAPSE"
-        dec.ratio = 2250.0 / float(cur_tris)
-        dec.delimit = {"MATERIAL", "UV"}
+        dec.ratio = 2100.0 / float(cur_tris)
+        dec.delimit = {"UV"}
         bpy.ops.object.modifier_apply(modifier=dec.name)
         cur_tris = sum(max(1, len(p.vertices) - 2) for p in lod1.data.polygons)
-        if cur_tris > 2600:
+        if cur_tris > 2500:
             dec2 = lod1.modifiers.new("DecimateLOD1b", "DECIMATE")
             dec2.decimate_type = "COLLAPSE"
-            dec2.ratio = 2350.0 / float(cur_tris)
-            dec2.delimit = {"MATERIAL", "UV"}
+            dec2.ratio = 2200.0 / float(cur_tris)
+            dec2.delimit = {"UV"}
             bpy.ops.object.modifier_apply(modifier=dec2.name)
 
     tri = lod1.modifiers.new("TriangulateLOD1", "TRIANGULATE")
