@@ -127,6 +127,31 @@ describe('Starcrest v15 Production Server Hardening (STARCREST-098)', () => {
     expect(rMp3.status).toBe(200);
     expect(rMp3.headers['content-encoding']).toBeUndefined();
     expect(rMp3.headers['cache-control']).toBe('public, max-age=86400');
+
+    // q=0 exclusion (P2-REV-V15-2): br;q=0 must fall back to gzip
+    const rQ0 = await httpRequest(srv.port, '/', { 'Accept-Encoding': 'br;q=0, gzip;q=0.5' });
+    expect(rQ0.status).toBe(200);
+    expect(rQ0.headers['content-encoding']).toBe('gzip');
+
+    // Canonical Cache-Control (P2-REV-V15-2): /assets/../index.html must NOT get immutable caching
+    const rDotDot = await httpRequest(srv.port, '/assets/../index.html', { 'Accept-Encoding': 'identity' });
+    expect(rDotDot.status).toBe(200);
+    expect(rDotDot.headers['cache-control']).toBe('no-cache');
+
+    // Aborted mid-stream compressed download must tear down cleanly without crashing server (P1-REV-V15-5)
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port: srv.port, path: '/models/test.glb', headers: { 'Accept-Encoding': 'br' } },
+        (res) => {
+          res.destroy();
+          resolve();
+        }
+      );
+      req.on('error', () => resolve());
+      req.end();
+    });
+    const rAfterAbort = await httpRequest(srv.port, '/health');
+    expect(rAfterAbort.status).toBe(200);
   });
 
   it('sets full HTTP security headers, WebGL/WASM-compatible CSP, and conditional ETag 304 Not Modified', async () => {
@@ -188,13 +213,19 @@ describe('Starcrest v15 Production Server Hardening (STARCREST-098)', () => {
   });
 
   it('enforces MAX_WS_PER_IP (429 + clean release), MAX_TOTAL_CLIENTS (503), ALLOWED_ORIGINS (403), and TRUST_PROXY', async () => {
-    // Unit-check getClientIp helper directly
-    const fakeReq = {
-      headers: { 'x-forwarded-for': ' 203.0.113.42 , 10.0.0.1 ' },
+    // Unit-check getClientIp helper directly (rightmost untrusted hop prevents XFF spoofing — P1-REV-V15-4)
+    const spoofedReq = {
+      headers: { 'x-forwarded-for': ' 1.2.3.4 , 203.0.113.42 ' },
       socket: { remoteAddress: '127.0.0.1' },
     } as unknown as http.IncomingMessage;
-    expect(getClientIp(fakeReq, false)).toBe('127.0.0.1');
-    expect(getClientIp(fakeReq, true)).toBe('203.0.113.42');
+    expect(getClientIp(spoofedReq, false)).toBe('127.0.0.1');
+    expect(getClientIp(spoofedReq, true)).toBe('203.0.113.42');
+
+    const multiHopReq = {
+      headers: { 'x-forwarded-for': ' 1.2.3.4 , 203.0.113.42 , 10.0.0.1 ' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as http.IncomingMessage;
+    expect(getClientIp(multiHopReq, 2)).toBe('203.0.113.42');
 
     const srv = await createStarcrestServer({
       port: 0,
@@ -211,21 +242,21 @@ describe('Starcrest v15 Production Server Hardening (STARCREST-098)', () => {
     expect(badOrigin.ok).toBe(false);
     if (!badOrigin.ok) expect(badOrigin.statusCode).toBe(403);
 
-    // Allowed origin, 2 connections from IP A succeed, 3rd from IP A gets 429
+    // Allowed origin, 2 connections from IP A succeed; rotating spoofed leftmost XFF still resolves to IP A and hits 429
     const c1 = await connectWs(srv.port, {
       Origin: 'https://starcrest.example.com',
-      'X-Forwarded-For': '198.51.100.10',
+      'X-Forwarded-For': '1.1.1.1, 198.51.100.10',
     });
     const c2 = await connectWs(srv.port, {
       Origin: 'https://starcrest.example.com',
-      'X-Forwarded-For': '198.51.100.10',
+      'X-Forwarded-For': '2.2.2.2, 198.51.100.10',
     });
     expect(c1.ok).toBe(true);
     expect(c2.ok).toBe(true);
 
     const c3OverIp = await connectWs(srv.port, {
       Origin: 'https://starcrest.example.com',
-      'X-Forwarded-For': '198.51.100.10',
+      'X-Forwarded-For': '3.3.3.3, 198.51.100.10',
     });
     expect(c3OverIp.ok).toBe(false);
     if (!c3OverIp.ok) expect(c3OverIp.statusCode).toBe(429);

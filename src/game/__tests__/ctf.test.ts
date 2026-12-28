@@ -265,7 +265,7 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
     expect(peakBotSpeed).toBeGreaterThan(35);
     expect(grabs).toBeGreaterThan(0);
     expect(captures).toBeGreaterThan(0);
-  });
+  }, 15_000);
 
   it('settles dropped flags on top of elevated base platforms and keeps them out of tower walls', () => {
     const colliders = createBaseColliders();

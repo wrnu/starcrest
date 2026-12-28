@@ -1110,6 +1110,7 @@ soloLobbyBtn.addEventListener('click', () => {
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
   startOverlay.classList.add('visible');
+  engine.setMusicState('menu');
   updateSoloSetupUi();
 });
 
@@ -1167,6 +1168,7 @@ const handleLeaveMatch = (): void => {
   startOverlay.classList.add('visible');
   updateUrlRoomParam(null);
   engine.leaveMultiplayer();
+  engine.setMusicState('menu');
   netClient = null;
   setActiveTab('mp');
 };

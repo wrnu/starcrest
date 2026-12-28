@@ -1883,7 +1883,7 @@ export class HudRenderer {
     }
 
     // Homing Missile Lock warning pill (STARCREST-097)
-    if (snap.missileLockWarning && !spectating) {
+    if (snap.missileLockWarning && !spectating && snap.alive) {
       this.missileLockEl.className = 'hud-panel hud-missile-lock visible';
     } else {
       this.missileLockEl.className = 'hud-panel hud-missile-lock';

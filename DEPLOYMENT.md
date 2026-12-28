@@ -52,7 +52,7 @@ The production image runs as non-root `USER node` with a built-in `/ready` conta
 
 ## 3. Reverse Proxy WebSocket Configs
 
-Always set `TRUST_PROXY=true` when running behind a reverse proxy or cloud load balancer so per-IP WebSocket and telemetry rate limits read the client's `X-Forwarded-For` address.
+Always set `TRUST_PROXY=true` (1 trusted reverse-proxy hop) or `TRUST_PROXY=<N>` (for multi-hop CDN + load balancer chains) when running behind a reverse proxy so per-IP WebSocket and telemetry rate limits read the rightmost untrusted `X-Forwarded-For` address (preventing client header spoofing).
 
 ### Caddy (`Caddyfile`)
 
@@ -119,7 +119,7 @@ server {
 |---|---|---|
 | `PORT` | `8080` | HTTP + WebSocket listen port |
 | `HOST` | `0.0.0.0` | Network bind address |
-| `TRUST_PROXY` | `false` | Set `true` behind reverse proxies/CDNs to extract leftmost `X-Forwarded-For` IP |
+| `TRUST_PROXY` | `false` | Set `true` (`1` hop) or integer `N` behind reverse proxies/CDNs to extract the rightmost untrusted `X-Forwarded-For` hop |
 | `ALLOWED_ORIGINS` | *(unset — allow all)* | Comma-separated exact `Origin` allowlist for `/ws` upgrades (e.g. `https://starcrest.example.com`) |
 | `MAX_ROOMS` | `24` | Maximum concurrent match rooms |
 | `MAX_TOTAL_CLIENTS` | `256` | Hard cap on concurrent WebSocket connections (excess rejected with HTTP `503`) |

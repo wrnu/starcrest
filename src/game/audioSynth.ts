@@ -1619,72 +1619,103 @@ export function buildSoundBank(ctx: BaseAudioContext): SoundBank {
     }),
   ]);
 
-  // --- Dynamic Music & Match Stings (4 stereo tracks) ---
+  // --- Dynamic Music & Match Stings (4 lightweight stereo procedural fallbacks; studio MP3s hot-swap in browsers) ---
   buffers.set('music_menu_loop', [
-    createStereo(ctx, 4.0, (left, right, sr) => {
-      const chord = [146.83, 220.0, 293.66, 329.63, 440.0]; // Dsus2 / heroic alpine pad
+    createStereo(ctx, 1.6, (left, right, sr) => {
+      const invSr = 1 / sr;
+      const twoPi = 2 * Math.PI;
+      const d1 = twoPi * 146.83 * invSr;
+      const d2 = twoPi * 220.0 * invSr;
+      const d3 = twoPi * 329.63 * invSr;
+      const dBass = twoPi * 73.42 * invSr;
+      const dLfo = twoPi * 0.625 * invSr;
+      let p1 = 0;
+      let p2 = 0.5;
+      let p3 = 1.1;
+      let pB = 0;
+      let pLfo = 0;
       for (let i = 0; i < left.length; i++) {
-        const t = i / sr;
-        const padEnv = 0.72 + 0.28 * Math.sin(2 * Math.PI * 0.25 * t);
-        let l = 0;
-        let r = 0;
-        for (let c = 0; c < chord.length; c++) {
-          const f = chord[c];
-          l += Math.sin(2 * Math.PI * (f * 0.9985) * t + c * 0.5) * (0.22 / (1 + c * 0.2));
-          r += Math.sin(2 * Math.PI * (f * 1.0015) * t + c * 0.9) * (0.22 / (1 + c * 0.2));
-        }
-        const pulse = Math.pow(0.5 + 0.5 * Math.sin(2 * Math.PI * 2.0 * t), 3) * 0.16;
-        const bass = Math.sin(2 * Math.PI * 73.42 * t) * (0.24 + pulse);
-        left[i] = softClip((l * padEnv + bass) * 0.7, 1.15);
-        right[i] = softClip((r * padEnv + bass) * 0.7, 1.15);
+        const padEnv = 0.72 + 0.28 * Math.sin(pLfo);
+        const s1 = Math.sin(p1) * 0.26;
+        const s2 = Math.sin(p2) * 0.21;
+        const s3 = Math.sin(p3) * 0.16;
+        const bass = Math.sin(pB) * 0.28;
+        left[i] = softClip(((s1 + s2 + s3) * padEnv + bass) * 0.75, 1.15);
+        right[i] = softClip(((s1 + s2 * 0.92 + Math.cos(p3) * 0.16) * padEnv + bass) * 0.75, 1.15);
+        p1 += d1;
+        p2 += d2;
+        p3 += d3;
+        pB += dBass;
+        pLfo += dLfo;
       }
-      crossfadeLoop(left, Math.floor(sr * 0.4));
-      crossfadeLoop(right, Math.floor(sr * 0.4));
+      crossfadeLoop(left, Math.floor(sr * 0.2));
+      crossfadeLoop(right, Math.floor(sr * 0.2));
       normalizePeak(left, 0.65);
       normalizePeak(right, 0.65);
     }),
   ]);
 
   buffers.set('music_overtime_loop', [
-    createStereo(ctx, 2.0, (left, right, sr) => {
+    createStereo(ctx, 1.0, (left, right, sr) => {
+      const invSr = 1 / sr;
+      const twoPi = 2 * Math.PI;
+      const dL = twoPi * 329.63 * invSr;
+      const dR = twoPi * 392.0 * invSr;
+      const dB1 = twoPi * 82.41 * invSr;
+      const dB2 = twoPi * 98.0 * invSr;
+      let pL = 0;
+      let pR = 0;
+      let pB = 0;
       for (let i = 0; i < left.length; i++) {
-        const t = i / sr;
+        const t = i * invSr;
         const beat = (t * 4.0) % 1.0;
-        const kick = Math.sin(2 * Math.PI * (110 * Math.exp(-beat * 18) + 42) * beat) * Math.exp(-beat * 12) * 0.42;
-        const bass = Math.sin(2 * Math.PI * (beat < 0.5 ? 82.41 : 98.0) * t) * Math.exp(-beat * 6) * 0.34;
-        const synthL = Math.sin(2 * Math.PI * 329.63 * t) * Math.exp(-((t * 8) % 1) * 9) * 0.24;
-        const synthR = Math.sin(2 * Math.PI * 392.0 * t) * Math.exp(-(((t + 0.0625) * 8) % 1) * 9) * 0.24;
+        const kickEnv = Math.exp(-beat * 12);
+        const kick = Math.sin(twoPi * (90 * kickEnv + 42) * beat) * kickEnv * 0.42;
+        const bass = Math.sin(pB) * Math.exp(-beat * 6) * 0.34;
+        const synthL = Math.sin(pL) * Math.exp(-((t * 8) % 1) * 9) * 0.24;
+        const synthR = Math.sin(pR) * Math.exp(-(((t + 0.0625) * 8) % 1) * 9) * 0.24;
         left[i] = softClip(kick + bass + synthL, 1.25);
         right[i] = softClip(kick + bass + synthR, 1.25);
+        pL += dL;
+        pR += dR;
+        pB += beat < 0.5 ? dB1 : dB2;
       }
-      crossfadeLoop(left, Math.floor(sr * 0.12));
-      crossfadeLoop(right, Math.floor(sr * 0.12));
+      crossfadeLoop(left, Math.floor(sr * 0.08));
+      crossfadeLoop(right, Math.floor(sr * 0.08));
       normalizePeak(left, 0.75);
       normalizePeak(right, 0.75);
     }),
   ]);
 
   buffers.set('music_victory', [
-    createStereo(ctx, 4.2, (left, right, sr) => {
+    createStereo(ctx, 1.8, (left, right, sr) => {
+      const invSr = 1 / sr;
+      const twoPi = 2 * Math.PI;
       const notes = [
-        { t0: 0.0, f: 293.66, d: 0.55 },
-        { t0: 0.32, f: 369.99, d: 0.55 },
-        { t0: 0.64, f: 440.0, d: 0.65 },
-        { t0: 1.0, f: 587.33, d: 2.8 },
+        { s0: 0, df: twoPi * 293.66 * invSr, invD: 1 / 0.35 },
+        { s0: Math.floor(0.22 * sr), df: twoPi * 369.99 * invSr, invD: 1 / 0.35 },
+        { s0: Math.floor(0.44 * sr), df: twoPi * 440.0 * invSr, invD: 1 / 0.45 },
+        { s0: Math.floor(0.68 * sr), df: twoPi * 587.33 * invSr, invD: 1 / 0.95 },
       ];
-      for (let i = 0; i < left.length; i++) {
-        const t = i / sr;
-        let l = 0;
-        let r = 0;
-        for (let n = 0; n < notes.length; n++) {
-          const nt = t - notes[n].t0;
-          if (nt < 0) continue;
-          const env = Math.min(1, nt * 24) * Math.exp(-nt / notes[n].d);
-          l += (Math.sin(2 * Math.PI * notes[n].f * nt) + 0.35 * Math.sin(2 * Math.PI * notes[n].f * 1.5 * nt)) * env * 0.35;
-          r += (Math.sin(2 * Math.PI * (notes[n].f * 1.003) * nt) + 0.35 * Math.sin(2 * Math.PI * notes[n].f * 2.0 * nt)) * env * 0.35;
+      for (let n = 0; n < notes.length; n++) {
+        const { s0, df, invD } = notes[n];
+        let ph = 0;
+        let ph5 = 0;
+        const df5 = df * 1.5;
+        for (let i = s0; i < left.length; i++) {
+          const nt = (i - s0) * invSr;
+          const env = (nt < 0.04 ? nt * 25 : 1) * Math.exp(-nt * invD) * 0.35;
+          const base = Math.sin(ph);
+          const fifth = Math.sin(ph5) * 0.35;
+          left[i] += (base + fifth) * env;
+          right[i] += (base + Math.cos(ph5) * 0.35) * env;
+          ph += df;
+          ph5 += df5;
         }
-        left[i] = softClip(l, 1.2);
-        right[i] = softClip(r, 1.2);
+      }
+      for (let i = 0; i < left.length; i++) {
+        left[i] = softClip(left[i], 1.2);
+        right[i] = softClip(right[i], 1.2);
       }
       normalizePeak(left, 0.84);
       normalizePeak(right, 0.84);
@@ -1692,25 +1723,33 @@ export function buildSoundBank(ctx: BaseAudioContext): SoundBank {
   ]);
 
   buffers.set('music_defeat', [
-    createStereo(ctx, 4.2, (left, right, sr) => {
+    createStereo(ctx, 1.8, (left, right, sr) => {
+      const invSr = 1 / sr;
+      const twoPi = 2 * Math.PI;
       const notes = [
-        { t0: 0.0, f: 293.66, d: 0.85 },
-        { t0: 0.55, f: 261.63, d: 0.9 },
-        { t0: 1.15, f: 220.0, d: 2.6 },
+        { s0: 0, df: twoPi * 293.66 * invSr, invD: 1 / 0.45 },
+        { s0: Math.floor(0.35 * sr), df: twoPi * 261.63 * invSr, invD: 1 / 0.5 },
+        { s0: Math.floor(0.72 * sr), df: twoPi * 220.0 * invSr, invD: 1 / 0.95 },
       ];
-      for (let i = 0; i < left.length; i++) {
-        const t = i / sr;
-        let l = 0;
-        let r = 0;
-        for (let n = 0; n < notes.length; n++) {
-          const nt = t - notes[n].t0;
-          if (nt < 0) continue;
-          const env = Math.min(1, nt * 14) * Math.exp(-nt / notes[n].d);
-          l += (Math.sin(2 * Math.PI * notes[n].f * nt) + 0.4 * Math.sin(2 * Math.PI * (notes[n].f * 0.5) * nt)) * env * 0.38;
-          r += (Math.sin(2 * Math.PI * (notes[n].f * 0.997) * nt) + 0.4 * Math.sin(2 * Math.PI * (notes[n].f * 0.5) * nt)) * env * 0.38;
+      for (let n = 0; n < notes.length; n++) {
+        const { s0, df, invD } = notes[n];
+        let ph = 0;
+        let phSub = 0;
+        const dfSub = df * 0.5;
+        for (let i = s0; i < left.length; i++) {
+          const nt = (i - s0) * invSr;
+          const env = (nt < 0.06 ? nt / 0.06 : 1) * Math.exp(-nt * invD) * 0.38;
+          const base = Math.sin(ph);
+          const sub = Math.sin(phSub) * 0.4;
+          left[i] += (base + sub) * env;
+          right[i] += (Math.sin(ph + 0.12) + sub) * env;
+          ph += df;
+          phSub += dfSub;
         }
-        left[i] = softClip(l, 1.2);
-        right[i] = softClip(r, 1.2);
+      }
+      for (let i = 0; i < left.length; i++) {
+        left[i] = softClip(left[i], 1.2);
+        right[i] = softClip(right[i], 1.2);
       }
       normalizePeak(left, 0.8);
       normalizePeak(right, 0.8);

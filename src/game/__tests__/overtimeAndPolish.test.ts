@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { OVERTIME_MAX_SEC } from '../config';
+import { createBaseColliders, OVERTIME_MAX_SEC } from '../config';
 import { createCtfState, stepCtf } from '../ctf';
 import { DEFAULT_MAP } from '../maps';
 import { MatchSimulation } from '../sim';
-import { detectMissileLockWarning } from '../weapons';
+import { detectMissileLockWarning, didCrossTeamForceField } from '../weapons';
 import {
   decodeServerSnapshot,
   encodeServerSnapshot,
@@ -184,17 +184,54 @@ describe('Starcrest v15 Sudden Death Overtime & Combat Polish (STARCREST-097)', 
       )
     ).toBe(true);
 
-    // 3. MP spatial fallback (no homingTargetId, converging rocket within 120m & 25 deg)
+    // 3. MP spatial fallback (Protocol v5 turretKind === 'rocket' without homingTargetId, converging within 120m & 25 deg)
     expect(
       detectMissileLockWarning(
-        [mkRocket({ fromTurret: undefined, turretKind: undefined, homingTargetId: undefined, homingTargetVehicleId: undefined })],
+        [mkRocket({ fromTurret: true, turretKind: 'rocket', homingTargetId: undefined, homingTargetVehicleId: undefined })],
         'local_p',
         'crimson_talon',
         playerPos
       )
     ).toBe(true);
 
-    // 4. Clears when inactive or flying away
+    // 4. Negative regression (P1-V15-2 / P1-REV-V15-2): regular enemy Grenade Launcher (40 m/s) & fast skiing Arc Discus (90 m/s) must NOT trigger Missile Lock
+    expect(
+      detectMissileLockWarning(
+        [
+          mkRocket({
+            weapon: 'grenade',
+            fromTurret: false,
+            turretKind: undefined,
+            homingTargetId: undefined,
+            homingTargetVehicleId: undefined,
+            vel: { x: 0, y: 0, z: -40 },
+          }),
+        ],
+        'local_p',
+        'crimson_talon',
+        playerPos
+      )
+    ).toBe(false);
+
+    expect(
+      detectMissileLockWarning(
+        [
+          mkRocket({
+            weapon: 'discus',
+            fromTurret: false,
+            turretKind: undefined,
+            homingTargetId: undefined,
+            homingTargetVehicleId: undefined,
+            vel: { x: 0, y: 0, z: -90 },
+          }),
+        ],
+        'local_p',
+        'crimson_talon',
+        playerPos
+      )
+    ).toBe(false);
+
+    // 5. Clears when inactive or flying away
     expect(
       detectMissileLockWarning(
         [mkRocket({ active: false, homingTargetId: 'local_p' })],
@@ -212,5 +249,68 @@ describe('Starcrest v15 Sudden Death Overtime & Combat Polish (STARCREST-097)', 
         playerPos
       )
     ).toBe(false);
+  });
+
+  it('detects friendly Armory Force-Field crossing along thin X axis on DEFAULT_MAP (P1-REV-V15-3)', () => {
+    const colliders = createBaseColliders();
+    const ctGates = colliders.boxes.filter((b) => b.teamGate === 'crimson_talon');
+    expect(ctGates.length).toBeGreaterThanOrEqual(2);
+
+    const gate = ctGates[0];
+    const ffX = (gate.minX + gate.maxX) * 0.5;
+    const midZ = (gate.minZ + gate.maxZ) * 0.5;
+    const footY = gate.minY + 0.2;
+
+    // Crossing through friendly force-field doorway along X triggers shimmer
+    expect(
+      didCrossTeamForceField(
+        { x: ffX - 0.8, y: footY, z: midZ },
+        { x: ffX + 0.8, y: footY, z: midZ },
+        colliders.boxes,
+        'crimson_talon'
+      )
+    ).toBe(true);
+
+    // Walking parallel along Z outside doorway does NOT trigger
+    expect(
+      didCrossTeamForceField(
+        { x: ffX - 2.0, y: footY, z: gate.minZ - 0.5 },
+        { x: ffX - 2.0, y: footY, z: gate.maxZ + 0.5 },
+        colliders.boxes,
+        'crimson_talon'
+      )
+    ).toBe(false);
+
+    // Enemy team crossing crimson_talon gate does NOT trigger friendly shimmer
+    expect(
+      didCrossTeamForceField(
+        { x: ffX - 0.8, y: footY, z: midZ },
+        { x: ffX + 0.8, y: footY, z: midZ },
+        colliders.boxes,
+        'azure_spire'
+      )
+    ).toBe(false);
+
+    // Thin-Z synthetic gate also supported
+    const thinZBoxes = [
+      {
+        id: 'test_gate_z',
+        minX: -2,
+        maxX: 2,
+        minY: 0,
+        maxY: 4,
+        minZ: 9.6,
+        maxZ: 10.4,
+        teamGate: 'azure_spire' as const,
+      },
+    ];
+    expect(
+      didCrossTeamForceField(
+        { x: 0, y: 0.5, z: 9.2 },
+        { x: 0, y: 0.5, z: 10.8 },
+        thinZBoxes,
+        'azure_spire'
+      )
+    ).toBe(true);
   });
 });

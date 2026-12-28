@@ -131,6 +131,7 @@ import {
   solveBallisticIntercept,
   type WeaponEvent,
   detectMissileLockWarning,
+  didCrossTeamForceField,
 } from './weapons';
 import {
   GameWorld,
@@ -1183,6 +1184,10 @@ export class GameEngine {
     this.footstepDist = 0;
     this.dryFireTimer = 0;
     this.playerHealing = false;
+    this.missileLockWarning = false;
+    this.missileLockWarnCooldown = 0;
+    this.forceFieldPassCooldown = 0;
+    this.prevLocalForceFieldPos = null;
     this.world.vfx.clearAll();
     this.voice.reset();
   }
@@ -4068,8 +4073,8 @@ export class GameEngine {
       }
     }
 
-    if (this.player.alive) {
-      // Homing Missile Lock warning detection & throttled cockpit chirp (STARCREST-097)
+    // Homing Missile Lock warning detection & throttled cockpit chirp (STARCREST-097)
+    // Evaluated outside `if (this.player.alive)` so death/spectate/match-end clears warning immediately.
     this.missileLockWarnCooldown = Math.max(0, this.missileLockWarnCooldown - dt);
     const activeVeh =
       this.player.vehicleId != null
@@ -4093,35 +4098,22 @@ export class GameEngine {
     }
 
     // Friendly Armory Force-Field pass shimmer cue (STARCREST-097)
+    // Evaluated outside `if (this.player.alive)` so death clears prevLocalForceFieldPos cleanly.
     this.forceFieldPassCooldown = Math.max(0, this.forceFieldPassCooldown - dt);
     if (this.player.alive && !this.localSpectating) {
       if (
         this.prevLocalForceFieldPos &&
         this.forceFieldPassCooldown <= 0 &&
-        this.baseSystems.teams[this.player.team]?.generator.online
+        this.baseSystems.teams[this.player.team]?.generator.online &&
+        didCrossTeamForceField(
+          this.prevLocalForceFieldPos,
+          this.player.pos,
+          this.world.colliders.boxes,
+          this.player.team
+        )
       ) {
-        const prev = this.prevLocalForceFieldPos;
-        const curr = this.player.pos;
-        const boxes = this.world.colliders.boxes;
-        for (let bi = 0; bi < boxes.length; bi++) {
-          const b = boxes[bi];
-          if (b.teamGate !== this.player.team) continue;
-          const ffZ = (b.minZ + b.maxZ) * 0.5;
-          const crossedZ = (prev.z - ffZ) * (curr.z - ffZ) <= 0 && Math.abs(curr.z - prev.z) > 1e-4;
-          const midX = (prev.x + curr.x) * 0.5;
-          const midY = (prev.y + curr.y) * 0.5 + 0.9;
-          if (
-            crossedZ &&
-            midX >= b.minX - 0.35 &&
-            midX <= b.maxX + 0.35 &&
-            midY >= b.minY - 0.35 &&
-            midY <= b.maxY + 0.35
-          ) {
-            this.sound.playForceFieldPass();
-            this.forceFieldPassCooldown = 0.45;
-            break;
-          }
-        }
+        this.sound.playForceFieldPass();
+        this.forceFieldPassCooldown = 0.45;
       }
       if (!this.prevLocalForceFieldPos) {
         this.prevLocalForceFieldPos = { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z };
@@ -4134,7 +4126,8 @@ export class GameEngine {
       this.prevLocalForceFieldPos = null;
     }
 
-    const surface = getSurfaceType(this.player.pos, this.world.colliders, this.activeMap);
+    if (this.player.alive) {
+      const surface = getSurfaceType(this.player.pos, this.world.colliders, this.activeMap);
       const horizSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
 
       if (

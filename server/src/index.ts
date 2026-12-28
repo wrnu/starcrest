@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import {
@@ -82,7 +83,7 @@ export interface StarcrestServerOptions {
   maxTotalClients?: number;
   maxWsPerIp?: number;
   allowedOrigins?: string[];
-  trustProxy?: boolean;
+  trustProxy?: boolean | number;
   roomCreateCooldownMs?: number;
   telemetryFilePath?: string;
   disableTelemetry?: boolean;
@@ -98,13 +99,34 @@ export interface StarcrestServerHandle {
   close(): Promise<void>;
 }
 
-export function getClientIp(req: http.IncomingMessage, trustProxy: boolean): string {
-  if (trustProxy) {
+function resolveTrustProxyHops(trustProxy: boolean | number): number {
+  if (typeof trustProxy === 'number') {
+    return Number.isFinite(trustProxy) && trustProxy > 0 ? Math.floor(trustProxy) : 0;
+  }
+  return trustProxy ? 1 : 0;
+}
+
+function parseTrustProxyEnv(raw?: string): number {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s || s === 'false' || s === '0') return 0;
+  if (s === 'true') return 1;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+export function getClientIp(req: http.IncomingMessage, trustProxy: boolean | number): string {
+  const hops = resolveTrustProxyHops(trustProxy);
+  if (hops > 0) {
     const xff = req.headers['x-forwarded-for'];
-    const raw = Array.isArray(xff) ? xff[0] : xff;
+    const raw = Array.isArray(xff) ? xff.join(',') : xff;
     if (typeof raw === 'string' && raw.trim().length > 0) {
-      const leftmost = raw.split(',')[0]?.trim();
-      if (leftmost) return leftmost;
+      const parts = raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (parts.length > 0) {
+        return parts[Math.max(0, parts.length - hops)];
+      }
     }
   }
   return req.socket?.remoteAddress ?? 'unknown';
@@ -131,9 +153,28 @@ function negotiateEncoding(req: http.IncomingMessage): 'br' | 'gzip' | null {
   const header = req.headers['accept-encoding'];
   const raw = Array.isArray(header) ? header.join(',') : header ?? '';
   if (!raw) return null;
-  const lower = raw.toLowerCase();
-  if (/\bbr\b/.test(lower)) return 'br';
-  if (/\bgzip\b/.test(lower)) return 'gzip';
+  let brQ = 0;
+  let gzipQ = 0;
+  for (const part of raw.toLowerCase().split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const [tokenRaw, ...params] = trimmed.split(';');
+    const token = tokenRaw.trim();
+    if (token !== 'br' && token !== 'gzip') continue;
+    let q = 1;
+    for (const p of params) {
+      const [k, v] = p.split('=');
+      if (k && k.trim() === 'q' && v !== undefined) {
+        const parsed = Number(v.trim());
+        q = Number.isFinite(parsed) ? parsed : 0;
+      }
+    }
+    if (q <= 0) continue;
+    if (token === 'br') brQ = Math.max(brQ, q);
+    if (token === 'gzip') gzipQ = Math.max(gzipQ, q);
+  }
+  if (brQ > 0 && brQ >= gzipQ) return 'br';
+  if (gzipQ > 0) return 'gzip';
   return null;
 }
 
@@ -239,9 +280,7 @@ export function createStarcrestServer(
   const rooms = new RoomManager(options.maxRooms, telemetry);
   const roomCreateCooldownMs = options.roomCreateCooldownMs ?? ROOM_CREATE_COOLDOWN_MS;
   const distDir = resolveDistDir(options.distDir);
-  const trustProxy =
-    options.trustProxy ??
-    String(process.env.TRUST_PROXY ?? '').trim().toLowerCase() === 'true';
+  const trustProxy = options.trustProxy ?? parseTrustProxyEnv(process.env.TRUST_PROXY);
   const maxTotalClients =
     options.maxTotalClients ??
     parsePositiveIntEnv('MAX_TOTAL_CLIENTS', DEFAULT_MAX_TOTAL_CLIENTS);
@@ -351,7 +390,6 @@ export function createStarcrestServer(
 
       const rel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
       let targetPath = path.resolve(distDir, rel);
-      let effectiveRel = rel;
 
       // Guard against directory traversal
       if (!targetPath.startsWith(distDir + path.sep) && targetPath !== distDir) {
@@ -371,7 +409,6 @@ export function createStarcrestServer(
         // SPA fallback for client routes (e.g. /?room=K7MP) when request has no file extension
         if (!path.extname(rel)) {
           targetPath = path.join(distDir, 'index.html');
-          effectiveRel = 'index.html';
           try {
             stat = fs.statSync(targetPath);
           } catch {
@@ -386,6 +423,7 @@ export function createStarcrestServer(
         return;
       }
 
+      const effectiveRel = path.relative(distDir, targetPath).replace(/\\/g, '/');
       const ext = path.extname(targetPath).toLowerCase();
       const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
       const cacheControl = getCacheControlForRel(effectiveRel);
@@ -427,21 +465,23 @@ export function createStarcrestServer(
       }
 
       const stream = fs.createReadStream(targetPath);
-      stream.on('error', () => {
-        if (!res.headersSent) res.writeHead(500, SECURITY_HEADERS);
-        res.end();
-      });
+      const onPipelineDone = (err: NodeJS.ErrnoException | null): void => {
+        if (err && !res.headersSent) {
+          res.writeHead(500, SECURITY_HEADERS);
+          res.end();
+        }
+      };
 
       if (encoding === 'br') {
         const br = zlib.createBrotliCompress({
           params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
         });
-        stream.pipe(br).pipe(res);
+        pipeline(stream, br, res, onPipelineDone);
       } else if (encoding === 'gzip') {
         const gz = zlib.createGzip({ level: 6 });
-        stream.pipe(gz).pipe(res);
+        pipeline(stream, gz, res, onPipelineDone);
       } else {
-        stream.pipe(res);
+        pipeline(stream, res, onPipelineDone);
       }
       return;
     }

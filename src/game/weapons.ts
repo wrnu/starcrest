@@ -2427,18 +2427,11 @@ export function detectMissileLockWarning(
       return true;
     }
 
-    // 2. Spatial convergence fallback (MP snapshot projectiles & homing rockets)
-    const isMissileCandidate =
-      p.turretKind === 'rocket' ||
-      (p.homingTargetId === undefined &&
-        p.homingTargetVehicleId === undefined &&
-        (p.weapon === 'discus' || p.weapon === 'grenade'));
-    if (!isMissileCandidate) continue;
+    // 2. Spatial convergence fallback (MP snapshot homing rockets; Protocol v5 transmits turretKind === 'rocket')
+    if (p.turretKind !== 'rocket') continue;
 
     const speed = Math.hypot(p.vel.x, p.vel.y, p.vel.z);
     if (speed <= 30) continue;
-    // In MP fallback without explicit turretKind, distinguish fast level homing rockets (>76 m/s or grenade rockets)
-    if (p.turretKind !== 'rocket' && p.weapon === 'discus' && speed < 76) continue;
 
     const dx = targetX - p.pos.x;
     const dy = targetY - p.pos.y;
@@ -2449,6 +2442,41 @@ export function detectMissileLockWarning(
     const dot = (p.vel.x * dx + p.vel.y * dy + p.vel.z * dz) / (speed * dist);
     if (dot > 0.906) {
       return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure check for crossing a friendly teamGate force-field plane along its thin horizontal axis.
+ * Base armory force fields (bunker_forcefield_w/e) are thin in X and wide in Z; other gates may be thin in Z.
+ */
+export function didCrossTeamForceField(
+  prev: Vec3,
+  curr: Vec3,
+  boxes: readonly WorldColliders['boxes'][number][],
+  team: Team
+): boolean {
+  const midX = (prev.x + curr.x) * 0.5;
+  const midY = (prev.y + curr.y) * 0.5 + 0.9;
+  const midZ = (prev.z + curr.z) * 0.5;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (b.teamGate !== team) continue;
+    if (midY < b.minY - 0.35 || midY > b.maxY + 0.35) continue;
+    const thinX = b.maxX - b.minX < b.maxZ - b.minZ;
+    if (thinX) {
+      const ffX = (b.minX + b.maxX) * 0.5;
+      const crossedX = (prev.x - ffX) * (curr.x - ffX) <= 0 && Math.abs(curr.x - prev.x) > 1e-4;
+      if (crossedX && midZ >= b.minZ - 0.35 && midZ <= b.maxZ + 0.35) {
+        return true;
+      }
+    } else {
+      const ffZ = (b.minZ + b.maxZ) * 0.5;
+      const crossedZ = (prev.z - ffZ) * (curr.z - ffZ) <= 0 && Math.abs(curr.z - prev.z) > 1e-4;
+      if (crossedZ && midX >= b.minX - 0.35 && midX <= b.maxX + 0.35) {
+        return true;
+      }
     }
   }
   return false;
