@@ -4732,7 +4732,8 @@ export class GameEngine {
       this.player.vel,
       playerCls.airDragCoeff,
       getAerodynamicPostureMult(this.player.skiing, this.player.jetting),
-      playerCls.maxSkiSpeed
+      playerCls.maxSkiSpeed,
+      playerCls.airDragLinear
     );
     this.sound.updateLocalLoops({
       skiing: this.player.skiing,
@@ -4743,7 +4744,7 @@ export class GameEngine {
       speedMs,
       altitudeY: this.player.pos.y,
       carveRate: yawRate,
-      dragIntensity: clamp(playerDragDecel / 12, 0, 1),
+      dragIntensity: clamp(playerDragDecel / 5.5, 0, 1),
       surface,
       chaingunSpinNorm:
         this.player.weapon === 'chaingun'

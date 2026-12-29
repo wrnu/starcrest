@@ -4,9 +4,9 @@
 
 ---
 
-## Core Features (v17.2)
+## Core Features (v18.0)
 
-- **Authentic Tap-to-Ski Momentum Physics:** Press **`Space`** to jump and **tap `Space` repeatedly on landing** to ski down slopes with zero-friction momentum preservation, jetpack carving (`RMB` / `Shift`), biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
+- **Authentic 1998 *Starsiege: Tribes* (T1) Movement & Tap-to-Ski Physics:** Shared-pool WASD jetpack thrust vectoring (`sidePower` / `upForce` / `sideForce` scaled against class `jetForwardSpeed`, with `minJetEnergy` ignition hysteresis and pure-vertical liftoff), simultaneous **`Space + RMB` Jump-Jetting**, pure ballistic unpowered air flight, pure geometric slope projection & perpendicular ski-edge carving (strict **Tap-to-Ski** — tap `Space` repeatedly on slopes), progressive touchdown ground traction, steep-slope sliding, T1 linear-dominant air drag glide, biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
 - **4 Distinct Maps & Biomes:**
   - **Mistfall Valley** — High-altitude alpine snow peaks, glacial ski bowls, and twin fortified mountain bases.
   - **Skybridge Canyon** — Twilight volcanic basalt monoliths, elevated central skybridge span, and sheer gorge runs (zero snow).
@@ -42,8 +42,8 @@
 | Action | Keyboard / Mouse | Gamepad |
 |---|---|---|
 | Move / Carve | `W A S D` | Left Stick |
-| Jump / **Tap to Ski** / Vehicle Climb | `Space` (tap on landing to ski; hold in vehicle to climb) | `LB` / `A` |
-| Jetpack / Vehicle Boost | `RMB` or `Shift` | `LT` |
+| Jump / **Tap to Ski** / Jump-Jet / Vehicle Climb | `Space` (tap on landing to ski; `Space + RMB` to Jump-Jet; hold in vehicle to climb) | `LB` / `A` |
+| Jetpack (WASD Thrust Vector) / Vehicle Boost | `RMB` or `Shift` | `LT` |
 | Fire Weapon | `LMB` | `RT` |
 | Weapons (9 Total) | `1`–`5` or Mouse Wheel | `Y` |
 | Weapon Inspect | `I` | — |

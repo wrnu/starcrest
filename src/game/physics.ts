@@ -221,7 +221,7 @@ function resolveBoxSideCollisions(
   for (let i = 0; i < colliders.boxes.length; i++) {
     const b = colliders.boxes[i];
     if (!isColliderSolidForTeam(b, actor.team, activeForceFields)) continue;
-    if (actor.pos.y >= b.maxY - 0.25 || actor.pos.y + h <= b.minY + 0.02) {
+    if (actor.pos.y >= b.maxY - 0.30 || actor.pos.y + h <= b.minY + 0.02) {
       continue;
     }
     const overlapX1 = actor.pos.x + rad - b.minX;
@@ -347,25 +347,109 @@ function resolveRampSideCollisions(
   }
 }
 
-function redirectVelocityAlongSlope(vel: Vec3, normal: Vec3, retainFactor: number, maxSpeed: number = PHYSICS.MAX_HORIZ_SPEED): void {
+/**
+ * Authentic T1 pure geometric slope tangent projection: v' = v - (v . n) n.
+ * Falling onto a downslope naturally converts vertical drop into downhill speed,
+ * curved bowls retain ~99.5% speed geometrically, and flat drops absorb vertical
+ * impact cleanly without inflating horizontal speed.
+ */
+function projectVelocityOntoSlope(vel: Vec3, normal: Vec3): void {
   const vn = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
   if (vn >= 0) return;
-
-  const speedBefore = Math.hypot(vel.x, vel.y, vel.z);
   vel.x -= vn * normal.x;
   vel.y -= vn * normal.y;
   vel.z -= vn * normal.z;
+}
 
-  if (retainFactor > 0) {
-    const speedAfter = Math.hypot(vel.x, vel.y, vel.z);
-    if (speedAfter > 0.25 && speedBefore > speedAfter) {
-      const target = Math.min(speedBefore * retainFactor, maxSpeed);
-      if (target > speedAfter) {
-        const scale = target / speedAfter;
-        vel.x *= scale;
-        vel.y *= scale;
-        vel.z *= scale;
-      }
+/**
+ * Authentic T1 ski edge steering:
+ * - Below maxWalkSpeed: allows modest low-speed push-off to roll onto a slope lip
+ *   (NEVER accelerates forward past maxWalkSpeed on flat ground).
+ * - Above 1 m/s: decomposes WASD into purely perpendicular lateral edge carving
+ *   (rotates velocity cleanly without free forward speed) and reverse ski-plow braking.
+ */
+function applySkiEdgeControl(
+  vel: Vec3,
+  normal: Vec3,
+  wishX: number,
+  wishZ: number,
+  wishMag: number,
+  maxWalkSpeed: number,
+  dt: number
+): void {
+  if (wishMag <= 1e-4 || dt <= 0) return;
+  const vHoriz = Math.hypot(vel.x, vel.z);
+  const pushCap = maxWalkSpeed * wishMag;
+
+  if (vHoriz <= 1.0) {
+    const velAlongWish = vel.x * wishX + vel.z * wishZ;
+    const headroom = pushCap - velAlongWish;
+    if (headroom <= 0) return;
+    const wDotN = wishX * normal.x + wishZ * normal.z;
+    const tx = wishX - wDotN * normal.x;
+    const ty = -wDotN * normal.y;
+    const tz = wishZ - wDotN * normal.z;
+    const tNorm = Math.hypot(tx, ty, tz);
+    if (tNorm > 1e-4) {
+      const add = Math.min(headroom, PHYSICS.SKI_CARVE_ACCEL * wishMag * dt);
+      vel.x += (tx / tNorm) * add;
+      vel.y += (ty / tNorm) * add;
+      vel.z += (tz / tNorm) * add;
+    }
+    return;
+  }
+
+  const vHatX = vel.x / vHoriz;
+  const vHatZ = vel.z / vHoriz;
+  const wishDotV = wishX * vHatX + wishZ * vHatZ;
+
+  // 1. Low-speed forward push-off (strictly bounded by maxWalkSpeed * wishMag) OR opposite ski-plow braking
+  if (wishDotV > 0 && vHoriz < pushCap) {
+    const vDotN = vHatX * normal.x + vHatZ * normal.z;
+    const ftx = vHatX - vDotN * normal.x;
+    const fty = -vDotN * normal.y;
+    const ftz = vHatZ - vDotN * normal.z;
+    const ftNorm = Math.hypot(ftx, fty, ftz);
+    if (ftNorm > 1e-4) {
+      const add = Math.min(pushCap - vHoriz, PHYSICS.SKI_CARVE_ACCEL * wishDotV * wishMag * dt);
+      vel.x += (ftx / ftNorm) * add;
+      vel.y += (fty / ftNorm) * add;
+      vel.z += (ftz / ftNorm) * add;
+    }
+  } else if (wishDotV < -0.15) {
+    const vDotN = vHatX * normal.x + vHatZ * normal.z;
+    const btx = vHatX - vDotN * normal.x;
+    const bty = -vDotN * normal.y;
+    const btz = vHatZ - vDotN * normal.z;
+    const btNorm = Math.hypot(btx, bty, btz);
+    if (btNorm > 1e-4) {
+      const speed3d = Math.hypot(vel.x, vel.y, vel.z);
+      const brake = Math.min(
+        vHoriz,
+        speed3d,
+        PHYSICS.SKI_BRAKE_ACCEL * -wishDotV * wishMag * dt
+      );
+      vel.x -= (btx / btNorm) * brake;
+      vel.y -= (bty / btNorm) * brake;
+      vel.z -= (btz / btNorm) * brake;
+    }
+  }
+
+  // 2. Purely perpendicular lateral ski-edge carving (never adds forward speed)
+  const latX = wishX - wishDotV * vHatX;
+  const latZ = wishZ - wishDotV * vHatZ;
+  const latLen = Math.hypot(latX, latZ);
+  if (latLen > 1e-4) {
+    const lDotN = latX * normal.x + latZ * normal.z;
+    const ltx = latX - lDotN * normal.x;
+    const lty = -lDotN * normal.y;
+    const ltz = latZ - lDotN * normal.z;
+    const ltNorm = Math.hypot(ltx, lty, ltz);
+    if (ltNorm > 1e-4) {
+      const carveMag = PHYSICS.SKI_CARVE_ACCEL * latLen * wishMag * dt;
+      vel.x += (ltx / ltNorm) * carveMag;
+      vel.y += (lty / ltNorm) * carveMag;
+      vel.z += (ltz / ltNorm) * carveMag;
     }
   }
 }
@@ -377,8 +461,8 @@ export function getAerodynamicPostureMult(skiing: boolean, jetting: boolean): nu
 }
 
 /**
- * Pure quadratic 3D aerodynamic air resistance (a_d = -k_eff * |v| * v) with
- * smooth high-speed envelope ramp and unconditionally stable semi-implicit update.
+ * Authentic T1 linear-dominant 3D aerodynamic air resistance (drag/mass + subtle quadratic trim)
+ * with unconditionally stable semi-implicit update.
  * Returns instantaneous drag deceleration magnitude (m/s^2).
  */
 export function applyAerodynamicDrag(
@@ -386,9 +470,10 @@ export function applyAerodynamicDrag(
   airDragCoeff: number,
   postureMult: number,
   maxSkiSpeed: number,
-  dt: number
+  dt: number,
+  airDragLinear: number = PHYSICS.AIR_DRAG_LINEAR
 ): number {
-  if (dt <= 0 || airDragCoeff <= 0 || postureMult <= 0) return 0;
+  if (dt <= 0 || postureMult <= 0 || (airDragCoeff <= 0 && airDragLinear <= 0)) return 0;
   const speed = Math.hypot(vel.x, vel.y, vel.z);
   if (speed <= 1e-4) return 0;
 
@@ -398,11 +483,13 @@ export function applyAerodynamicDrag(
       ? 1 + PHYSICS.AIR_DRAG_ENVELOPE_GAIN * ((speed - softSpeed) / softSpeed)
       : 1;
 
-  const kh = airDragCoeff * postureMult * env;
-  const kv = kh * PHYSICS.AIR_DRAG_VERTICAL_MULT;
+  const khLin = Math.max(0, airDragLinear) * postureMult;
+  const khQuad = Math.max(0, airDragCoeff) * postureMult * env;
+  const kvLin = khLin * PHYSICS.AIR_DRAG_VERTICAL_MULT;
+  const kvQuad = khQuad * PHYSICS.AIR_DRAG_VERTICAL_QUAD_MULT;
 
-  const fh = 1 / (1 + kh * speed * dt);
-  const fv = 1 / (1 + kv * speed * dt);
+  const fh = 1 / (1 + (khLin + khQuad * speed) * dt);
+  const fv = 1 / (1 + (kvLin + kvQuad * speed) * dt);
 
   const prevVx = vel.x;
   const prevVy = vel.y;
@@ -423,9 +510,10 @@ export function estimateAerodynamicDragDecel(
   vel: Vec3,
   airDragCoeff: number,
   postureMult: number,
-  maxSkiSpeed: number
+  maxSkiSpeed: number,
+  airDragLinear: number = PHYSICS.AIR_DRAG_LINEAR
 ): number {
-  if (airDragCoeff <= 0 || postureMult <= 0) return 0;
+  if (postureMult <= 0 || (airDragCoeff <= 0 && airDragLinear <= 0)) return 0;
   const speed = Math.hypot(vel.x, vel.y, vel.z);
   if (speed <= 1e-4) return 0;
   const softSpeed = Math.max(1, maxSkiSpeed * PHYSICS.AIR_DRAG_ENVELOPE_RATIO);
@@ -433,9 +521,13 @@ export function estimateAerodynamicDragDecel(
     speed > softSpeed
       ? 1 + PHYSICS.AIR_DRAG_ENVELOPE_GAIN * ((speed - softSpeed) / softSpeed)
       : 1;
-  const kh = airDragCoeff * postureMult * env;
-  const kv = kh * PHYSICS.AIR_DRAG_VERTICAL_MULT;
-  return Math.hypot(kh * speed * vel.x, kv * speed * vel.y, kh * speed * vel.z);
+  const khLin = Math.max(0, airDragLinear) * postureMult;
+  const khQuad = Math.max(0, airDragCoeff) * postureMult * env;
+  const kvLin = khLin * PHYSICS.AIR_DRAG_VERTICAL_MULT;
+  const kvQuad = khQuad * PHYSICS.AIR_DRAG_VERTICAL_QUAD_MULT;
+  const ah = khLin + khQuad * speed;
+  const av = kvLin + kvQuad * speed;
+  return Math.hypot(ah * vel.x, av * vel.y, ah * vel.z);
 }
 
 function clampHorizontalSpeed(vel: Vec3, maxSpeed: number): void {
@@ -518,8 +610,9 @@ export function stepActorPhysics(
     actor.skiChain = 0;
   }
 
-  // Jetpack energy management
-  const wantsJet = input.jet && actor.energy > 0.01;
+  // Jetpack energy management with T1 minJetEnergy ignition hysteresis
+  const minJetEnergy = actor.jetting ? 0.01 : PHYSICS.MIN_JET_IGNITE_ENERGY;
+  const wantsJet = input.jet && actor.energy >= minJetEnergy;
   actor.jetting = wantsJet;
   if (wantsJet) {
     actor.energy = Math.max(0, actor.energy - jetDrain * dt);
@@ -552,17 +645,42 @@ export function stepActorPhysics(
   let justHopped = false;
 
   if (wantsJet) {
-    // Jetpack lifts off ground cleanly and applies upward + air-control thrust
+    // Authentic T1 simultaneous Jump-Jetting (Space + RMB on ground/coyote)
+    if (actor.jumpBufferTimer > 0 && (wasGrounded || actor.coyoteTimer > 0)) {
+      actor.jumpBufferTimer = 0;
+      actor.coyoteTimer = 0;
+      justHopped = true;
+      actor.vel.y = Math.max(actor.vel.y, PHYSICS.JUMP_VELOCITY);
+    }
     actor.grounded = false;
     actor.skiing = false;
     actor.skiPulseTimer = 0;
-    actor.vel.y += (jetUpThrust - PHYSICS.GRAVITY) * dt;
-    actor.vel.x += wishX * PHYSICS.JET_AIR_ACCEL * wishMag * dt;
-    actor.vel.z += wishZ * PHYSICS.JET_AIR_ACCEL * wishMag * dt;
+    actor.groundContactTimer = 0;
+
+    // Darkstar T1 shared-pool jetpack thrust vectoring:
+    // - On liftoff tick (wasGrounded) or zero WASD: 100% pure vertical lift.
+    // - While airborne with WASD: split total jetThrust into sideForce + upForce
+    //   using velocity alignment against cls.jetForwardSpeed.
+    let sidePower = 0;
+    if (!wasGrounded && wishMag > 0) {
+      const orientation = actor.vel.x * wishX + actor.vel.z * wishZ;
+      if (orientation < cls.jetForwardSpeed) {
+        const rawSide = 1 - orientation / cls.jetForwardSpeed;
+        sidePower = Math.max(0, Math.min(rawSide, cls.jetSideForce)) * wishMag;
+      }
+    }
+    const upAccel = (1 - sidePower) * jetUpThrust;
+    const sideAccel = sidePower * jetUpThrust;
+    actor.vel.y += (upAccel - PHYSICS.GRAVITY) * dt;
+    if (sideAccel > 0 && wishMag > 0) {
+      actor.vel.x += wishX * sideAccel * dt;
+      actor.vel.z += wishZ * sideAccel * dt;
+    }
   } else if (actor.jumpBufferTimer > 0 && (wasGrounded || actor.coyoteTimer > 0)) {
     // Case A: Edge-triggered Space press on ground or within coyote window
     actor.jumpBufferTimer = 0;
     actor.coyoteTimer = 0;
+    actor.groundContactTimer = 0;
     justHopped = true;
 
     const n = preSurface.normal;
@@ -575,28 +693,19 @@ export function stepActorPhysics(
       (!wasGrounded && (horizSpeed >= PHYSICS.SKI_CATCH_MIN_SPEED || actor.vel.y < -3.5));
 
     if (triggerSki) {
-      redirectVelocityAlongSlope(actor.vel, n, 0.99, maxSkiSpeed);
+      projectVelocityOntoSlope(actor.vel, n);
       actor.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
       actor.skiChain += 1;
       actor.skiChainTimer = PHYSICS.SKI_CHAIN_WINDOW_SEC;
 
-      // Apply responsive lateral carving on the ski-hop tick
-      if (wishLen > 1e-4) {
-        const wDotN = wishX * n.x + wishZ * n.z;
-        const wx = wishX - wDotN * n.x;
-        const wy = -wDotN * n.y;
-        const wz = wishZ - wDotN * n.z;
-        const wNorm = Math.hypot(wx, wy, wz) || 1;
-        actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
-        actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
-        actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
-      }
+      // Apply authentic T1 ski-edge steering (perpendicular carve / bounded low-speed push / brake)
+      applySkiEdgeControl(actor.vel, n, wishX, wishZ, wishMag, maxWalkSpeed, dt);
 
       applyCappedNormalHop(actor.vel, n, PHYSICS.SKI_HOP_VELOCITY);
       actor.grounded = false;
       actor.skiing = true;
     } else {
-      // Crisp regular jump (~2.0m clear height under GRAVITY = 19.6)
+      // Crisp T1 regular jump (~1.81m clear height under GRAVITY = 20.0)
       actor.vel.y = Math.max(actor.vel.y, PHYSICS.JUMP_VELOCITY);
       actor.grounded = false;
       actor.skiing = false;
@@ -604,12 +713,13 @@ export function stepActorPhysics(
       actor.skiChainTimer = PHYSICS.SKI_CHAIN_WINDOW_SEC;
     }
   } else if (wasGrounded && actor.skiPulseTimer > 0) {
-    // Case B: Active Ski Pulse while grounded — near-zero friction, slope gravity, carving
+    // Case B: Active Ski Pulse while grounded — near-zero friction, slope gravity, perpendicular edge carving
     actor.grounded = true;
     actor.skiing = true;
+    actor.groundContactTimer = 0;
     const n = preSurface.normal;
 
-    redirectVelocityAlongSlope(actor.vel, n, 1.0, maxSkiSpeed);
+    projectVelocityOntoSlope(actor.vel, n);
 
     // Gravity projected onto slope tangent: g_tan = g - (g . n) n
     const gDotN = -PHYSICS.GRAVITY * n.y;
@@ -620,17 +730,8 @@ export function stepActorPhysics(
     actor.vel.y += gy * dt;
     actor.vel.z += gz * dt;
 
-    // Gentle lateral/directional carving projected onto tangent plane
-    if (wishLen > 1e-4) {
-      const wDotN = wishX * n.x + wishZ * n.z;
-      const wx = wishX - wDotN * n.x;
-      const wy = -wDotN * n.y;
-      const wz = wishZ - wDotN * n.z;
-      const wNorm = Math.hypot(wx, wy, wz) || 1;
-      actor.vel.x += (wx / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
-      actor.vel.y += (wy / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
-      actor.vel.z += (wz / wNorm) * PHYSICS.SKI_CARVE_ACCEL * wishMag * dt;
-    }
+    // Purely perpendicular lateral carving, reverse ski-plow braking, or low-speed push-off
+    applySkiEdgeControl(actor.vel, n, wishX, wishZ, wishMag, maxWalkSpeed, dt);
 
     // Near-zero ski friction
     const skiDrag = Math.max(0, 1 - PHYSICS.SKI_FRICTION * dt);
@@ -638,23 +739,59 @@ export function stepActorPhysics(
     actor.vel.y *= skiDrag;
     actor.vel.z *= skiDrag;
   } else if (wasGrounded) {
-    // Case C: Normal Walking — crisp ground friction & bounded walk speed
+    // Case C: Normal Walking — T1 progressive touchdown traction, directional speed caps & steep-slope slide
     actor.grounded = true;
     actor.skiing = false;
     const n = preSurface.normal;
 
-    const frictionScale = Math.max(0, 1 - PHYSICS.WALK_FRICTION * dt);
-    actor.vel.x *= frictionScale;
-    actor.vel.z *= frictionScale;
+    actor.groundContactTimer = Math.min(
+      PHYSICS.GROUND_TRACTION_RAMP_SEC,
+      (actor.groundContactTimer ?? 0) + dt
+    );
+    const traction =
+      0.15 + 0.85 * (actor.groundContactTimer / PHYSICS.GROUND_TRACTION_RAMP_SEC);
+    const isSteepSlope = n.y < PHYSICS.MAX_WALK_SLOPE_DOT;
+    const effectiveTraction = isSteepSlope ? traction * 0.2 : traction;
 
+    if (isSteepSlope) {
+      // Unwalkable steep slope (> ~47 deg): gravity pulls actor downslope
+      const gDotN = -PHYSICS.GRAVITY * n.y;
+      actor.vel.x += -gDotN * n.x * dt;
+      actor.vel.y += (-PHYSICS.GRAVITY - gDotN * n.y) * dt;
+      actor.vel.z += -gDotN * n.z * dt;
+    }
+
+    const frictionScale = Math.max(0, 1 - PHYSICS.WALK_FRICTION * effectiveTraction * dt);
     if (wishLen > 1e-4) {
-      const currentAlongWish = actor.vel.x * wishX + actor.vel.z * wishZ;
-      const addSpeed = maxWalkSpeed * wishMag - currentAlongWish;
-      if (addSpeed > 0) {
-        const accelSpeed = Math.min(addSpeed, PHYSICS.WALK_ACCEL * wishMag * dt);
-        actor.vel.x += wishX * accelSpeed;
-        actor.vel.z += wishZ * accelSpeed;
+      const inputHypot = Math.hypot(input.forward, input.right);
+      const dirMult =
+        input.forward > 0 && inputHypot > 1e-4
+          ? cls.backSideWalkMult + (1 - cls.backSideWalkMult) * (input.forward / inputHypot)
+          : cls.backSideWalkMult;
+      const targetWalkSpeed = maxWalkSpeed * dirMult * wishMag;
+      const vAlong = actor.vel.x * wishX + actor.vel.z * wishZ;
+      const perpX = actor.vel.x - vAlong * wishX;
+      const perpZ = actor.vel.z - vAlong * wishZ;
+
+      let nextAlong = vAlong;
+      if (nextAlong > targetWalkSpeed) {
+        // Above walk cap (e.g. non-ski touchdown): smoothly brake toward targetWalkSpeed via traction ramp
+        nextAlong = Math.max(targetWalkSpeed, nextAlong * frictionScale);
+      } else {
+        if (nextAlong < 0) {
+          nextAlong *= frictionScale;
+        }
+        const addSpeed = targetWalkSpeed - nextAlong;
+        if (addSpeed > 0) {
+          nextAlong += Math.min(addSpeed, PHYSICS.WALK_ACCEL * effectiveTraction * wishMag * dt);
+        }
       }
+
+      actor.vel.x = wishX * nextAlong + perpX * frictionScale;
+      actor.vel.z = wishZ * nextAlong + perpZ * frictionScale;
+    } else {
+      actor.vel.x *= frictionScale;
+      actor.vel.z *= frictionScale;
     }
 
     const vn = actor.vel.x * n.x + actor.vel.y * n.y + actor.vel.z * n.z;
@@ -662,19 +799,20 @@ export function stepActorPhysics(
     actor.vel.y -= vn * n.y;
     actor.vel.z -= vn * n.z;
   } else {
-    // Case D: Airborne (no jet)
+    // Case D: Airborne (no jet) — authentic T1 pure ballistic arc (zero passive air control)
     actor.grounded = false;
     actor.skiing = actor.skiPulseTimer > 0;
+    actor.groundContactTimer = 0;
     actor.vel.y -= PHYSICS.GRAVITY * dt;
-    if (wishLen > 1e-4) {
+    if (PHYSICS.AIR_PASSIVE_ACCEL > 0 && wishLen > 1e-4) {
       actor.vel.x += wishX * PHYSICS.AIR_PASSIVE_ACCEL * wishMag * dt;
       actor.vel.z += wishZ * PHYSICS.AIR_PASSIVE_ACCEL * wishMag * dt;
     }
   }
 
-  // Quadratic 3D character air resistance (class- and posture-dependent)
+  // T1 linear-dominant 3D character air resistance (class- and posture-dependent)
   const dragPostureMult = getAerodynamicPostureMult(actor.skiing, wantsJet);
-  applyAerodynamicDrag(actor.vel, cls.airDragCoeff, dragPostureMult, maxSkiSpeed, dt);
+  applyAerodynamicDrag(actor.vel, cls.airDragCoeff, dragPostureMult, maxSkiSpeed, dt, cls.airDragLinear);
 
   // Soft boundary pushback beyond map soft boundary
   let oob = false;
@@ -692,7 +830,7 @@ export function stepActorPhysics(
   }
   actor.outOfBounds = oob;
 
-  clampHorizontalSpeed(actor.vel, maxSkiSpeed);
+  clampHorizontalSpeed(actor.vel, PHYSICS.MAX_HORIZ_SPEED);
 
   // Integrate position
   const prevY = actor.pos.y;
@@ -756,8 +894,9 @@ export function stepActorPhysics(
             actor.vel.y < -4.0)));
 
     if (canCatchSki) {
-      // Catch slope cleanly — convert vertical drop into downhill ski momentum
-      redirectVelocityAlongSlope(actor.vel, n, wasGrounded ? 1.0 : 0.985, maxSkiSpeed);
+      // Catch slope cleanly — pure geometric projection converts downslope drops into downhill speed
+      projectVelocityOntoSlope(actor.vel, n);
+      actor.groundContactTimer = 0;
       if (actor.jumpBufferTimer > 0) {
         actor.jumpBufferTimer = 0;
         actor.skiPulseTimer = PHYSICS.SKI_PULSE_SEC;
@@ -776,25 +915,29 @@ export function stepActorPhysics(
         actor.skiing = true;
       }
     } else {
-      redirectVelocityAlongSlope(actor.vel, n, 0);
+      projectVelocityOntoSlope(actor.vel, n);
       actor.grounded = !wantsJet;
       actor.skiing = false;
+      if (!actor.grounded) actor.groundContactTimer = 0;
     }
   } else if (!justHopped && wasGrounded && !wantsJet && distAbove <= PHYSICS.GROUND_SNAP_DIST) {
     const vn = actor.vel.x * n.x + actor.vel.y * n.y + actor.vel.z * n.z;
     if (vn <= PHYSICS.CREST_LAUNCH_NORMAL_VEL) {
       actor.pos.y = postSurface.y;
       const activeSki = actor.skiPulseTimer > 0;
-      redirectVelocityAlongSlope(actor.vel, n, activeSki ? 1.0 : 0, maxSkiSpeed);
+      projectVelocityOntoSlope(actor.vel, n);
       actor.grounded = true;
       actor.skiing = activeSki;
+      if (activeSki) actor.groundContactTimer = 0;
     } else {
       actor.grounded = false;
       actor.skiing = actor.skiPulseTimer > 0;
+      actor.groundContactTimer = 0;
     }
   } else {
     actor.grounded = false;
     actor.skiing = !wantsJet && actor.skiPulseTimer > 0;
+    actor.groundContactTimer = 0;
   }
 }
 

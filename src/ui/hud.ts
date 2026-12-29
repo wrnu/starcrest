@@ -1024,8 +1024,8 @@ export class HudRenderer {
     const metrics: Array<{ label: string; value: number; max: number; readout: string; accent: string }> = [
       { label: 'ARMOR HP', value: cls.maxHealth, max: 195, readout: `${cls.maxHealth}`, accent: 'emerald' },
       { label: 'CAPACITOR', value: cls.maxEnergy, max: 120, readout: `${cls.maxEnergy} EN`, accent: 'cyan' },
-      { label: 'SKI V-MAX', value: cls.maxSkiSpeed, max: 108, readout: `${cls.maxSkiSpeed} m/s`, accent: 'cyan' },
-      { label: 'JET THRUST', value: cls.jetThrust, max: 33.0, readout: cls.jetThrust.toFixed(1), accent: 'amber' },
+      { label: 'JET THRUST', value: cls.jetThrust, max: 26.5, readout: `${cls.jetThrust.toFixed(1)} m/s²`, accent: 'amber' },
+      { label: 'JET FWD CAP', value: cls.jetForwardSpeed, max: 22, readout: `${cls.jetForwardSpeed} m/s`, accent: 'cyan' },
     ];
     for (let m = 0; m < metrics.length; m++) {
       const met = metrics[m];
@@ -1251,7 +1251,7 @@ export class HudRenderer {
       top.append(title, slotsTag);
       const stats = document.createElement('div');
       stats.className = 'term-card-stats';
-      stats.textContent = `${cfg.maxHealth} HP • ${cfg.maxSkiSpeed} m/s`;
+      stats.textContent = `${cfg.maxHealth} HP • ${cfg.jetThrust.toFixed(1)} JET`;
       card.append(top, stats);
       card.addEventListener('click', () => {
         this.selectedMenuClass = cid;

@@ -339,11 +339,11 @@ describe('Starcrest v14 Tactical Depth Suite (STARCREST-086..089)', () => {
     expect(statAnim.deathDuration).toBe(1.35);
     expect(Math.hypot(statAnim.deathPos.x, statAnim.deathPos.z)).toBeLessThan(1.5);
 
-    // 4. Tap-to-Ski core physics constants remain 100% untouched
-    expect(PHYSICS.GRAVITY).toBe(19.6);
-    expect(PHYSICS.JUMP_VELOCITY).toBe(8.8);
-    expect(PHYSICS.SKI_FRICTION).toBe(0.015);
-    expect(PHYSICS.JET_UP_THRUST).toBe(29.5);
+    // 4. T1 core physics constants match v18.0 Tribes 1 calibration
+    expect(PHYSICS.GRAVITY).toBe(20.0);
+    expect(PHYSICS.JUMP_VELOCITY).toBe(8.5);
+    expect(PHYSICS.SKI_FRICTION).toBe(0.012);
+    expect(PHYSICS.JET_UP_THRUST).toBe(24.8);
   });
 
   it('initializes local 1P death ragdoll on first newly-created visual frame & braces vehicle passengers (P1-V14-2 / P1-V14-3)', () => {

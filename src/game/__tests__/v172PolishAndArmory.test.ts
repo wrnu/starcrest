@@ -1047,7 +1047,7 @@ describe('STARCREST-120: Zero-Churn HUD Frame-Pacing & Time-Trial In-Place Timer
 describe('STARCREST-121: README v17.2 Modernization & Vite Production Bundle Splitting', () => {
   it('documents v17.2 features, all 4 maps including Starfall Caldera, PB Ghost, and [I] Weapon Inspect', () => {
     const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf8');
-    expect(readme).toContain('Core Features (v17.2)');
+    expect(readme).toMatch(/Core Features \(v1[78]\.\d+\)/);
     expect(readme).toContain('4 Distinct Maps & Biomes');
     expect(readme).toContain('Starfall Caldera');
     expect(readme).toContain('PB Ghost');

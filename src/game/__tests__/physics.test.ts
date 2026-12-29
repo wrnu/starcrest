@@ -170,8 +170,9 @@ describe('terrain & alpine ski-jet movement physics', () => {
   it('does NOT auto-ski when Space is held (only single initial keydown press)', () => {
     const start = findDownhillPoint();
     const actor = makeActor(start.x, start.z);
-    actor.vel.x = -Math.sin(start.yaw) * 12;
-    actor.vel.z = -Math.cos(start.yaw) * 12;
+    // Start within Medium T1 maxWalkSpeed (9.0 m/s) so tick-0 jumpPressed is a regular jump, not a high-speed catch
+    actor.vel.x = -Math.sin(start.yaw) * 8;
+    actor.vel.z = -Math.cos(start.yaw) * 8;
 
     let everSkied = false;
     for (let i = 0; i < 180; i++) {
@@ -298,8 +299,9 @@ describe('terrain & alpine ski-jet movement physics', () => {
       stepActorPhysics(actor, jetInput, PHYSICS.FIXED_DT);
     }
 
-    expect(actor.pos.y).toBeGreaterThan(startY + 3.5);
-    expect(actor.energy).toBeLessThan(PHYSICS.MAX_ENERGY - 25);
+    // Under T1 Medium jetThrust (24.8 vs g=20.0, net +4.8 m/s^2) & jetDrain=24/s, 1s standing jet climbs ~2.38m and drains 24 EN
+    expect(actor.pos.y).toBeGreaterThan(startY + 2.0);
+    expect(actor.energy).toBeLessThan(PHYSICS.MAX_ENERGY - 22);
     const energyAfterJet = actor.energy;
 
     const idleInput: MoveInput = { ...jetInput, jet: false };
@@ -333,16 +335,16 @@ describe('terrain & alpine ski-jet movement physics', () => {
     expect(actor.vel.y).toBeGreaterThan(5);
   });
 
-  it('STARCREST-054: applies quadratic 3D air drag (>= 3.5x stronger at 60 m/s than 30 m/s on horizontal & vertical axes)', () => {
+  it('STARCREST-054: applies T1 linear-dominant + quadratic trim 3D air drag (> 2.2x stronger at 60 m/s than 30 m/s on horizontal & vertical axes)', () => {
     const med = ARMOR_CLASSES.medium;
     const v30 = { x: 24, y: -18, z: 0 }; // |v| = 30 m/s
     const v60 = { x: 48, y: -36, z: 0 }; // |v| = 60 m/s
 
-    const decel30 = applyAerodynamicDrag(v30, med.airDragCoeff, PHYSICS.AIR_DRAG_UPRIGHT_MULT, med.maxSkiSpeed, PHYSICS.FIXED_DT);
-    const decel60 = applyAerodynamicDrag(v60, med.airDragCoeff, PHYSICS.AIR_DRAG_UPRIGHT_MULT, med.maxSkiSpeed, PHYSICS.FIXED_DT);
+    const decel30 = applyAerodynamicDrag(v30, med.airDragCoeff, PHYSICS.AIR_DRAG_UPRIGHT_MULT, med.maxSkiSpeed, PHYSICS.FIXED_DT, med.airDragLinear);
+    const decel60 = applyAerodynamicDrag(v60, med.airDragCoeff, PHYSICS.AIR_DRAG_UPRIGHT_MULT, med.maxSkiSpeed, PHYSICS.FIXED_DT, med.airDragLinear);
 
     expect(decel30).toBeGreaterThan(0);
-    expect(decel60 / decel30).toBeGreaterThanOrEqual(3.5);
+    expect(decel60 / decel30).toBeGreaterThanOrEqual(2.2);
     // Both horizontal and vertical components experience positive aerodynamic drag
     expect(v60.x).toBeLessThan(48);
     expect(v60.y).toBeGreaterThan(-36);
@@ -378,8 +380,9 @@ describe('terrain & alpine ski-jet movement physics', () => {
 
     const tuckedHoriz = Math.hypot(tucked.vel.x, tucked.vel.z);
     const uprightHoriz = Math.hypot(upright.vel.x, upright.vel.z);
-    expect(tuckedHoriz).toBeGreaterThan(uprightHoriz + 3.0);
-    expect(uprightHoriz).toBeLessThan(60);
+    // T1 linear-dominant air drag glides further overall while preserving measurable ski-tuck advantage
+    expect(tuckedHoriz).toBeGreaterThan(uprightHoriz + 1.0);
+    expect(uprightHoriz).toBeLessThan(62);
   });
 
   it('STARCREST-054: converges smoothly to a finite vertical terminal velocity in high-altitude freefall', () => {
@@ -687,8 +690,11 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
     // 40% stick deflection walks at ~40% of full speed
     expect(slowSpd).toBeGreaterThan(fullSpd * 0.34);
     expect(slowSpd).toBeLessThan(fullSpd * 0.46);
-    // Digital diagonal (1, 1) clamps wishMag to 1.0, identical speed to forward=1
-    expect(diagSpd).toBeCloseTo(fullSpd, 4);
+    // Digital diagonal (1, 1) clamps wishMag to 1.0 (never sqrt(2)x) and applies T1 directional walk blend
+    const medBackSide = ARMOR_CLASSES.medium.backSideWalkMult;
+    const expectedDiagMult = medBackSide + (1 - medBackSide) * (1 / Math.SQRT2);
+    expect(diagSpd).toBeLessThanOrEqual(fullSpd);
+    expect(diagSpd).toBeCloseTo(fullSpd * expectedDiagMult, 2);
 
     // Proportional ski carving on partial stick vs full stick
     const halfCarve = makeActor(0, MAP.BASE_Z);

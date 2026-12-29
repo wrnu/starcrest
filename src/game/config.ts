@@ -3,25 +3,28 @@ import type { AABBCollider, ActorState, ArmorClassId, BaseLayoutConfig, BeltGren
 export const PHYSICS = {
   FIXED_DT: 1 / 60,
   MAX_FRAME_DT: 0.05,
-  GRAVITY: 19.6,
+  GRAVITY: 20.0,                  // Exact 1998 Tribes 1 Darkstar gravity (-20 m/s^2)
   PLAYER_EYE_HEIGHT: 1.75,
   PLAYER_RADIUS: 0.65,
   PLAYER_HEIGHT: 2.0,
 
-  WALK_ACCEL: 55,
-  MAX_WALK_SPEED: 14,
-  WALK_FRICTION: 8.0,
+  WALK_ACCEL: 58,                 // T1 groundForce/mass crisp ground response
+  MAX_WALK_SPEED: 9.0,            // Medium baseline (overridden per armor class)
+  WALK_FRICTION: 8.5,             // T1 groundTraction braking once settled
+  GROUND_TRACTION_RAMP_SEC: 0.14, // T1 currentFriction recovery ramp after touchdown
+  MAX_WALK_SLOPE_DOT: 0.68,       // ~47 deg max walkable slope (steeper faces slide)
 
-  JUMP_VELOCITY: 8.8,
-  SKI_HOP_VELOCITY: 2.6,
+  JUMP_VELOCITY: 8.5,             // T1 jumpImpulse/mass (~1.81m clear jump under g=20)
+  SKI_HOP_VELOCITY: 2.2,          // Subtle T1 terrain-skim hop along slope normal
   JUMP_BUFFER_SEC: 0.18,
   COYOTE_TIME_SEC: 0.08,
   SKI_PULSE_SEC: 0.34,
   SKI_CHAIN_WINDOW_SEC: 1.8,
   SKI_CATCH_MIN_SPEED: 10.0,
 
-  SKI_FRICTION: 0.015,
-  SKI_CARVE_ACCEL: 12,
+  SKI_FRICTION: 0.012,
+  SKI_CARVE_ACCEL: 6.5,           // Purely perpendicular lateral ski-edge carving (never adds forward speed)
+  SKI_BRAKE_ACCEL: 7.0,           // Holding opposite velocity gently snow-plows
   GROUND_SNAP_DIST: 0.4,
   CREST_LAUNCH_NORMAL_VEL: 2.2,
 
@@ -30,20 +33,23 @@ export const PHYSICS = {
   CRATER_DAMAGE_SCALE: 2.25,
 
   MAX_ENERGY: 100,
-  JET_DRAIN: 28,
-  JET_RECHARGE: 18,
+  MIN_JET_IGNITE_ENERGY: 5.0,     // T1 minJetEnergy hysteresis (ignite >= 5; sustain down to > 0.01)
+  JET_DRAIN: 24,
+  JET_RECHARGE: 17,
   JET_RECHARGE_DELAY: 0.15,
-  JET_UP_THRUST: 29.5,
-  JET_AIR_ACCEL: 16,
-  AIR_PASSIVE_ACCEL: 4.5,
-  AIR_DRAG: 0.008,
-  AIR_DRAG_SKI_TUCK_MULT: 0.62,
-  AIR_DRAG_JET_MULT: 0.90,
+  JET_UP_THRUST: 24.8,            // Medium baseline (overridden per armor class)
+  JET_AIR_ACCEL: 0,               // Deprecated flat term — replaced by shared-pool sidePower * jetThrust
+  AIR_PASSIVE_ACCEL: 0.0,         // Exact T1: pure ballistic flight when jets are off
+  AIR_DRAG_LINEAR: 0.028,         // Medium baseline T1 drag/mass linear coefficient (/s)
+  AIR_DRAG: 0.00038,              // Subtle quadratic high-speed trim
+  AIR_DRAG_SKI_TUCK_MULT: 0.75,
+  AIR_DRAG_JET_MULT: 0.92,
   AIR_DRAG_UPRIGHT_MULT: 1.00,
-  AIR_DRAG_VERTICAL_MULT: 1.60,
-  AIR_DRAG_ENVELOPE_RATIO: 0.78,
-  AIR_DRAG_ENVELOPE_GAIN: 1.50,
-  MAX_HORIZ_SPEED: 95,
+  AIR_DRAG_VERTICAL_MULT: 2.40,   // Linear vertical drag mult (freefall terminal vel ~80 m/s)
+  AIR_DRAG_VERTICAL_QUAD_MULT: 5.20,
+  AIR_DRAG_ENVELOPE_RATIO: 0.95,
+  AIR_DRAG_ENVELOPE_GAIN: 0.35,
+  MAX_HORIZ_SPEED: 160,           // Anti-tunneling engine safety ceiling (no artificial 95 m/s brick wall)
 } as const;
 
 export const REPAIR_KIT = {
@@ -543,14 +549,18 @@ export interface ArmorClassConfig {
   name: string;
   maxHealth: number;
   maxEnergy: number;
-  jetThrust: number;
+  jetThrust: number;        // Total T1 jet acceleration budget (jetForce / mass, m/s^2)
+  jetForwardSpeed: number;  // T1 JETFORWARD threshold (m/s)
+  jetSideForce: number;     // T1 JETSIDEFORCE max horizontal thrust fraction (0..1)
   jetDrain: number;
   jetRegen: number;
-  maxWalkSpeed: number;
-  maxSkiSpeed: number;
+  maxWalkSpeed: number;     // T1 maxForwardSpeed (m/s)
+  backSideWalkMult: number; // T1 backward/strafe walk multiplier relative to forward
+  maxSkiSpeed: number;      // Nominal reference ski speed for HUD telemetry & wind audio
   mass: number;
   impulseScale: number;
-  airDragCoeff: number;
+  airDragLinear: number;    // T1 drag / mass linear air resistance (/s)
+  airDragCoeff: number;     // Subtle high-speed quadratic trim
   visualScale: [number, number, number];
   maxWeaponSlots: 3 | 4 | 5;
   defaultWeapons: WeaponId[];
@@ -566,14 +576,18 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     name: 'Strider',
     maxHealth: 85,
     maxEnergy: 120,
-    jetThrust: 33.0,
-    jetDrain: 24,
-    jetRegen: 22,
-    maxWalkSpeed: 16.5,
-    maxSkiSpeed: 108,
-    mass: 0.82,
-    impulseScale: 1.22,
-    airDragCoeff: 0.0016,
+    jetThrust: 26.5,
+    jetForwardSpeed: 22.0,
+    jetSideForce: 0.80,
+    jetDrain: 22,
+    jetRegen: 20,
+    maxWalkSpeed: 11.5,
+    backSideWalkMult: 0.90,
+    maxSkiSpeed: 115,
+    mass: 0.72,
+    impulseScale: 1.32,
+    airDragLinear: 0.022,
+    airDragCoeff: 0.00028,
     visualScale: [1.0, 1.0, 1.0],
     maxWeaponSlots: 3,
     defaultWeapons: ['discus', 'chaingun', 'laser'],
@@ -587,14 +601,18 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     name: 'Vanguard',
     maxHealth: 120,
     maxEnergy: 100,
-    jetThrust: 29.5,
-    jetDrain: 27,
-    jetRegen: 18,
-    maxWalkSpeed: 14.2,
+    jetThrust: 24.8,
+    jetForwardSpeed: 19.0,
+    jetSideForce: 0.80,
+    jetDrain: 24,
+    jetRegen: 17,
+    maxWalkSpeed: 9.0,
+    backSideWalkMult: 0.86,
     maxSkiSpeed: 95,
     mass: 1.0,
     impulseScale: 1.0,
-    airDragCoeff: 0.0021,
+    airDragLinear: 0.028,
+    airDragCoeff: 0.00038,
     visualScale: [1.0, 1.0, 1.0],
     maxWeaponSlots: 4,
     defaultWeapons: ['discus', 'chaingun', 'grenade', 'plasma'],
@@ -608,14 +626,18 @@ export const ARMOR_CLASSES: Record<ArmorClassId, ArmorClassConfig> = {
     name: 'Juggernaut',
     maxHealth: 195,
     maxEnergy: 95,
-    jetThrust: 26.8,
-    jetDrain: 30,
+    jetThrust: 22.4,
+    jetForwardSpeed: 15.0,
+    jetSideForce: 0.78,
+    jetDrain: 24,
     jetRegen: 15,
-    maxWalkSpeed: 11.5,
+    maxWalkSpeed: 6.5,
+    backSideWalkMult: 0.80,
     maxSkiSpeed: 76,
-    mass: 1.55,
-    impulseScale: 0.65,
-    airDragCoeff: 0.0031,
+    mass: 1.45,
+    impulseScale: 0.68,
+    airDragLinear: 0.038,
+    airDragCoeff: 0.00055,
     visualScale: [1.0, 1.0, 1.0],
     maxWeaponSlots: 5,
     defaultWeapons: ['discus', 'plasma', 'mortar', 'chaingun', 'elf'],

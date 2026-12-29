@@ -353,6 +353,7 @@ export class ClientPredictor {
     localActor.jumpBufferTimer = auth.jumpBufferTimer;
     localActor.skiPulseTimer = auth.skiPulseTimer;
     localActor.coyoteTimer = auth.coyoteTimer;
+    localActor.groundContactTimer = auth.grounded && !auth.skiing ? PHYSICS.GROUND_TRACTION_RAMP_SEC : 0;
     localActor.respawnTimer = auth.respawnTimer;
     localActor.kills = auth.kills;
     localActor.deaths = auth.deaths;

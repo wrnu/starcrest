@@ -288,8 +288,8 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     const vMed = Math.hypot(medium.vel.x, medium.vel.z);
     const vHeavy = Math.hypot(heavy.vel.x, heavy.vel.z);
 
-    expect(vLight).toBeGreaterThan(vMed + 1.5);
-    expect(vMed).toBeGreaterThan(vHeavy + 3.0);
+    expect(vLight).toBeGreaterThan(vMed + 1.0);
+    expect(vMed).toBeGreaterThan(vHeavy + 1.8);
     expect(vLight).toBeLessThan(68);
   });
 

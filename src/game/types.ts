@@ -354,6 +354,8 @@ export interface ActorState {
   jetting: boolean;
   jumpBufferTimer: number;
   coyoteTimer: number;
+  /** Optional progressive ground-traction contact timer (0..GROUND_TRACTION_RAMP_SEC) for T1 touchdown recovery. */
+  groundContactTimer?: number;
   skiPulseTimer: number;
   skiChainTimer: number;
   skiChain: number;

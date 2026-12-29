@@ -1385,8 +1385,8 @@ export function computeBotInput(
 
   const relAngle = wrapAngle(steerYaw - nextYaw);
   const stopDist = repairTargetPos ? 8.5 : isPreciseObjective ? 0.6 : 4;
-  const forward = moveDist > stopDist ? Math.cos(relAngle) : 0;
-  const right = moveDist > stopDist ? -Math.sin(relAngle) : 0;
+  let forward = moveDist > stopDist ? Math.cos(relAngle) : 0;
+  let right = moveDist > stopDist ? -Math.sin(relAngle) : 0;
 
   const n = map.getNormal(bot.pos.x, bot.pos.z);
   const slopeDot = n.x * dirX + n.z * dirZ;
@@ -1395,9 +1395,9 @@ export function computeBotInput(
   if (botInsideBunker || (repairTargetPos && moveDist < 20)) {
     wantsSki = false;
   } else if (isPreciseObjective) {
-    wantsSki = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 15);
+    wantsSki = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 12);
   } else {
-    wantsSki = moveDist > 16 && perpSpeed < 28 && (slopeDot > 0.015 || alongSpeed > 12);
+    wantsSki = moveDist > 16 && perpSpeed < 28 && (slopeDot > 0.015 || alongSpeed > 10);
   }
 
   const checkOverheadClear = (): boolean =>
@@ -1416,7 +1416,11 @@ export function computeBotInput(
     !botInsideBunker &&
     altitude < 11 &&
     ((bot.grounded && slopeDot < -0.15 && moveDist > 20) ||
-      (!bot.grounded && altitude < 5 && bot.vel.y < -9 && moveDist > 30));
+      (!bot.grounded && bot.jetting && slopeDot < -0.10 && altitude < 9 && bot.vel.y < 10 && moveDist > 20) ||
+      (!bot.grounded &&
+        altitude < 5 &&
+        moveDist > 30 &&
+        (bot.vel.y < -20 || (bot.vel.y < -9 && (!wantsSki || slopeDot < 0.04)))));
   const needsEscapeJet = !botInsideBunker && escapeBurst && altitude < 9 && bot.energy > 22;
   const antiStuckJet =
     evadingObstacle &&
@@ -1430,6 +1434,20 @@ export function computeBotInput(
     ? bot.energy > 6
     : (needsHillClimb || needsEscapeJet || antiStuckJet) &&
       (bot.energy > 30 || (bot.jetting && bot.energy > 14));
+
+  // T1 shared-pool jetpack awareness:
+  // 1) Fire simultaneous Jump-Jet on grounded takeoff when overhead is clear.
+  // 2) Release WASD during vertical platform / anti-stuck climbs below target ledge
+  //    so Heavy & Medium bots channel 100% jetThrust into vertical lift instead of scraping walls.
+  const wantJumpJet = jet && bot.grounded && checkOverheadClear();
+  const verticalClimbHold =
+    jet &&
+    ((needsPlatformClimb && bot.pos.y < navTarget.y - 0.5) || antiStuckJet) &&
+    horizSpeed < 6.0;
+  if (verticalClimbHold) {
+    forward = 0;
+    right = 0;
+  }
 
   const vRelNormal = bot.vel.x * n.x + bot.vel.y * n.y + bot.vel.z * n.z;
   const landingSoon =
@@ -1451,7 +1469,7 @@ export function computeBotInput(
   return {
     forward,
     right,
-    jumpPressed: wantSkiTap || wantObstacleHop,
+    jumpPressed: wantSkiTap || wantObstacleHop || wantJumpJet,
     jet,
     yaw: nextYaw,
     pitch: nextPitch,
