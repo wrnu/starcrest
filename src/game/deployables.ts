@@ -115,14 +115,15 @@ function hasDeployableLos(
   colliders: WorldColliders,
   team?: Team,
   activeForceFields?: ActiveForceFields,
-  map: MapDefinition = DEFAULT_MAP
+  map: MapDefinition = DEFAULT_MAP,
+  ignoreStructureId?: string
 ): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 1.0) return true;
-  if (segmentBoxHit(from, to, colliders, team, activeForceFields)) return false;
+  if (segmentBoxHit(from, to, colliders, team, activeForceFields, ignoreStructureId)) return false;
   if (segmentRampHit(from, to, colliders)) return false;
   const steps = Math.max(3, Math.min(12, Math.ceil(dist / 8)));
   for (let s = 1; s < steps; s++) {
@@ -137,17 +138,20 @@ function hasDeployableLos(
 
 const DEPLOY_INV_BOXES_PER_UNIT = 4;
 const DEPLOY_INV_PAD_HEIGHT = 0.18;
+const DEPLOY_TURRET_HEIGHT = 1.55;
+const DEPLOY_SENSOR_HEIGHT = 2.05;
 
 /**
- * Synchronizes dynamic physical AABB colliders for active deployed Remote Inventory
- * Stations (`kind === "inv"`) matching TacticalObjectsRenderer geometry:
- * - Smooth step-up standing pad (maxY = d.pos.y + DEPLOY_INV_PAD_HEIGHT < 0.25m step-over margin)
- * - Solid armored back gantry + capacitor ribs (+Z local)
- * - Solid left & right armored side pylons (open front bay on -Z local)
- * Only mutates `colliders.boxes` and increments `colliders.version` when active
- * Remote Inv deployables actually change (zero allocations on steady-state ticks).
+ * Synchronizes dynamic physical AABB colliders for all active solid field deployables
+ * matching TacticalObjectsRenderer geometry:
+ * - Remote Inventory Station (`kind === "inv"`): smooth 0.18m pad + solid back gantry + side pylons
+ * - Deployable Turret (`kind === "turret"`): solid tripod + turret chassis (barrelLead 1.4m clears box)
+ * - Pulse Sensor (`kind === "sensor"`): solid tripod + sensor mast/dish housing
+ * - Ammo Crate (`kind === "ammo_crate"`): intentionally non-blocking walk-over pickup
+ * Only mutates `colliders.boxes` and increments `colliders.version` when active solid deployables
+ * actually change (zero allocations on steady-state ticks).
  */
-export function syncDeployableInvColliders(
+export function syncDeployableColliders(
   colliders: WorldColliders,
   staticBoxCount: number,
   deployables: readonly DeployableState[]
@@ -163,29 +167,36 @@ export function syncDeployableInvColliders(
     }
   }
 
-  let activeCount = 0;
+  let expectedDynCount = 0;
   let unchanged = true;
   for (let i = 0; i < deployables.length; i++) {
     const d = deployables[i];
-    if (!d.active || d.health <= 0 || d.kind !== 'inv') continue;
+    if (!d.active || d.health <= 0 || d.kind === 'ammo_crate') continue;
+    const boxCount = d.kind === 'inv' ? DEPLOY_INV_BOXES_PER_UNIT : 1;
+    const expectedMaxY =
+      d.kind === 'inv'
+        ? d.pos.y + DEPLOY_INV_PAD_HEIGHT
+        : d.kind === 'turret'
+          ? d.pos.y + DEPLOY_TURRET_HEIGHT
+          : d.pos.y + DEPLOY_SENSOR_HEIGHT;
     if (unchanged) {
-      const baseIdx = firstDynIdx >= 0 ? firstDynIdx + activeCount * DEPLOY_INV_BOXES_PER_UNIT : -1;
-      const padBox = baseIdx >= 0 ? boxes[baseIdx] : undefined;
+      const baseIdx = firstDynIdx >= 0 ? firstDynIdx + expectedDynCount : -1;
+      const leadBox = baseIdx >= 0 ? boxes[baseIdx] : undefined;
       if (
-        !padBox ||
-        !padBox.dynamicDeployable ||
-        padBox.structureId !== d.id ||
-        Math.abs((padBox.minX + padBox.maxX) * 0.5 - d.pos.x) > 1e-4 ||
-        Math.abs(padBox.maxY - (d.pos.y + DEPLOY_INV_PAD_HEIGHT)) > 1e-4 ||
-        Math.abs((padBox.minZ + padBox.maxZ) * 0.5 - d.pos.z) > 1e-4
+        !leadBox ||
+        !leadBox.dynamicDeployable ||
+        leadBox.structureId !== d.id ||
+        Math.abs((leadBox.minX + leadBox.maxX) * 0.5 - d.pos.x) > 1e-4 ||
+        Math.abs(leadBox.maxY - expectedMaxY) > 1e-4 ||
+        Math.abs((leadBox.minZ + leadBox.maxZ) * 0.5 - d.pos.z) > 1e-4
       ) {
         unchanged = false;
       }
     }
-    activeCount++;
+    expectedDynCount += boxCount;
   }
 
-  if (unchanged && existingDynCount === activeCount * DEPLOY_INV_BOXES_PER_UNIT) {
+  if (unchanged && existingDynCount === expectedDynCount) {
     return false;
   }
 
@@ -202,61 +213,91 @@ export function syncDeployableInvColliders(
 
   for (let i = 0; i < deployables.length; i++) {
     const d = deployables[i];
-    if (!d.active || d.health <= 0 || d.kind !== 'inv') continue;
-    const cos = Math.cos(d.yaw);
-    const sin = Math.sin(d.yaw);
-    const pushRotated = (
-      suffix: string,
-      lx0: number,
-      lx1: number,
-      y0: number,
-      y1: number,
-      lz0: number,
-      lz1: number
-    ): void => {
-      const x00 = d.pos.x + lx0 * cos + lz0 * sin;
-      const z00 = d.pos.z - lx0 * sin + lz0 * cos;
-      const x10 = d.pos.x + lx1 * cos + lz0 * sin;
-      const z10 = d.pos.z - lx1 * sin + lz0 * cos;
-      const x01 = d.pos.x + lx0 * cos + lz1 * sin;
-      const z01 = d.pos.z - lx0 * sin + lz1 * cos;
-      const x11 = d.pos.x + lx1 * cos + lz1 * sin;
-      const z11 = d.pos.z - lx1 * sin + lz1 * cos;
+    if (!d.active || d.health <= 0 || d.kind === 'ammo_crate') continue;
+
+    if (d.kind === 'inv') {
+      const cos = Math.cos(d.yaw);
+      const sin = Math.sin(d.yaw);
+      const pushRotated = (
+        suffix: string,
+        lx0: number,
+        lx1: number,
+        y0: number,
+        y1: number,
+        lz0: number,
+        lz1: number
+      ): void => {
+        const x00 = d.pos.x + lx0 * cos + lz0 * sin;
+        const z00 = d.pos.z - lx0 * sin + lz0 * cos;
+        const x10 = d.pos.x + lx1 * cos + lz0 * sin;
+        const z10 = d.pos.z - lx1 * sin + lz0 * cos;
+        const x01 = d.pos.x + lx0 * cos + lz1 * sin;
+        const z01 = d.pos.z - lx0 * sin + lz1 * cos;
+        const x11 = d.pos.x + lx1 * cos + lz1 * sin;
+        const z11 = d.pos.z - lx1 * sin + lz1 * cos;
+        boxes.push({
+          id: `${d.id}_${suffix}`,
+          minX: Math.min(x00, x10, x01, x11),
+          maxX: Math.max(x00, x10, x01, x11),
+          minY: d.pos.y + y0,
+          maxY: d.pos.y + y1,
+          minZ: Math.min(z00, z10, z01, z11),
+          maxZ: Math.max(z00, z10, z01, z11),
+          structureId: d.id,
+          dynamicDeployable: true,
+        });
+      };
+
+      // Rotationally-symmetric octagonal standing pad (step-up 0.18m)
       boxes.push({
-        id: `${d.id}_${suffix}`,
-        minX: Math.min(x00, x10, x01, x11),
-        maxX: Math.max(x00, x10, x01, x11),
-        minY: d.pos.y + y0,
-        maxY: d.pos.y + y1,
-        minZ: Math.min(z00, z10, z01, z11),
-        maxZ: Math.max(z00, z10, z01, z11),
+        id: `${d.id}_pad`,
+        minX: d.pos.x - 1.45,
+        maxX: d.pos.x + 1.45,
+        minY: d.pos.y - 0.10,
+        maxY: d.pos.y + DEPLOY_INV_PAD_HEIGHT,
+        minZ: d.pos.z - 1.45,
+        maxZ: d.pos.z + 1.45,
         structureId: d.id,
         dynamicDeployable: true,
       });
-    };
-
-    // Rotationally-symmetric octagonal standing pad (step-up 0.18m)
-    boxes.push({
-      id: `${d.id}_pad`,
-      minX: d.pos.x - 1.45,
-      maxX: d.pos.x + 1.45,
-      minY: d.pos.y - 0.10,
-      maxY: d.pos.y + DEPLOY_INV_PAD_HEIGHT,
-      minZ: d.pos.z - 1.45,
-      maxZ: d.pos.z + 1.45,
-      structureId: d.id,
-      dynamicDeployable: true,
-    });
-    // Solid armored back gantry + capacitor ribs (+Z local in tacticalVisuals.ts)
-    pushRotated('back', -0.82, 0.82, -0.10, 2.40, 0.55, 1.02);
-    // Solid armored left & right side pylons (open front bay on -Z local)
-    pushRotated('wing_l', -1.20, -0.84, -0.10, 2.38, 0.02, 0.62);
-    pushRotated('wing_r', 0.84, 1.20, -0.10, 2.38, 0.02, 0.62);
+      // Solid armored back gantry + capacitor ribs (+Z local in tacticalVisuals.ts)
+      pushRotated('back', -0.82, 0.82, -0.10, 2.40, 0.55, 1.02);
+      // Solid armored left & right side pylons (open front bay on -Z local)
+      pushRotated('wing_l', -1.20, -0.84, -0.10, 2.38, 0.02, 0.62);
+      pushRotated('wing_r', 0.84, 1.20, -0.10, 2.38, 0.02, 0.62);
+    } else if (d.kind === 'turret') {
+      boxes.push({
+        id: `${d.id}_body`,
+        minX: d.pos.x - 0.62,
+        maxX: d.pos.x + 0.62,
+        minY: d.pos.y - 0.05,
+        maxY: d.pos.y + DEPLOY_TURRET_HEIGHT,
+        minZ: d.pos.z - 0.62,
+        maxZ: d.pos.z + 0.62,
+        structureId: d.id,
+        dynamicDeployable: true,
+      });
+    } else if (d.kind === 'sensor') {
+      boxes.push({
+        id: `${d.id}_body`,
+        minX: d.pos.x - 0.50,
+        maxX: d.pos.x + 0.50,
+        minY: d.pos.y - 0.05,
+        maxY: d.pos.y + DEPLOY_SENSOR_HEIGHT,
+        minZ: d.pos.z - 0.50,
+        maxZ: d.pos.z + 0.50,
+        structureId: d.id,
+        dynamicDeployable: true,
+      });
+    }
   }
 
   colliders.version = (colliders.version ?? 0) + 1;
   return true;
 }
+
+/** Backwards-compatible alias for syncDeployableColliders. */
+export const syncDeployableInvColliders = syncDeployableColliders;
 
 export function packToDeployableKind(pack: PackId): DeployableKind | null {
   if (pack === 'deploy_turret') return 'turret';
@@ -819,7 +860,7 @@ export function findDeploySurface(
     hitPos = rHit.point;
     hitNormal = rHit.normal;
   }
-  const tHit = raycastTerrain(eye, dir, maxRange * Math.min(1, bestT));
+  const tHit = raycastTerrain(eye, dir, maxRange * Math.min(1, bestT), map);
   if (tHit && tHit.dist / maxRange < bestT) {
     bestT = tHit.dist / maxRange;
     hitPos = tHit.point;
@@ -1107,7 +1148,7 @@ export function stepDeployables(
           crimson_talon: baseSystems.teams.crimson_talon.generator.online,
           azure_spire: baseSystems.teams.azure_spire.generator.online,
         };
-        if (!hasDeployableLos(muzzleOrigin, tPos, colliders, d.team, activeFF, map)) continue;
+        if (!hasDeployableLos(muzzleOrigin, tPos, colliders, d.team, activeFF, map, d.id)) continue;
         bestDist = dist;
         bestTarget = enemy;
       }

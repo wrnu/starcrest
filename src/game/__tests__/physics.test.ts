@@ -760,7 +760,8 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
 
   it('clamps upward jetting cleanly against indoor bunker ceiling without clipping or lateral ejection (STARCREST-073)', () => {
     const colliders = createBaseColliders();
-    const raider = makeActor(0, 496.0);
+    // Stand in clear Generator Hall aisle (x = 4.5 avoids the solid Generator Core at x = 0, z = 495)
+    const raider = makeActor(4.5, 496.0);
     raider.pos.y = 18.0;
     raider.grounded = true;
     raider.energy = 100;
@@ -775,7 +776,7 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
       );
     }
     expect(raider.pos.y + PHYSICS.PLAYER_HEIGHT).toBeLessThanOrEqual(23.62);
-    expect(Math.abs(raider.pos.x)).toBeLessThan(0.5);
+    expect(Math.abs(raider.pos.x - 4.5)).toBeLessThan(0.5);
     expect(Math.abs(raider.pos.z - 496.0)).toBeLessThan(0.5);
   });
 

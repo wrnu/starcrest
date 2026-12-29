@@ -379,15 +379,15 @@ describe('Classic Game Modes, Difficulty, Friendly Fire & Accolades (STARCREST-0
       });
       const shooter = ctfSim.addHumanPlayer('s1', 'Shooter', 'crimson_talon');
       const ally = ctfSim.addHumanPlayer('s2', 'Ally', 'crimson_talon');
-      const y = ctfSim.map.getHeight(0, 0);
-      shooter.pos = { x: 0, y, z: 25 };
-      ally.pos = { x: 0, y, z: 0 };
+      const y = ctfSim.map.getHeight(24, 0);
+      shooter.pos = { x: 24, y, z: 25 };
+      ally.pos = { x: 24, y, z: 0 };
       const startHp = ally.health;
       ctfSim.mines.push({
         id: 2,
         ownerId: shooter.id,
         team: shooter.team,
-        pos: { x: 0, y: y + 1.0, z: 1.0 },
+        pos: { x: 24, y: y + 1.0, z: 1.0 },
         vel: { x: 0, y: 0, z: 0 },
         age: 1.0,
         maxAge: 45,
@@ -397,8 +397,8 @@ describe('Classic Game Modes, Difficulty, Friendly Fire & Accolades (STARCREST-0
       });
       const evs: WeaponEvent[] = [];
       const hit = checkMineShotDetonation(
-        { x: 0, y: y + 1.0, z: 15 },
-        { x: 0, y: y + 1.0, z: -5 },
+        { x: 24, y: y + 1.0, z: 15 },
+        { x: 24, y: y + 1.0, z: -5 },
         shooter.id,
         shooter.team,
         'discus',

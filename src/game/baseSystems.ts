@@ -1024,7 +1024,8 @@ function hasLineOfSight(
   colliders: WorldColliders,
   team?: Team,
   activeForceFields?: ActiveForceFields,
-  map: MapDefinition = DEFAULT_MAP
+  map: MapDefinition = DEFAULT_MAP,
+  ignoreStructureId?: string
 ): boolean {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -1041,6 +1042,7 @@ function hasLineOfSight(
     if (y <= map.getHeight(x, z) + 0.25) return false;
     for (let b = 0; b < colliders.boxes.length; b++) {
       const box = colliders.boxes[b];
+      if (ignoreStructureId && box.structureId === ignoreStructureId) continue;
       if (!isColliderSolidForTeam(box, team, activeForceFields)) continue;
       if (
         x >= box.minX &&
@@ -1118,7 +1120,7 @@ export function createStructureDamageHooks(
           pos.y - genCenterY,
           pos.z - sys.generator.pos.z
         );
-        if (gDist < radius + 2.6 && hasClearBlastLos(sys.generator.pos.x, genCenterY, sys.generator.pos.z)) {
+        if (gDist < radius + 2.6 && hasClearBlastLos(sys.generator.pos.x, genCenterY, sys.generator.pos.z, sys.generator.id)) {
           const falloff = Math.max(0.25, 1 - Math.max(0, gDist - 2.6) / Math.max(1, radius));
           damageGenerator(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
         }
@@ -1132,7 +1134,7 @@ export function createStructureDamageHooks(
             pos.y - turCenterY,
             pos.z - tur.pos.z
           );
-          if (tDist < radius + 1.9 && hasClearBlastLos(tur.pos.x, turCenterY, tur.pos.z)) {
+          if (tDist < radius + 1.9 && hasClearBlastLos(tur.pos.x, turCenterY, tur.pos.z, tur.id)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, tDist - 1.9) / Math.max(1, radius));
             damageTurret(state, tur, baseDamage * structureMult * falloff, attackerId, baseEvents);
           }
@@ -1144,7 +1146,7 @@ export function createStructureDamageHooks(
           pos.y - (sys.radar.pos.y + 1.6),
           pos.z - sys.radar.pos.z
         );
-        if (rDist < radius + 1.9 && hasClearBlastLos(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z)) {
+        if (rDist < radius + 1.9 && hasClearBlastLos(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z, sys.radar.id)) {
           const falloff = Math.max(0.25, 1 - Math.max(0, rDist - 1.9) / Math.max(1, radius));
           damageRadar(state, team, baseDamage * structureMult * falloff, attackerId, baseEvents);
         }
@@ -1185,7 +1187,7 @@ export function createStructureDamageHooks(
             pos.y - (outTur.pos.y + 1.0),
             pos.z - outTur.pos.z
           );
-          if (oDist < radius + 1.9 && hasClearBlastLos(outTur.pos.x, outTur.pos.y + 1.0, outTur.pos.z)) {
+          if (oDist < radius + 1.9 && hasClearBlastLos(outTur.pos.x, outTur.pos.y + 1.0, outTur.pos.z, outTur.id)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, oDist - 1.9) / Math.max(1, radius));
             damageTurret(state, outTur, baseDamage * structureMult * falloff, attackerId, baseEvents);
           }
@@ -1297,7 +1299,9 @@ export function createStructureDamageHooks(
         const sys = state.teams[team];
 
         if (sys.generator.health > 0) {
-          const gHit = hitSphere(sys.generator.pos.x, sys.generator.pos.y + 2.2, sys.generator.pos.z, 2.5);
+          const sHit = hitSphere(sys.generator.pos.x, sys.generator.pos.y + 2.2, sys.generator.pos.z, 2.5);
+          const bHit = hitStructureBoxes(sys.generator.id);
+          const gHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (gHit && (!best || gHit.t < best.t)) {
             best = { ...gHit, targetKind: 'generator', team };
           }
@@ -1306,13 +1310,17 @@ export function createStructureDamageHooks(
           const tur = sys.turrets[i];
           if (tur.health <= 0) continue;
           const turCenterY = tur.indoor ? tur.pos.y - 0.35 : tur.pos.y + 1.0;
-          const tHit = hitSphere(tur.pos.x, turCenterY, tur.pos.z, 1.8);
+          const sHit = hitSphere(tur.pos.x, turCenterY, tur.pos.z, 1.8);
+          const bHit = hitStructureBoxes(tur.id);
+          const tHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (tHit && (!best || tHit.t < best.t)) {
             best = { ...tHit, targetKind: 'turret', team, turretIndex: i };
           }
         }
         if (sys.radar.health > 0) {
-          const rHit = hitSphere(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z, 1.8);
+          const sHit = hitSphere(sys.radar.pos.x, sys.radar.pos.y + 1.6, sys.radar.pos.z, 1.8);
+          const bHit = hitStructureBoxes(sys.radar.id);
+          const rHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (rHit && (!best || rHit.t < best.t)) {
             best = { ...rHit, targetKind: 'radar', team };
           }
@@ -1338,7 +1346,9 @@ export function createStructureDamageHooks(
       if (usesBase && state.midfieldOutpost.owner && state.midfieldOutpost.owner !== attackerTeam) {
         const outTur = state.midfieldOutpost.turret;
         if (outTur.health > 0) {
-          const oHit = hitSphere(outTur.pos.x, outTur.pos.y + 1.0, outTur.pos.z, 1.8);
+          const sHit = hitSphere(outTur.pos.x, outTur.pos.y + 1.0, outTur.pos.z, 1.8);
+          const bHit = hitStructureBoxes(outTur.id);
+          const oHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (oHit && (!best || oHit.t < best.t)) {
             best = { ...oHit, targetKind: 'outpost_turret', team: state.midfieldOutpost.owner };
           }
@@ -1350,7 +1360,10 @@ export function createStructureDamageHooks(
           const dep = extra.deployables[i];
           if (!dep.active || dep.health <= 0 || dep.team === attackerTeam) continue;
           const sHit = hitSphere(dep.pos.x, dep.pos.y + 0.9, dep.pos.z, 1.25);
-          const bHit = dep.kind === 'inv' ? hitStructureBoxes(dep.id) : null;
+          const bHit =
+            dep.kind === 'inv' || dep.kind === 'turret' || dep.kind === 'sensor'
+              ? hitStructureBoxes(dep.id)
+              : null;
           const dHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (dHit && (!best || dHit.t < best.t)) {
             best = { ...dHit, targetKind: 'deployable', team: dep.team, deployableId: dep.id };
@@ -1563,7 +1576,7 @@ function stepSingleAutoTurret(
         v.pos.z - muzzleOrigin.z
       );
       if (dist >= turretRange) continue;
-      if (!hasLineOfSight(muzzleOrigin, v.pos, colliders, team, activeFF, map)) continue;
+      if (!hasLineOfSight(muzzleOrigin, v.pos, colliders, team, activeFF, map, tur.id)) continue;
       // Priority boost against enemy aircraft
       const score = dist * 0.65;
       if (score < bestPriorityScore) {
@@ -1600,7 +1613,7 @@ function stepSingleAutoTurret(
       if (dist > maxJammedRange) continue;
     }
 
-    if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF, map)) continue;
+    if (!hasLineOfSight(muzzleOrigin, targetPos, colliders, team, activeFF, map, tur.id)) continue;
 
     // Rocket turret prefers airborne targets
     const airborneBonus = spec.kind === 'rocket' && !enemy.grounded ? 0.78 : 1.0;

@@ -24,6 +24,14 @@ import type {
   WeaponId,
 } from '../game/types';
 import { VEHICLE_CONFIGS, VEHICLE_KIND_ORDER } from '../game/vehicles';
+import {
+  createChassisSilhouetteSvg,
+  createPackGlyphSvg,
+  createWeaponSilhouetteSvg,
+  getClassShortTag,
+  getWeaponOrdnanceTag,
+  PACK_TACTICAL_META,
+} from './armorySvg';
 
 const MOBILE_WEAPON_LABELS: Record<WeaponId, string> = {
   discus: 'Discus',
@@ -52,6 +60,7 @@ export interface HudCallbacks {
   onCloseChat?: () => void;
   onSpawnVehicle?: (kind: VehicleKind) => void;
   onCloseVehiclePad?: () => void;
+  onTerminalUiTick?: () => void;
 }
 
 interface SavedLoadoutFavorite {
@@ -330,8 +339,13 @@ export class HudRenderer {
   private readonly telemetryEl: HTMLElement;
   private readonly terminalPromptEl: HTMLElement;
   private readonly terminalMenuEl: HTMLElement;
+  private readonly termStatusBadgeEl: HTMLElement;
+  private readonly termHoloStageEl: HTMLElement;
+  private readonly termTelemetryBarsEl: HTMLElement;
+  private readonly termChassisSpecsEl: HTMLElement;
   private readonly termWeaponsGridEl: HTMLElement;
   private readonly termFavGridEl: HTMLElement;
+  private readonly termStagedSummaryEl: HTMLElement;
   private readonly commandCircuitEl: HTMLElement;
   private readonly cmdCanvas: HTMLCanvasElement;
   private readonly cmdCtx: CanvasRenderingContext2D | null;
@@ -346,6 +360,10 @@ export class HudRenderer {
   private selectedMenuClass: ArmorClassId = 'medium';
   private selectedMenuPack: PackId = 'shield';
   private selectedMenuWeapons: WeaponId[] = [...ARMOR_CLASSES.medium.defaultWeapons];
+  private selectedMenuHardpoint = 0;
+  private activeLoadoutClass: ArmorClassId = 'medium';
+  private activeLoadoutPack: PackId = 'shield';
+  private activeLoadoutWeapons: WeaponId[] = [...ARMOR_CLASSES.medium.defaultWeapons];
   private favorites: Array<SavedLoadoutFavorite | null> = loadSavedFavorites();
   private terminalMenuWasOpen = false;
   private lastFeedSignature = '';
@@ -353,6 +371,17 @@ export class HudRenderer {
   private lastVgsBranch = '';
   private lastCmdTurretSig = '';
   private lastCmdSnapshot: CommandCircuitSnapshot | null = null;
+  private ttTimerEl: HTMLElement | null = null;
+  private ttPeakEl: HTMLElement | null = null;
+  private crosshairFiring = false;
+  private readonly textCache = new WeakMap<HTMLElement, string>();
+  private readonly classCache = new WeakMap<HTMLElement, string>();
+  private readonly displayCache = new WeakMap<HTMLElement, string>();
+  private readonly widthCache = new WeakMap<HTMLElement, string>();
+  private readonly opacityCache = new WeakMap<HTMLElement, string>();
+  private readonly transformCache = new WeakMap<HTMLElement, string>();
+  private readonly leftCache = new WeakMap<HTMLElement, string>();
+  private readonly topCache = new WeakMap<HTMLElement, string>();
 
   constructor(root: HTMLElement, callbacks: HudCallbacks = {}) {
     this.root = root;
@@ -594,20 +623,41 @@ export class HudRenderer {
       <div class="hud-panel hud-telemetry" id="hud-telemetry"></div>
 
       <div class="hud-panel hud-terminal-menu" id="hud-terminal-menu">
+        <div class="term-hud-frame" aria-hidden="true"></div>
+        <div class="term-scanline" aria-hidden="true"></div>
         <div class="term-header">
-          <span>INVENTORY TERMINAL // LOADOUT &amp; FAVORITES</span>
-          <button type="button" class="mini-btn" id="term-close-btn">CLOSE [E]</button>
+          <div class="term-header-left">
+            <span class="term-uplink-led" aria-hidden="true"></span>
+            <span class="term-title">ARMORY UPLINK // EXO-SUIT REQUISITION</span>
+            <span class="term-status-badge staged" id="term-status-badge">STAGED</span>
+          </div>
+          <div class="term-header-right">
+            <span class="term-key-hints">[1–5] HARDPOINT &bull; [ENTER] EQUIP &bull; [E] EXIT</span>
+            <button type="button" class="mini-btn term-close-btn" id="term-close-btn">DISCONNECT [E]</button>
+          </div>
         </div>
-        <div class="term-section-label">FAVORITES (1-CLICK LOAD / SAVE)</div>
-        <div class="term-fav-grid" id="term-fav-grid"></div>
-        <div class="term-section-label">ARMOR CLASS</div>
-        <div class="term-class-grid" id="term-class-grid"></div>
-        <div class="term-section-label">PACK [Q] (ACTIVE &amp; DEPLOYABLE)</div>
-        <div class="term-pack-grid" id="term-pack-grid"></div>
-        <div class="term-section-label">WEAPON SLOTS [1–5]</div>
-        <div class="term-weapons-grid" id="term-weapons-grid"></div>
+        <div class="term-cockpit">
+          <div class="term-col-chassis">
+            <div class="term-section-label">EXO-CHASSIS BAY</div>
+            <div class="term-class-grid" id="term-class-grid"></div>
+            <div class="term-chassis-holo">
+              <div class="term-holo-stage" id="term-holo-stage"></div>
+              <div class="term-telemetry-bars" id="term-telemetry-bars"></div>
+              <div class="term-chassis-specs" id="term-chassis-specs"></div>
+            </div>
+          </div>
+          <div class="term-col-loadout">
+            <div class="term-section-label">QUICK-RIG PRESETS</div>
+            <div class="term-fav-grid" id="term-fav-grid"></div>
+            <div class="term-section-label">TACTICAL PACK MATRIX [Q]</div>
+            <div class="term-pack-grid" id="term-pack-grid"></div>
+            <div class="term-section-label">WEAPON HARDPOINTS [1–5] &amp; ORDNANCE ARMORY</div>
+            <div class="term-weapons-grid" id="term-weapons-grid"></div>
+          </div>
+        </div>
         <div class="term-actions">
-          <button type="button" class="primary-btn" id="term-apply-btn">EQUIP LOADOUT</button>
+          <div class="term-staged-summary" id="term-staged-summary"></div>
+          <button type="button" class="primary-btn term-apply-btn" id="term-apply-btn">EQUIP &amp; RESUPPLY [ENTER]</button>
         </div>
       </div>
 
@@ -764,8 +814,13 @@ export class HudRenderer {
     this.telemetryEl = this.root.querySelector('#hud-telemetry') as HTMLElement;
     this.terminalPromptEl = this.root.querySelector('#hud-terminal-prompt') as HTMLElement;
     this.terminalMenuEl = this.root.querySelector('#hud-terminal-menu') as HTMLElement;
+    this.termStatusBadgeEl = this.root.querySelector('#term-status-badge') as HTMLElement;
+    this.termHoloStageEl = this.root.querySelector('#term-holo-stage') as HTMLElement;
+    this.termTelemetryBarsEl = this.root.querySelector('#term-telemetry-bars') as HTMLElement;
+    this.termChassisSpecsEl = this.root.querySelector('#term-chassis-specs') as HTMLElement;
     this.termWeaponsGridEl = this.root.querySelector('#term-weapons-grid') as HTMLElement;
     this.termFavGridEl = this.root.querySelector('#term-fav-grid') as HTMLElement;
+    this.termStagedSummaryEl = this.root.querySelector('#term-staged-summary') as HTMLElement;
     this.commandCircuitEl = this.root.querySelector('#hud-command-circuit') as HTMLElement;
     this.cmdCanvas = this.root.querySelector('#hud-cmd-canvas') as HTMLCanvasElement;
     this.cmdCtx = this.cmdCanvas.getContext('2d');
@@ -898,6 +953,37 @@ export class HudRenderer {
     this.commsBodyEl.replaceChildren(frag);
   }
 
+  /** Focuses weapon hardpoint 0..4 while Armory Terminal is open (keyboard [1]-[5]). */
+  selectTerminalHardpoint(slotIndex: number): boolean {
+    const maxSlots = ARMOR_CLASSES[this.selectedMenuClass].maxWeaponSlots;
+    if (slotIndex < 0 || slotIndex >= maxSlots) return false;
+    this.selectedMenuHardpoint = slotIndex;
+    this.callbacks.onTerminalUiTick?.();
+    this.refreshTerminalMenuDom();
+    return true;
+  }
+
+  /** Commits staged Armory loadout immediately (keyboard [Enter] or Equip CTA). */
+  applyTerminalLoadout(): void {
+    const sanitized = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons);
+    this.selectedMenuWeapons = [...sanitized];
+    this.activeLoadoutClass = this.selectedMenuClass;
+    this.activeLoadoutPack = this.selectedMenuPack;
+    this.activeLoadoutWeapons = [...sanitized];
+    this.refreshTerminalMenuDom();
+    this.callbacks.onSelectLoadout?.(this.selectedMenuClass, this.selectedMenuPack, sanitized);
+  }
+
+  private isTerminalLoadoutModified(): boolean {
+    if (this.selectedMenuClass !== this.activeLoadoutClass) return true;
+    if (this.selectedMenuPack !== this.activeLoadoutPack) return true;
+    if (this.selectedMenuWeapons.length !== this.activeLoadoutWeapons.length) return true;
+    for (let i = 0; i < this.selectedMenuWeapons.length; i++) {
+      if (this.selectedMenuWeapons[i] !== this.activeLoadoutWeapons[i]) return true;
+    }
+    return false;
+  }
+
   private refreshTerminalMenuDom(): void {
     const classGrid = this.root.querySelector('#term-class-grid') as HTMLElement;
     const packGrid = this.root.querySelector('#term-pack-grid') as HTMLElement;
@@ -908,60 +994,212 @@ export class HudRenderer {
       btn.classList.toggle('selected', btn.dataset.packId === this.selectedMenuPack);
     });
 
-    // Rebuild Weapon Slot pickers for selected class (3, 4, or 5 slots)
     const cls = ARMOR_CLASSES[this.selectedMenuClass];
     this.selectedMenuWeapons = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons);
-    const wFrag = document.createDocumentFragment();
-    for (let slotIdx = 0; slotIdx < cls.maxWeaponSlots; slotIdx++) {
-      const wrap = document.createElement('div');
-      wrap.className = 'term-wpn-slot';
-      const lbl = document.createElement('label');
-      lbl.textContent = `SLOT ${slotIdx + 1}`;
-      const sel = document.createElement('select');
-      sel.className = 'term-wpn-select';
-      for (let j = 0; j < cls.allowedWeapons.length; j++) {
-        const wid = cls.allowedWeapons[j];
-        const opt = document.createElement('option');
-        opt.value = wid;
-        opt.textContent = WEAPONS[wid].name;
-        if (this.selectedMenuWeapons[slotIdx] === wid) opt.selected = true;
-        sel.appendChild(opt);
+    if (this.selectedMenuHardpoint >= cls.maxWeaponSlots) {
+      this.selectedMenuHardpoint = 0;
+    }
+
+    // Header STAGED vs MODIFIED badge
+    const modified = this.isTerminalLoadoutModified();
+    this.termStatusBadgeEl.textContent = modified ? 'MODIFIED' : 'STAGED';
+    this.termStatusBadgeEl.className = modified
+      ? 'term-status-badge modified'
+      : 'term-status-badge staged';
+
+    // Left column: Holographic Exo-Trooper Silhouette
+    const holoFrag = document.createDocumentFragment();
+    const holoHeader = document.createElement('div');
+    holoHeader.className = 'term-holo-caption';
+    holoHeader.textContent = `${cls.name.toUpperCase()} // ${getClassShortTag(this.selectedMenuClass)} CHASSIS`;
+    const holoScan = document.createElement('div');
+    holoScan.className = 'term-holo-sweep';
+    holoScan.setAttribute('aria-hidden', 'true');
+    holoFrag.append(holoHeader, createChassisSilhouetteSvg(this.selectedMenuClass), holoScan);
+    this.termHoloStageEl.replaceChildren(holoFrag);
+
+    // Left column: 4 Segmented Telemetry Performance Bars (10 crisp segments each)
+    const barsFrag = document.createDocumentFragment();
+    const metrics: Array<{ label: string; value: number; max: number; readout: string; accent: string }> = [
+      { label: 'ARMOR HP', value: cls.maxHealth, max: 195, readout: `${cls.maxHealth}`, accent: 'emerald' },
+      { label: 'CAPACITOR', value: cls.maxEnergy, max: 120, readout: `${cls.maxEnergy} EN`, accent: 'cyan' },
+      { label: 'SKI V-MAX', value: cls.maxSkiSpeed, max: 108, readout: `${cls.maxSkiSpeed} m/s`, accent: 'cyan' },
+      { label: 'JET THRUST', value: cls.jetThrust, max: 33.0, readout: cls.jetThrust.toFixed(1), accent: 'amber' },
+    ];
+    for (let m = 0; m < metrics.length; m++) {
+      const met = metrics[m];
+      const row = document.createElement('div');
+      row.className = `term-stat-row accent-${met.accent}`;
+      const head = document.createElement('div');
+      head.className = 'term-stat-head';
+      const lbl = document.createElement('span');
+      lbl.className = 'term-stat-label';
+      lbl.textContent = met.label;
+      const val = document.createElement('span');
+      val.className = 'term-stat-val';
+      val.textContent = met.readout;
+      head.append(lbl, val);
+
+      const segTrack = document.createElement('div');
+      segTrack.className = 'term-stat-segments';
+      const filled = Math.max(1, Math.min(10, Math.round((met.value / met.max) * 10)));
+      for (let s = 0; s < 10; s++) {
+        const seg = document.createElement('span');
+        seg.className = s < filled ? 'term-seg filled' : 'term-seg';
+        segTrack.appendChild(seg);
       }
-      sel.addEventListener('change', () => {
-        const chosen = sel.value as WeaponId;
+      row.append(head, segTrack);
+      barsFrag.appendChild(row);
+    }
+    this.termTelemetryBarsEl.replaceChildren(barsFrag);
+
+    // Left column: Integrated Chassis Kit Specs
+    const specsFrag = document.createDocumentFragment();
+    const specRows: Array<[string, string]> = [
+      ['BELT ORDNANCE', `${BELT_GRENADES[cls.beltGrenade].name.toUpperCase()} x${cls.maxBeltGrenades}`],
+      ['HARDPOINTS', `${cls.maxWeaponSlots} SLOTS`],
+      ['ACTIVE PACK SPEC', PACK_TACTICAL_META[this.selectedMenuPack].spec],
+    ];
+    for (let i = 0; i < specRows.length; i++) {
+      const item = document.createElement('div');
+      item.className = 'term-spec-row';
+      const k = document.createElement('span');
+      k.className = 'term-spec-key';
+      k.textContent = specRows[i][0];
+      const v = document.createElement('span');
+      v.className = 'term-spec-val';
+      v.textContent = specRows[i][1];
+      item.append(k, v);
+      specsFrag.appendChild(item);
+    }
+    this.termChassisSpecsEl.replaceChildren(specsFrag);
+
+    // Right column: Weapon Hardpoint Rack ([1]-[5]) + Ordnance Armory Matrix (ZERO <select>!)
+    const wFrag = document.createDocumentFragment();
+    const rack = document.createElement('div');
+    rack.className = `term-hardpoint-rack slots-${cls.maxWeaponSlots}`;
+    for (let slotIdx = 0; slotIdx < cls.maxWeaponSlots; slotIdx++) {
+      const wid = this.selectedMenuWeapons[slotIdx];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className =
+        slotIdx === this.selectedMenuHardpoint
+          ? 'term-hardpoint-btn active-slot'
+          : 'term-hardpoint-btn';
+      btn.dataset.slotIdx = String(slotIdx);
+
+      const topRow = document.createElement('div');
+      topRow.className = 'term-hp-top';
+      const keyBadge = document.createElement('span');
+      keyBadge.className = 'term-hp-idx';
+      keyBadge.textContent = `[${slotIdx + 1}]`;
+      const slotTag = document.createElement('span');
+      slotTag.className = 'term-hp-tag';
+      slotTag.textContent = slotIdx === this.selectedMenuHardpoint ? 'ACTIVE' : 'RACKED';
+      topRow.append(keyBadge, slotTag);
+
+      const wName = document.createElement('div');
+      wName.className = 'term-hp-name';
+      wName.textContent = WEAPONS[wid].name.toUpperCase();
+
+      btn.append(topRow, createWeaponSilhouetteSvg(wid), wName);
+      btn.addEventListener('click', () => {
+        this.selectedMenuHardpoint = slotIdx;
+        this.callbacks.onTerminalUiTick?.();
+        this.refreshTerminalMenuDom();
+      });
+      rack.appendChild(btn);
+    }
+    wFrag.appendChild(rack);
+
+    const matrix = document.createElement('div');
+    matrix.className = 'term-armory-matrix';
+    for (let j = 0; j < cls.allowedWeapons.length; j++) {
+      const wid = cls.allowedWeapons[j];
+      const equippedSlot = this.selectedMenuWeapons.indexOf(wid);
+      const isFocusedSlot = equippedSlot === this.selectedMenuHardpoint;
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = isFocusedSlot
+        ? 'term-ordnance-btn equipped focused-equipped'
+        : equippedSlot >= 0
+          ? 'term-ordnance-btn equipped'
+          : 'term-ordnance-btn';
+      tile.dataset.weaponId = wid;
+
+      const head = document.createElement('div');
+      head.className = 'term-ord-head';
+      const nm = document.createElement('span');
+      nm.className = 'term-ord-name';
+      nm.textContent = WEAPONS[wid].name.toUpperCase();
+      head.appendChild(nm);
+      if (equippedSlot >= 0) {
+        const badge = document.createElement('span');
+        badge.className = 'term-ord-slot-badge';
+        badge.textContent = `[${equippedSlot + 1}]`;
+        head.appendChild(badge);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'term-ord-meta';
+      meta.textContent = getWeaponOrdnanceTag(wid);
+
+      tile.append(head, createWeaponSilhouetteSvg(wid), meta);
+      tile.addEventListener('click', () => {
+        const slotIdx = this.selectedMenuHardpoint;
         const prev = this.selectedMenuWeapons[slotIdx];
-        const existingIdx = this.selectedMenuWeapons.indexOf(chosen);
+        const existingIdx = this.selectedMenuWeapons.indexOf(wid);
         if (existingIdx !== -1 && existingIdx !== slotIdx) {
           this.selectedMenuWeapons[existingIdx] = prev;
         }
-        this.selectedMenuWeapons[slotIdx] = chosen;
+        this.selectedMenuWeapons[slotIdx] = wid;
+        this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
       });
-      wrap.append(lbl, sel);
-      wFrag.appendChild(wrap);
+      matrix.appendChild(tile);
     }
+    wFrag.appendChild(matrix);
     this.termWeaponsGridEl.replaceChildren(wFrag);
 
-    // Rebuild 5 Favorites slots
+    // Right column: 5 Quick-Rig Preset slots (RIG 01 - RIG 05)
     const fFrag = document.createDocumentFragment();
     for (let i = 0; i < 5; i++) {
       const fav = this.favorites[i];
+      const matchesCurrent =
+        fav != null &&
+        fav.armorClass === this.selectedMenuClass &&
+        fav.pack === this.selectedMenuPack &&
+        fav.weapons.length === this.selectedMenuWeapons.length &&
+        fav.weapons.every((w, idx) => w === this.selectedMenuWeapons[idx]);
+
       const cell = document.createElement('div');
       cell.className = 'term-fav-cell';
       const loadBtn = document.createElement('button');
       loadBtn.type = 'button';
-      loadBtn.className = fav ? 'term-fav-load saved' : 'term-fav-load';
-      loadBtn.textContent = fav
-        ? `FAV ${i + 1}: ${fav.armorClass.slice(0, 3).toUpperCase()}/${PACKS[fav.pack].name.split(' ')[0].toUpperCase()}`
-        : `FAV ${i + 1}: EMPTY`;
+      loadBtn.className = matchesCurrent
+        ? 'term-fav-load saved active'
+        : fav
+          ? 'term-fav-load saved'
+          : 'term-fav-load';
+      const rigId = document.createElement('span');
+      rigId.className = 'term-fav-key';
+      rigId.textContent = `F${i + 1}`;
+      const rigText = document.createElement('span');
+      rigText.className = 'term-fav-label';
+      rigText.textContent = fav
+        ? `${getClassShortTag(fav.armorClass)}/${PACK_TACTICAL_META[fav.pack].tag}`
+        : `RIG 0${i + 1}`;
+      loadBtn.append(rigId, rigText);
       loadBtn.addEventListener('click', () => {
         const saved = this.favorites[i];
         if (!saved) return;
         this.selectedMenuClass = saved.armorClass;
         this.selectedMenuPack = saved.pack;
         this.selectedMenuWeapons = [...saved.weapons];
+        this.selectedMenuHardpoint = 0;
+        this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
-        this.callbacks.onSelectLoadout?.(this.selectedMenuClass, this.selectedMenuPack, [...this.selectedMenuWeapons]);
+        this.applyTerminalLoadout();
       });
 
       const saveBtn = document.createElement('button');
@@ -975,6 +1213,7 @@ export class HudRenderer {
           weapons: sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons),
         };
         saveFavorites(this.favorites);
+        this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
       });
 
@@ -982,6 +1221,11 @@ export class HudRenderer {
       fFrag.appendChild(cell);
     }
     this.termFavGridEl.replaceChildren(fFrag);
+
+    // Bottom Command Footer live summary
+    const wpnNames = this.selectedMenuWeapons.map((w) => WEAPONS[w].name.toUpperCase()).join(' · ');
+    this.termStagedSummaryEl.textContent =
+      `${cls.name.toUpperCase()} • ${PACKS[this.selectedMenuPack].name.toUpperCase()} • ${wpnNames}`;
   }
 
   private buildTerminalMenuDom(): void {
@@ -996,20 +1240,25 @@ export class HudRenderer {
       card.type = 'button';
       card.className = 'term-card';
       card.dataset.classId = cid;
-      const title = document.createElement('div');
+      const top = document.createElement('div');
+      top.className = 'term-card-top';
+      const title = document.createElement('span');
       title.className = 'term-card-title';
-      title.textContent = `${cid.toUpperCase()} — ${cfg.name.toUpperCase()} (${cfg.maxWeaponSlots} SLOTS)`;
+      title.textContent = `${cfg.name.toUpperCase()} // ${getClassShortTag(cid)}`;
+      const slotsTag = document.createElement('span');
+      slotsTag.className = 'term-card-slots';
+      slotsTag.textContent = `${cfg.maxWeaponSlots} WPN`;
+      top.append(title, slotsTag);
       const stats = document.createElement('div');
       stats.className = 'term-card-stats';
-      stats.textContent = `${cfg.maxHealth} HP • ${cfg.maxEnergy} EN • ${cfg.maxSkiSpeed} m/s`;
-      const wpns = document.createElement('div');
-      wpns.className = 'term-card-wpns';
-      wpns.textContent = `Belt: ${BELT_GRENADES[cfg.beltGrenade].name}`;
-      card.append(title, stats, wpns);
+      stats.textContent = `${cfg.maxHealth} HP • ${cfg.maxSkiSpeed} m/s`;
+      card.append(top, stats);
       card.addEventListener('click', () => {
         this.selectedMenuClass = cid;
         this.selectedMenuPack = cfg.defaultPack;
         this.selectedMenuWeapons = [...cfg.defaultWeapons];
+        this.selectedMenuHardpoint = 0;
+        this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
       });
       classGrid.appendChild(card);
@@ -1021,17 +1270,32 @@ export class HudRenderer {
       btn.type = 'button';
       btn.className = pcfg.isDeployable ? 'term-pack-btn deployable' : 'term-pack-btn';
       btn.dataset.packId = pid;
-      btn.textContent = pcfg.name.toUpperCase();
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'term-pack-icon';
+      iconWrap.appendChild(createPackGlyphSvg(pid));
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'term-pack-copy';
+      const nm = document.createElement('span');
+      nm.className = 'term-pack-name';
+      nm.textContent = pcfg.name.toUpperCase();
+      const role = document.createElement('span');
+      role.className = 'term-pack-role';
+      role.textContent = PACK_TACTICAL_META[pid].tag;
+      textWrap.append(nm, role);
+
+      btn.append(iconWrap, textWrap);
       btn.addEventListener('click', () => {
         this.selectedMenuPack = pid;
+        this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
       });
       packGrid.appendChild(btn);
     }
 
     applyBtn.addEventListener('click', () => {
-      const sanitized = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons);
-      this.callbacks.onSelectLoadout?.(this.selectedMenuClass, this.selectedMenuPack, sanitized);
+      this.applyTerminalLoadout();
     });
     closeBtn.addEventListener('click', () => {
       this.callbacks.onCloseTerminal?.();
@@ -1537,116 +1801,210 @@ export class HudRenderer {
     }
   }
 
+  private setText(el: HTMLElement, value: string): void {
+    if (this.textCache) {
+      if (this.textCache.get(el) === value) return;
+      this.textCache.set(el, value);
+    }
+    el.textContent = value;
+  }
+
+  private setClass(el: HTMLElement, value: string): void {
+    if (this.classCache) {
+      if (this.classCache.get(el) === value) return;
+      this.classCache.set(el, value);
+    }
+    el.className = value;
+  }
+
+  private setDisplay(el: HTMLElement, value: string): void {
+    if (this.displayCache) {
+      if (this.displayCache.get(el) === value) return;
+      this.displayCache.set(el, value);
+    }
+    el.style.display = value;
+  }
+
+  private setWidthPct(el: HTMLElement, pct: number): void {
+    const val = `${pct.toFixed(1)}%`;
+    if (this.widthCache) {
+      if (this.widthCache.get(el) === val) return;
+      this.widthCache.set(el, val);
+    }
+    el.style.width = val;
+  }
+
+  private setWidthCss(el: HTMLElement, value: string): void {
+    if (this.widthCache) {
+      if (this.widthCache.get(el) === value) return;
+      this.widthCache.set(el, value);
+    }
+    el.style.width = value;
+  }
+
+  private setOpacity(el: HTMLElement, value: string): void {
+    if (this.opacityCache) {
+      if (this.opacityCache.get(el) === value) return;
+      this.opacityCache.set(el, value);
+    }
+    el.style.opacity = value;
+  }
+
+  private setTransform(el: HTMLElement, value: string): void {
+    if (this.transformCache) {
+      if (this.transformCache.get(el) === value) return;
+      this.transformCache.set(el, value);
+    }
+    el.style.transform = value;
+  }
+
+  private setLeftTop(el: HTMLElement, left: string, top: string): void {
+    if (!this.leftCache || this.leftCache.get(el) !== left) {
+      this.leftCache?.set(el, left);
+      el.style.left = left;
+    }
+    if (!this.topCache || this.topCache.get(el) !== top) {
+      this.topCache?.set(el, top);
+      el.style.top = top;
+    }
+  }
+
   private renderModeTopBar(snap: HudSnapshot): void {
     const mode = snap.mode ?? 'ctf';
     if (mode === 'ctf') {
-      this.topBarCtfEl.style.display = 'flex';
-      this.modeBarEl.className = 'hud-panel hud-mode-bar';
+      this.setDisplay(this.topBarCtfEl, 'flex');
+      this.setClass(this.modeBarEl, 'hud-panel hud-mode-bar');
+      this.setClass(this.ttSplitEl, 'hud-tt-split');
       return;
     }
-    this.topBarCtfEl.style.display = 'none';
-    this.modeBarEl.className = 'hud-panel hud-mode-bar visible';
+    this.setDisplay(this.topBarCtfEl, 'none');
+    this.setClass(this.modeBarEl, 'hud-panel hud-mode-bar visible');
 
     const lim = snap.scoreLimit ?? 100;
-    let sig = `${mode}|${formatTimer(snap.matchTimeRemaining)}|${snap.score.crimson_talon}|${snap.score.azure_spire}`;
-    if (mode === 'rabbit') {
-      sig += `|${snap.rabbitCarrierName ?? ''}|${(snap.rabbitLeaders ?? []).map((l) => `${l.name}:${l.score}`).join(',')}`;
-    } else if (mode === 'cnh') {
-      sig += `|${(snap.controlPoints ?? []).map((cp) => `${cp.id}:${cp.owner ?? 'n'}`).join(',')}`;
-    } else if (mode === 'dnd' && snap.dndEnemyStatus) {
-      const e = snap.dndEnemyStatus;
-      sig += `|${e.genOnline ? 1 : 0}${e.radarOnline ? 1 : 0}${e.turretsOnline}${e.terminalsOnline}`;
-    } else if (mode === 'dm') {
-      sig += `|${snap.playerKills ?? 0}|${(snap.dmLeaders ?? []).map((l) => `${l.name}:${l.kills}`).join(',')}`;
-    } else if (mode === 'time_trial' && snap.timeTrial) {
+    let sig: string;
+    if (mode === 'time_trial' && snap.timeTrial) {
       const tt = snap.timeTrial;
-      sig += `|${tt.elapsedSec.toFixed(2)}|${tt.nextGateIndex}|${Math.round(tt.peakSpeedMs)}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}|${tt.ghostSource ?? ''}|${tt.ghostTargetSec?.toFixed(2) ?? ''}`;
+      const refSec = tt.ghostTargetSec ?? tt.personalBestSec;
+      // Exclude fast-changing elapsedSec & peakSpeedMs so Time-Trial mutates those text nodes in place!
+      sig = `time_trial|${tt.nextGateIndex}|${tt.totalGates}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}|${tt.ghostSource ?? ''}|${refSec != null && Number.isFinite(refSec) ? refSec.toFixed(2) : ''}|${this.keybinds.respawn}`;
+    } else {
+      sig = `${mode}|${snap.overtime ? 1 : 0}|${formatTimer(snap.matchTimeRemaining)}|${snap.score.crimson_talon}|${snap.score.azure_spire}`;
+      if (mode === 'rabbit') {
+        sig += `|${snap.rabbitCarrierName ?? ''}|${(snap.rabbitLeaders ?? []).map((l) => `${l.name}:${l.score}`).join(',')}`;
+      } else if (mode === 'cnh') {
+        sig += `|${(snap.controlPoints ?? []).map((cp) => `${cp.id}:${cp.owner ?? 'n'}`).join(',')}`;
+      } else if (mode === 'dnd' && snap.dndEnemyStatus) {
+        const e = snap.dndEnemyStatus;
+        sig += `|${e.genOnline ? 1 : 0}${e.radarOnline ? 1 : 0}${e.turretsOnline}${e.terminalsOnline}`;
+      } else if (mode === 'dm') {
+        sig += `|${snap.playerKills ?? 0}|${(snap.dmLeaders ?? []).map((l) => `${l.name}:${l.kills}`).join(',')}`;
+      }
     }
+
     const sd = mode === 'time_trial' ? snap.timeTrial?.splitDelta : null;
     if (sd && sd.formatted) {
       const ahead = (sd.deltaSec ?? 0) <= 0;
       const refTag = sd.source === 'pb' ? 'VS PB' : 'VS GOLD';
-      this.ttSplitEl.textContent = `GATE ${sd.gateIndex + 1}/${sd.totalGates} • ${sd.formatted} (${refTag})`;
-      this.ttSplitEl.className = `hud-tt-split visible ${ahead ? 'ahead' : 'behind'}`;
+      this.setText(this.ttSplitEl, `GATE ${sd.gateIndex + 1}/${sd.totalGates} • ${sd.formatted} (${refTag})`);
+      this.setClass(this.ttSplitEl, `hud-tt-split visible ${ahead ? 'ahead' : 'behind'}`);
     } else {
-      this.ttSplitEl.className = 'hud-tt-split';
+      this.setClass(this.ttSplitEl, 'hud-tt-split');
     }
-    if (sig === this.lastModeBarSig) return;
-    this.lastModeBarSig = sig;
 
-    const frag = document.createDocumentFragment();
-    const mkSpan = (cls: string, txt: string): HTMLElement => {
-      const el = document.createElement('span');
-      el.className = cls;
-      el.textContent = txt;
-      return el;
-    };
+    if (sig !== this.lastModeBarSig) {
+      this.lastModeBarSig = sig;
+      this.ttTimerEl = null;
+      this.ttPeakEl = null;
 
-    if (mode === 'rabbit') {
-      frag.append(
-        mkSpan('mode-pill gold', snap.rabbitCarrierName ? `RABBIT: ${snap.rabbitCarrierName.toUpperCase()}` : 'RABBIT: LOOSE'),
-        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
-      );
-      for (const l of snap.rabbitLeaders ?? []) {
-        frag.append(mkSpan(l.isPlayer ? 'mode-leader me' : 'mode-leader', `${l.name} ${l.score}/${lim}`));
-      }
-    } else if (mode === 'cnh') {
-      frag.append(
-        mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
-        mkSpan(snap.overtime ? 'mode-timer overtime' : 'mode-timer', snap.overtime ? `OT ${formatTimer(snap.matchTimeRemaining)}` : formatTimer(snap.matchTimeRemaining))
-      );
-      const pips = document.createElement('div');
-      pips.className = 'cp-pip-row';
-      for (const cp of snap.controlPoints ?? []) {
-        const ownerCls = cp.owner === 'crimson_talon' ? 'crimson' : cp.owner === 'azure_spire' ? 'azure' : 'neutral';
-        pips.appendChild(mkSpan(`cp-pip ${ownerCls}`, cp.label.slice(0, 1)));
-      }
-      frag.append(pips, mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`));
-    } else if (mode === 'dnd') {
-      frag.append(
-        mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
-        mkSpan(snap.overtime ? 'mode-timer overtime' : 'mode-timer', snap.overtime ? `OT ${formatTimer(snap.matchTimeRemaining)}` : formatTimer(snap.matchTimeRemaining)),
-        mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`)
-      );
-      if (snap.dndEnemyStatus) {
-        const e = snap.dndEnemyStatus;
+      const frag = document.createDocumentFragment();
+      const mkSpan = (cls: string, txt: string): HTMLElement => {
+        const el = document.createElement('span');
+        el.className = cls;
+        el.textContent = txt;
+        return el;
+      };
+
+      if (mode === 'rabbit') {
         frag.append(
-          mkSpan('mode-pill', `ENEMY: GEN ${e.genOnline ? 'ON' : 'OFF'} • RAD ${e.radarOnline ? 'ON' : 'OFF'} • TUR ${e.turretsOnline}/3 • INV ${e.terminalsOnline}/2`)
+          mkSpan('mode-pill gold', snap.rabbitCarrierName ? `RABBIT: ${snap.rabbitCarrierName.toUpperCase()}` : 'RABBIT: LOOSE'),
+          mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
         );
+        for (const l of snap.rabbitLeaders ?? []) {
+          frag.append(mkSpan(l.isPlayer ? 'mode-leader me' : 'mode-leader', `${l.name} ${l.score}/${lim}`));
+        }
+      } else if (mode === 'cnh') {
+        frag.append(
+          mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
+          mkSpan(snap.overtime ? 'mode-timer overtime' : 'mode-timer', snap.overtime ? `OT ${formatTimer(snap.matchTimeRemaining)}` : formatTimer(snap.matchTimeRemaining))
+        );
+        const pips = document.createElement('div');
+        pips.className = 'cp-pip-row';
+        for (const cp of snap.controlPoints ?? []) {
+          const ownerCls = cp.owner === 'crimson_talon' ? 'crimson' : cp.owner === 'azure_spire' ? 'azure' : 'neutral';
+          pips.appendChild(mkSpan(`cp-pip ${ownerCls}`, cp.label.slice(0, 1)));
+        }
+        frag.append(pips, mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`));
+      } else if (mode === 'dnd') {
+        frag.append(
+          mkSpan('mode-score crimson', `CT ${snap.score.crimson_talon}/${lim}`),
+          mkSpan(snap.overtime ? 'mode-timer overtime' : 'mode-timer', snap.overtime ? `OT ${formatTimer(snap.matchTimeRemaining)}` : formatTimer(snap.matchTimeRemaining)),
+          mkSpan('mode-score azure', `AS ${snap.score.azure_spire}/${lim}`)
+        );
+        if (snap.dndEnemyStatus) {
+          const e = snap.dndEnemyStatus;
+          frag.append(
+            mkSpan('mode-pill', `ENEMY: GEN ${e.genOnline ? 'ON' : 'OFF'} • RAD ${e.radarOnline ? 'ON' : 'OFF'} • TUR ${e.turretsOnline}/3 • INV ${e.terminalsOnline}/2`)
+          );
+        }
+      } else if (mode === 'dm') {
+        frag.append(
+          mkSpan('mode-pill', `FFA FRAGS ${snap.playerKills ?? 0}/${lim}`),
+          mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
+        );
+        for (const l of snap.dmLeaders ?? []) {
+          frag.append(mkSpan(l.isPlayer ? 'mode-leader me' : 'mode-leader', `${l.name}: ${l.kills}`));
+        }
+      } else if (mode === 'time_trial' && snap.timeTrial) {
+        const tt = snap.timeTrial;
+        const refLabel = tt.ghostSource === 'pb' ? 'VS PB' : 'VS GOLD';
+        const refSec = tt.ghostTargetSec ?? tt.personalBestSec;
+        const timerTxt = formatStopwatch(tt.elapsedSec);
+        const peakTxt = `PEAK ${Math.round(tt.peakSpeedMs)} m/s`;
+        const timerEl = mkSpan('mode-timer trial', timerTxt);
+        const peakEl = mkSpan('mode-pill', peakTxt);
+        this.ttTimerEl = timerEl;
+        this.ttPeakEl = peakEl;
+        this.textCache.set(timerEl, timerTxt);
+        this.textCache.set(peakEl, peakTxt);
+        frag.append(
+          timerEl,
+          mkSpan('mode-pill gold', `GATE ${Math.min(tt.nextGateIndex, tt.totalGates)} / ${tt.totalGates}`),
+          peakEl
+        );
+        if (refSec != null && Number.isFinite(refSec)) {
+          frag.append(mkSpan(tt.ghostSource === 'pb' ? 'mode-pill ghost-pb' : 'mode-pill gold', `${refLabel} ${refSec.toFixed(2)}s`));
+        }
+        if (tt.lastSplitDeltaSec !== null) {
+          const sign = tt.lastSplitDeltaSec <= 0 ? '' : '+';
+          frag.append(
+            mkSpan(
+              tt.lastSplitDeltaSec <= 0 ? 'mode-pill delta-good' : 'mode-pill delta-bad',
+              `${sign}${tt.lastSplitDeltaSec.toFixed(2)}s`
+            )
+          );
+        }
+        frag.append(mkSpan('mode-hint', `[${formatKeyCode(this.keybinds.respawn)}] RESTART`));
       }
-    } else if (mode === 'dm') {
-      frag.append(
-        mkSpan('mode-pill', `FFA FRAGS ${snap.playerKills ?? 0}/${lim}`),
-        mkSpan('mode-timer', formatTimer(snap.matchTimeRemaining))
-      );
-      for (const l of snap.dmLeaders ?? []) {
-        frag.append(mkSpan(l.isPlayer ? 'mode-leader me' : 'mode-leader', `${l.name}: ${l.kills}`));
-      }
+
+      this.modeBarEl.replaceChildren(frag);
     } else if (mode === 'time_trial' && snap.timeTrial) {
-      const tt = snap.timeTrial;
-      const refLabel = tt.ghostSource === 'pb' ? 'VS PB' : 'VS GOLD';
-      const refSec = tt.ghostTargetSec ?? tt.personalBestSec;
-      frag.append(
-        mkSpan('mode-timer trial', formatStopwatch(tt.elapsedSec)),
-        mkSpan('mode-pill gold', `GATE ${Math.min(tt.nextGateIndex, tt.totalGates)} / ${tt.totalGates}`),
-        mkSpan('mode-pill', `PEAK ${Math.round(tt.peakSpeedMs)} m/s`)
-      );
-      if (refSec != null && Number.isFinite(refSec)) {
-        frag.append(mkSpan(tt.ghostSource === 'pb' ? 'mode-pill ghost-pb' : 'mode-pill gold', `${refLabel} ${refSec.toFixed(2)}s`));
+      if (this.ttTimerEl) {
+        this.setText(this.ttTimerEl, formatStopwatch(snap.timeTrial.elapsedSec));
       }
-      if (tt.lastSplitDeltaSec !== null) {
-        const sign = tt.lastSplitDeltaSec <= 0 ? '' : '+';
-        frag.append(
-          mkSpan(
-            tt.lastSplitDeltaSec <= 0 ? 'mode-pill delta-good' : 'mode-pill delta-bad',
-            `${sign}${tt.lastSplitDeltaSec.toFixed(2)}s`
-          )
-        );
+      if (this.ttPeakEl) {
+        this.setText(this.ttPeakEl, `PEAK ${Math.round(snap.timeTrial.peakSpeedMs)} m/s`);
       }
-      frag.append(mkSpan('mode-hint', `[${formatKeyCode(this.keybinds.respawn)}] RESTART`));
     }
-
-    this.modeBarEl.replaceChildren(frag);
   }
 
   private renderChat(snap: HudSnapshot): void {
@@ -1695,40 +2053,39 @@ export class HudRenderer {
   }
 
   clearTransientOverlays(): void {
-    this.scopeOverlayEl.className = 'hud-scope-overlay';
-    this.missileLockEl.className = 'hud-missile-lock';
-    this.streakBannerEl.className = 'hud-streak-banner';
-    this.streakLabelEl.textContent = '';
-    this.streakSubEl.textContent = '';
-    this.ttSplitEl.className = 'hud-tt-split';
-    this.ttSplitEl.textContent = '';
-    this.terminalMenuEl.className = 'hud-panel hud-terminal';
-    this.commandCircuitEl.className = 'hud-panel hud-command-circuit';
-    this.vehiclePadMenuEl.className = 'hud-panel hud-vehicle-pad';
-    this.commsEl.className = 'hud-panel comms-menu';
-    this.scoreboardEl.className = 'hud-panel scoreboard-overlay';
-    this.chatInputWrapEl.className = 'hud-chat-input-row';
-    this.accoladeEl.className = 'accolade-toast';
-    this.bannerEl.className = 'banner-toast';
-    this.boundaryEl.className = 'boundary-warning';
-    this.respawnEl.className = 'respawn-banner';
-    this.killcamBannerEl.className = 'killcam-banner';
-    this.spectatorBannerEl.className = 'spectator-banner';
-    this.damageArcEl.className = 'damage-arc-wrap';
-    this.leadCaretEl.style.display = 'none';
-    this.leadTickEl.style.display = 'none';
-    this.mortarArcEl.style.display = 'none';
+    this.setClass(this.scopeOverlayEl, 'hud-scope-overlay');
+    this.setClass(this.missileLockEl, 'hud-missile-lock');
+    this.setClass(this.streakBannerEl, 'hud-streak-banner');
+    this.setText(this.streakLabelEl, '');
+    this.setText(this.streakSubEl, '');
+    this.setClass(this.ttSplitEl, 'hud-tt-split');
+    this.setText(this.ttSplitEl, '');
+    this.setClass(this.terminalMenuEl, 'hud-panel hud-terminal-menu');
+    this.setClass(this.commandCircuitEl, 'hud-panel hud-command-circuit');
+    this.setClass(this.vehiclePadMenuEl, 'hud-panel hud-vehicle-pad-menu');
+    this.setClass(this.commsEl, 'hud-panel hud-comms');
+    this.setClass(this.scoreboardEl, 'hud-panel scoreboard-overlay');
+    this.setClass(this.chatInputWrapEl, 'hud-chat-input-row');
+    this.setClass(this.accoladeEl, 'accolade-toast');
+    this.setClass(this.bannerEl, 'banner-toast');
+    this.setClass(this.boundaryEl, 'boundary-warning');
+    this.setClass(this.respawnEl, 'respawn-banner');
+    this.setClass(this.killcamBannerEl, 'killcam-banner');
+    this.setClass(this.spectatorBannerEl, 'spectator-banner');
+    this.setClass(this.damageArcEl, 'damage-arc-wrap');
+    this.setDisplay(this.leadCaretEl, 'none');
+    this.setDisplay(this.leadTickEl, 'none');
+    this.setDisplay(this.mortarArcEl, 'none');
   }
 
   render(snap: HudSnapshot): void {
     // Classic Helmet Visor overlay (toggleable, team/Rabbit accented)
     const showVisor = snap.visorEnabled !== false && !snap.spectator?.active && snap.zoomLevel === 1;
     const isRabbit = snap.mode === 'rabbit' && snap.carryingEnemyFlag;
-    this.visorEl.className = showVisor
-      ? isRabbit
-        ? 'hud-visor visible accent-gold'
-        : 'hud-visor visible'
-      : 'hud-visor';
+    this.setClass(
+      this.visorEl,
+      showVisor ? (isRabbit ? 'hud-visor visible accent-gold' : 'hud-visor visible') : 'hud-visor'
+    );
 
     // 0-DC 2D Canvas High-Speed Wind Streaks (> 42 m/s)
     this.drawWindStreaks(snap.speedLinesAlpha);
@@ -1738,104 +2095,136 @@ export class HudRenderer {
 
     // Spectator Banner & Crosshair hide
     const spectating = Boolean(snap.spectator?.active);
-    this.crosshairEl.style.display = spectating ? 'none' : '';
+    this.setDisplay(this.crosshairEl, spectating ? 'none' : '');
     const chPreset = getCrosshairPreset(snap.weapon);
     if (this.crosshairEl.dataset.weapon !== chPreset.style) {
       this.crosshairEl.dataset.weapon = chPreset.style;
     }
-    this.crosshairEl.classList.toggle('firing', (snap.weaponCooldown ?? 0) > 0.04);
+    const firingNow = (snap.weaponCooldown ?? 0) > 0.04;
+    if (firingNow !== this.crosshairFiring) {
+      this.crosshairFiring = firingNow;
+      this.crosshairEl.classList.toggle('firing', firingNow);
+    }
     if (spectating && snap.spectator) {
-      this.spectatorBannerEl.className = 'spectator-banner visible';
+      this.setClass(this.spectatorBannerEl, 'spectator-banner visible');
       const title =
         snap.spectator.camMode === 'freecam'
           ? 'FREE CAMERA'
           : `SPECTATING: ${(snap.spectator.targetName ?? 'SEARCHING').toUpperCase()} • ${(snap.spectator.targetClass ?? 'medium').toUpperCase()} • ${Math.round(snap.spectator.targetSpeedMs)} m/s`;
-      this.spectatorBannerEl.textContent = `${title}   |   [LMB/RMB] Cycle • [${formatKeyCode(this.keybinds.passFlag)}] Flag Carrier • [${formatKeyCode(this.keybinds.jumpSki)}] Free-Cam • [ESC] Rejoin`;
+      this.setText(
+        this.spectatorBannerEl,
+        `${title}   |   [LMB/RMB] Cycle • [${formatKeyCode(this.keybinds.passFlag)}] Flag Carrier • [${formatKeyCode(this.keybinds.jumpSki)}] Free-Cam • [ESC] Rejoin`
+      );
     } else {
-      this.spectatorBannerEl.className = 'spectator-banner';
+      this.setClass(this.spectatorBannerEl, 'spectator-banner');
     }
 
     // Death Killcam Banner (2.5s)
     if (snap.killcam?.active && !spectating) {
-      this.killcamBannerEl.className = 'killcam-banner visible';
-      this.killcamBannerEl.textContent = `ELIMINATED BY ${snap.killcam.killerName.toUpperCase()} • ${snap.killcam.weaponName.toUpperCase()} • ${snap.killcam.distanceM}m   [${formatKeyCode(this.keybinds.jumpSki)}] SKIP`;
+      this.setClass(this.killcamBannerEl, 'killcam-banner visible');
+      this.setText(
+        this.killcamBannerEl,
+        `ELIMINATED BY ${snap.killcam.killerName.toUpperCase()} • ${snap.killcam.weaponName.toUpperCase()} • ${snap.killcam.distanceM}m   [${formatKeyCode(this.keybinds.jumpSki)}] SKIP`
+      );
     } else {
-      this.killcamBannerEl.className = 'killcam-banner';
+      this.setClass(this.killcamBannerEl, 'killcam-banner');
     }
 
     // XSS-safe Live Text Chat
     this.renderChat(snap);
-    this.lowHealthEl.style.opacity =
-      snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0';
-    this.shieldBorderEl.className =
-      snap.pack === 'shield' && snap.packActive ? 'hud-shield-border visible' : 'hud-shield-border';
-    this.speedLinesEl.style.opacity =
-      snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0';
+    this.setOpacity(
+      this.lowHealthEl,
+      snap.lowHealthAlpha > 0.01 ? snap.lowHealthAlpha.toFixed(3) : '0'
+    );
+    this.setClass(
+      this.shieldBorderEl,
+      snap.pack === 'shield' && snap.packActive ? 'hud-shield-border visible' : 'hud-shield-border'
+    );
+    this.setOpacity(
+      this.speedLinesEl,
+      snap.speedLinesAlpha > 0.01 ? snap.speedLinesAlpha.toFixed(3) : '0'
+    );
 
     // Tactical Mil-Dot Optical Scope Zoom overlay ([Z])
     if (snap.zoomLevel > 1) {
       const tel = snap.scopeTelemetry;
       const zoomCls = snap.zoomLevel >= 5 ? 'zoom-50' : 'zoom-25';
-      this.scopeOverlayEl.className = `hud-scope-overlay visible ${zoomCls}`;
-      this.scopeMagEl.textContent = `${snap.zoomLevel.toFixed(1)}x OPTIC`;
+      this.setClass(this.scopeOverlayEl, `hud-scope-overlay visible ${zoomCls}`);
+      this.setText(this.scopeMagEl, `${snap.zoomLevel.toFixed(1)}x OPTIC`);
       const hdgStr = String(tel ? tel.headingDeg : 0).padStart(3, '0');
       const pitchVal = tel ? tel.pitchDeg : 0;
       const elvStr = `${pitchVal >= 0 ? '+' : ''}${pitchVal}°`;
-      this.scopeHdgEl.textContent = `HDG ${hdgStr}°`;
-      this.scopeElvEl.textContent = `ELV ${elvStr}`;
+      this.setText(this.scopeHdgEl, `HDG ${hdgStr}°`);
+      this.setText(this.scopeElvEl, `ELV ${elvStr}`);
 
       if (tel && tel.targetKind === 'actor' && tel.distance != null) {
         const teamCls = tel.targetTeam === 'crimson_talon' ? 'crimson' : 'azure';
         const nm = (tel.targetName ?? 'TARGET').toUpperCase();
-        this.scopeRangeEl.className = `scope-range target-${teamCls}`;
-        this.scopeRangeEl.textContent = `TGT ${Math.round(tel.distance)}m • ${Math.round(tel.targetSpeed ?? 0)} m/s • ${nm}`;
+        this.setClass(this.scopeRangeEl, `scope-range target-${teamCls}`);
+        this.setText(
+          this.scopeRangeEl,
+          `TGT ${Math.round(tel.distance)}m • ${Math.round(tel.targetSpeed ?? 0)} m/s • ${nm}`
+        );
       } else if (tel && tel.targetKind === 'structure' && tel.distance != null) {
         const teamCls = tel.targetTeam === 'crimson_talon' ? 'crimson' : 'azure';
         const hpTxt = tel.targetHealthPct != null ? ` ${tel.targetHealthPct}%` : '';
-        this.scopeRangeEl.className = `scope-range target-${teamCls}`;
-        this.scopeRangeEl.textContent = `STR ${Math.round(tel.distance)}m • ${tel.targetName ?? 'BASE'}${hpTxt}`;
+        this.setClass(this.scopeRangeEl, `scope-range target-${teamCls}`);
+        this.setText(
+          this.scopeRangeEl,
+          `STR ${Math.round(tel.distance)}m • ${tel.targetName ?? 'BASE'}${hpTxt}`
+        );
       } else if (tel && tel.targetKind === 'terrain' && tel.distance != null) {
         const dy = Math.round(tel.elevationDelta ?? 0);
         const dyStr = `${dy >= 0 ? '+' : ''}${dy}m`;
-        this.scopeRangeEl.className = 'scope-range';
-        this.scopeRangeEl.textContent = `TER ${Math.round(tel.distance)}m • ΔY ${dyStr}`;
+        this.setClass(this.scopeRangeEl, 'scope-range');
+        this.setText(this.scopeRangeEl, `TER ${Math.round(tel.distance)}m • ΔY ${dyStr}`);
       } else {
-        this.scopeRangeEl.className = 'scope-range muted';
-        this.scopeRangeEl.textContent = 'RNG >900m';
+        this.setClass(this.scopeRangeEl, 'scope-range muted');
+        this.setText(this.scopeRangeEl, 'RNG >900m');
       }
 
       if (snap.weapon === 'laser' && tel) {
-        this.scopeChargeLabelEl.textContent =
+        this.setText(
+          this.scopeChargeLabelEl,
           tel.laserEstDamage > 0
             ? `CHG ${tel.laserChargePct}% • ${tel.laserEstDamage} DMG`
-            : `LOW EN ${tel.laserChargePct}% • 0 DMG`;
-        this.scopeChargeFillEl.style.width = `${tel.laserChargePct}%`;
-        this.scopeChargeFillEl.className =
-          tel.laserEstDamage > 0 ? 'scope-charge-fill ready' : 'scope-charge-fill low';
+            : `LOW EN ${tel.laserChargePct}% • 0 DMG`
+        );
+        this.setWidthPct(this.scopeChargeFillEl, tel.laserChargePct);
+        this.setClass(
+          this.scopeChargeFillEl,
+          tel.laserEstDamage > 0 ? 'scope-charge-fill ready' : 'scope-charge-fill low'
+        );
       } else {
         const wCfg = WEAPONS[snap.weapon];
         if (isEnergyOnlyWeapon(snap.weapon)) {
           const enPct = Math.round((snap.energy / Math.max(1, snap.maxEnergy)) * 100);
-          this.scopeChargeLabelEl.textContent = `${(wCfg?.name ?? snap.weapon).toUpperCase()} • EN ${enPct}%`;
-          this.scopeChargeFillEl.style.width = `${enPct}%`;
-          this.scopeChargeFillEl.className = 'scope-charge-fill';
+          this.setText(this.scopeChargeLabelEl, `${(wCfg?.name ?? snap.weapon).toUpperCase()} • EN ${enPct}%`);
+          this.setWidthPct(this.scopeChargeFillEl, enPct);
+          this.setClass(this.scopeChargeFillEl, 'scope-charge-fill');
         } else {
           const ammoCount = snap.ammo[snap.weapon] ?? 0;
-          this.scopeChargeLabelEl.textContent = `${(wCfg?.name ?? snap.weapon).toUpperCase()} • ${ammoCount}`;
-          this.scopeChargeFillEl.style.width = `${Math.min(100, Math.round((ammoCount / Math.max(1, wCfg?.maxAmmo ?? 24)) * 100))}%`;
-          this.scopeChargeFillEl.className = 'scope-charge-fill';
+          this.setText(this.scopeChargeLabelEl, `${(wCfg?.name ?? snap.weapon).toUpperCase()} • ${ammoCount}`);
+          this.setWidthPct(
+            this.scopeChargeFillEl,
+            Math.min(100, Math.round((ammoCount / Math.max(1, wCfg?.maxAmmo ?? 24)) * 100))
+          );
+          this.setClass(this.scopeChargeFillEl, 'scope-charge-fill');
         }
       }
     } else {
-      this.scopeOverlayEl.className = 'hud-scope-overlay';
+      this.setClass(this.scopeOverlayEl, 'hud-scope-overlay');
     }
 
     // Ballistic Velocity Lead Caret
     const lead = snap.leadCaret;
     if (lead && lead.visible) {
-      this.leadCaretEl.style.display = 'block';
-      this.leadCaretEl.style.transform = `translate3d(${lead.screenX.toFixed(1)}px, ${lead.screenY.toFixed(1)}px, 0) translate(-50%, -50%) rotate(45deg)`;
-      this.leadCaretEl.style.opacity = (0.45 + lead.confidence * 0.45).toFixed(2);
+      this.setDisplay(this.leadCaretEl, 'block');
+      this.setTransform(
+        this.leadCaretEl,
+        `translate3d(${lead.screenX.toFixed(1)}px, ${lead.screenY.toFixed(1)}px, 0) translate(-50%, -50%) rotate(45deg)`
+      );
+      this.setOpacity(this.leadCaretEl, (0.45 + lead.confidence * 0.45).toFixed(2));
 
       const cx = window.innerWidth * 0.5;
       const cy = window.innerHeight * 0.5;
@@ -1847,121 +2236,132 @@ export class HudRenderer {
         const tickLen = Math.min(18, sep - 20);
         const startX = lead.screenX + (dx / sep) * 11;
         const startY = lead.screenY + (dy / sep) * 11;
-        this.leadTickEl.style.display = 'block';
-        this.leadTickEl.style.width = `${tickLen.toFixed(1)}px`;
-        this.leadTickEl.style.transform = `translate3d(${startX.toFixed(1)}px, ${startY.toFixed(1)}px, 0) rotate(${ang.toFixed(1)}deg)`;
+        this.setDisplay(this.leadTickEl, 'block');
+        this.setWidthCss(this.leadTickEl, `${tickLen.toFixed(1)}px`);
+        this.setTransform(
+          this.leadTickEl,
+          `translate3d(${startX.toFixed(1)}px, ${startY.toFixed(1)}px, 0) rotate(${ang.toFixed(1)}deg)`
+        );
       } else {
-        this.leadTickEl.style.display = 'none';
+        this.setDisplay(this.leadTickEl, 'none');
       }
     } else {
-      this.leadCaretEl.style.display = 'none';
-      this.leadTickEl.style.display = 'none';
+      this.setDisplay(this.leadCaretEl, 'none');
+      this.setDisplay(this.leadTickEl, 'none');
     }
 
     // Mortar Arc-Drop Indicator (Targeting Laser Painted Target)
     const arc = snap.mortarArcHint;
     if (arc && arc.visible) {
-      this.mortarArcEl.style.display = 'flex';
-      this.mortarArcEl.style.transform = `translate3d(${arc.screenX.toFixed(1)}px, ${arc.screenY.toFixed(1)}px, 0) translate(-50%, -50%)`;
-      this.mortarArcEl.className = arc.inRange ? 'hud-mortar-arc in-range' : 'hud-mortar-arc out-range';
-      this.mortarArcLabelEl.textContent = arc.inRange
-        ? `MORTAR ARC ${Math.round(arc.distance)}m (${arc.timeOfFlight.toFixed(1)}s)`
-        : `OUT OF RANGE (${Math.round(arc.distance)}m)`;
+      this.setDisplay(this.mortarArcEl, 'flex');
+      this.setTransform(
+        this.mortarArcEl,
+        `translate3d(${arc.screenX.toFixed(1)}px, ${arc.screenY.toFixed(1)}px, 0) translate(-50%, -50%)`
+      );
+      this.setClass(this.mortarArcEl, arc.inRange ? 'hud-mortar-arc in-range' : 'hud-mortar-arc out-range');
+      this.setText(
+        this.mortarArcLabelEl,
+        arc.inRange
+          ? `MORTAR ARC ${Math.round(arc.distance)}m (${arc.timeOfFlight.toFixed(1)}s)`
+          : `OUT OF RANGE (${Math.round(arc.distance)}m)`
+      );
     } else {
-      this.mortarArcEl.style.display = 'none';
+      this.setDisplay(this.mortarArcEl, 'none');
     }
 
     // Remote Turret Piloting Banner
     if (snap.controlledTurretLabel) {
-      this.turretBannerEl.className = 'turret-link-banner visible';
+      this.setClass(this.turretBannerEl, 'turret-link-banner visible');
       const exitHint = snap.touchControlsActive
         ? 'TAP [EXIT]'
         : snap.inputMethod === 'gamepad'
           ? '[B] / [VIEW] EXIT'
           : '[O] / [ESC] EXIT';
-      this.turretBannerEl.textContent = `REMOTE TURRET LINK: ${snap.controlledTurretLabel} — ${exitHint}`;
+      this.setText(this.turretBannerEl, `REMOTE TURRET LINK: ${snap.controlledTurretLabel} — ${exitHint}`);
     } else {
-      this.turretBannerEl.className = 'turret-link-banner';
+      this.setClass(this.turretBannerEl, 'turret-link-banner');
     }
 
     if (snap.damageIndicatorTimer > 0) {
       const alpha = Math.min(1, snap.damageIndicatorTimer / 0.85);
       const deg = (snap.damageIndicatorAngle * 180) / Math.PI;
-      this.damageArcEl.style.opacity = alpha.toFixed(3);
-      this.damageArcEl.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+      this.setOpacity(this.damageArcEl, alpha.toFixed(3));
+      this.setTransform(this.damageArcEl, `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`);
     } else {
-      this.damageArcEl.style.opacity = '0';
+      this.setOpacity(this.damageArcEl, '0');
     }
 
     // Score, flags, base generator power pills & timer
-    this.ctScoreEl.textContent = String(snap.score.crimson_talon);
-    this.asScoreEl.textContent = String(snap.score.azure_spire);
-    this.ctFlagEl.textContent = formatFlagPill(snap.flagStatus.crimson_talon);
-    this.asFlagEl.textContent = formatFlagPill(snap.flagStatus.azure_spire);
+    this.setText(this.ctScoreEl, String(snap.score.crimson_talon));
+    this.setText(this.asScoreEl, String(snap.score.azure_spire));
+    this.setText(this.ctFlagEl, formatFlagPill(snap.flagStatus.crimson_talon));
+    this.setText(this.asFlagEl, formatFlagPill(snap.flagStatus.azure_spire));
     if (snap.basePower) {
-      this.ctGenEl.textContent = snap.basePower.crimsonGeneratorOnline
-        ? `GEN ${snap.basePower.crimsonGeneratorHpPct}%`
-        : 'GEN OFF';
-      this.ctGenEl.className = snap.basePower.crimsonGeneratorOnline ? 'gen-pill online' : 'gen-pill offline';
-      this.asGenEl.textContent = snap.basePower.azureGeneratorOnline
-        ? `GEN ${snap.basePower.azureGeneratorHpPct}%`
-        : 'GEN OFF';
-      this.asGenEl.className = snap.basePower.azureGeneratorOnline ? 'gen-pill online' : 'gen-pill offline';
+      this.setText(
+        this.ctGenEl,
+        snap.basePower.crimsonGeneratorOnline ? `GEN ${snap.basePower.crimsonGeneratorHpPct}%` : 'GEN OFF'
+      );
+      this.setClass(this.ctGenEl, snap.basePower.crimsonGeneratorOnline ? 'gen-pill online' : 'gen-pill offline');
+      this.setText(
+        this.asGenEl,
+        snap.basePower.azureGeneratorOnline ? `GEN ${snap.basePower.azureGeneratorHpPct}%` : 'GEN OFF'
+      );
+      this.setClass(this.asGenEl, snap.basePower.azureGeneratorOnline ? 'gen-pill online' : 'gen-pill offline');
     }
     if (snap.overtime) {
-      this.timerEl.textContent = `OT ${formatTimer(snap.matchTimeRemaining)}`;
-      this.timerEl.className = 'match-timer overtime';
+      this.setText(this.timerEl, `OT ${formatTimer(snap.matchTimeRemaining)}`);
+      this.setClass(this.timerEl, 'match-timer overtime');
     } else {
-      this.timerEl.textContent = formatTimer(snap.matchTimeRemaining);
-      this.timerEl.className = 'match-timer';
+      this.setText(this.timerEl, formatTimer(snap.matchTimeRemaining));
+      this.setClass(this.timerEl, 'match-timer');
     }
 
     // Multiplayer status pill
     if (snap.net && snap.net.mode === 'multiplayer') {
-      this.netPillEl.className = 'hud-panel hud-net-pill visible';
-      this.netPingEl.textContent = `PING ${Math.round(snap.net.pingMs)}ms`;
-      this.netRoomEl.textContent = `ROOM ${snap.net.roomCode || '----'}`;
-      this.netNoBotsEl.style.display = snap.net.botBackfill ? 'none' : 'inline-block';
+      this.setClass(this.netPillEl, 'hud-panel hud-net-pill visible');
+      this.setText(this.netPingEl, `PING ${Math.round(snap.net.pingMs)}ms`);
+      this.setText(this.netRoomEl, `ROOM ${snap.net.roomCode || '----'}`);
+      this.setDisplay(this.netNoBotsEl, snap.net.botBackfill ? 'none' : 'inline-block');
 
       if (snap.net.state === 'disconnected') {
-        this.netBannerEl.textContent = 'DISCONNECTED — PRESS ESC TO RETURN TO LOBBY';
-        this.netBannerEl.className = 'net-status-banner visible danger';
+        this.setText(this.netBannerEl, 'DISCONNECTED — PRESS ESC TO RETURN TO LOBBY');
+        this.setClass(this.netBannerEl, 'net-status-banner visible danger');
       } else if (snap.net.state === 'reconnecting') {
-        this.netBannerEl.textContent = (snap.net.disconnectReason || 'RECONNECTING...').toUpperCase();
-        this.netBannerEl.className = 'net-status-banner visible warn';
+        this.setText(this.netBannerEl, (snap.net.disconnectReason || 'RECONNECTING...').toUpperCase());
+        this.setClass(this.netBannerEl, 'net-status-banner visible warn');
       } else if (snap.net.disconnectReason) {
-        this.netBannerEl.textContent = snap.net.disconnectReason.toUpperCase();
-        this.netBannerEl.className = 'net-status-banner visible warn';
+        this.setText(this.netBannerEl, snap.net.disconnectReason.toUpperCase());
+        this.setClass(this.netBannerEl, 'net-status-banner visible warn');
       } else {
-        this.netBannerEl.className = 'net-status-banner';
+        this.setClass(this.netBannerEl, 'net-status-banner');
       }
     } else {
-      this.netPillEl.className = 'hud-panel hud-net-pill';
-      this.netBannerEl.className = 'net-status-banner';
+      this.setClass(this.netPillEl, 'hud-panel hud-net-pill');
+      this.setClass(this.netBannerEl, 'net-status-banner');
     }
 
     // Speed & state badges
-    this.speedMsEl.textContent = String(Math.round(snap.speedMs));
-    this.speedKmhEl.textContent = String(Math.round(snap.speedKmh));
-    this.badgeSkiEl.className = snap.skiing ? 'badge ski-active' : 'badge';
-    this.badgeJetEl.className = snap.jetting ? 'badge jet-active' : 'badge';
-    this.badgeAirEl.className = snap.airborne ? 'badge air-active' : 'badge';
-    this.badgeFlagEl.style.display = snap.carryingEnemyFlag ? 'inline-block' : 'none';
-    this.badgeFlagEl.className = 'badge flag-active';
-    this.badgeEcmEl.style.display = snap.sensorJammed ? 'inline-block' : 'none';
-    this.badgeEcmEl.className = 'badge ecm-active';
-    this.badgeCamEl.textContent = snap.cameraMode === '3p' ? '3P CAM' : '1P CAM';
+    this.setText(this.speedMsEl, String(Math.round(snap.speedMs)));
+    this.setText(this.speedKmhEl, String(Math.round(snap.speedKmh)));
+    this.setClass(this.badgeSkiEl, snap.skiing ? 'badge ski-active' : 'badge');
+    this.setClass(this.badgeJetEl, snap.jetting ? 'badge jet-active' : 'badge');
+    this.setClass(this.badgeAirEl, snap.airborne ? 'badge air-active' : 'badge');
+    this.setDisplay(this.badgeFlagEl, snap.carryingEnemyFlag ? 'inline-block' : 'none');
+    this.setClass(this.badgeFlagEl, 'badge flag-active');
+    this.setDisplay(this.badgeEcmEl, snap.sensorJammed ? 'inline-block' : 'none');
+    this.setClass(this.badgeEcmEl, 'badge ecm-active');
+    this.setText(this.badgeCamEl, snap.cameraMode === '3p' ? '3P CAM' : '1P CAM');
 
     // Vitals, Armor Class, Pack, Belt Grenades, Repair Kit, Mines, Beacons
     const clsCfg = ARMOR_CLASSES[snap.armorClass] ?? ARMOR_CLASSES.medium;
-    this.classBadgeEl.textContent = `${snap.armorClass.toUpperCase()} // ${clsCfg.name.toUpperCase()}`;
+    this.setText(this.classBadgeEl, `${snap.armorClass.toUpperCase()} // ${clsCfg.name.toUpperCase()}`);
     const hpPct = Math.max(0, Math.min(100, (snap.health / Math.max(1, snap.maxHealth)) * 100));
     const enPct = Math.max(0, Math.min(100, (snap.energy / Math.max(1, snap.maxEnergy)) * 100));
-    this.healthValEl.textContent = `${Math.ceil(snap.health)}/${snap.maxHealth}`;
-    this.healthFillEl.style.width = `${hpPct}%`;
-    this.energyValEl.textContent = String(Math.round(snap.energy));
-    this.energyFillEl.style.width = `${enPct}%`;
-    this.muteBadgeEl.textContent = snap.muted ? 'MUTED' : 'SFX ON';
+    this.setText(this.healthValEl, `${Math.ceil(snap.health)}/${snap.maxHealth}`);
+    this.setWidthPct(this.healthFillEl, hpPct);
+    this.setText(this.energyValEl, String(Math.round(snap.energy)));
+    this.setWidthPct(this.energyFillEl, enPct);
+    this.setText(this.muteBadgeEl, snap.muted ? 'MUTED' : 'SFX ON');
 
     const packName = PACKS[snap.pack]?.name.toUpperCase() ?? 'PACK';
     const packStatus = snap.packActive
@@ -1970,35 +2370,43 @@ export class HudRenderer {
         ? `${Math.ceil(snap.packCooldown)}s`
         : 'READY';
     const kb = this.keybinds;
-    this.packRowEl.textContent = `[${formatKeyCode(kb.pack)}] ${packName} (${packStatus})`;
-    this.packRowEl.className = snap.packActive ? 'gear-pill active' : 'gear-pill';
+    this.setText(this.packRowEl, `[${formatKeyCode(kb.pack)}] ${packName} (${packStatus})`);
+    this.setClass(this.packRowEl, snap.packActive ? 'gear-pill active' : 'gear-pill');
 
     const beltName = snap.beltGrenadeKind === 'impulse' ? 'NITRON' : 'FRAG';
-    this.beltRowEl.textContent = `[${formatKeyCode(kb.grenade)}] ${beltName} x${snap.beltGrenades}`;
+    this.setText(this.beltRowEl, `[${formatKeyCode(kb.grenade)}] ${beltName} x${snap.beltGrenades}`);
 
-    this.kitRowEl.textContent = snap.repairKitActive
-      ? `[${formatKeyCode(kb.repairKit)}] HEALING...`
-      : `[${formatKeyCode(kb.repairKit)}] KIT x${snap.repairKits}`;
-    this.kitRowEl.className = snap.repairKitActive ? 'gear-pill active' : 'gear-pill';
-    this.mineRowEl.textContent = `[${formatKeyCode(kb.mine)}] MINE x${snap.mines}`;
-    this.beaconRowEl.textContent = `[${formatKeyCode(kb.beacon)}] BCN x${snap.beacons}`;
+    this.setText(
+      this.kitRowEl,
+      snap.repairKitActive
+        ? `[${formatKeyCode(kb.repairKit)}] HEALING...`
+        : `[${formatKeyCode(kb.repairKit)}] KIT x${snap.repairKits}`
+    );
+    this.setClass(this.kitRowEl, snap.repairKitActive ? 'gear-pill active' : 'gear-pill');
+    this.setText(this.mineRowEl, `[${formatKeyCode(kb.mine)}] MINE x${snap.mines}`);
+    this.setText(this.beaconRowEl, `[${formatKeyCode(kb.beacon)}] BCN x${snap.beacons}`);
 
     // Contextual [E] Interact Prompt (Vehicle Board / Vehicle Pad / Outpost Switch / Inventory Terminal)
     const ip = snap.interactPrompt;
     if (ip && ip.visible && !ip.menuOpen) {
-      this.terminalPromptEl.className = ip.powered
-        ? 'terminal-prompt visible powered'
-        : 'terminal-prompt visible offline';
-      this.terminalPromptEl.textContent = ip.label;
+      this.setClass(
+        this.terminalPromptEl,
+        ip.powered ? 'terminal-prompt visible powered' : 'terminal-prompt visible offline'
+      );
+      this.setText(this.terminalPromptEl, ip.label);
     } else if (snap.terminalPrompt?.visible && !snap.terminalPrompt.menuOpen) {
-      this.terminalPromptEl.className = snap.terminalPrompt.powered
-        ? 'terminal-prompt visible powered'
-        : 'terminal-prompt visible offline';
-      this.terminalPromptEl.textContent = snap.terminalPrompt.powered
-        ? `[${formatKeyCode(kb.interact)}] INVENTORY TERMINAL — CONFIGURE LOADOUT & FAVORITES`
-        : 'TERMINAL OFFLINE — REPAIR BASE GENERATOR';
+      this.setClass(
+        this.terminalPromptEl,
+        snap.terminalPrompt.powered ? 'terminal-prompt visible powered' : 'terminal-prompt visible offline'
+      );
+      this.setText(
+        this.terminalPromptEl,
+        snap.terminalPrompt.powered
+          ? `[${formatKeyCode(kb.interact)}] ARMORY UPLINK — CONFIGURE EXO-SUIT & RIGS`
+          : 'TERMINAL OFFLINE — REPAIR BASE GENERATOR'
+      );
     } else {
-      this.terminalPromptEl.className = 'terminal-prompt';
+      this.setClass(this.terminalPromptEl, 'terminal-prompt');
     }
 
     // Midfield Outpost ownership pill
@@ -2010,57 +2418,63 @@ export class HudRenderer {
           : owner === 'azure_spire'
             ? 'OUTPOST: AZURE'
             : 'OUTPOST: NEUTRAL';
-      this.outpostPillEl.textContent = snap.outpostHud.turretOnline ? `${ownerText} • MORTAR ONLINE` : ownerText;
-      this.outpostPillEl.className = `hud-panel hud-outpost-pill visible ${owner ?? 'neutral'}`;
+      this.setText(
+        this.outpostPillEl,
+        snap.outpostHud.turretOnline ? `${ownerText} • MORTAR ONLINE` : ownerText
+      );
+      this.setClass(this.outpostPillEl, `hud-panel hud-outpost-pill visible ${owner ?? 'neutral'}`);
     } else {
-      this.outpostPillEl.className = 'hud-panel hud-outpost-pill';
+      this.setClass(this.outpostPillEl, 'hud-panel hud-outpost-pill');
     }
 
     // Homing Missile Lock warning pill (STARCREST-097)
-    if (snap.missileLockWarning && !spectating && snap.alive) {
-      this.missileLockEl.className = 'hud-panel hud-missile-lock visible';
-    } else {
-      this.missileLockEl.className = 'hud-panel hud-missile-lock';
-    }
+    this.setClass(
+      this.missileLockEl,
+      snap.missileLockWarning && !spectating && snap.alive
+        ? 'hud-panel hud-missile-lock visible'
+        : 'hud-panel hud-missile-lock'
+    );
 
     // Vehicle HUD Bar (visible while seated in Scout / LPC / HPC)
     if (snap.vehicleHud && !spectating) {
       const vh = snap.vehicleHud;
-      this.vehicleHudEl.className = 'hud-panel hud-vehicle visible';
-      this.vehicleNameEl.textContent = vh.name.toUpperCase();
-      this.vehicleSeatEl.textContent = vh.seatLabel;
+      this.setClass(this.vehicleHudEl, 'hud-panel hud-vehicle visible');
+      this.setText(this.vehicleNameEl, vh.name.toUpperCase());
+      this.setText(this.vehicleSeatEl, vh.seatLabel);
       const vHpPct = Math.max(0, Math.min(100, (vh.health / Math.max(1, vh.maxHealth)) * 100));
       const vEnPct = Math.max(0, Math.min(100, (vh.energy / Math.max(1, vh.maxEnergy)) * 100));
-      this.vehicleHpValEl.textContent = `${Math.ceil(vh.health)}/${vh.maxHealth}`;
-      this.vehicleHpFillEl.style.width = `${vHpPct}%`;
-      this.vehicleEnValEl.textContent = String(Math.round(vh.energy));
-      this.vehicleEnFillEl.style.width = `${vEnPct}%`;
-      this.vehicleSeatsEl.textContent = vh.seats
-        .map((s) => (s.isLocal ? '[★]' : s.occupied ? '[●]' : '[○]'))
-        .join(' ');
-      this.vehicleHintEl.textContent = vh.isPilot
-        ? '[E] EJECT • [SPACE] CLIMB • [SHIFT] BOOST'
-        : '[E] EJECT • [LMB] FIRE • [C] CAM';
+      this.setText(this.vehicleHpValEl, `${Math.ceil(vh.health)}/${vh.maxHealth}`);
+      this.setWidthPct(this.vehicleHpFillEl, vHpPct);
+      this.setText(this.vehicleEnValEl, String(Math.round(vh.energy)));
+      this.setWidthPct(this.vehicleEnFillEl, vEnPct);
+      this.setText(
+        this.vehicleSeatsEl,
+        vh.seats.map((s) => (s.isLocal ? '[★]' : s.occupied ? '[●]' : '[○]')).join(' ')
+      );
+      this.setText(
+        this.vehicleHintEl,
+        vh.isPilot ? '[E] EJECT • [SPACE] CLIMB • [SHIFT] BOOST' : '[E] EJECT • [LMB] FIRE • [C] CAM'
+      );
     } else {
-      this.vehicleHudEl.className = 'hud-panel hud-vehicle';
+      this.setClass(this.vehicleHudEl, 'hud-panel hud-vehicle');
     }
 
     // Vehicle Pad 3-Card Modal
     const vpad = snap.vehiclePadHud;
     if (vpad && vpad.open && !spectating) {
-      this.vehiclePadMenuEl.className = 'hud-panel hud-vehicle-pad-menu visible';
+      this.setClass(this.vehiclePadMenuEl, 'hud-panel hud-vehicle-pad-menu visible');
       if (!vpad.powered) {
-        this.vehiclePadStatusEl.textContent = 'OFFLINE — GENERATOR DOWN';
-        this.vehiclePadStatusEl.className = 'vpad-status offline';
+        this.setText(this.vehiclePadStatusEl, 'OFFLINE — GENERATOR DOWN');
+        this.setClass(this.vehiclePadStatusEl, 'vpad-status offline');
       } else if (vpad.padBlocked) {
-        this.vehiclePadStatusEl.textContent = 'CLEAR VEHICLE PAD BEFORE SPAWNING';
-        this.vehiclePadStatusEl.className = 'vpad-status warn';
+        this.setText(this.vehiclePadStatusEl, 'CLEAR VEHICLE PAD BEFORE SPAWNING');
+        this.setClass(this.vehiclePadStatusEl, 'vpad-status warn');
       } else if (vpad.cooldownSec > 0.1) {
-        this.vehiclePadStatusEl.textContent = `PAD RECHARGING — ${Math.ceil(vpad.cooldownSec)}s`;
-        this.vehiclePadStatusEl.className = 'vpad-status warn';
+        this.setText(this.vehiclePadStatusEl, `PAD RECHARGING — ${Math.ceil(vpad.cooldownSec)}s`);
+        this.setClass(this.vehiclePadStatusEl, 'vpad-status warn');
       } else {
-        this.vehiclePadStatusEl.textContent = `PAD ONLINE • TEAM FLEET ${vpad.teamTotal}/${vpad.maxPerTeam}`;
-        this.vehiclePadStatusEl.className = 'vpad-status online';
+        this.setText(this.vehiclePadStatusEl, `PAD ONLINE • TEAM FLEET ${vpad.teamTotal}/${vpad.maxPerTeam}`);
+        this.setClass(this.vehiclePadStatusEl, 'vpad-status online');
       }
       this.vehiclePadGridEl.querySelectorAll<HTMLButtonElement>('.vpad-card').forEach((card) => {
         const kind = card.dataset.vehicleKind as VehicleKind;
@@ -2068,81 +2482,91 @@ export class HudRenderer {
         const armorOk = cfg.allowedPilotArmor.includes(vpad.armorClass);
         const count = vpad.countsByKind[kind] ?? 0;
         const capOk = count < cfg.maxPerTeam && vpad.teamTotal < vpad.maxPerTeam;
-        card.disabled = !vpad.powered || vpad.padBlocked || vpad.cooldownSec > 0.1 || !armorOk;
+        const nextDisabled = !vpad.powered || vpad.padBlocked || vpad.cooldownSec > 0.1 || !armorOk;
+        if (card.disabled !== nextDisabled) card.disabled = nextDisabled;
         const reqEl = card.querySelector('[data-vpad-req]') as HTMLElement | null;
         if (reqEl) {
-          if (!armorOk) {
-            reqEl.textContent = `REQUIRES ${cfg.allowedPilotArmor.map((a) => a.toUpperCase()).join('/')} ARMOR`;
-          } else {
-            reqEl.textContent = `ACTIVE: ${count}/${cfg.maxPerTeam} • CD ${cfg.padCooldownSec}s${capOk ? '' : ' (AT CAP)'}`;
-          }
+          this.setText(
+            reqEl,
+            !armorOk
+              ? `REQUIRES ${cfg.allowedPilotArmor.map((a) => a.toUpperCase()).join('/')} ARMOR`
+              : `ACTIVE: ${count}/${cfg.maxPerTeam} • CD ${cfg.padCooldownSec}s${capOk ? '' : ' (AT CAP)'}`
+          );
         }
       });
     } else {
-      this.vehiclePadMenuEl.className = 'hud-panel hud-vehicle-pad-menu';
+      this.setClass(this.vehiclePadMenuEl, 'hud-panel hud-vehicle-pad-menu');
     }
 
     const menuOpen = Boolean(snap.terminalPrompt?.menuOpen);
     if (menuOpen && !this.terminalMenuWasOpen) {
+      const sanitizedActive = sanitizeLoadoutWeapons(snap.armorClass, snap.loadoutSlots);
+      this.activeLoadoutClass = snap.armorClass;
+      this.activeLoadoutPack = snap.pack;
+      this.activeLoadoutWeapons = [...sanitizedActive];
       this.selectedMenuClass = snap.armorClass;
       this.selectedMenuPack = snap.pack;
-      this.selectedMenuWeapons = sanitizeLoadoutWeapons(snap.armorClass, snap.loadoutSlots);
+      this.selectedMenuWeapons = [...sanitizedActive];
+      this.selectedMenuHardpoint = 0;
       this.refreshTerminalMenuDom();
     }
     this.terminalMenuWasOpen = menuOpen;
-    this.terminalMenuEl.className = menuOpen
-      ? 'hud-panel hud-terminal-menu visible'
-      : 'hud-panel hud-terminal-menu';
+    this.setClass(
+      this.terminalMenuEl,
+      menuOpen ? 'hud-panel hud-terminal-menu visible' : 'hud-panel hud-terminal-menu'
+    );
 
     // Command Circuit Overlay ([O])
     const cmdOpen = Boolean(snap.commandCircuitOpen && snap.commandCircuit?.open);
-    this.commandCircuitEl.className = cmdOpen
-      ? 'hud-panel hud-command-circuit visible'
-      : 'hud-panel hud-command-circuit';
+    this.setClass(
+      this.commandCircuitEl,
+      cmdOpen ? 'hud-panel hud-command-circuit visible' : 'hud-panel hud-command-circuit'
+    );
     if (cmdOpen && snap.commandCircuit) {
       this.renderCommandCircuit(snap.commandCircuit);
     }
 
     // Warnings, hitmarkers, banners
-    this.boundaryEl.className = snap.outOfBounds
-      ? 'boundary-warning visible'
-      : 'boundary-warning';
+    this.setClass(this.boundaryEl, snap.outOfBounds ? 'boundary-warning visible' : 'boundary-warning');
 
     if (snap.hitmarkerTimer > 0 || snap.killConfirmTimer > 0) {
       if (snap.hitmarkerAirshot) {
-        this.hitmarkerEl.className = 'hitmarker active airshot';
+        this.setClass(this.hitmarkerEl, 'hitmarker active airshot');
       } else if (snap.killConfirmTimer > 0) {
-        this.hitmarkerEl.className = 'hitmarker active kill';
+        this.setClass(this.hitmarkerEl, 'hitmarker active kill');
       } else {
-        this.hitmarkerEl.className = 'hitmarker active';
+        this.setClass(this.hitmarkerEl, 'hitmarker active');
       }
     } else {
-      this.hitmarkerEl.className = 'hitmarker';
+      this.setClass(this.hitmarkerEl, 'hitmarker');
     }
 
     if (snap.bannerTimer > 0 && snap.bannerText) {
-      this.bannerEl.textContent = snap.bannerText;
-      this.bannerEl.className = 'banner-toast visible';
+      this.setText(this.bannerEl, snap.bannerText);
+      this.setClass(this.bannerEl, 'banner-toast visible');
     } else {
-      this.bannerEl.className = 'banner-toast';
+      this.setClass(this.bannerEl, 'banner-toast');
     }
 
     if (snap.accolade && snap.accolade.timeLeft > 0) {
-      this.accoladeTitleEl.textContent = snap.accolade.label;
-      this.accoladeSubEl.textContent = snap.accolade.subtext;
+      this.setText(this.accoladeTitleEl, snap.accolade.label);
+      this.setText(this.accoladeSubEl, snap.accolade.subtext);
       const fadeAlpha = snap.accolade.timeLeft < 0.45 ? snap.accolade.timeLeft / 0.45 : 1;
-      this.accoladeEl.style.opacity = fadeAlpha.toFixed(3);
-      this.accoladeEl.className = `accolade-toast visible tier-${snap.accolade.tier}`;
+      this.setOpacity(this.accoladeEl, fadeAlpha.toFixed(3));
+      this.setClass(this.accoladeEl, `accolade-toast visible tier-${snap.accolade.tier}`);
     } else {
-      this.accoladeEl.style.opacity = '0';
-      this.accoladeEl.className = 'accolade-toast';
+      this.setOpacity(this.accoladeEl, '0');
+      this.setClass(this.accoladeEl, 'accolade-toast');
     }
 
     if (!snap.alive && !spectating) {
-      this.respawnEl.textContent = `ELIMINATED — RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s ([${formatKeyCode(this.keybinds.interact)}] SWITCH LOADOUT)`;
-      this.respawnEl.className = 'respawn-banner visible';
+      this.setText(
+        this.respawnEl,
+        `ELIMINATED — RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s ([${formatKeyCode(this.keybinds.interact)}] SWITCH LOADOUT)`
+      );
+      this.setClass(this.respawnEl, 'respawn-banner visible');
     } else {
-      this.respawnEl.className = 'respawn-banner';
+      this.setClass(this.respawnEl, 'respawn-banner');
     }
 
     // Dynamic 3/4/5-slot Weapons rack
@@ -2151,16 +2575,16 @@ export class HudRenderer {
       const wid = snap.loadoutSlots[i];
       if (!wid) {
         slot.weaponId = null;
-        slot.el.style.display = 'none';
+        this.setDisplay(slot.el, 'none');
         continue;
       }
       slot.weaponId = wid;
-      slot.el.style.display = 'flex';
+      this.setDisplay(slot.el, 'flex');
       const cfg = WEAPONS[wid];
-      slot.el.className = wid === snap.weapon ? 'weapon-slot active' : 'weapon-slot';
+      this.setClass(slot.el, wid === snap.weapon ? 'weapon-slot active' : 'weapon-slot');
       const displayName = snap.touchControlsActive ? MOBILE_WEAPON_LABELS[wid] : cfg.name;
-      slot.labelEl.textContent = `[${i + 1}] ${displayName}`;
-      slot.ammoEl.textContent = isEnergyOnlyWeapon(wid) ? 'EN' : String(snap.ammo[wid] ?? 0);
+      this.setText(slot.labelEl, `[${i + 1}] ${displayName}`);
+      this.setText(slot.ammoEl, isEnergyOnlyWeapon(wid) ? 'EN' : String(snap.ammo[wid] ?? 0));
     }
 
     if (snap.minimap) {
@@ -2171,10 +2595,10 @@ export class HudRenderer {
     if (snap.activeComm && !(snap.touchControlsActive && (snap.commsOpen || snap.controlledTurretLabel))) {
       const c = snap.activeComm;
       const teamCls = c.team === 'crimson_talon' ? 'crimson' : 'azure';
-      this.tacticalCommEl.className = `hud-panel hud-tactical-comm visible ${teamCls}`;
-      this.tacticalCommSpeakerEl.textContent = c.speakerName.toUpperCase();
-      this.tacticalCommRoleEl.textContent = `// ${c.role === 'player' ? 'VANGUARD' : c.role.toUpperCase()}`;
-      this.tacticalCommTextEl.textContent = `"${c.text}"`;
+      this.setClass(this.tacticalCommEl, `hud-panel hud-tactical-comm visible ${teamCls}`);
+      this.setText(this.tacticalCommSpeakerEl, c.speakerName.toUpperCase());
+      this.setText(this.tacticalCommRoleEl, `// ${c.role === 'player' ? 'VANGUARD' : c.role.toUpperCase()}`);
+      this.setText(this.tacticalCommTextEl, `"${c.text}"`);
       const nowPhase = performance.now() * 0.018;
       for (let i = 0; i < this.tacticalCommBars.length; i++) {
         const w = 0.25 + 0.75 * Math.abs(Math.sin(nowPhase + i * 0.92));
@@ -2185,7 +2609,7 @@ export class HudRenderer {
         this.tacticalCommBars[i].style.height = `${hPct}%`;
       }
     } else {
-      this.tacticalCommEl.className = 'hud-panel hud-tactical-comm';
+      this.setClass(this.tacticalCommEl, 'hud-panel hud-tactical-comm');
     }
 
     const vgsBranch = snap.vgsBranch ?? '';
@@ -2193,9 +2617,7 @@ export class HudRenderer {
       this.lastVgsBranch = vgsBranch;
       this.renderCommsMenu(vgsBranch);
     }
-    this.commsEl.className = snap.commsOpen
-      ? 'hud-panel hud-comms visible'
-      : 'hud-panel hud-comms';
+    this.setClass(this.commsEl, snap.commsOpen ? 'hud-panel hud-comms visible' : 'hud-panel hud-comms');
 
     // Event feed
     let feedSig = '';
@@ -2220,45 +2642,47 @@ export class HudRenderer {
     for (let i = 0; i < count; i++) {
       const m = snap.iffMarkers[i];
       const el = this.iffPool[i];
-      el.style.display = 'flex';
-      el.className = `iff-marker ${m.kind}`;
-      el.style.left = `${m.screenX}px`;
-      el.style.top = `${m.screenY}px`;
+      this.setDisplay(el, 'flex');
+      this.setClass(el, `iff-marker ${m.kind}`);
+      this.setLeftTop(el, `${m.screenX}px`, `${m.screenY}px`);
       const lbl = el.firstElementChild as HTMLElement;
-      lbl.textContent = `${m.label} ${Math.round(m.distance)}m`;
+      this.setText(lbl, `${m.label} ${Math.round(m.distance)}m`);
     }
     for (let i = count; i < this.iffPool.length; i++) {
-      this.iffPool[i].style.display = 'none';
+      this.setDisplay(this.iffPool[i], 'none');
     }
 
     // Compact live F3 Telemetry Overlay
     if (snap.telemetryOverlay) {
       const t = snap.telemetryOverlay;
-      this.telemetryEl.className = 'hud-panel hud-telemetry visible';
-      this.telemetryEl.textContent =
+      this.setClass(this.telemetryEl, 'hud-panel hud-telemetry visible');
+      this.setText(
+        this.telemetryEl,
         `TELEMETRY [F3]  FPS ${t.fps} (p95 ${t.frameTimeMsP95.toFixed(1)}ms) | ` +
         `DC ${t.drawCalls} | TRIS ${(t.triangles / 1000).toFixed(1)}k | ` +
         `STUT ${t.stutters33ms} | PING ${t.pingMs}ms\n` +
         `CLASS ${t.armorClass.toUpperCase()} | WPN ${t.weapon.toUpperCase()} | ` +
         `ACC ${t.accuracyPct.toFixed(0)}% | PEAK ${t.peakSpeedMs}m/s | ` +
-        `VOICE ${t.voicePlayed}/${t.voicePlayed + t.voiceSuppressed}`;
+        `VOICE ${t.voicePlayed}/${t.voicePlayed + t.voiceSuppressed}`
+      );
     } else {
-      this.telemetryEl.className = 'hud-panel hud-telemetry';
+      this.setClass(this.telemetryEl, 'hud-panel hud-telemetry');
     }
 
     // Real-time Combat Streak & Skill Medal Banner (STARCREST-113)
     if (snap.combatStreak) {
-      this.streakLabelEl.textContent = snap.combatStreak.label;
-      this.streakSubEl.textContent = snap.combatStreak.subtext ?? '';
-      this.streakBannerEl.className = `hud-streak-banner visible ${snap.combatStreak.accent}`;
+      this.setText(this.streakLabelEl, snap.combatStreak.label);
+      this.setText(this.streakSubEl, snap.combatStreak.subtext ?? '');
+      this.setClass(this.streakBannerEl, `hud-streak-banner visible ${snap.combatStreak.accent}`);
     } else {
-      this.streakBannerEl.className = 'hud-streak-banner';
+      this.setClass(this.streakBannerEl, 'hud-streak-banner');
     }
 
     // Scoreboard
-    this.scoreboardEl.className = snap.scoreboardVisible
-      ? 'hud-panel scoreboard-overlay visible'
-      : 'hud-panel scoreboard-overlay';
+    this.setClass(
+      this.scoreboardEl,
+      snap.scoreboardVisible ? 'hud-panel scoreboard-overlay visible' : 'hud-panel scoreboard-overlay'
+    );
     if (snap.scoreboardVisible) {
       const showPing = snap.net?.mode === 'multiplayer';
       let sbSig = `${showPing ? 'mp' : 'sp'}:`;

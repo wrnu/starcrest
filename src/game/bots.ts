@@ -655,6 +655,7 @@ export function computeBotInput(
   let dropMine = false;
   let repairTargetPos: Vec3 | null = null;
   let siegeTargetPos: Vec3 | null = null;
+  let siegeStructureId: string | undefined;
   let flagPassAimTarget: Vec3 | null = null;
 
   // Use Field Repair Kit ([H]) when wounded below 45% HP
@@ -666,14 +667,29 @@ export function computeBotInput(
   const ownSys = baseSystems?.teams[ownTeam];
   const enemySys = baseSystems?.teams[enemyTeam];
 
+  const getInventoryStationStandPoint = (pos: Vec3): Vec3 => ({
+    x: pos.x + (pos.x < 0 ? 1.0 : -1.0),
+    y: pos.y,
+    z: pos.z,
+  });
+  const getGeneratorRepairStandPoint = (genPos: Vec3): Vec3 => ({
+    x: genPos.x + flankSign * 3.8,
+    y: genPos.y,
+    z: genPos.z - zSign * 4.2,
+  });
+  const getTurretRepairStandPoint = (turPos: Vec3): Vec3 => {
+    const dx = bot.pos.x - turPos.x;
+    const dz = bot.pos.z - turPos.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 0.1) {
+      return { x: turPos.x + (dx / len) * 3.2, y: turPos.y, z: turPos.z + (dz / len) * 3.2 };
+    }
+    return { x: turPos.x + flankSign * 3.2, y: turPos.y, z: turPos.z - zSign * 3.2 };
+  };
+
   // Check if home inventory terminal is powered and nearby when wounded or low ammo
   // Target the open front standing bay (+1.0m toward room interior) so bots step cleanly onto the pad.
-  const homeTerminalRaw = map.bases[ownTeam].inventoryStations[0];
-  const homeTerminal: Vec3 = {
-    x: homeTerminalRaw.x + (homeTerminalRaw.x < 0 ? 1.0 : -1.0),
-    y: homeTerminalRaw.y,
-    z: homeTerminalRaw.z,
-  };
+  const homeTerminal = getInventoryStationStandPoint(map.bases[ownTeam].inventoryStations[0]);
   const distToHomePad = Math.hypot(homeTerminal.x - bot.pos.x, homeTerminal.z - bot.pos.z);
   const homePowered = ownSys ? ownSys.generator.online : true;
   const lowAmmo = !isEnergyOnlyWeapon(bot.loadoutSlots[0]) && bot.ammo[bot.loadoutSlots[0]] <= 2;
@@ -723,14 +739,34 @@ export function computeBotInput(
   };
 
   // Engineer defender prioritizes repairing damaged friendly Generator / Turrets / Indoor Terminals!
-  const damagedOwnStructure: Vec3 | null =
-    bot.pack === 'repair' && ownSys && !isCarryingFlag && (bot.role === 'defender' || teamOrder?.kind === 'repair_gen')
-      ? ownSys.generator.health < ownSys.generator.maxHealth * (teamOrder?.kind === 'repair_gen' ? 0.99 : 0.92)
-        ? ownSys.generator.pos
-        : ownSys.turrets.find((t) => t.health < t.maxHealth * 0.85)?.pos ??
-          ownSys.terminals.find((tm) => tm.health < tm.maxHealth * 0.85)?.pos ??
-          null
-      : null;
+  let damagedOwnStructure: { navPos: Vec3; repairPos: Vec3; indoor: boolean } | null = null;
+  if (bot.pack === 'repair' && ownSys && !isCarryingFlag && (bot.role === 'defender' || teamOrder?.kind === 'repair_gen')) {
+    if (ownSys.generator.health < ownSys.generator.maxHealth * (teamOrder?.kind === 'repair_gen' ? 0.99 : 0.92)) {
+      damagedOwnStructure = {
+        navPos: getGeneratorRepairStandPoint(ownSys.generator.pos),
+        repairPos: ownSys.generator.pos,
+        indoor: true,
+      };
+    } else {
+      const dmgTur = ownSys.turrets.find((t) => t.health < t.maxHealth * 0.85);
+      if (dmgTur) {
+        damagedOwnStructure = {
+          navPos: getTurretRepairStandPoint(dmgTur.pos),
+          repairPos: dmgTur.pos,
+          indoor: Boolean(dmgTur.indoor),
+        };
+      } else {
+        const dmgTerm = ownSys.terminals.find((tm) => tm.health < tm.maxHealth * 0.85);
+        if (dmgTerm) {
+          damagedOwnStructure = {
+            navPos: getInventoryStationStandPoint(dmgTerm.pos),
+            repairPos: dmgTerm.pos,
+            indoor: true,
+          };
+        }
+      }
+    }
+  }
 
   // Responsive Squad Orders from [V] Quick-Comms & [O] Command Circuit
   let orderTarget: Vec3 | null = null;
@@ -746,7 +782,7 @@ export function computeBotInput(
       };
       orderPrecise = true;
     } else if (teamOrder.kind === 'repair_gen' && bot.pack === 'repair' && ownSys) {
-      const routed = routeIntoBunker(ownTeam, ownSys.generator.pos);
+      const routed = routeIntoBunker(ownTeam, getGeneratorRepairStandPoint(ownSys.generator.pos));
       orderTarget = routed.wp;
       orderPrecise = true;
       if (routed.inside && ownSys.generator.health < ownSys.generator.maxHealth) {
@@ -759,6 +795,7 @@ export function computeBotInput(
       orderTarget = routed.wp;
       if (routed.inside) {
         siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+        siegeStructureId = enemySys.generator.id;
       }
       orderPrecise = Math.hypot(orderTarget.x - bot.pos.x, orderTarget.z - bot.pos.z) < 55;
     } else if (teamOrder.kind === 'attack_base' && (bot.role === 'raider' || bot.role === 'capper')) {
@@ -794,11 +831,11 @@ export function computeBotInput(
     navTarget = routeIntoBunker(ownTeam, homeTerminal).wp;
     isPreciseObjective = true;
   } else if (damagedOwnStructure) {
-    const routed = routeIntoBunker(ownTeam, damagedOwnStructure);
+    const routed = routeIntoBunker(ownTeam, damagedOwnStructure.navPos);
     navTarget = routed.wp;
     isPreciseObjective = true;
-    if (routed.inside) {
-      repairTargetPos = damagedOwnStructure;
+    if (routed.inside || !damagedOwnStructure.indoor) {
+      repairTargetPos = damagedOwnStructure.repairPos;
     }
   } else if (isCarryingFlag) {
     const route = getCapperRoute(ownTeam, flankSign, true, map);
@@ -883,6 +920,7 @@ export function computeBotInput(
       navTarget = routed.wp;
       if (routed.inside) {
         siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+        siegeStructureId = enemySys.generator.id;
       }
       isPreciseObjective = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z) < 55;
     } else {
@@ -943,8 +981,9 @@ export function computeBotInput(
       if (!dep.active || dep.team === ownTeam) continue;
       const d = Math.hypot(dep.pos.x - bot.pos.x, dep.pos.y - bot.pos.y, dep.pos.z - bot.pos.z);
       const depAim: Vec3 = { x: dep.pos.x, y: dep.pos.y + 0.9, z: dep.pos.z };
-      if (d < 65 && hasLineOfSightSegment(botEye, depAim, colliders, map, bot.team, activeFF)) {
+      if (d < 65 && hasLineOfSightSegment(botEye, depAim, colliders, map, bot.team, activeFF, dep.id)) {
         siegeTargetPos = depAim;
+        siegeStructureId = dep.id;
         break;
       }
     }
@@ -984,7 +1023,7 @@ export function computeBotInput(
     isElevatedStand = targetCp.pos.y > map.getHeight(targetCp.pos.x, targetCp.pos.z) + 2;
   } else if (activeMode === 'dnd' && baseSystems) {
     if (bot.role === 'defender' && ownSys && (!ownSys.generator.online || ownSys.generator.health < ownSys.generator.maxHealth * 0.75)) {
-      const routed = routeIntoBunker(ownTeam, ownSys.generator.pos);
+      const routed = routeIntoBunker(ownTeam, getGeneratorRepairStandPoint(ownSys.generator.pos));
       navTarget = routed.wp;
       if (routed.inside) {
         repairTargetPos = ownSys.generator.pos;
@@ -998,12 +1037,17 @@ export function computeBotInput(
         navTarget = routed.wp;
         if (routed.inside) {
           siegeTargetPos = { x: gen.x, y: gen.y + 2.0, z: gen.z };
+          siegeStructureId = enemySys.generator.id;
         }
         isPreciseObjective = Math.hypot(navTarget.x - bot.pos.x, navTarget.z - bot.pos.z) < 55;
       } else {
+        const liveTur = enemySys.turrets.find((t) => t.online);
         const targetStruct = enemySys.radar.online
           ? enemySys.radar.pos
-          : enemySys.turrets.find((t) => t.online)?.pos ?? enemySys.generator.pos;
+          : liveTur?.pos ?? enemySys.generator.pos;
+        siegeStructureId = enemySys.radar.online
+          ? enemySys.radar.id
+          : liveTur?.id ?? enemySys.generator.id;
         navTarget = targetStruct;
         siegeTargetPos = { x: targetStruct.x, y: targetStruct.y + 1.4, z: targetStruct.z };
         isPreciseObjective = false;
@@ -1306,7 +1350,7 @@ export function computeBotInput(
         desiredYaw = Math.atan2(-dx, -dz);
         desiredPitch = Math.max(-0.9, Math.min(0.9, Math.atan2(dy, Math.hypot(dx, dz) || 0.1)));
 
-        const hasDirectLos = hasLineOfSightSegment(botEye, siegeTargetPos, colliders, map, bot.team, activeFF);
+        const hasDirectLos = hasLineOfSightSegment(botEye, siegeTargetPos, colliders, map, bot.team, activeFF, siegeStructureId);
         let canIndirectMortar = false;
         if (!hasDirectLos && bot.weapon === 'mortar' && !botInsideBunker && sDist >= 32 && sDist <= 135) {
           const cosP = Math.cos(desiredPitch);

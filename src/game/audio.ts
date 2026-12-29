@@ -307,6 +307,16 @@ function setAudioParamSmooth(param: AudioParam | undefined, val: number, now: nu
   param.setTargetAtTime(val, now, tc);
 }
 
+/**
+ * Selects the biome-accurate looping SoundKey for nearby bots & remote MP players.
+ */
+export function selectRemoteMovementSoundKey(jetting: boolean, surface: SurfaceType): SoundKey {
+  if (jetting) return 'jet_loop';
+  if (surface === 'metal') return 'ski_metal_loop';
+  if (surface === 'rock') return 'ski_rock_loop';
+  return 'ski_snow_loop';
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private bank: SoundBank | null = null;
@@ -1621,7 +1631,8 @@ export class SoundEngine {
     flags: Record<Team, FlagState>,
     repairPads: readonly Vec3[],
     playerId: string,
-    playerTeam: Team
+    playerTeam: Team,
+    resolveSurface?: (pos: Vec3) => SurfaceType
   ): void {
     if (!this.ctx || !this.bank || this.paused || this.hidden || this.muted) {
       return;
@@ -1701,7 +1712,8 @@ export class SoundEngine {
       const cand = this.botCandidates[i];
       if (cand) {
         const a = cand.actor;
-        const key: SoundKey = a.jetting ? 'jet_loop' : 'ski_snow_loop';
+        const surface: SurfaceType = !a.jetting && resolveSurface ? resolveSurface(a.pos) : 'snow';
+        const key: SoundKey = selectRemoteMovementSoundKey(a.jetting, surface);
         const spd = Math.hypot(a.vel.x, a.vel.y, a.vel.z);
         const gain = a.jetting ? 0.34 : clamp(spd / 55, 0.08, 0.28);
         this.bindLoopSlot(this.botLoops[i], key, a.pos, a.vel, gain, 75);

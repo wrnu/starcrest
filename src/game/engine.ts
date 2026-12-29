@@ -59,7 +59,7 @@ import {
   WEAPON_ORDER,
   WEAPONS,
 } from './config';
-import { DEPLOYABLES, packToDeployableKind, syncDeployableInvColliders } from './deployables';
+import { DEPLOYABLES, packToDeployableKind, syncDeployableColliders } from './deployables';
 import {
   createCtfState,
   getEnemyTeam,
@@ -432,6 +432,9 @@ export class GameEngine {
   private repairMoteAccum = 0;
   private playerHealing = false;
 
+  private readonly resolveAudioSurface = (pos: Vec3) =>
+    getSurfaceType(pos, this.world.colliders, this.activeMap);
+
   // Reusable camera basis scratch vectors for 3D AudioListener sync
   private readonly tmpCamFwd = new THREE.Vector3();
   private readonly tmpCamUp = new THREE.Vector3();
@@ -476,6 +479,7 @@ export class GameEngine {
       onCloseChat: () => this.closeChat(),
       onSpawnVehicle: (kind: VehicleKind) => this.spawnVehicleAction(kind),
       onCloseVehiclePad: () => this.closeVehiclePadMenu(),
+      onTerminalUiTick: () => this.sound.playDiscusReady(),
     });
     const touchRoot =
       typeof document !== 'undefined' ? document.getElementById('touch-controls-root') : null;
@@ -1235,7 +1239,7 @@ export class GameEngine {
     this.pendingMpLoadout = null;
     this.lastSyncedTacticalRefs = {};
     this.deployables = [];
-    syncDeployableInvColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
+    syncDeployableColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
     this.speedDemonAwarded = false;
     this.baseAttackCheckAccum = 0;
     this.accumulator = 0;
@@ -1593,6 +1597,22 @@ export class GameEngine {
           this.paused = false;
           this.lastServerTick = 0;
         }
+        // Unconditionally flush tactical deployables & dynamic colliders on every rejoin/rematch
+        // (even same-map/same-mode reconnects where arenaChanged === false && !this.matchOver).
+        this.deployables = [];
+        this.mines = [];
+        this.beacons = [];
+        this.droppedPacks = [];
+        this.lastSyncedTacticalRefs = {};
+        syncDeployableColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
+        this.world.syncTacticalObjects(
+          this.mines,
+          this.beacons,
+          this.deployables,
+          this.droppedPacks,
+          this.paintedTargets,
+          0
+        );
         this.localSpectating = Boolean(payload.isSpectator || !payload.localActorId);
         this.localPlayerId = payload.localActorId ?? '__spectator__';
         this.localSlotId = payload.localSlotId;
@@ -2128,7 +2148,7 @@ export class GameEngine {
         targetId: null,
         active: d.health > 0,
       }));
-      syncDeployableInvColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
+      syncDeployableColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
     }
     if (snap.droppedPacks && snap.droppedPacks !== this.lastSyncedTacticalRefs.droppedPacks) {
       this.lastSyncedTacticalRefs.droppedPacks = snap.droppedPacks;
@@ -3016,6 +3036,30 @@ export class GameEngine {
       // Skip death killcam early with Jump/Ski key
       if (!this.player.alive && this.killcamTimer > 0 && e.code === kb.jumpSki) {
         this.killcamTimer = 0;
+        return;
+      }
+
+      if (this.terminalMenuOpen) {
+        if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+          e.preventDefault();
+          this.hud.applyTerminalLoadout();
+          return;
+        }
+        if (
+          e.code === 'Digit1' ||
+          e.code === 'Digit2' ||
+          e.code === 'Digit3' ||
+          e.code === 'Digit4' ||
+          e.code === 'Digit5'
+        ) {
+          e.preventDefault();
+          this.hud.selectTerminalHardpoint(Number(e.code.slice(5)) - 1);
+          return;
+        }
+        if (e.code === kb.interact) {
+          this.closeTerminalMenu();
+          return;
+        }
         return;
       }
 
@@ -4484,7 +4528,7 @@ export class GameEngine {
       this.mines = this.sim.mines;
       this.beacons = this.sim.beacons;
       this.deployables = this.sim.deployables;
-      syncDeployableInvColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
+      syncDeployableColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
       this.droppedPacks = this.sim.droppedPacks;
       this.paintedTargets = this.sim.paintedTargets;
       this.teamOrders = this.sim.teamOrders;
@@ -4757,7 +4801,8 @@ export class GameEngine {
       this.ctf.flags,
       this.activeRepairPads,
       this.localPlayerId,
-      this.player.team
+      this.player.team,
+      this.resolveAudioSurface
     );
 
     this.world.updateSunShadowFocus(this.player.pos);

@@ -148,13 +148,8 @@ function makeDefaultSurfaceFn(
     if (biome === 'alpine') {
       return h > 10.5 ? 'snow' : 'grass';
     }
-    if (biome === 'canyon') {
-      return h > 16 ? 'rock' : 'grass';
-    }
-    if (biome === 'caldera') {
-      return h > 14 ? 'rock' : 'grass';
-    }
-    return h > 22 ? 'rock' : 'grass';
+    // Non-alpine biomes (Skybridge basalt, Sunscorch sandstone, Starfall obsidian) are rock terrain throughout
+    return 'rock';
   };
 }
 
@@ -416,7 +411,7 @@ const getSkybridgeNormal = makeNormalFn(getSkybridgeHeight);
 const skybridgeBases = createBaseLayoutForMap(SKYBRIDGE_BASE_Z, SKYBRIDGE_BASE_Y);
 
 function createSkybridgeColliders(): WorldColliders {
-  const colliders = createBaseCollidersForBases(skybridgeBases, { x: 0, y: SKYBRIDGE_DECK_Y, z: 0 });
+  const colliders = createBaseCollidersForBases(skybridgeBases, { x: 0, y: SKYBRIDGE_DECK_Y, z: 0 }, true);
 
   // Main elevated Skybridge deck (top y = 26.0, solid underpass ceiling y = 24.4)
   colliders.boxes.push({

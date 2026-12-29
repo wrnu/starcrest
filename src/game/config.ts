@@ -247,7 +247,8 @@ export function appendInventoryStationColliders(
 
 export function createBaseCollidersForBases(
   bases: Record<Team, BaseLayoutConfig>,
-  midfieldStation: Vec3 = MIDFIELD_STATION
+  midfieldStation: Vec3 = MIDFIELD_STATION,
+  hasSkybridge = false
 ): WorldColliders {
   const colliders: WorldColliders = { boxes: [], ramps: [] };
   const teams: Team[] = ['crimson_talon', 'azure_spire'];
@@ -399,6 +400,72 @@ export function createBaseCollidersForBases(
         baseY
       );
     }
+
+    // Solid Base Tokamak Generator (core pedestal + upper crown spire, tagged with structureId)
+    const gen = cfg.generator;
+    colliders.boxes.push(
+      {
+        id: `${team}_gen_core`,
+        minX: gen.x - 2.25,
+        maxX: gen.x + 2.25,
+        minY: baseY,
+        maxY: baseY + 4.9,
+        minZ: gen.z - 2.25,
+        maxZ: gen.z + 2.25,
+        structureId: `${team}_generator`,
+      },
+      {
+        id: `${team}_gen_crown`,
+        minX: gen.x - 1.05,
+        maxX: gen.x + 1.05,
+        minY: baseY + 4.9,
+        maxY: baseY + 5.85,
+        minZ: gen.z - 1.05,
+        maxZ: gen.z + 1.05,
+        structureId: `${team}_generator`,
+      }
+    );
+
+    // Solid Watchtower (i=0,1) & Indoor Ceiling (i=2) Auto-Defense Turrets
+    for (let i = 0; i < cfg.turrets.length; i++) {
+      const tur = cfg.turrets[i];
+      if (i < 2) {
+        colliders.boxes.push({
+          id: `${team}_turret_box_${i}`,
+          minX: tur.x - 1.25,
+          maxX: tur.x + 1.25,
+          minY: tur.y,
+          maxY: tur.y + 2.15,
+          minZ: tur.z - 1.25,
+          maxZ: tur.z + 1.25,
+          structureId: `${team}_turret_${i}`,
+        });
+      } else {
+        colliders.boxes.push({
+          id: `${team}_turret_box_${i}`,
+          minX: tur.x - 0.88,
+          maxX: tur.x + 0.88,
+          minY: tur.y - 0.72,
+          maxY: tur.y + 0.45,
+          minZ: tur.z - 0.88,
+          maxZ: tur.z + 0.88,
+          structureId: `${team}_turret_${i}`,
+        });
+      }
+    }
+
+    // Solid Bunker Rooftop Radar Array mast/dish housing
+    const rad = cfg.radarSensor;
+    colliders.boxes.push({
+      id: `${team}_radar_box`,
+      minX: rad.x - 1.15,
+      maxX: rad.x + 1.15,
+      minY: rad.y,
+      maxY: rad.y + 2.4,
+      minZ: rad.z - 1.15,
+      maxZ: rad.z + 1.15,
+      structureId: `${team}_radar`,
+    });
   }
 
   // Solid Midfield Outpost Inventory Station kiosk (open front bay faces +Z)
@@ -410,6 +477,59 @@ export function createBaseCollidersForBases(
     'midfield_terminal',
     midfieldStation.y
   );
+
+  // Solid Midfield Outpost architecture: 4 corner support pillars, overhead gull-wing canopy,
+  // control switch pylon, and Heavy Mortar Turret (leaving wide open 4-way ski/walk bays)
+  const midY = midfieldStation.y;
+  let pillarIdx = 0;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const px = midfieldStation.x + sx * 3.5;
+      const pz = midfieldStation.z + sz * 3.5;
+      colliders.boxes.push({
+        id: `midfield_pillar_${pillarIdx++}`,
+        minX: px - 0.72,
+        maxX: px + 0.72,
+        minY: midY,
+        maxY: midY + 4.25,
+        minZ: pz - 0.72,
+        maxZ: pz + 0.72,
+      });
+    }
+  }
+  colliders.boxes.push(
+    {
+      id: 'midfield_canopy',
+      minX: midfieldStation.x - 4.85,
+      maxX: midfieldStation.x + 4.85,
+      minY: midY + 3.95,
+      maxY: midY + 5.05,
+      minZ: midfieldStation.z - 4.4,
+      maxZ: midfieldStation.z + 4.4,
+    },
+    {
+      id: 'midfield_switch_pylon',
+      minX: midfieldStation.x - 0.68,
+      maxX: midfieldStation.x + 0.68,
+      minY: midY,
+      maxY: midY + 2.25,
+      minZ: midfieldStation.z + 3.4 - 0.68,
+      maxZ: midfieldStation.z + 3.4 + 0.68,
+    }
+  );
+  const outTurPos = hasSkybridge
+    ? { x: midfieldStation.x + 5.6, y: midY + 0.1, z: midfieldStation.z - 4.2 }
+    : { x: midfieldStation.x, y: midY + 5.1, z: midfieldStation.z - 2.4 };
+  colliders.boxes.push({
+    id: 'midfield_turret_box',
+    minX: outTurPos.x - 1.25,
+    maxX: outTurPos.x + 1.25,
+    minY: outTurPos.y,
+    maxY: outTurPos.y + 2.15,
+    minZ: outTurPos.z - 1.25,
+    maxZ: outTurPos.z + 1.25,
+    structureId: 'midfield_turret',
+  });
 
   return colliders;
 }

@@ -4,29 +4,36 @@
 
 ---
 
-## Core Features (v15)
+## Core Features (v17.2)
 
-- **Authentic Tap-to-Ski Momentum Physics:** Press **`Space`** to jump and **tap `Space` repeatedly on landing** to ski down slopes with zero-friction momentum preservation, jetpack carving (`RMB` / `Shift`), and 50% weapon velocity inheritance.
-- **3 Distinct Maps & Biomes:**
+- **Authentic Tap-to-Ski Momentum Physics:** Press **`Space`** to jump and **tap `Space` repeatedly on landing** to ski down slopes with zero-friction momentum preservation, jetpack carving (`RMB` / `Shift`), biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
+- **4 Distinct Maps & Biomes:**
   - **Mistfall Valley** — High-altitude alpine snow peaks, glacial ski bowls, and twin fortified mountain bases.
   - **Skybridge Canyon** — Twilight volcanic basalt monoliths, elevated central skybridge span, and sheer gorge runs (zero snow).
   - **Sunscorch Basin** — Arid red-rock sandstone mesas, ochre arroyo bowls, and high-visibility desert sightlines (zero snow).
-- **6 Classic Game Modes + Sudden Death Overtime:**
+  - **Starfall Caldera** — Volcanic obsidian rollercoaster ski bowl with twin half-pipe capper chutes, glowing 2-octave magma veins, and rising ember plumes.
+- **6 Classic Game Modes + Sudden Death Overtime + Ski Time-Trial PB Ghost:**
   - **Capture the Flag (CTF)**, **Capture & Hold (C&H)**, **Defend & Destroy (D&D)**, **Rabbit**, **Deathmatch (FFA)**, and **Ski Time-Trial**.
+  - **Ski Time-Trial PB Ghost Runner:** 10Hz holographic Personal Best / Gold-Par ghost racer, live per-gate `±0.00s` split deltas, and a 3D next-gate chevron beacon.
   - Tied CTF, C&H, and D&D matches at `0:00` automatically enter **120-second Sudden Death Overtime** (next score wins immediately), synchronized over `Protocol v5`.
+- **Multiplayer Post-Match Map & Mode Voting + Upgraded Room Browser:**
+  - Authoritative Node/WebSocket server (`Protocol v5`) with seamless in-room map/mode rotation after post-match voting, late-join sync, and live room cards in the Multiplayer Lobby.
+- **AAA Brutalist Architecture, 1K PBR Materials & Diegetic In-Game Armory Terminal:**
+  - Sculpted brutalist bases, PBR armor/weapon/vehicle liveries with `[I]` **Weapon Inspect**, and **solid physical colliders** across base Inventory Stations, Tokamak Generators, Watchtower/Indoor/Midfield Turrets, Bunker Radar, Midfield Outpost, and field Deployables.
+  - **Diegetic Exo-Suit Armory Terminal (`[E]`):** Chamfered holographic military HUD featuring live per-class SVG chassis schematics, segmented telemetry bars, 5 Quick-Rig presets, 8 Pack tiles with SVG glyphs, interactive Weapon Hardpoint Rack (`[1–5]`), clickable SVG Ordnance Matrix, and `[Enter]` instant equip.
 - **3 Exo-Trooper Armor Classes & 9 Sculpted Weapons:**
-  - **Strider (Light)**, **Vanguard (Medium)**, and **Juggernaut (Heavy)** with distinct sculpted silhouettes, team-colored **1P Armored Gauntlets**, and 3-class loadout customization at Inventory Terminals.
+  - **Strider (Light)**, **Vanguard (Medium)**, and **Juggernaut (Heavy)** with distinct sculpted silhouettes, team-colored **1P Armored Gauntlets**, and 3/4/5-slot loadout customization.
   - **Arc Discus**, **Chaingun**, **Grenade Launcher**, **Laser Rifle**, **Fusion Mortar**, **Plasma Gun**, **ELF Projector**, **Ricochet Blaster**, and **Targeting Laser** (plus optical zoom scope `[Z]`, ballistic lead caret, and Mortar arc hints).
 - **Tactical Packs, Deployables & Base Warfare:**
-  - **6 Tactical Packs:** Energy, Shield, Repair, Ammo Pack, Sensor Jammer (active ECM stealth), and Field Deployables (Deployable Turret, Remote Inventory Station, Pulse Sensor).
+  - **8 Tactical Packs:** Energy, Shield, Repair, Ammo Pack, Sensor Jammer (active ECM stealth), and Field Deployables (Deployable Turret, Remote Inventory Station, Pulse Sensor).
   - **Proximity Mines (`[X]`)**, **Homing/Waypoint Beacons (`[B]`)**, **Belt Grenades (`[G]`)**, **Repair Kits (`[H]`)**, and **Flag Passing (`[F]`)**.
   - **Fortified Indoor Bases & Midfield Outpost:** Destructible Base Generators, Armory Force Fields, Inventory Terminals, Base Vehicle Pads, 4 distinct Turret Archetypes (Watchtower Rocket Homing, Watchtower Plasma, Indoor Ricochet Blaster, Outpost Ballistic Mortar), and **Command Circuit (`[O]`)** remote turret piloting & team orders.
 - **Aerial Dropships (`[E]` at Vehicle Pad):**
   - Flyable **Shrike Scout** (1-seat interceptor), **Valkyrie LPC** (3-seat troop dropship), and **Goliath HPC** (5-seat gunship carrier) with continuous `[Space]` hover-climb, boost thrusters, and seat boarding/eject.
-- **Combat Feedback & Controls:**
-  - **Homing Missile Lock (`⚠ MISSILE LOCK`)** HUD + cockpit radar chirp, friendly Force-Field pass shimmer, momentum-preserving death ragdoll + Killcam, post-match Accolades, full Keybind remapping, **Hardware Gamepad** (with rumble), and **Mobile Touch Controls**.
+- **Combat Feedback, Streak Medals & Controls:**
+  - Real-time **Combat Streak & Skill Medal Banners** (Killing Spree, Airshot Ace, Blue-Plate Special), **Homing Missile Lock (`⚠ MISSILE LOCK`)** HUD + cockpit radar chirp, friendly Force-Field pass shimmer, momentum-preserving death ragdoll + Killcam, post-match Accolades, full Keybind remapping, **Hardware Gamepad** (with rumble), and **Mobile Touch Controls**.
 - **Studio Neural Audio & Dynamic Music:**
-  - 68-key Stable Audio 3 neural SFX & loop bank + deterministic offline Web Audio procedural fallback, 3D HRTF spatialization with Doppler & canyon reverb, continuous dropship `vehicle_hover_loop`, biome-tuned wind beds, spoken `[V]` quick-comms voice pack, and dynamic **Menu / Overtime / Victory / Defeat** music with persisted volume controls.
+  - 68-key Stable Audio 3 neural SFX & loop bank + deterministic offline Web Audio procedural fallback, 3D HRTF spatialization with Doppler & canyon reverb, biome-accurate local & remote/bot ski surface foley (`snow` / `rock` / `metal`), continuous dropship `vehicle_hover_loop`, biome-tuned wind beds, spoken `[V]` quick-comms voice pack, and dynamic **Menu / Overtime / Victory / Defeat** music with persisted volume controls.
 
 ---
 
@@ -39,9 +46,11 @@
 | Jetpack / Vehicle Boost | `RMB` or `Shift` | `LT` |
 | Fire Weapon | `LMB` | `RT` |
 | Weapons (9 Total) | `1`–`5` or Mouse Wheel | `Y` |
+| Weapon Inspect | `I` | — |
 | Activate Pack / Belt Grenade | `Q` / `G` | `B` / `RB` |
 | Mine / Beacon / Repair Kit | `X` / `B` / `H` | D-Pad |
 | Interact (Terminal / Vehicle / Outpost) | `E` | `X` |
+| Terminal Quick-Equip / Hardpoint Select | `Enter` / `1`–`5` (in Armory) | `A` / D-Pad |
 | Command Circuit / Optical Scope | `O` / `Z` | `View` / `RS` |
 | Pass Flag / 1P-3P Cam / Chat | `F` / `C` / `T` | `X` |
 | Radio Comms / Respawn / Scoreboard | `V` / `K` / `Tab` | D-Pad / `View` |
