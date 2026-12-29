@@ -2236,6 +2236,8 @@ export class GameEngine {
     this.scoreboardVisible = false;
     this.terminalMenuOpen = false;
     this.commandCircuitOpen = false;
+    this.vehiclePadMenuOpen = false;
+    this.resetScopeZoom();
     this.repairBeamActiveTimer = 0;
     this.sound.updateRepairBeamAudio(false);
     this.world.cancelWeaponInspect();

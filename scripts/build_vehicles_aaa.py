@@ -108,27 +108,29 @@ def _load_img(path, cspace="sRGB"):
 
 def make_aero_source_mat(
     name,
-    base_rgb=(0.14, 0.17, 0.21),
-    edge_rgb=(0.68, 0.72, 0.78),
-    metallic=0.18,
-    rough_base=0.52,
-    rough_var=0.09,
-    bevel_radius=0.026,
-    edge_wear=0.62,
-    cc0_id="painted_metal_shutter",
-    cc0_tile=(0.9, 0.9, 0.9),
-    panel_scale=1.35,
+    base_rgb=(0.11, 0.135, 0.165),
+    edge_rgb=(0.66, 0.71, 0.78),
+    metallic=0.22,
+    rough_base=0.48,
+    rough_var=0.07,
+    bevel_radius=0.022,
+    edge_wear=0.52,
+    cc0_id="blue_metal_plate",
+    cc0_tile=(2.2, 2.2, 2.2),
+    panel_scale=1.45,
     soot_tail_y=-1.4,
-    soot_strength=0.32,
-    bump_strength=0.22,
+    soot_strength=0.30,
+    bump_strength=0.68,
+    micro_bump=0.08,
     is_faction=False,
 ):
     """
-    Starcrest v16.1 Military Aerospace PBR Shader:
-      - Matte-satin military composite airframe (metallic 0.14-0.24, roughness 0.44-0.60)
-      - Real CC0 Poly Haven Diffuse + Normal + ARM grit/scratches
-      - Crisp 2-axis recessed aircraft panel seams + flush rivet micro-variation
-      - Directional rear exhaust soot streaks + Cycles Bevel bare-titanium leading-edge wear
+    Starcrest v16.1 R2 Military Aerospace PBR Shader:
+      - True 3D Triplanar aircraft panel seams (XY/YZ/XZ blended by abs(Normal)^6 -> zero side-wall stretching)
+      - Flush aerospace rivet rows masked cleanly along panel seam borders
+      - True geometric curvature edge wear via Distance(Geometry.Normal, Bevel.Normal) (ZERO coarse-mesh Pointiness bleed!)
+      - Crisp matte-satin military composite finish with subtle fine brushed-alloy micro-grain (ZERO low-freq cloud bump!)
+      - Directional rear exhaust soot streaks toward -Y tail
     """
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
@@ -141,107 +143,218 @@ def make_aero_source_mat(
     links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
     tc = nodes.new("ShaderNodeTexCoord")
+    geom = nodes.new("ShaderNodeNewGeometry")
+
     mp = nodes.new("ShaderNodeMapping")
     mp.inputs["Scale"].default_value = cc0_tile
     links.new(tc.outputs["Object"], mp.inputs["Vector"])
 
-    # Macro paint tonal variation & subtle airflow streaking along fuselage Y
+    # Subtle aerodynamic airflow tonal variation (color/roughness ONLY — never in normal bump!)
     streak_mp = nodes.new("ShaderNodeMapping")
-    streak_mp.inputs["Scale"].default_value = (2.6, 0.45, 2.2)
+    streak_mp.inputs["Scale"].default_value = (2.4, 0.55, 2.2)
     links.new(tc.outputs["Object"], streak_mp.inputs["Vector"])
     noise_streak = nodes.new("ShaderNodeTexNoise")
-    noise_streak.inputs["Scale"].default_value = 3.8
-    noise_streak.inputs["Detail"].default_value = 7.0
-    noise_streak.inputs["Roughness"].default_value = 0.66
+    noise_streak.inputs["Scale"].default_value = 3.2
+    noise_streak.inputs["Detail"].default_value = 6.0
+    noise_streak.inputs["Roughness"].default_value = 0.62
     links.new(streak_mp.outputs["Vector"], noise_streak.inputs["Vector"])
 
-    # Crisp 2-axis geometric aircraft hull panel seams (replaces blurry Wave!)
-    brick = nodes.new("ShaderNodeTexBrick")
-    brick.offset = 0.5
-    brick.offset_frequency = 2
-    brick.squash = 1.0
-    brick.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
-    brick.inputs["Color2"].default_value = (0.91, 0.92, 0.94, 1.0)
-    brick.inputs["Mortar"].default_value = (0.14, 0.16, 0.19, 1.0)
-    brick.inputs["Scale"].default_value = panel_scale
-    brick.inputs["Mortar Size"].default_value = 0.015
-    brick.inputs["Mortar Smooth"].default_value = 0.15
-    brick.inputs["Brick Width"].default_value = 0.85
-    brick.inputs["Row Height"].default_value = 0.52
-    links.new(tc.outputs["Object"], brick.inputs["Vector"])
+    # High-frequency micro-chipping / brushed metal scratch noise
+    noise_chip = nodes.new("ShaderNodeTexNoise")
+    noise_chip.inputs["Scale"].default_value = 26.0
+    noise_chip.inputs["Detail"].default_value = 8.0
+    noise_chip.inputs["Roughness"].default_value = 0.68
+    links.new(tc.outputs["Object"], noise_chip.inputs["Vector"])
 
-    # Subtle flush-rivet micro-dots along panel grid
+    # --- True 3D Triplanar Blending Weights from abs(Normal)^6 ---
+    sep_n = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(geom.outputs["Normal"], sep_n.inputs["Vector"])
+
+    def _axis_pow(sock):
+        ab = nodes.new("ShaderNodeMath")
+        ab.operation = "ABSOLUTE"
+        links.new(sock, ab.inputs[0])
+        pw = nodes.new("ShaderNodeMath")
+        pw.operation = "POWER"
+        pw.inputs[1].default_value = 6.0
+        links.new(ab.outputs["Value"], pw.inputs[0])
+        return pw.outputs["Value"]
+
+    px = _axis_pow(sep_n.outputs["X"])
+    py = _axis_pow(sep_n.outputs["Y"])
+    pz = _axis_pow(sep_n.outputs["Z"])
+
+    sum_xy = nodes.new("ShaderNodeMath"); sum_xy.operation = "ADD"
+    links.new(px, sum_xy.inputs[0]); links.new(py, sum_xy.inputs[1])
+    sum_xyz = nodes.new("ShaderNodeMath"); sum_xyz.operation = "ADD"
+    links.new(sum_xy.outputs["Value"], sum_xyz.inputs[0]); links.new(pz, sum_xyz.inputs[1])
+    sum_safe = nodes.new("ShaderNodeMath"); sum_safe.operation = "MAXIMUM"
+    sum_safe.inputs[1].default_value = 0.0001
+    links.new(sum_xyz.outputs["Value"], sum_safe.inputs[0])
+
+    def _div(num):
+        d = nodes.new("ShaderNodeMath"); d.operation = "DIVIDE"
+        links.new(num, d.inputs[0]); links.new(sum_safe.outputs["Value"], d.inputs[1])
+        return d.outputs["Value"]
+
+    wx, wy, wz = _div(px), _div(py), _div(pz)
+
+    sep_o = nodes.new("ShaderNodeSeparateXYZ")
+    links.new(tc.outputs["Object"], sep_o.inputs["Vector"])
+
+    def _plane_vec(sa, sb):
+        c = nodes.new("ShaderNodeCombineXYZ")
+        links.new(sa, c.inputs["X"])
+        links.new(sb, c.inputs["Y"])
+        return c.outputs["Vector"]
+
+    v_xy = _plane_vec(sep_o.outputs["X"], sep_o.outputs["Y"])
+    v_yz = _plane_vec(sep_o.outputs["Y"], sep_o.outputs["Z"])
+    v_xz = _plane_vec(sep_o.outputs["X"], sep_o.outputs["Z"])
+
+    def _make_brick(vec_sock, mortar_size, smooth=0.08):
+        b = nodes.new("ShaderNodeTexBrick")
+        b.offset = 0.5
+        b.offset_frequency = 2
+        b.squash = 1.0
+        b.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
+        b.inputs["Color2"].default_value = (0.88, 0.90, 0.93, 1.0)
+        b.inputs["Mortar"].default_value = (0.10, 0.12, 0.15, 1.0)
+        b.inputs["Scale"].default_value = panel_scale
+        b.inputs["Mortar Size"].default_value = mortar_size
+        b.inputs["Mortar Smooth"].default_value = smooth
+        b.inputs["Brick Width"].default_value = 0.88
+        b.inputs["Row Height"].default_value = 0.52
+        links.new(vec_sock, b.inputs["Vector"])
+        return b
+
+    b_xy = _make_brick(v_xy, 0.015, 0.08)
+    b_yz = _make_brick(v_yz, 0.015, 0.08)
+    b_xz = _make_brick(v_xz, 0.015, 0.08)
+
+    # Wide mortar pass strictly for rivet-border mask along panel edges
+    bw_xy = _make_brick(v_xy, 0.056, 0.0)
+    bw_yz = _make_brick(v_yz, 0.056, 0.0)
+    bw_xz = _make_brick(v_xz, 0.056, 0.0)
+
+    def _tri_scalar(f_xy, f_yz, f_xz):
+        m_z = nodes.new("ShaderNodeMath"); m_z.operation = "MULTIPLY"
+        links.new(wz, m_z.inputs[0]); links.new(f_xy, m_z.inputs[1])
+        m_x = nodes.new("ShaderNodeMath"); m_x.operation = "MULTIPLY"
+        links.new(wx, m_x.inputs[0]); links.new(f_yz, m_x.inputs[1])
+        m_y = nodes.new("ShaderNodeMath"); m_y.operation = "MULTIPLY"
+        links.new(wy, m_y.inputs[0]); links.new(f_xz, m_y.inputs[1])
+        a1 = nodes.new("ShaderNodeMath"); a1.operation = "ADD"
+        links.new(m_z.outputs["Value"], a1.inputs[0]); links.new(m_x.outputs["Value"], a1.inputs[1])
+        a2 = nodes.new("ShaderNodeMath"); a2.operation = "ADD"; a2.use_clamp = True
+        links.new(a1.outputs["Value"], a2.inputs[0]); links.new(m_y.outputs["Value"], a2.inputs[1])
+        return a2.outputs["Value"]
+
+    def _tri_color(c_xy, c_yz, c_xz):
+        s_z = nodes.new("ShaderNodeVectorMath"); s_z.operation = "SCALE"
+        links.new(c_xy, s_z.inputs[0]); links.new(wz, s_z.inputs["Scale"])
+        s_x = nodes.new("ShaderNodeVectorMath"); s_x.operation = "SCALE"
+        links.new(c_yz, s_x.inputs[0]); links.new(wx, s_x.inputs["Scale"])
+        s_y = nodes.new("ShaderNodeVectorMath"); s_y.operation = "SCALE"
+        links.new(c_xz, s_y.inputs[0]); links.new(wy, s_y.inputs["Scale"])
+        a1 = nodes.new("ShaderNodeVectorMath"); a1.operation = "ADD"
+        links.new(s_z.outputs["Vector"], a1.inputs[0]); links.new(s_x.outputs["Vector"], a1.inputs[1])
+        a2 = nodes.new("ShaderNodeVectorMath"); a2.operation = "ADD"
+        links.new(a1.outputs["Vector"], a2.inputs[0]); links.new(s_y.outputs["Vector"], a2.inputs[1])
+        return a2.outputs["Vector"]
+
+    seam_fac = _tri_scalar(b_xy.outputs["Fac"], b_yz.outputs["Fac"], b_xz.outputs["Fac"])
+    panel_col = _tri_color(b_xy.outputs["Color"], b_yz.outputs["Color"], b_xz.outputs["Color"])
+    wide_fac = _tri_scalar(bw_xy.outputs["Fac"], bw_yz.outputs["Fac"], bw_xz.outputs["Fac"])
+
+    # Border band flanking every aircraft panel seam -> flush machined rivet rows
+    border_band = nodes.new("ShaderNodeMath")
+    border_band.operation = "SUBTRACT"
+    border_band.use_clamp = True
+    links.new(wide_fac, border_band.inputs[0])
+    links.new(seam_fac, border_band.inputs[1])
+
     vor_riv = nodes.new("ShaderNodeTexVoronoi")
     vor_riv.feature = "F1"
-    vor_riv.inputs["Scale"].default_value = panel_scale * 14.0
-    vor_riv.inputs["Randomness"].default_value = 0.02
+    vor_riv.inputs["Scale"].default_value = panel_scale * 18.0
+    vor_riv.inputs["Randomness"].default_value = 0.0
     links.new(tc.outputs["Object"], vor_riv.inputs["Vector"])
-    riv_ramp = nodes.new("ShaderNodeValToRGB")
-    riv_ramp.color_ramp.elements[0].position = 0.0
-    riv_ramp.color_ramp.elements[0].color = (0.68, 0.70, 0.72, 1.0)
-    riv_ramp.color_ramp.elements[1].position = 0.14
-    riv_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
-    links.new(vor_riv.outputs["Distance"], riv_ramp.inputs["Fac"])
 
-    # Base color tonal breakup
+    riv_dot = nodes.new("ShaderNodeMapRange")
+    riv_dot.clamp = True
+    riv_dot.inputs["From Min"].default_value = 0.0
+    riv_dot.inputs["From Max"].default_value = 0.20
+    riv_dot.inputs["To Min"].default_value = 1.0
+    riv_dot.inputs["To Max"].default_value = 0.0
+    links.new(vor_riv.outputs["Distance"], riv_dot.inputs["Value"])
+
+    rivet_mask = nodes.new("ShaderNodeMath")
+    rivet_mask.operation = "MULTIPLY"
+    rivet_mask.use_clamp = True
+    links.new(border_band.outputs["Value"], rivet_mask.inputs[0])
+    links.new(riv_dot.outputs["Result"], rivet_mask.inputs[1])
+
+    # Subtle base paint tonal breakup (tight +-7% so flat hulls stay sleek, never blotchy)
     col_var = nodes.new("ShaderNodeMix")
     col_var.data_type = "RGBA"
-    col_var.inputs["A"].default_value = (base_rgb[0] * 0.84, base_rgb[1] * 0.84, base_rgb[2] * 0.85, 1.0)
-    col_var.inputs["B"].default_value = (min(1.0, base_rgb[0] * 1.14), min(1.0, base_rgb[1] * 1.14), min(1.0, base_rgb[2] * 1.15), 1.0)
+    col_var.inputs["A"].default_value = (base_rgb[0] * 0.93, base_rgb[1] * 0.93, base_rgb[2] * 0.94, 1.0)
+    col_var.inputs["B"].default_value = (min(1.0, base_rgb[0] * 1.07), min(1.0, base_rgb[1] * 1.07), min(1.0, base_rgb[2] * 1.07), 1.0)
     links.new(noise_streak.outputs["Fac"], col_var.inputs["Factor"])
     col_sock = col_var.outputs["Result"]
 
-    # Real CC0 Poly Haven Diffuse + ARM + Normal blend!
+    # Real CC0 Poly Haven Diffuse + ARM micro-patina (subtle brushed alloy, zero shutter stripes!)
     cc0_diff = _find_cc0(cc0_id, "Diffuse")
     cc0_arm = _find_cc0(cc0_id, "arm")
-    cc0_nrm = _find_cc0(cc0_id, "nor_gl")
 
     if cc0_diff:
         td = nodes.new("ShaderNodeTexImage")
         td.image = _load_img(cc0_diff, "sRGB")
         td.projection = "BOX"
-        td.projection_blend = 0.18
+        td.projection_blend = 0.22
         links.new(mp.outputs["Vector"], td.inputs["Vector"])
         hsv = nodes.new("ShaderNodeHueSaturation")
-        hsv.inputs["Saturation"].default_value = 0.18 if is_faction else 0.30
-        hsv.inputs["Value"].default_value = 1.12
+        hsv.inputs["Saturation"].default_value = 0.10 if is_faction else 0.16
+        hsv.inputs["Value"].default_value = 1.06
         links.new(td.outputs["Color"], hsv.inputs["Color"])
         ov = nodes.new("ShaderNodeMix")
         ov.data_type = "RGBA"
         ov.blend_type = "SOFT_LIGHT"
-        ov.inputs["Factor"].default_value = 0.62 if is_faction else 0.72
+        ov.inputs["Factor"].default_value = 0.22 if is_faction else 0.30
         links.new(col_sock, ov.inputs["A"])
         links.new(hsv.outputs["Color"], ov.inputs["B"])
         col_sock = ov.outputs["Result"]
 
-    # Multiply crisp panel seams & subtle rivets
+    # Multiply crisp triplanar aircraft panels & dark recessed seams
     m_panel = nodes.new("ShaderNodeMix")
     m_panel.data_type = "RGBA"
     m_panel.blend_type = "MULTIPLY"
-    m_panel.inputs["Factor"].default_value = 0.78
+    m_panel.inputs["Factor"].default_value = 0.90
     links.new(col_sock, m_panel.inputs["A"])
-    links.new(brick.outputs["Color"], m_panel.inputs["B"])
+    links.new(panel_col, m_panel.inputs["B"])
+    col_sock = m_panel.outputs["Result"]
+
+    # Darken flush rivet centers subtly along panel edges
+    riv_dark_fac = nodes.new("ShaderNodeMath")
+    riv_dark_fac.operation = "MULTIPLY"
+    riv_dark_fac.inputs[1].default_value = 0.45
+    links.new(rivet_mask.outputs["Value"], riv_dark_fac.inputs[0])
 
     m_riv = nodes.new("ShaderNodeMix")
     m_riv.data_type = "RGBA"
-    m_riv.blend_type = "MULTIPLY"
-    m_riv.inputs["Factor"].default_value = 0.28
-    links.new(m_panel.outputs["Result"], m_riv.inputs["A"])
-    links.new(riv_ramp.outputs["Color"], m_riv.inputs["B"])
+    m_riv.inputs["B"].default_value = (0.04, 0.045, 0.055, 1.0)
+    links.new(riv_dark_fac.outputs["Value"], m_riv.inputs["Factor"])
+    links.new(col_sock, m_riv.inputs["A"])
     col_sock = m_riv.outputs["Result"]
 
     # Directional rear thruster exhaust soot darkening (toward -Y tail)
-    geom = nodes.new("ShaderNodeNewGeometry")
     if soot_strength > 0.0:
-        sep_p = nodes.new("ShaderNodeSeparateXYZ")
-        links.new(tc.outputs["Object"], sep_p.inputs["Vector"])
         soot_y = nodes.new("ShaderNodeMapRange")
         soot_y.clamp = True
         soot_y.inputs["From Min"].default_value = soot_tail_y - 1.6
-        soot_y.inputs["From Max"].default_value = soot_tail_y + 0.8
+        soot_y.inputs["From Max"].default_value = soot_tail_y + 0.7
         soot_y.inputs["To Min"].default_value = soot_strength
         soot_y.inputs["To Max"].default_value = 0.0
-        links.new(sep_p.outputs["Y"], soot_y.inputs["Value"])
+        links.new(sep_o.outputs["Y"], soot_y.inputs["Value"])
 
         soot_mul = nodes.new("ShaderNodeMath")
         soot_mul.operation = "MULTIPLY"
@@ -250,23 +363,48 @@ def make_aero_source_mat(
 
         m_soot = nodes.new("ShaderNodeMix")
         m_soot.data_type = "RGBA"
-        m_soot.inputs["B"].default_value = (0.045, 0.048, 0.055, 1.0)
+        m_soot.inputs["B"].default_value = (0.035, 0.038, 0.045, 1.0)
         links.new(soot_mul.outputs["Value"], m_soot.inputs["Factor"])
         links.new(col_sock, m_soot.inputs["A"])
         col_sock = m_soot.outputs["Result"]
 
-    # Sharp Cycles Pointiness leading-edge bare-titanium paint chipping
-    edge_ramp = nodes.new("ShaderNodeValToRGB")
-    edge_ramp.color_ramp.elements[0].position = 0.514
-    edge_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    edge_ramp.color_ramp.elements[1].position = 0.568
-    edge_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
-    links.new(geom.outputs["Pointiness"], edge_ramp.inputs["Fac"])
+    # Cycles Bevel node (used for BOTH crisp rounded normals AND true geometric edge-wear mask!)
+    bevel = nodes.new("ShaderNodeBevel")
+    bevel.samples = 8
+    bevel.inputs["Radius"].default_value = bevel_radius
+
+    # True curvature edge-wear: Distance(Geometry.Normal, Bevel.Normal) == 0 on ALL flat hull faces!
+    edge_dist = nodes.new("ShaderNodeVectorMath")
+    edge_dist.operation = "DISTANCE"
+    links.new(geom.outputs["Normal"], edge_dist.inputs[0])
+    links.new(bevel.outputs["Normal"], edge_dist.inputs[1])
+
+    edge_map = nodes.new("ShaderNodeMapRange")
+    edge_map.clamp = True
+    edge_map.inputs["From Min"].default_value = 0.055
+    edge_map.inputs["From Max"].default_value = 0.30
+    edge_map.inputs["To Min"].default_value = 0.0
+    edge_map.inputs["To Max"].default_value = 1.0
+    links.new(edge_dist.outputs["Value"], edge_map.inputs["Value"])
+
+    chip_map = nodes.new("ShaderNodeMapRange")
+    chip_map.clamp = True
+    chip_map.inputs["From Min"].default_value = 0.32
+    chip_map.inputs["From Max"].default_value = 0.72
+    chip_map.inputs["To Min"].default_value = 0.25
+    chip_map.inputs["To Max"].default_value = 1.0
+    links.new(noise_chip.outputs["Fac"], chip_map.inputs["Value"])
+
+    wear_chip = nodes.new("ShaderNodeMath")
+    wear_chip.operation = "MULTIPLY"
+    links.new(edge_map.outputs["Result"], wear_chip.inputs[0])
+    links.new(chip_map.outputs["Result"], wear_chip.inputs[1])
 
     wear_mul = nodes.new("ShaderNodeMath")
     wear_mul.operation = "MULTIPLY"
+    wear_mul.use_clamp = True
     wear_mul.inputs[1].default_value = edge_wear
-    links.new(edge_ramp.outputs["Color"], wear_mul.inputs[0])
+    links.new(wear_chip.outputs["Value"], wear_mul.inputs[0])
 
     col_final = nodes.new("ShaderNodeMix")
     col_final.data_type = "RGBA"
@@ -275,35 +413,37 @@ def make_aero_source_mat(
     links.new(col_sock, col_final.inputs["A"])
     links.new(col_final.outputs["Result"], bsdf.inputs["Base Color"])
 
-    # Roughness: CC0 ARM Green + airflow noise, matte-satin military composite + rough seams + gleaming chipped edges
+    # Roughness: crisp satin-matte military composite + rougher panel seams + metallic chipped edges
     r_drv = noise_streak.outputs["Fac"]
+    cc0_r_sock = None
     if cc0_arm:
         ta = nodes.new("ShaderNodeTexImage")
         ta.image = _load_img(cc0_arm, "Non-Color")
         ta.projection = "BOX"
-        ta.projection_blend = 0.18
+        ta.projection_blend = 0.22
         links.new(mp.outputs["Vector"], ta.inputs["Vector"])
         sep_arm = nodes.new("ShaderNodeSeparateColor")
         links.new(ta.outputs["Color"], sep_arm.inputs["Color"])
+        cc0_r_sock = sep_arm.outputs["Green"]
         rb = nodes.new("ShaderNodeMix")
         rb.data_type = "FLOAT"
-        rb.inputs["Factor"].default_value = 0.65
+        rb.inputs["Factor"].default_value = 0.50
         links.new(noise_streak.outputs["Fac"], rb.inputs["A"])
-        links.new(sep_arm.outputs["Green"], rb.inputs["B"])
+        links.new(cc0_r_sock, rb.inputs["B"])
         r_drv = rb.outputs["Result"]
 
     r_map = nodes.new("ShaderNodeMapRange")
     r_map.clamp = True
-    r_map.inputs["From Min"].default_value = 0.18
-    r_map.inputs["From Max"].default_value = 0.82
+    r_map.inputs["From Min"].default_value = 0.22
+    r_map.inputs["From Max"].default_value = 0.78
     r_map.inputs["To Min"].default_value = max(0.18, rough_base - rough_var)
     r_map.inputs["To Max"].default_value = min(0.92, rough_base + rough_var)
     links.new(r_drv, r_map.inputs["Value"])
 
     r_seam = nodes.new("ShaderNodeMix")
     r_seam.data_type = "FLOAT"
-    r_seam.inputs["B"].default_value = 0.74
-    links.new(brick.outputs["Fac"], r_seam.inputs["Factor"])
+    r_seam.inputs["B"].default_value = 0.78
+    links.new(seam_fac, r_seam.inputs["Factor"])
     links.new(r_map.outputs["Result"], r_seam.inputs["A"])
 
     r_final = nodes.new("ShaderNodeMix")
@@ -313,7 +453,7 @@ def make_aero_source_mat(
     links.new(r_seam.outputs["Result"], r_final.inputs["A"])
     links.new(r_final.outputs["Result"], bsdf.inputs["Roughness"])
 
-    # Metallic: matte-satin painted military composite (0.14-0.28) with bare-titanium chipped edges (0.86)!
+    # Metallic: clean satin military composite across flat panels + gleaming bare titanium ONLY on chipped edges!
     m_final = nodes.new("ShaderNodeMix")
     m_final.data_type = "FLOAT"
     m_final.inputs["A"].default_value = metallic
@@ -321,74 +461,99 @@ def make_aero_source_mat(
     links.new(wear_mul.outputs["Value"], m_final.inputs["Factor"])
     links.new(m_final.outputs["Result"], bsdf.inputs["Metallic"])
 
-    # Normal: Cycles Bevel + crisp panel-seam recessed groove + rivet micro-bump + CC0 grain
-    bevel = nodes.new("ShaderNodeBevel")
-    bevel.samples = 8
-    bevel.inputs["Radius"].default_value = bevel_radius
+    # Normal: Cycles Bevel -> crisp triplanar panel-seam grooves + flush rivet dimples -> subtle fine micro-grain
+    # (ZERO low-frequency noise_streak in bump!)
+    seam_depth = nodes.new("ShaderNodeMath")
+    seam_depth.operation = "MULTIPLY"
+    seam_depth.inputs[1].default_value = 0.88
+    links.new(seam_fac, seam_depth.inputs[0])
 
-    seam_inv = nodes.new("ShaderNodeMath")
-    seam_inv.operation = "SUBTRACT"
-    seam_inv.inputs[0].default_value = 1.0
-    links.new(brick.outputs["Fac"], seam_inv.inputs[1])
+    riv_depth = nodes.new("ShaderNodeMath")
+    riv_depth.operation = "MULTIPLY"
+    riv_depth.inputs[1].default_value = 0.36
+    links.new(rivet_mask.outputs["Value"], riv_depth.inputs[0])
 
-    bump_h = nodes.new("ShaderNodeMath")
-    bump_h.operation = "MULTIPLY_ADD"
-    bump_h.inputs[1].default_value = 0.72
-    links.new(seam_inv.outputs["Value"], bump_h.inputs[0])
-    links.new(r_drv, bump_h.inputs[2])
+    groove_sum = nodes.new("ShaderNodeMath")
+    groove_sum.operation = "ADD"
+    groove_sum.use_clamp = True
+    links.new(seam_depth.outputs["Value"], groove_sum.inputs[0])
+    links.new(riv_depth.outputs["Value"], groove_sum.inputs[1])
 
-    bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = bump_strength
-    bump.inputs["Distance"].default_value = 0.014
-    links.new(bevel.outputs["Normal"], bump.inputs["Normal"])
-    links.new(bump_h.outputs["Value"], bump.inputs["Height"])
-    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    groove_h = nodes.new("ShaderNodeMath")
+    groove_h.operation = "SUBTRACT"
+    groove_h.inputs[0].default_value = 1.0
+    links.new(groove_sum.outputs["Value"], groove_h.inputs[1])
+
+    bump_panel = nodes.new("ShaderNodeBump")
+    bump_panel.inputs["Strength"].default_value = bump_strength
+    bump_panel.inputs["Distance"].default_value = 0.008
+    links.new(bevel.outputs["Normal"], bump_panel.inputs["Normal"])
+    links.new(groove_h.outputs["Value"], bump_panel.inputs["Height"])
+    nrm_sock = bump_panel.outputs["Normal"]
+
+    if micro_bump > 0.0:
+        micro_h = cc0_r_sock if cc0_r_sock is not None else noise_chip.outputs["Fac"]
+        bump_micro = nodes.new("ShaderNodeBump")
+        bump_micro.inputs["Strength"].default_value = micro_bump
+        bump_micro.inputs["Distance"].default_value = 0.0018
+        links.new(nrm_sock, bump_micro.inputs["Normal"])
+        links.new(micro_h, bump_micro.inputs["Height"])
+        nrm_sock = bump_micro.outputs["Normal"]
+
+    links.new(nrm_sock, bsdf.inputs["Normal"])
     return mat
 
 
 def make_vehicle_palette():
     return {
-        # Primary Airframe: matte-satin military tactical slate-graphite composite (#2A323C)
+        # Primary Airframe: matte-satin military stealth slate-graphite composite
         "hull": make_aero_source_mat(
-            "SrcAeroHull", (0.095, 0.118, 0.148), (0.64, 0.69, 0.76),
-            metallic=0.18, rough_base=0.54, rough_var=0.08, edge_wear=0.68,
-            cc0_id="painted_metal_shutter", cc0_tile=(0.85, 0.85, 0.85), panel_scale=1.35, soot_strength=0.38,
+            "SrcAeroHull", (0.115, 0.140, 0.172), (0.64, 0.69, 0.76),
+            metallic=0.22, rough_base=0.46, rough_var=0.07, edge_wear=0.56,
+            cc0_id="blue_metal_plate", cc0_tile=(2.2, 2.2, 2.2), panel_scale=1.45,
+            soot_strength=0.34, bump_strength=0.72, micro_bump=0.07,
         ),
-        # Secondary Weathered Tactical Grey Sub-Plates (#4E5866)
+        # Secondary Tactical Gunship-Grey Sub-Plates & Stabilizers
         "titanium": make_aero_source_mat(
-            "SrcAeroTi", (0.24, 0.28, 0.34), (0.76, 0.80, 0.86),
-            metallic=0.28, rough_base=0.48, rough_var=0.08, edge_wear=0.60,
-            cc0_id="blue_metal_plate", cc0_tile=(1.0, 1.0, 1.0), panel_scale=1.6, soot_strength=0.24,
+            "SrcAeroTi", (0.25, 0.285, 0.335), (0.76, 0.80, 0.86),
+            metallic=0.36, rough_base=0.42, rough_var=0.06, edge_wear=0.52,
+            cc0_id="metal_plate_02", cc0_tile=(2.4, 2.4, 2.4), panel_scale=1.7,
+            soot_strength=0.22, bump_strength=0.62, micro_bump=0.07,
         ),
-        # Woven Carbon-Fiber Wing Spars, Canopy Mullions & Underbelly (#171B21)
+        # Matte Stealth Charcoal / Woven Carbon-Fiber Canopy Mullions, Spars & Chin Turret
         "dark": make_aero_source_mat(
-            "SrcAeroDark", (0.048, 0.056, 0.068), (0.34, 0.38, 0.44),
-            metallic=0.16, rough_base=0.60, rough_var=0.08, edge_wear=0.36,
-            cc0_id="denim_fabric", cc0_tile=(2.4, 2.4, 2.4), panel_scale=2.0, soot_strength=0.28, bump_strength=0.28,
+            "SrcAeroDark", (0.045, 0.052, 0.062), (0.34, 0.38, 0.44),
+            metallic=0.18, rough_base=0.56, rough_var=0.06, edge_wear=0.38,
+            cc0_id="denim_fabric", cc0_tile=(3.6, 3.6, 3.6), panel_scale=2.2,
+            soot_strength=0.24, bump_strength=0.45, micro_bump=0.18,
         ),
         # Scorched Heat-Blued Burnt-Titanium Exhaust Nozzles
         "nozzle": make_aero_source_mat(
             "SrcAeroNozzle", (0.24, 0.19, 0.16), (0.64, 0.56, 0.48),
-            metallic=0.90, rough_base=0.26, rough_var=0.08, edge_wear=0.45,
-            cc0_id="rusty_metal_02", cc0_tile=(1.6, 1.6, 1.6), panel_scale=2.4, soot_strength=0.45,
+            metallic=0.90, rough_base=0.26, rough_var=0.07, edge_wear=0.42,
+            cc0_id="rusty_metal_02", cc0_tile=(2.0, 2.0, 2.0), panel_scale=2.4,
+            soot_strength=0.42, bump_strength=0.48, micro_bump=0.12,
         ),
         # Matte Anti-Slip Boarding Skid Tread
         "tread": make_aero_source_mat(
-            "SrcAeroTread", (0.07, 0.08, 0.09), (0.24, 0.26, 0.30),
-            metallic=0.12, rough_base=0.80, rough_var=0.06, edge_wear=0.25,
-            cc0_id="rubber_tiles", cc0_tile=(2.2, 2.2, 2.2), panel_scale=3.0, soot_strength=0.12, bump_strength=0.32,
+            "SrcAeroTread", (0.065, 0.074, 0.085), (0.24, 0.26, 0.30),
+            metallic=0.12, rough_base=0.80, rough_var=0.06, edge_wear=0.24,
+            cc0_id="rubber_tiles", cc0_tile=(2.8, 2.8, 2.8), panel_scale=3.0,
+            soot_strength=0.10, bump_strength=0.42, micro_bump=0.26,
         ),
         # Weathered Amber/Yellow Danger Decals & Intake Warning Stripes
         "caution": make_aero_source_mat(
             "SrcAeroCaution", (0.80, 0.48, 0.05), (0.62, 0.65, 0.70),
-            metallic=0.12, rough_base=0.52, rough_var=0.08, edge_wear=0.55,
-            cc0_id="painted_metal_shutter", cc0_tile=(1.6, 1.6, 1.6), panel_scale=2.5, soot_strength=0.20,
+            metallic=0.12, rough_base=0.50, rough_var=0.07, edge_wear=0.48,
+            cc0_id="blue_metal_plate", cc0_tile=(2.4, 2.4, 2.4), panel_scale=2.4,
+            soot_strength=0.18, bump_strength=0.45, micro_bump=0.06,
         ),
         # Matte Off-White Squadron Identification Stripes
         "stripe": make_aero_source_mat(
             "SrcAeroStripe", (0.68, 0.71, 0.74), (0.84, 0.86, 0.88),
-            metallic=0.10, rough_base=0.56, rough_var=0.08, edge_wear=0.42,
-            cc0_id="painted_metal_shutter", cc0_tile=(1.4, 1.4, 1.4), panel_scale=2.0, soot_strength=0.22,
+            metallic=0.10, rough_base=0.52, rough_var=0.06, edge_wear=0.38,
+            cc0_id="blue_metal_plate", cc0_tile=(2.4, 2.4, 2.4), panel_scale=2.0,
+            soot_strength=0.20, bump_strength=0.48, micro_bump=0.06,
         ),
     }
 
@@ -647,14 +812,89 @@ class AeroBuilder:
             self.box((r_front * 0.65, 0.04, 0.07), (bx, loc[1] + length * 0.12, bz), rot=(0.25, ang, 0), mat="titanium", bevel=0.005)
 
     def cockpit_interior(self, seat_loc, width=0.82):
-        """Visible armored pilot seat + headrest + angled flight console inside canopy!"""
+        """Visible armored pilot seat + headrest + angled flight console cleanly below canopy ceiling!"""
         sx, sy, sz = seat_loc
-        # Bucket seat pan & armored reclined backrest + headrest bolsters
-        self.box((width * 0.68, 0.56, 0.12), (sx, sy, sz - 0.18), mat="dark", bevel=0.02)
-        self.box((width * 0.64, 0.14, 0.72), (sx, sy - 0.24, sz + 0.16), rot=(0.18, 0, 0), mat="dark", bevel=0.025)
-        self.box((width * 0.44, 0.16, 0.22), (sx, sy - 0.30, sz + 0.54), rot=(0.15, 0, 0), mat="titanium", bevel=0.02)
+        # Bucket seat pan & reclined backrest + low-profile headrest capped strictly <= sz + 0.46
+        self.box((width * 0.68, 0.52, 0.10), (sx, sy, sz - 0.16), mat="dark", bevel=0.02)
+        self.box((width * 0.62, 0.13, 0.52), (sx, sy - 0.22, sz + 0.10), rot=(0.18, 0, 0), mat="dark", bevel=0.022)
+        self.box((width * 0.42, 0.14, 0.16), (sx, sy - 0.27, sz + 0.37), rot=(0.14, 0, 0), mat="titanium", bevel=0.018)
         # Sculpted dashboard glare-shield ahead of pilot
-        self.box((width * 0.92, 0.36, 0.24), (sx, sy + 0.66, sz + 0.04), rot=(-0.22, 0, 0), mat="dark", bevel=0.02)
+        self.box((width * 0.88, 0.32, 0.20), (sx, sy + 0.62, sz + 0.04), rot=(-0.22, 0, 0), mat="dark", bevel=0.02)
+
+    def strut(self, p0, p1, r=0.024, segs=8, mat="dark"):
+        """Exact point-to-point cylindrical/octagonal structural bar from p0 to p1 (zero Euler pitch sign bugs!)."""
+        v0 = Vector(p0)
+        v1 = Vector(p1)
+        d = v1 - v0
+        length = d.length
+        if length < 1e-4:
+            return
+        before_v = set(self.bm.verts)
+        before_f = set(self.bm.faces)
+        res = bmesh.ops.create_cone(
+            self.bm, cap_ends=True, cap_tris=False, segments=segs, radius1=r, radius2=r, depth=length
+        )
+        verts = res["verts"]
+        dn = d.normalized()
+        z_axis = Vector((0.0, 0.0, 1.0))
+        if dn.dot(z_axis) < -0.9999:
+            rot_m = Matrix.Rotation(math.pi, 4, "X")
+        else:
+            rot_m = z_axis.rotation_difference(dn).to_matrix().to_4x4()
+        xf = Matrix.Translation((v0 + v1) * 0.5) @ rot_m
+        bmesh.ops.transform(self.bm, matrix=xf, verts=verts)
+        new_f = [f for f in self.bm.faces if f not in before_f]
+        bmesh.ops.recalc_face_normals(self.bm, faces=new_f)
+        self._assign(new_f, mat)
+
+    def joint_hub(self, pt, r=0.026, mat="dark"):
+        """Compact miter lug at canopy frame strut intersections for airtight welded corners."""
+        before_f = set(self.bm.faces)
+        res = bmesh.ops.create_icosphere(self.bm, subdivisions=1, radius=r)
+        bmesh.ops.transform(self.bm, matrix=Matrix.Translation(pt), verts=res["verts"])
+        new_f = [f for f in self.bm.faces if f not in before_f]
+        bmesh.ops.recalc_face_normals(self.bm, faces=new_f)
+        self._assign(new_f, mat)
+
+    def canopy_frame_from_stations(self, stations, mat="dark", bar_r=0.026, pad=0.006, center_spine=True):
+        """
+        Builds a mathematically exact armored canopy frame directly from the same `stations`
+        array passed to `loft_chined_hull(...)` for the canopy glass:
+        - Offsets radially outward by `+pad` (6mm) so struts hug the glass with 0.0mm gap
+        - Connects longitudinal roof rails, mid-chine rails, lower sills, optional centerline bridge spine,
+          and transverse canopy arches at every station with welded corner hubs.
+        """
+        rings = []
+        for y, hw, zt, zc, zb, rt, rb in stations:
+            rings.append({
+                "bl": Vector((-hw * rb - pad * 0.6, y, zb + pad * 0.3)),
+                "ml": Vector((-hw - pad,            y, zc)),
+                "tl": Vector((-hw * rt - pad * 0.7, y, zt + pad * 0.7)),
+                "tc": Vector((0.0,                  y, zt + pad)),
+                "tr": Vector(( hw * rt + pad * 0.7, y, zt + pad * 0.7)),
+                "mr": Vector(( hw + pad,            y, zc)),
+                "br": Vector(( hw * rb + pad * 0.6, y, zb + pad * 0.3)),
+            })
+        n = len(rings)
+        # Longitudinal rails connecting consecutive stations
+        for i in range(n - 1):
+            a, b = rings[i], rings[i + 1]
+            self.strut(a["bl"], b["bl"], r=bar_r * 1.15, mat=mat)
+            self.strut(a["br"], b["br"], r=bar_r * 1.15, mat=mat)
+            self.strut(a["ml"], b["ml"], r=bar_r * 0.90, mat=mat)
+            self.strut(a["mr"], b["mr"], r=bar_r * 0.90, mat=mat)
+            self.strut(a["tl"], b["tl"], r=bar_r, mat=mat)
+            self.strut(a["tr"], b["tr"], r=bar_r, mat=mat)
+            if center_spine:
+                self.strut(a["tc"], b["tc"], r=bar_r * 1.05, mat=mat)
+        # Transverse canopy arches & welded corner hubs at each station
+        for i, rg in enumerate(rings):
+            arch_r = bar_r * (1.08 if i in (0, n - 1) else 0.96)
+            seq = ["bl", "ml", "tl", "tc", "tr", "mr", "br"] if center_spine else ["bl", "ml", "tl", "tr", "mr", "br"]
+            for k in range(len(seq) - 1):
+                self.strut(rg[seq[k]], rg[seq[k + 1]], r=arch_r, mat=mat)
+            for key in seq:
+                self.joint_hub(rg[key], r=arch_r * 1.04, mat=mat)
 
     def to_object(self, name, parent=None, pivot=(0, 0, 0)):
         if pivot != (0, 0, 0):
@@ -831,7 +1071,7 @@ def build_vehicle_shrike():
     reset_scene()
     root = make_empty("VehicleShrikeRoot", (0, 0, 0))
     pal = make_vehicle_palette()
-    fac_pal = {"fac": make_aero_source_mat("SrcShrikeFaction", (0.78, 0.80, 0.82), (0.94, 0.96, 0.98), metallic=0.16, rough_base=0.52, bevel_radius=0.024, edge_wear=0.68, cc0_id="painted_metal_shutter", panel_scale=1.4, soot_strength=0.32, is_faction=True)}
+    fac_pal = {"fac": make_aero_source_mat("SrcShrikeFaction", (0.84, 0.85, 0.87), (0.94, 0.96, 0.98), metallic=0.14, rough_base=0.46, bevel_radius=0.022, edge_wear=0.42, cc0_id="blue_metal_plate", cc0_tile=(2.2, 2.2, 2.2), panel_scale=1.5, soot_strength=0.28, bump_strength=0.68, micro_bump=0.06, is_faction=True)}
     m_canopy = make_canopy_material()
     m_glow = make_team_glow_material()
 
@@ -870,17 +1110,17 @@ def build_vehicle_shrike():
     # Canted aerodynamic winglets + twin V-tail stabilizer roots
     ab.fin(2.44, 2.68, 1.52, 0.38, 1.35, 0.42, 0.10, 0.68, thick=0.10, mat="titanium", mirror_x=True)
     ab.fin(0.78, 1.32, -0.55, -2.18, -1.05, -2.36, 0.28, 1.24, thick=0.12, mat="hull", mirror_x=True)
-    # Visible armored interior pilot seat + cockpit glare-shield under canopy (seat at y=+0.40, z=+0.35)
-    ab.cockpit_interior((0.0, 0.40, 0.32), width=0.76)
-    # Canopy heavy structural bow frame around glass
-    ab.box((0.68, 0.08, 0.05), (0, 1.10, 0.66), rot=(-0.22, 0, 0), mat="dark", bevel=0.012)
-    ab.box((0.72, 0.08, 0.05), (0, 0.18, 0.74), mat="dark", bevel=0.012)
-    # 3D Dark Matte-Gunmetal Canopy Frame Mullions, Centerline Spine & Side Sill Rails
-    ab.box((0.06, 2.25, 0.055), (0, 0.65, 0.76), rot=(-0.10, 0, 0), mat="dark", bevel=0.01)
-    ab.box((0.52, 0.08, 0.055), (0, 1.56, 0.54), rot=(-0.42, 0, 0), mat="dark", bevel=0.01)
+    # Exact canopy stations shared between clearcoat glass and 3D armored mullion frame
+    shrike_canopy_stations = [
+        (-0.55, 0.46, 0.56, 0.44, 0.32, 0.74, 0.95),
+        ( 0.15, 0.52, 0.82, 0.58, 0.34, 0.68, 0.95),
+        ( 1.05, 0.46, 0.76, 0.52, 0.32, 0.64, 0.92),
+        ( 1.92, 0.30, 0.40, 0.30, 0.20, 0.60, 0.90),
+    ]
+    # Visible armored interior pilot seat + glare-shield cleanly below canopy ceiling (headrest top z=0.60 vs canopy 0.79)
+    ab.cockpit_interior((0.0, 0.36, 0.14), width=0.72)
+    ab.canopy_frame_from_stations(shrike_canopy_stations, mat="dark", bar_r=0.022, pad=0.006, center_spine=False)
     for s in (-1, 1):
-        ab.box((0.06, 2.30, 0.07), (s * 0.48, 0.60, 0.42), rot=(0, 0, -s * 0.07), mat="dark", bevel=0.01)
-        ab.box((0.05, 0.56, 0.05), (s * 0.36, 1.25, 0.64), rot=(-0.38, s * 0.35, 0), mat="dark", bevel=0.008)
         # Intake stator louver blades + wingtip sensor pods + squadron stripes
         for iz in (-0.10, 0.05, 0.20):
             ab.box((0.36, 0.14, 0.03), (s * 0.74, 0.52, iz), rot=(0.25, 0, 0), mat="titanium", bevel=0.004)
@@ -894,9 +1134,9 @@ def build_vehicle_shrike():
     # Swept wing faction leading-edge stripes & dorsal nose war-paint cowl
     fb.airfoil_wing((0.88, 0.98, 0.28, 0.06, 0.12), (2.42, 1.56, 1.02, 0.20, 0.08), mat="fac", mirror_x=True)
     fb.loft_chined_hull([
-        (1.45, 0.56, 0.38, 0.28, 0.20, 0.72, 0.85),
-        (2.55, 0.40, 0.26, 0.18, 0.12, 0.66, 0.80),
-        (3.40, 0.18, 0.10, 0.04, 0.00, 0.56, 0.70),
+        (1.88, 0.48, 0.32, 0.24, 0.16, 0.68, 0.82),
+        (2.65, 0.38, 0.24, 0.16, 0.10, 0.64, 0.78),
+        (3.45, 0.18, 0.10, 0.04, 0.00, 0.56, 0.70),
     ], mat="fac")
     for s in (-1, 1):
         fb.box((0.52, 1.55, 0.12), (s * 0.74, -1.05, 0.35), mat="fac", bevel=0.02)
@@ -908,12 +1148,7 @@ def build_vehicle_shrike():
 
     # Faceted clearcoat cockpit canopy
     cb = AeroBuilder({"c": m_canopy})
-    cb.loft_chined_hull([
-        (-0.55, 0.46, 0.56, 0.44, 0.32, 0.74, 0.95),
-        ( 0.15, 0.52, 0.82, 0.58, 0.34, 0.68, 0.95),
-        ( 1.05, 0.46, 0.76, 0.52, 0.32, 0.64, 0.92),
-        ( 1.92, 0.30, 0.40, 0.30, 0.20, 0.60, 0.90),
-    ], mat="c")
+    cb.loft_chined_hull(shrike_canopy_stations, mat="c")
     cb.to_object("ShrikeCanopy", root)
 
     # Glowing cockpit holo-HUD + thruster core rings + wingtip strobes (`TeamGlow`)
@@ -939,7 +1174,7 @@ def build_vehicle_valkyrie():
     reset_scene()
     root = make_empty("VehicleValkyrieRoot", (0, 0, 0))
     pal = make_vehicle_palette()
-    fac_pal = {"fac": make_aero_source_mat("SrcValkyrieFaction", (0.78, 0.80, 0.82), (0.94, 0.96, 0.98), metallic=0.16, rough_base=0.52, bevel_radius=0.028, edge_wear=0.68, cc0_id="painted_metal_shutter", panel_scale=1.35, soot_strength=0.30, is_faction=True)}
+    fac_pal = {"fac": make_aero_source_mat("SrcValkyrieFaction", (0.84, 0.85, 0.87), (0.94, 0.96, 0.98), metallic=0.14, rough_base=0.46, bevel_radius=0.024, edge_wear=0.42, cc0_id="blue_metal_plate", cc0_tile=(2.2, 2.2, 2.2), panel_scale=1.45, soot_strength=0.26, bump_strength=0.68, micro_bump=0.06, is_faction=True)}
     m_canopy = make_canopy_material()
     m_glow = make_team_glow_material()
 
@@ -974,16 +1209,17 @@ def build_vehicle_valkyrie():
     ab.airfoil_wing((1.05, 0.15, -1.65, 0.56, 0.28), (2.35, -0.35, -1.85, 0.72, 0.22), mat="hull", mirror_x=True)
     # Twin canted tail stabilizer fins
     ab.fin(0.95, 1.52, -1.35, -2.85, -1.95, -3.05, 0.56, 1.64, thick=0.14, mat="hull", mirror_x=True)
-    # Visible interior armored pilot seat & dashboard under panoramic canopy (pilot at y=+1.6, z=+0.35)
-    ab.cockpit_interior((0.0, 1.55, 0.32), width=1.18)
-    ab.box((1.16, 0.09, 0.06), (0, 2.38, 0.74), rot=(-0.28, 0, 0), mat="dark", bevel=0.015)
-    # 3D Armored Gunship Canopy Frame Mullions, Chin Sensor Turret & Squadron Markings
-    ab.box((0.08, 2.15, 0.065), (0, 1.98, 0.88), rot=(-0.18, 0, 0), mat="dark", bevel=0.012)
-    ab.box((1.24, 0.09, 0.07), (0, 1.52, 0.96), mat="dark", bevel=0.012)
-    ab.box((0.92, 0.08, 0.065), (0, 2.82, 0.58), rot=(-0.46, 0, 0), mat="dark", bevel=0.012)
+    # Exact panoramic multi-pane canopy stations shared between glass and 3D frame mullions
+    valkyrie_canopy_stations = [
+        (0.85, 0.84, 0.92, 0.74, 0.54, 0.74, 0.94),
+        (1.75, 0.84, 0.98, 0.74, 0.52, 0.70, 0.94),
+        (2.55, 0.72, 0.76, 0.56, 0.42, 0.64, 0.92),
+        (3.15, 0.54, 0.46, 0.34, 0.24, 0.58, 0.90),
+    ]
+    # Visible interior armored pilot seat & dashboard (headrest top z=0.76 vs canopy 0.95 -> 19cm headroom)
+    ab.cockpit_interior((0.0, 1.60, 0.30), width=1.14)
+    ab.canopy_frame_from_stations(valkyrie_canopy_stations, mat="dark", bar_r=0.028, pad=0.006, center_spine=True)
     for s in (-1, 1):
-        ab.box((0.07, 2.25, 0.08), (s * 0.82, 1.92, 0.54), rot=(0, 0, -s * 0.12), mat="dark", bevel=0.012)
-        ab.box((0.06, 0.72, 0.06), (s * 0.62, 2.48, 0.74), rot=(-0.44, s * 0.25, 0), mat="dark", bevel=0.01)
         # Hydraulic VTOL wing-root tilt pistons & squadron dorsal stripe
         ab.cyl(0.08, 0.08, 0.95, segs=10, axis="X", loc=(s * 1.62, -1.10, 0.62), mat="titanium", bevel=0.01)
         ab.box((0.24, 1.45, 0.06), (s * 1.12, -0.45, 0.76), mat="stripe", bevel=0.008)
@@ -1026,12 +1262,12 @@ def build_vehicle_valkyrie():
     fb = AeroBuilder(fac_pal)
     fb.loft_chined_hull([
         (-2.25, 0.88, 0.92, 0.80, 0.72, 0.74, 0.90),
-        ( 0.55, 0.94, 0.94, 0.82, 0.74, 0.78, 0.90),
-        ( 1.25, 0.84, 0.88, 0.78, 0.70, 0.72, 0.88),
+        ( 0.35, 0.94, 0.94, 0.82, 0.74, 0.78, 0.90),
+        ( 0.90, 0.84, 0.88, 0.78, 0.70, 0.72, 0.88),
     ], mat="fac")
     fb.loft_chined_hull([
-        (2.45, 0.72, 0.56, 0.44, 0.36, 0.68, 0.85),
-        (3.55, 0.44, 0.28, 0.18, 0.12, 0.58, 0.78),
+        (3.10, 0.64, 0.42, 0.34, 0.24, 0.62, 0.82),
+        (3.75, 0.42, 0.24, 0.16, 0.10, 0.56, 0.76),
     ], mat="fac")
     fb.fin(1.02, 1.48, -1.55, -2.55, -2.02, -2.85, 0.72, 1.58, thick=0.17, mat="fac", mirror_x=True)
     fac_obj = fb.to_object("ValkyrieFactionLivery", root)
@@ -1041,12 +1277,7 @@ def build_vehicle_valkyrie():
 
     # Panoramic multi-pane clearcoat cockpit canopy
     cb = AeroBuilder({"c": m_canopy})
-    cb.loft_chined_hull([
-        (0.85, 0.84, 0.92, 0.74, 0.54, 0.74, 0.94),
-        (1.75, 0.84, 0.98, 0.74, 0.52, 0.70, 0.94),
-        (2.55, 0.72, 0.76, 0.56, 0.42, 0.64, 0.92),
-        (3.15, 0.54, 0.46, 0.34, 0.24, 0.58, 0.90),
-    ], mat="c")
+    cb.loft_chined_hull(valkyrie_canopy_stations, mat="c")
     cb.to_object("ValkyrieCanopy", root)
 
     # Glowing cockpit consoles + nav lights + thruster core rings
@@ -1071,7 +1302,7 @@ def build_vehicle_goliath():
     reset_scene()
     root = make_empty("VehicleGoliathRoot", (0, 0, 0))
     pal = make_vehicle_palette()
-    fac_pal = {"fac": make_aero_source_mat("SrcGoliathFaction", (0.78, 0.80, 0.82), (0.94, 0.96, 0.98), metallic=0.16, rough_base=0.52, bevel_radius=0.030, edge_wear=0.68, cc0_id="painted_metal_shutter", panel_scale=1.25, soot_strength=0.34, is_faction=True)}
+    fac_pal = {"fac": make_aero_source_mat("SrcGoliathFaction", (0.84, 0.85, 0.87), (0.94, 0.96, 0.98), metallic=0.14, rough_base=0.46, bevel_radius=0.026, edge_wear=0.42, cc0_id="blue_metal_plate", cc0_tile=(2.2, 2.2, 2.2), panel_scale=1.35, soot_strength=0.28, bump_strength=0.68, micro_bump=0.06, is_faction=True)}
     m_canopy = make_canopy_material()
     m_glow = make_team_glow_material()
 
@@ -1105,16 +1336,17 @@ def build_vehicle_goliath():
     # Swept high-tail bridge stabilizer wing joining twin booms + canted vertical fins
     ab.airfoil_wing((0.0, -2.55, -3.85, 1.32, 0.32), (3.05, -2.75, -3.95, 1.38, 0.28), mat="hull", mirror_x=True)
     ab.fin(2.86, 3.24, -1.95, -3.75, -2.45, -3.98, 1.32, 2.48, thick=0.18, mat="hull", mirror_x=True)
-    # Visible armored bridge pilot seat & console under bridge canopy (pilot at y=+2.4, z=+0.55)
-    ab.cockpit_interior((0.0, 2.35, 0.52), width=1.45)
-    ab.box((1.48, 0.10, 0.07), (0, 3.25, 0.98), rot=(-0.28, 0, 0), mat="dark", bevel=0.018)
-    # 3D Armored Pelican-Class Bridge Canopy Mullions, Dorsal Radiator Louvers & Quad VTOL Heat-Shields
-    ab.box((0.10, 2.35, 0.08), (0, 2.86, 1.16), rot=(-0.20, 0, 0), mat="dark", bevel=0.014)
-    ab.box((1.66, 0.10, 0.08), (0, 2.35, 1.24), mat="dark", bevel=0.014)
-    ab.box((1.24, 0.09, 0.075), (0, 3.74, 0.78), rot=(-0.46, 0, 0), mat="dark", bevel=0.014)
+    # Exact armored bridge canopy stations shared between glass and 3D frame mullions
+    goliath_canopy_stations = [
+        (1.65, 1.10, 1.22, 0.98, 0.76, 0.76, 0.94),
+        (2.65, 1.10, 1.28, 1.00, 0.74, 0.72, 0.94),
+        (3.45, 0.94, 1.02, 0.78, 0.60, 0.66, 0.92),
+        (4.05, 0.72, 0.68, 0.50, 0.36, 0.60, 0.90),
+    ]
+    # Visible armored bridge pilot seat & console (headrest top z=0.96 vs canopy 1.25 -> 29cm headroom)
+    ab.cockpit_interior((0.0, 2.40, 0.50), width=1.40)
+    ab.canopy_frame_from_stations(goliath_canopy_stations, mat="dark", bar_r=0.034, pad=0.006, center_spine=True)
     for s in (-1, 1):
-        ab.box((0.08, 2.40, 0.09), (s * 1.06, 2.82, 0.74), rot=(0, 0, -s * 0.12), mat="dark", bevel=0.014)
-        ab.box((0.07, 0.84, 0.07), (s * 0.80, 3.38, 0.98), rot=(-0.44, s * 0.25, 0), mat="dark", bevel=0.012)
         # Dorsal armored radiator louver vents & boom intake stator blades + squadron chevrons
         for ly in (-2.0, -1.5, -1.0, -0.5, 0.0):
             ab.box((0.46, 0.24, 0.10), (s * 1.38, ly, 1.06), rot=(0.24, 0, 0), mat="dark", bevel=0.01)
@@ -1140,12 +1372,12 @@ def build_vehicle_goliath():
     fb = AeroBuilder(fac_pal)
     fb.loft_chined_hull([
         (-2.65, 1.24, 1.24, 1.10, 0.98, 0.76, 0.92),
-        ( 1.25, 1.28, 1.26, 1.12, 1.00, 0.78, 0.92),
-        ( 1.95, 1.16, 1.18, 1.04, 0.94, 0.72, 0.90),
+        ( 1.10, 1.28, 1.26, 1.12, 1.00, 0.78, 0.92),
+        ( 1.70, 1.16, 1.18, 1.04, 0.94, 0.72, 0.90),
     ], mat="fac")
     fb.loft_chined_hull([
-        (3.25, 0.96, 0.78, 0.64, 0.54, 0.70, 0.88),
-        (4.35, 0.58, 0.42, 0.30, 0.22, 0.60, 0.80),
+        (4.00, 0.82, 0.60, 0.46, 0.36, 0.64, 0.84),
+        (4.62, 0.56, 0.36, 0.24, 0.16, 0.56, 0.78),
     ], mat="fac")
     for s in (-1, 1):
         fb.box((0.88, 3.45, 0.20), (s * 2.88, -1.25, 1.40), mat="fac", bevel=0.035)
@@ -1158,12 +1390,7 @@ def build_vehicle_goliath():
 
     # Faceted armored bridge clearcoat canopy
     cb = AeroBuilder({"c": m_canopy})
-    cb.loft_chined_hull([
-        (1.65, 1.10, 1.22, 0.98, 0.76, 0.76, 0.94),
-        (2.65, 1.10, 1.28, 1.00, 0.74, 0.72, 0.94),
-        (3.45, 0.94, 1.02, 0.78, 0.60, 0.66, 0.92),
-        (4.05, 0.72, 0.68, 0.50, 0.36, 0.60, 0.90),
-    ], mat="c")
+    cb.loft_chined_hull(goliath_canopy_stations, mat="c")
     cb.to_object("GoliathCanopy", root)
 
     # Glowing bridge holo-consoles + quad thruster core rings + nav beacons

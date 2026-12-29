@@ -415,17 +415,18 @@ async function main() {
     const dst = path.join(OUT_DIR, file);
     // trooper*_lod1 shares its matching LOD0 runtime material textures in assets.ts
     const stripAll = file.startsWith('trooper') && file.endsWith('_lod1.glb');
-    const isVehicleOrTrooper = file.startsWith('vehicle_') || (file.startsWith('trooper_') && !stripAll);
+    const isVehicle = file.startsWith('vehicle_');
+    const isVehicleOrTrooper = isVehicle || (file.startsWith('trooper_') && !stripAll);
     const isWeapon = file.startsWith('weapon_') || file === 'viewmodel_arms.glb';
     const isHeroBaseProp = ['base_generator.glb', 'base_turret.glb', 'inventory_terminal.glb', 'repair_pad.glb', 'flag_pole.glb'].includes(file);
     const res = await optimizeGlb(io, src, dst, {
       simplifyRatio: file === 'base_generator.glb' ? 0.5 : null,
       maxTexSize: isHeroBaseProp ? 512 : 1024,
       maxNormalSize: isVehicleOrTrooper ? 1024 : 512,
-      maxOrmSize: isVehicleOrTrooper ? 1024 : 512,
-      normalRdo: isVehicleOrTrooper ? 6.8 : (isWeapon ? 8.2 : 6.5),
-      ormRdo: isVehicleOrTrooper ? 8.8 : (isWeapon ? 10.0 : 8.5),
-      qlevel: isWeapon ? 140 : (isHeroBaseProp ? 165 : 195),
+      maxOrmSize: isVehicle ? 512 : (isVehicleOrTrooper ? 1024 : 512),
+      normalRdo: isVehicle ? 7.4 : (isVehicleOrTrooper ? 6.8 : (isWeapon ? 8.2 : 6.5)),
+      ormRdo: isVehicle ? 8.5 : (isVehicleOrTrooper ? 8.8 : (isWeapon ? 10.0 : 8.5)),
+      qlevel: isWeapon ? 140 : (isHeroBaseProp ? 165 : (isVehicle ? 190 : 195)),
       stripAllTextures: stripAll,
     });
     console.log(

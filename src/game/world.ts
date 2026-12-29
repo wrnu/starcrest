@@ -4108,6 +4108,10 @@ export class GameWorld {
     const camZ = focusZ - Math.cos(ang) * radius;
     const groundY = m.getHeight(camX, camZ);
     const camY = Math.max(groundY + 12, focusY + (isSky ? 11 : 17) + Math.sin(timeSec * 0.28) * 2.5);
+    if (Math.abs(this.camera.fov - this.baseFov) > 0.02) {
+      this.camera.fov = this.baseFov;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.position.set(camX, camY, camZ);
     this.camera.lookAt(focusX, focusY, focusZ);
     this.viewmodelRoot.visible = false;
