@@ -819,6 +819,9 @@ mpModeSelect.addEventListener('change', () => {
   mpScoreLimitInput.value = String(defs.scoreLimit);
   mpTimeMinInput.value = String(Math.round(defs.timeLimitSec / 60));
 });
+mpMapSelect.addEventListener('change', () => {
+  engine?.previewLobbyMap(mpMapSelect.value as MapId);
+});
 
 function renderMatchSummaryOverlay(payload?: MatchSummaryPayload): void {
   if (!payload) {
@@ -1113,7 +1116,7 @@ soloLobbyBtn.addEventListener('click', () => {
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
   startOverlay.classList.add('visible');
-  engine.setMusicState('menu');
+  engine.returnToLobby(soloMapSelect.value as MapId);
   updateSoloSetupUi();
 });
 
@@ -1171,7 +1174,7 @@ const handleLeaveMatch = (): void => {
   startOverlay.classList.add('visible');
   updateUrlRoomParam(null);
   engine.leaveMultiplayer();
-  engine.setMusicState('menu');
+  engine.returnToLobby(mpMapSelect.value as MapId);
   netClient = null;
   setActiveTab('mp');
 };

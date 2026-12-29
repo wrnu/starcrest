@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Starcrest v16 (STARCREST-104) — CC0 Photogrammetry & 3× Per-Biome 1K HDRI Fetcher
+ * Starcrest v16.1 (STARCREST-106) — CC0 Photogrammetry & 3× Per-Biome 1K HDRI Fetcher
  */
 
 import fs from 'node:fs';
@@ -47,16 +47,20 @@ const TEXTURE_SPECS = [
   { id: 'snow_02', role: 'Terrain Biome 0 — Alpine Snow', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
   { id: 'dark_rock_02', role: 'Terrain Biome 1 — Fractured Alpine Granite Cliff & Sculpted Rocks', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
   { id: 'aerial_grass_rock', role: 'Terrain Biome 2 — Sub-Alpine Mossy Rocky Meadow', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
-  { id: 'brushed_concrete_03', role: 'Terrain Biome 3 — Base Concrete Apron & Trim Sheet', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'brushed_concrete_03', role: 'Terrain Biome 3 — Base Concrete Apron & Matte Architectural Trim', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'concrete_wall_008', role: 'Architectural Brutalist Cast Concrete (Base Plinths, Buttresses, Skybridge Piers)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'painted_metal_shutter', role: 'Weathered Painted Military Armor & Composite Cladding (Bases, Vehicles, Troopers)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'rusty_metal_02', role: 'Weathered Industrial Steel Grime & Exhaust Soot Micro-Detail (Props, Vehicles)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'denim_fabric', role: 'Woven Ballistic Kevlar / Tactical Undersuit & Glove Micro-Weave', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
   { id: 'pine_bark', role: 'Alpine Pine Trunk Bark', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm'] },
   { id: 'metal_plate_02', role: 'Machined Brushed Steel / Gunmetal (Weapons, Trooper Hardware, Base Trim)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
-  { id: 'blue_metal_plate', role: 'Scratched Anodized Alloy Sheet (Weapon Receivers, Trooper Armor, Base Trim)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
-  { id: 'rubber_tiles', role: 'Matte Tactical Polymer / Knurled Grip & Ballistic Undersuit', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'blue_metal_plate', role: 'Scratched Anodized Alloy Sheet (Weapon Receivers, Trooper Armor, Vehicles)', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
+  { id: 'rubber_tiles', role: 'Matte Tactical Polymer / Anti-Slip Decking & Stippled Grip Rubber', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
 ];
 
 async function fetchJson(url) {
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'StarcrestAssetPipeline/16.0 (CC0 game asset fetcher)' },
+    headers: { 'User-Agent': 'StarcrestAssetPipeline/16.1 (CC0 game asset fetcher)' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return res.json();
@@ -67,7 +71,7 @@ async function downloadFile(url, destPath) {
     return false;
   }
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'StarcrestAssetPipeline/16.0 (CC0 game asset fetcher)' },
+    headers: { 'User-Agent': 'StarcrestAssetPipeline/16.1 (CC0 game asset fetcher)' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -86,7 +90,7 @@ function pickFormat(resObj, preferPng) {
 }
 
 async function main() {
-  console.log('=== Starcrest v16 — Fetching 3 Per-Biome Poly Haven CC0 1K HDRIs & Textures ===');
+  console.log('=== Starcrest v16.1 — Fetching 3 Per-Biome Poly Haven CC0 1K HDRIs & Photogrammetry Textures ===');
   const attributions = [];
 
   const legacyHdr = path.join(PUBLIC_ENV_DIR, 'alps_field_2k.hdr');
@@ -164,10 +168,10 @@ async function main() {
   const lines = [
     '# Starcrest Assets Attribution',
     '',
-    'All third-party surface textures and per-biome sky environments used in Starcrest v16 are sourced under the **CC0 1.0 Universal (Public Domain Dedication)** license from [Poly Haven](https://polyhaven.com/).',
+    'All third-party surface textures and per-biome sky environments used in Starcrest v16.1 are sourced under the **CC0 1.0 Universal (Public Domain Dedication)** license from [Poly Haven](https://polyhaven.com/).',
     'All 3D characters, weapons, vehicles, outpost structures, and gameplay geometry are original Starcrest creations.',
     '',
-    '| Asset ID | Title | Usage in Starcrest v16 | Authors | License | Source |',
+    '| Asset ID | Title | Usage in Starcrest v16.1 | Authors | License | Source |',
     '| :--- | :--- | :--- | :--- | :--- | :--- |',
     ...attributions.map(
       (a) => `| \`${a.id}\` | ${a.name} | ${a.role} | ${a.authors} | CC0 1.0 | [Poly Haven](${a.url}) |`

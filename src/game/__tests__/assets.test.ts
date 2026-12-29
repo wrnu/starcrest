@@ -14,6 +14,8 @@ const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
 
 const SHARED_UV_MATERIALS = new Set([
   'BaseTrimSheet',
+  'BaseConcrete',
+  'DarkStructuralSteel',
   'AlpineRockShared',
   'PineBark',
   'PineFoliage',
@@ -34,11 +36,6 @@ const ENV_MODELS = [
   'base_tower.glb',
   'base_bunker.glb',
   'midfield_outpost.glb',
-  'flag_pole.glb',
-  'repair_pad.glb',
-  'inventory_terminal.glb',
-  'base_generator.glb',
-  'base_turret.glb',
 ];
 
 const TROOPER_CLASSES = ['light', 'medium', 'heavy'] as const;
@@ -50,6 +47,14 @@ const HERO_MODELS = [
   'weapon_discus.glb',
   'weapon_chaingun.glb',
   'weapon_grenade.glb',
+  'vehicle_shrike.glb',
+  'vehicle_valkyrie.glb',
+  'vehicle_goliath.glb',
+  'flag_pole.glb',
+  'repair_pad.glb',
+  'inventory_terminal.glb',
+  'base_generator.glb',
+  'base_turret.glb',
 ];
 
 const V16_SHARED_ARM_MODELS = [

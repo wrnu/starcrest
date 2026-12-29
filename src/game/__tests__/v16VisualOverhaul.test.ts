@@ -71,6 +71,12 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
       fs.statSync(path.join(PUBLIC_DIR, 'textures', 'base_trim_orm.ktx2')).size;
     expect(trimBytes).toBeLessThanOrEqual(4.0 * 1024 * 1024);
 
+    for (const cFile of ['base_concrete_albedo.ktx2', 'base_concrete_normal.ktx2', 'base_concrete_orm.ktx2']) {
+      const cp = path.join(PUBLIC_DIR, 'textures', cFile);
+      expect(fs.existsSync(cp), `Missing ${cFile}`).toBe(true);
+      expect(fs.statSync(cp).size).toBeGreaterThan(20_000);
+    }
+
     // Grand public/ budget <= 45.0 MiB
     const publicBytes = walkBytes(PUBLIC_DIR);
     expect(publicBytes).toBeLessThanOrEqual(45.0 * 1024 * 1024);
@@ -117,6 +123,7 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
       terrainTextures: { albedo: null, normal: null, orh: null },
       sharedTextures: {
         baseTrim: { albedo: null, normal: null, orm: null },
+        baseConcrete: { albedo: null, normal: null, orm: null },
         rockShared: { albedo: null, normal: null, orm: null },
         pineBough: { albedo: null, normal: null, orm: null },
         pineBark: { albedo: null, normal: null, orm: null },
@@ -145,5 +152,33 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
       expect(cols.boxes.length).toBeGreaterThan(10);
       expect(cols.ramps.length).toBeGreaterThanOrEqual(4);
     }
+  });
+
+  it('cancels [I] weapon inspect on weapon switch, fire/recoil, and transient HUD reset (P1-REV-V16-1)', () => {
+    const worldSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'world.ts'), 'utf8');
+    const engineSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'engine.ts'), 'utf8');
+
+    expect(worldSrc).toMatch(/triggerWeaponRecoil\([^)]*\): void \{\s*this\.vmInspectTimer = 0;/);
+    expect(worldSrc).toMatch(/if \(weapon !== this\.lastWeapon\) \{\s*this\.lastWeapon = weapon;\s*this\.weaponSwitchRaise = 1\.0;\s*this\.vmInspectTimer = 0;/);
+    expect(engineSrc).toMatch(/if \(input\.fire && this\.player\.alive && !this\.player\.controlledTurretId\) \{\s*this\.world\.cancelWeaponInspect\(\);/);
+    expect(engineSrc).toMatch(/this\.player\.weapon = nextWeapon;\s*this\.world\.cancelWeaponInspect\(\);/);
+    expect(engineSrc).toMatch(/this\.world\.setZoomLevel\(1\);\s*this\.world\.cancelWeaponInspect\(\);/);
+  });
+
+  it('resumes 3D Lobby orbit & live map preview on returnToLobby and #mp-map changes (P1-REV-V16-2)', () => {
+    const engineSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'engine.ts'), 'utf8');
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.ts'), 'utf8');
+
+    expect(engineSrc).toMatch(/returnToLobby\(mapId\?: MapId\): void/);
+    expect(engineSrc).toMatch(/this\.running = false;[\s\S]*?this\.startMenuGamepadLoop\(\);/);
+    expect(mainSrc).toContain('engine.returnToLobby(soloMapSelect.value as MapId)');
+    expect(mainSrc).toContain('engine.returnToLobby(mpMapSelect.value as MapId)');
+    expect(mainSrc).toMatch(/mpMapSelect\.addEventListener\('change',[\s\S]*?previewLobbyMap/);
+  });
+
+  it('prevents Skybridge shadow & vehicle thruster draw-call spikes (P1-V16-1 / P1-REV-V16-3)', () => {
+    const worldSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'world.ts'), 'utf8');
+    expect(worldSrc).toMatch(/steelMesh\.name = 'SkybridgeSteelArches';\s*steelMesh\.castShadow = false;/);
+    expect(worldSrc).toContain('new THREE.InstancedMesh(thrusterGeo, thrusterMat, thrusterAnchors.length)');
   });
 });

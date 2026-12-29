@@ -319,7 +319,8 @@ interface VehicleVisual {
   kind: VehicleKind;
   team: Team;
   group: THREE.Group;
-  thrusterMeshes: THREE.Mesh[];
+  thrusterAnchors: THREE.Object3D[];
+  thrusterInstanced: THREE.InstancedMesh;
   thrusterGeo: THREE.BufferGeometry;
   thrusterMat: THREE.MeshBasicMaterial;
   nacelleL: THREE.Object3D | null;
@@ -480,6 +481,7 @@ export class GameWorld {
     uScBiomeRockTint: { value: new THREE.Vector3(1, 1, 1) },
   };
   private baseTrimMaterialRef: THREE.Material | null = null;
+  private baseConcreteMaterialRef: THREE.Material | null = null;
   private cpPylonInst: THREE.InstancedMesh | null = null;
   private cpRingInst: THREE.InstancedMesh | null = null;
   private skiGateInst: THREE.InstancedMesh | null = null;
@@ -499,6 +501,9 @@ export class GameWorld {
   private readonly tmpLookMat = new THREE.Matrix4();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpLod1Final = new THREE.Matrix4();
+  private readonly tmpVehInvMat = new THREE.Matrix4();
+  private readonly tmpVehScaleMat = new THREE.Matrix4();
+  private readonly tmpVehInstMat = new THREE.Matrix4();
   private readonly tmpBankQuat = new THREE.Quaternion();
   private readonly tmpZAxis = new THREE.Vector3(0, 0, 1);
 
@@ -1238,9 +1243,10 @@ export class GameWorld {
     for (const g of concreteGeos) g.dispose();
     if (mergedConc) {
       const mat =
+        this.baseConcreteMaterialRef ??
         this.baseTrimMaterialRef ??
-        new THREE.MeshStandardMaterial({ color: 0x5c6674, roughness: 0.65, metalness: 0.35 });
-      if (!this.baseTrimMaterialRef) this.mapOwnedDisposables.push(mat);
+        new THREE.MeshStandardMaterial({ color: 0x6c737c, roughness: 0.86, metalness: 0.04 });
+      if (!this.baseConcreteMaterialRef && !this.baseTrimMaterialRef) this.mapOwnedDisposables.push(mat);
       this.setupCsmForMaterial(mat);
       this.mapOwnedDisposables.push(mergedConc);
       const mesh = new THREE.Mesh(mergedConc, mat);
@@ -1268,7 +1274,7 @@ export class GameWorld {
       this.mapOwnedDisposables.push(mergedSteel, steelMat);
       const steelMesh = new THREE.Mesh(mergedSteel, steelMat);
       steelMesh.name = 'SkybridgeSteelArches';
-      steelMesh.castShadow = true;
+      steelMesh.castShadow = false;
       steelMesh.receiveShadow = true;
       this.mapRoot.add(steelMesh);
     }
@@ -1888,13 +1894,40 @@ export class GameWorld {
           if (!mat) return;
           const matName = (mat.name || mat.uuid).toLowerCase();
           const isPrimaryTrim = matName.includes('basetrimsheet');
+          const isConcrete = matName.includes('baseconcrete');
+          const isDarkSteel = matName.includes('darkstructuralsteel');
+          const isTeamArmor = matName.includes('teamarmor');
+          const isBeacon = matName.includes('teambeacon');
+          const isWarmLight = matName.includes('warmfloodlight');
+          const isIntLight = matName.includes('interiorlight');
+          const isWindow = matName.includes('windowglass');
+          const isCmdGlow = matName.includes('commandglow');
           if (isPrimaryTrim && !primaryTrimMat) { primaryTrimMat = mat; this.baseTrimMaterialRef = mat; }
-          const key = isPrimaryTrim ? 'basetrimsheet' : mat.uuid;
+          if (isConcrete && !this.baseConcreteMaterialRef) { this.baseConcreteMaterialRef = mat; }
+          const key = isPrimaryTrim
+            ? 'basetrimsheet'
+            : isConcrete
+              ? 'baseconcrete'
+              : isDarkSteel
+                ? 'darkstructuralsteel'
+                : isTeamArmor
+                  ? 'teamarmor'
+                  : isBeacon
+                    ? 'teambeacon'
+                    : isWarmLight
+                      ? 'warmfloodlight'
+                      : isIntLight
+                        ? 'interiorlight'
+                        : isWindow
+                          ? 'windowglass'
+                          : isCmdGlow
+                            ? 'commandglow'
+                            : mat.uuid;
           let bucket = staticBuckets.get(key);
           if (!bucket) {
             bucket = {
               mat: isPrimaryTrim && primaryTrimMat ? primaryTrimMat : mat,
-              castShadow: isPrimaryTrim,
+              castShadow: isPrimaryTrim || isConcrete || isDarkSteel,
               geos: [],
             };
             staticBuckets.set(key, bucket);
@@ -3627,21 +3660,25 @@ export class GameWorld {
       side: THREE.DoubleSide,
     });
 
-    const thrusterMeshes: THREE.Mesh[] = [];
+    const thrusterAnchors: THREE.Object3D[] = [];
     model.traverse((obj) => {
       if (obj.name.startsWith('Thruster')) {
-        const cone = new THREE.Mesh(thrusterGeo, thrusterMat);
-        cone.name = `${obj.name}Plume`;
-        obj.add(cone);
-        thrusterMeshes.push(cone);
+        thrusterAnchors.push(obj);
       }
     });
-    if (thrusterMeshes.length === 0) {
-      const cone = new THREE.Mesh(thrusterGeo, thrusterMat);
-      cone.position.set(0, 0, 2.8);
-      group.add(cone);
-      thrusterMeshes.push(cone);
+    if (thrusterAnchors.length === 0) {
+      const fallbackAnchor = new THREE.Object3D();
+      fallbackAnchor.position.set(0, 0, 2.8);
+      group.add(fallbackAnchor);
+      thrusterAnchors.push(fallbackAnchor);
     }
+    const thrusterInstanced = new THREE.InstancedMesh(thrusterGeo, thrusterMat, thrusterAnchors.length);
+    thrusterInstanced.name = `VehicleThrusters_${v.kind}`;
+    thrusterInstanced.castShadow = false;
+    thrusterInstanced.receiveShadow = false;
+    thrusterInstanced.frustumCulled = false;
+    thrusterInstanced.visible = false;
+    group.add(thrusterInstanced);
 
     const nacelleL = model.getObjectByName('NacelleL') ?? null;
     const nacelleR = model.getObjectByName('NacelleR') ?? null;
@@ -3654,7 +3691,8 @@ export class GameWorld {
       kind: v.kind,
       team: v.team,
       group,
-      thrusterMeshes,
+      thrusterAnchors,
+      thrusterInstanced,
       thrusterGeo,
       thrusterMat,
       nacelleL,
@@ -3667,6 +3705,7 @@ export class GameWorld {
 
   private disposeVehicleVisual(vis: VehicleVisual): void {
     this.scene.remove(vis.group);
+    vis.thrusterInstanced.dispose();
     vis.thrusterGeo.dispose();
     vis.thrusterMat.dispose();
   }
@@ -3703,20 +3742,28 @@ export class GameWorld {
       vis.group.rotation.set(v.pitch, v.yaw, v.roll);
 
       const spd = Math.hypot(v.vel.x, v.vel.y, v.vel.z);
-      const thrustScale = v.pilotId ? Math.min(2.2, 0.72 + spd / 30) * pulse : 0.30;
-      const showPlumes = v.pilotId !== null || spd > 2.0;
-      vis.thrusterMat.opacity = v.pilotId ? 0.84 : 0.34;
-      for (let t = 0; t < vis.thrusterMeshes.length; t++) {
-        const tm = vis.thrusterMeshes[t];
-        tm.visible = showPlumes;
-        tm.scale.set(1, 1, thrustScale);
-      }
 
       // Valkyrie LPC tilting VTOL engine nacelles react smoothly to flight pitch & forward velocity
       if (vis.nacelleL && vis.nacelleR) {
         const hoverTilt = Math.max(-0.42, Math.min(0.45, (1.0 - Math.min(1.0, spd / 28)) * 0.35 - v.pitch * 0.45));
         vis.nacelleL.rotation.x = hoverTilt;
         vis.nacelleR.rotation.x = hoverTilt;
+      }
+
+      const thrustScale = v.pilotId ? Math.min(2.2, 0.72 + spd / 30) * pulse : 0.30;
+      const showPlumes = v.pilotId !== null || spd > 2.0;
+      vis.thrusterMat.opacity = v.pilotId ? 0.84 : 0.34;
+      vis.thrusterInstanced.visible = showPlumes;
+      if (showPlumes) {
+        vis.group.updateMatrixWorld(true);
+        const invGroup = this.tmpVehInvMat.copy(vis.group.matrixWorld).invert();
+        const scaleMat = this.tmpVehScaleMat.makeScale(1, 1, thrustScale);
+        const instMat = this.tmpVehInstMat;
+        for (let t = 0; t < vis.thrusterAnchors.length; t++) {
+          instMat.multiplyMatrices(invGroup, vis.thrusterAnchors[t].matrixWorld).multiply(scaleMat);
+          vis.thrusterInstanced.setMatrixAt(t, instMat);
+        }
+        vis.thrusterInstanced.instanceMatrix.needsUpdate = true;
       }
 
       // High-speed aerodynamic wingtip contrails (> 25 m/s) reusing instanced VFX pool (0 extra DC!)
@@ -4015,6 +4062,7 @@ export class GameWorld {
   }
 
   triggerWeaponRecoil(amount = 0.09, weapon?: WeaponId): void {
+    this.vmInspectTimer = 0;
     this.viewRecoil = Math.min(0.16, this.viewRecoil + amount);
     if (weapon === 'discus') {
       this.discSpinBoost = 14.0;
@@ -4049,15 +4097,17 @@ export class GameWorld {
     const m = this.currentMap;
     // Smooth cinematic establishing orbit over the active map's hero vista (base fortress / Skybridge / mesas)
     const isSky = Boolean(m.hasSkybridge);
+    // Hero establishing framing: on Skybridge Canyon, frame the dramatic viaduct arch & base citadel
+    // from a mid-canyon angle so far opposite-bank props stay frustum-culled (<= 95 DC guaranteed)
     const focusX = 0;
-    const focusZ = isSky ? 18 : m.baseZ - 14;
-    const focusY = isSky ? 28 : m.bases.crimson_talon.center.y + 9;
-    const radius = isSky ? 92 : 76;
-    const ang = timeSec * 0.14 + (isSky ? 0.55 : 0.42);
+    const focusZ = isSky ? m.baseZ - 58 : m.baseZ - 14;
+    const focusY = isSky ? 24 : m.bases.crimson_talon.center.y + 9;
+    const radius = isSky ? 58 : 74;
+    const ang = isSky ? 0.72 + Math.sin(timeSec * 0.18) * 0.34 : timeSec * 0.14 + 0.42;
     const camX = focusX + Math.sin(ang) * radius;
     const camZ = focusZ - Math.cos(ang) * radius;
     const groundY = m.getHeight(camX, camZ);
-    const camY = Math.max(groundY + 14, focusY + (isSky ? 20 : 18) + Math.sin(timeSec * 0.28) * 3.5);
+    const camY = Math.max(groundY + 12, focusY + (isSky ? 11 : 17) + Math.sin(timeSec * 0.28) * 2.5);
     this.camera.position.set(camX, camY, camZ);
     this.camera.lookAt(focusX, focusY, focusZ);
     this.viewmodelRoot.visible = false;
@@ -4077,6 +4127,7 @@ export class GameWorld {
     if (weapon !== this.lastWeapon) {
       this.lastWeapon = weapon;
       this.weaponSwitchRaise = 1.0;
+      this.vmInspectTimer = 0;
     }
     this.weaponSwitchRaise = Math.max(0, this.weaponSwitchRaise - dt * 5.2);
 
@@ -4106,7 +4157,7 @@ export class GameWorld {
       this.viewRig.ammoDrum.rotation.z = this.drumCurrentAngle;
     }
 
-    if (weapon !== this.lastWeapon || !alive || hideViewmodel) {
+    if (!alive || hideViewmodel) {
       this.vmInspectTimer = 0;
     }
     this.viewRecoil = Math.max(0, this.viewRecoil - dt * 0.72);

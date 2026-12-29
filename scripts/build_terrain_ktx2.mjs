@@ -214,7 +214,7 @@ async function main() {
   console.log('Encoding terrain_albedo.ktx2 (ETC1S, sRGB, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '245',
+    '--encode', 'etc1s', '--clevel', '3', '--qlevel', '145',
     '--assign_oetf', 'srgb',
     albedoKtx,
     ...albedoFiles,
@@ -223,7 +223,7 @@ async function main() {
   console.log('Encoding terrain_normal.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '1.8', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '1', '--uastc_rdo_l', '6.5', '--zcmp', '18',
     '--assign_oetf', 'linear',
     normalKtx,
     ...normalFiles,
@@ -232,7 +232,7 @@ async function main() {
   console.log('Encoding terrain_orh.ktx2 (UASTC + Zstd 18, linear, 4 layers, mipmaps)...');
   runToktx([
     '--t2', '--layers', '4', '--genmipmap',
-    '--encode', 'uastc', '--uastc_quality', '2', '--uastc_rdo_l', '2.6', '--zcmp', '19',
+    '--encode', 'uastc', '--uastc_quality', '1', '--uastc_rdo_l', '8.5', '--zcmp', '18',
     '--assign_oetf', 'linear',
     orhKtx,
     ...orhFiles,

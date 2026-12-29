@@ -770,6 +770,12 @@ export class GameEngine {
         this.world.triggerWeaponInspect();
         return { inspecting: this.world.isInspectingWeapon() };
       },
+      isInspectingWeapon: () => this.world.isInspectingWeapon(),
+      returnToLobby: (mapId?: MapId) => {
+        this.returnToLobby(mapId);
+        return { running: this.running, mapId: this.activeMap.id };
+      },
+      isRunning: () => this.running,
       setMode: (mode: GameModeId, extra?: Partial<MatchSettings>) => {
         this.startOffline({ ...this.activeSettings, ...extra, mode });
         return { mode: this.activeSettings.mode, mapId: this.activeMap.id };
@@ -1183,6 +1189,7 @@ export class GameEngine {
     this.passFlagQueued = false;
     this.zoomLevel = 1;
     this.world.setZoomLevel(1);
+    this.world.cancelWeaponInspect();
     this.terminalMenuOpen = false;
     this.pendingMpLoadout = null;
     this.lastSyncedTacticalRefs = {};
@@ -2209,8 +2216,39 @@ export class GameEngine {
     const map = getMapDefinition(mapId);
     if (this.activeMap.id !== map.id) {
       this.applyActiveMap(map);
+    }
+    this.world.updateLobbyOrbitCamera(this.lobbyOrbitElapsed);
+  }
+
+  returnToLobby(mapId?: MapId): void {
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.running = false;
+    this.paused = true;
+    this.keys.clear();
+    this.jumpTapQueued = false;
+    this.mouseLeft = false;
+    this.mouseRight = false;
+    this.commsOpen = false;
+    this.vgsBranch = '';
+    this.scoreboardVisible = false;
+    this.terminalMenuOpen = false;
+    this.commandCircuitOpen = false;
+    this.repairBeamActiveTimer = 0;
+    this.sound.updateRepairBeamAudio(false);
+    this.world.cancelWeaponInspect();
+    this.exitPointerLockSafe();
+    this.refreshTouchControlsMode();
+    this.sound.setPaused(true);
+    this.sound.setMusicState('menu');
+    if (mapId) {
+      this.previewLobbyMap(mapId);
+    } else {
       this.world.updateLobbyOrbitCamera(this.lobbyOrbitElapsed);
     }
+    this.startMenuGamepadLoop();
   }
 
   private readonly menuGamepadLoop = (now: number): void => {
@@ -2739,6 +2777,7 @@ export class GameEngine {
     if (!this.player.loadoutSlots.includes(nextWeapon)) return;
     if (this.player.weapon === nextWeapon) return;
     this.player.weapon = nextWeapon;
+    this.world.cancelWeaponInspect();
     if (this.repairBeamIsLocal) {
       this.repairBeamActiveTimer = 0;
       this.sound.updateRepairBeamAudio(false);
@@ -4275,6 +4314,9 @@ export class GameEngine {
     const playerPrevMaxHealth = this.player.maxHealth;
 
     const input = this.getPlayerInput();
+    if (input.fire && this.player.alive && !this.player.controlledTurretId) {
+      this.world.cancelWeaponInspect();
+    }
     if (input.fire && this.player.alive && !this.player.controlledTurretId && !isEnergyOnlyWeapon(this.player.weapon) && this.player.ammo[this.player.weapon] <= 0 && this.dryFireTimer <= 0) {
       this.dryFireTimer = 0.35;
       this.sound.playDryFire();

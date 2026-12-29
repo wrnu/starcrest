@@ -57,6 +57,7 @@ export interface PbrKtx2Set {
 
 export interface SharedEnvTextures {
   baseTrim: PbrKtx2Set;
+  baseConcrete: PbrKtx2Set;
   rockShared: PbrKtx2Set;
   pineBough: PbrKtx2Set;
   pineBark: PbrKtx2Set;
@@ -361,8 +362,36 @@ function bindSharedEnvironmentMaterials(
           normalScale: 1.0,
           roughness: 1.0,
           metalness: 1.0,
-          aoIntensity: 0.9,
+          aoIntensity: 0.92,
         });
+      } else if (name.includes('baseconcrete')) {
+        applySharedPbrMaps(m, shared.baseConcrete, {
+          normalScale: 1.05,
+          roughness: 1.0,
+          metalness: 1.0,
+          aoIntensity: 0.95,
+        });
+      } else if (name.includes('darkstructuralsteel')) {
+        applySharedPbrMaps(m, shared.mechSteel, {
+          normalScale: 0.95,
+          roughness: 0.95,
+          metalness: 0.72,
+          aoIntensity: 0.95,
+        });
+        m.color.setHex(0x323a44);
+      } else if (name.includes('teamarmor') && !m.normalMap) {
+        if (shared.mechSteel.normal) {
+          m.normalMap = shared.mechSteel.normal;
+          m.normalScale.set(0.75, 0.75);
+        }
+        if (shared.mechSteel.orm) {
+          m.aoMap = shared.mechSteel.orm;
+          m.aoMapIntensity = 0.85;
+          m.roughnessMap = shared.mechSteel.orm;
+        }
+        m.roughness = 0.56;
+        m.metalness = 0.22;
+        m.needsUpdate = true;
       } else if (name.includes('alpinerockshared')) {
         applySharedPbrMaps(m, shared.rockShared, {
           normalScale: 1.15,
@@ -410,14 +439,14 @@ function bindSharedEnvironmentMaterials(
           aoIntensity: 0.95,
         });
         m.color.setHex(0x6c7480);
-      } else if (name.includes('carbonundersuit')) {
+      } else if (name.includes('carbonundersuit') || name.includes('darkundersuit')) {
         applySharedPbrMaps(m, shared.mechCarbon, {
-          normalScale: 0.65,
-          roughness: 0.92,
-          metalness: 0.12,
+          normalScale: 1.15,
+          roughness: 0.88,
+          metalness: 0.08,
           aoIntensity: 1.0,
         });
-        m.color.setHex(0x30353c);
+        m.color.setHex(0x2c323a);
       } else if (name.includes('vehiclecanopy')) {
         m.color.setHex(0x091c2e);
         m.transparent = true;
@@ -439,14 +468,7 @@ function bindSharedEnvironmentMaterials(
         m.side = THREE.DoubleSide;
         m.depthWrite = false;
         m.needsUpdate = true;
-      } else if (name.includes('darkundersuit')) {
-        applySharedPbrMaps(m, shared.mechRubber, {
-          normalScale: 0.9,
-          roughness: 1.0,
-          metalness: 1.0,
-          aoIntensity: 0.95,
-        });
-        m.color.setHex(0x404650);
+
       } else if (name.includes('teamaccent')) {
         applySharedPbrMaps(m, shared.mechSteel, {
           normalScale: 0.85,
@@ -631,6 +653,9 @@ export async function loadGameAssets(
     ['baseTrim', 'albedo', 'textures/base_trim_albedo.ktx2', true],
     ['baseTrim', 'normal', 'textures/base_trim_normal.ktx2', false],
     ['baseTrim', 'orm', 'textures/base_trim_orm.ktx2', false],
+    ['baseConcrete', 'albedo', 'textures/base_concrete_albedo.ktx2', true],
+    ['baseConcrete', 'normal', 'textures/base_concrete_normal.ktx2', false],
+    ['baseConcrete', 'orm', 'textures/base_concrete_orm.ktx2', false],
     ['rockShared', 'albedo', 'textures/rock_shared_albedo.ktx2', true],
     ['rockShared', 'normal', 'textures/rock_shared_normal.ktx2', false],
     ['rockShared', 'orm', 'textures/rock_shared_orm.ktx2', false],
@@ -677,6 +702,7 @@ export async function loadGameAssets(
   };
   const sharedTextures: SharedEnvTextures = {
     baseTrim: { albedo: null, normal: null, orm: null },
+    baseConcrete: { albedo: null, normal: null, orm: null },
     rockShared: { albedo: null, normal: null, orm: null },
     pineBough: { albedo: null, normal: null, orm: null },
     pineBark: { albedo: null, normal: null, orm: null },
@@ -863,7 +889,8 @@ export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): bo
     n.includes('statusglow') ||
     n.includes('coreglow') ||
     n.includes('sensorglow') ||
-    n.includes('interiorlight')
+    n.includes('interiorlight') ||
+    n.includes('warmfloodlight')
   );
 }
 

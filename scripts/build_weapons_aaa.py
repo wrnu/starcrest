@@ -32,6 +32,7 @@ print = functools.partial(print, flush=True)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
+CC0_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "cc0")
 BAKE_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "weapon_bakes")
 OUT_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "baked_glb")
 os.makedirs(BAKE_DIR, exist_ok=True)
@@ -85,19 +86,39 @@ def make_empty(name, loc=(0, 0, 0), parent=None):
     return obj
 
 
+def _find_cc0_w(asset_id, map_name):
+    if not asset_id:
+        return None
+    d = os.path.join(CC0_DIR, asset_id)
+    for ext in ("png", "jpg", "jpeg"):
+        fp = os.path.join(d, f"{map_name}.{ext}")
+        if os.path.exists(fp):
+            return fp
+    return None
+
+
+def _load_img_w(path, cspace="sRGB"):
+    im = bpy.data.images.load(path, check_existing=True)
+    im.colorspace_settings.name = cspace
+    return im
+
+
 def make_bake_source_material(
     name,
-    base_rgb=(0.18, 0.20, 0.24),
-    edge_rgb=(0.74, 0.78, 0.84),
-    metallic=0.80,
-    rough_base=0.34,
-    rough_var=0.10,
-    bevel_radius=0.0042,
-    edge_wear=0.62,
-    grain_scale=75.0,
-    aniso_scale=(4.0, 1.0, 1.0),
-    bump_strength=0.12,
+    base_rgb=(0.06, 0.075, 0.095),
+    edge_rgb=(0.56, 0.62, 0.70),
+    metallic=0.16,
+    rough_base=0.56,
+    rough_var=0.09,
+    bevel_radius=0.0044,
+    edge_wear=0.64,
+    grain_scale=85.0,
+    aniso_scale=(2.5, 1.0, 1.0),
+    bump_strength=0.16,
     knurl=False,
+    cc0_id="painted_metal_shutter",
+    cc0_tile=(3.2, 3.2, 3.2),
+    edge_metallic=0.88,
 ):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
@@ -115,29 +136,33 @@ def make_bake_source_material(
     mapping.inputs["Scale"].default_value = aniso_scale
     links.new(texcoord.outputs["Object"], mapping.inputs["Vector"])
 
+    cc0_mp = nodes.new("ShaderNodeMapping")
+    cc0_mp.inputs["Scale"].default_value = cc0_tile
+    links.new(texcoord.outputs["Object"], cc0_mp.inputs["Vector"])
+
     noise = nodes.new("ShaderNodeTexNoise")
     noise.inputs["Scale"].default_value = grain_scale
     noise.inputs["Detail"].default_value = 6.0
-    noise.inputs["Roughness"].default_value = 0.64
+    noise.inputs["Roughness"].default_value = 0.66
     links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
 
     macro = nodes.new("ShaderNodeTexNoise")
     macro.inputs["Scale"].default_value = 14.0
-    macro.inputs["Detail"].default_value = 3.0
+    macro.inputs["Detail"].default_value = 4.0
     links.new(texcoord.outputs["Object"], macro.inputs["Vector"])
 
     geom = nodes.new("ShaderNodeNewGeometry")
     ramp_edge = nodes.new("ShaderNodeValToRGB")
-    ramp_edge.color_ramp.elements[0].position = 0.520
+    ramp_edge.color_ramp.elements[0].position = 0.516
     ramp_edge.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    ramp_edge.color_ramp.elements[1].position = 0.585
+    ramp_edge.color_ramp.elements[1].position = 0.576
     ramp_edge.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(geom.outputs["Pointiness"], ramp_edge.inputs["Fac"])
 
     wear_noise_ramp = nodes.new("ShaderNodeMapRange")
     wear_noise_ramp.inputs["From Min"].default_value = 0.25
     wear_noise_ramp.inputs["From Max"].default_value = 0.85
-    wear_noise_ramp.inputs["To Min"].default_value = 0.30
+    wear_noise_ramp.inputs["To Min"].default_value = 0.35
     wear_noise_ramp.inputs["To Max"].default_value = 1.0
     links.new(noise.outputs["Fac"], wear_noise_ramp.inputs["Value"])
 
@@ -156,24 +181,62 @@ def make_bake_source_material(
     col_var.inputs["A"].default_value = (base_rgb[0] * 0.80, base_rgb[1] * 0.80, base_rgb[2] * 0.80, 1.0)
     col_var.inputs["B"].default_value = (min(1.0, base_rgb[0] * 1.18), min(1.0, base_rgb[1] * 1.18), min(1.0, base_rgb[2] * 1.18), 1.0)
     links.new(macro.outputs["Fac"], col_var.inputs["Factor"])
+    col_sock = col_var.outputs["Result"]
+
+    cc0_diff = _find_cc0_w(cc0_id, "Diffuse")
+    cc0_arm = _find_cc0_w(cc0_id, "arm")
+    if cc0_diff and not knurl:
+        td = nodes.new("ShaderNodeTexImage")
+        td.image = _load_img_w(cc0_diff, "sRGB")
+        td.projection = "BOX"
+        td.projection_blend = 0.16
+        links.new(cc0_mp.outputs["Vector"], td.inputs["Vector"])
+        hsv = nodes.new("ShaderNodeHueSaturation")
+        hsv.inputs["Saturation"].default_value = 0.22
+        hsv.inputs["Value"].default_value = 1.10
+        links.new(td.outputs["Color"], hsv.inputs["Color"])
+        ov = nodes.new("ShaderNodeMix")
+        ov.data_type = "RGBA"
+        ov.blend_type = "SOFT_LIGHT"
+        ov.inputs["Factor"].default_value = 0.58
+        links.new(col_sock, ov.inputs["A"])
+        links.new(hsv.outputs["Color"], ov.inputs["B"])
+        col_sock = ov.outputs["Result"]
 
     col_final = nodes.new("ShaderNodeMix")
     col_final.data_type = "RGBA"
     col_final.inputs["B"].default_value = (edge_rgb[0], edge_rgb[1], edge_rgb[2], 1.0)
     links.new(mul_w_amt.outputs["Value"], col_final.inputs["Factor"])
-    links.new(col_var.outputs["Result"], col_final.inputs["A"])
+    links.new(col_sock, col_final.inputs["A"])
     links.new(col_final.outputs["Result"], bsdf.inputs["Base Color"])
 
+    r_drv = noise.outputs["Fac"]
+    if cc0_arm and not knurl:
+        ta = nodes.new("ShaderNodeTexImage")
+        ta.image = _load_img_w(cc0_arm, "Non-Color")
+        ta.projection = "BOX"
+        ta.projection_blend = 0.16
+        links.new(cc0_mp.outputs["Vector"], ta.inputs["Vector"])
+        sep = nodes.new("ShaderNodeSeparateColor")
+        links.new(ta.outputs["Color"], sep.inputs["Color"])
+        rb = nodes.new("ShaderNodeMix")
+        rb.data_type = "FLOAT"
+        rb.inputs["Factor"].default_value = 0.60
+        links.new(noise.outputs["Fac"], rb.inputs["A"])
+        links.new(sep.outputs["Green"], rb.inputs["B"])
+        r_drv = rb.outputs["Result"]
+
     r_range = nodes.new("ShaderNodeMapRange")
+    r_range.clamp = True
     r_range.inputs["From Min"].default_value = 0.2
     r_range.inputs["From Max"].default_value = 0.8
-    r_range.inputs["To Min"].default_value = max(0.08, rough_base - rough_var)
+    r_range.inputs["To Min"].default_value = max(0.12, rough_base - rough_var)
     r_range.inputs["To Max"].default_value = min(0.95, rough_base + rough_var)
-    links.new(noise.outputs["Fac"], r_range.inputs["Value"])
+    links.new(r_drv, r_range.inputs["Value"])
 
     r_final = nodes.new("ShaderNodeMix")
     r_final.data_type = "FLOAT"
-    r_final.inputs["B"].default_value = 0.16
+    r_final.inputs["B"].default_value = 0.20
     links.new(mul_w_amt.outputs["Value"], r_final.inputs["Factor"])
     links.new(r_range.outputs["Result"], r_final.inputs["A"])
     links.new(r_final.outputs["Result"], bsdf.inputs["Roughness"])
@@ -181,7 +244,7 @@ def make_bake_source_material(
     m_final = nodes.new("ShaderNodeMix")
     m_final.data_type = "FLOAT"
     m_final.inputs["A"].default_value = metallic
-    m_final.inputs["B"].default_value = 0.94 if metallic > 0.15 else metallic
+    m_final.inputs["B"].default_value = edge_metallic if metallic > 0.08 else metallic
     links.new(mul_w_amt.outputs["Value"], m_final.inputs["Factor"])
     links.new(m_final.outputs["Result"], bsdf.inputs["Metallic"])
 
@@ -191,19 +254,19 @@ def make_bake_source_material(
 
     bump = nodes.new("ShaderNodeBump")
     bump.inputs["Strength"].default_value = bump_strength
-    bump.inputs["Distance"].default_value = 0.0025
+    bump.inputs["Distance"].default_value = 0.0028
     links.new(bevel.outputs["Normal"], bump.inputs["Normal"])
 
     if knurl:
         vor = nodes.new("ShaderNodeTexVoronoi")
         vor.feature = "F1"
-        vor.inputs["Scale"].default_value = 220.0
-        vor.inputs["Randomness"].default_value = 0.06
+        vor.inputs["Scale"].default_value = 240.0
+        vor.inputs["Randomness"].default_value = 0.08
         links.new(texcoord.outputs["Object"], vor.inputs["Vector"])
-        bump.inputs["Strength"].default_value = 0.38
+        bump.inputs["Strength"].default_value = 0.44
         links.new(vor.outputs["Distance"], bump.inputs["Height"])
     else:
-        links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        links.new(r_drv, bump.inputs["Height"])
 
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
@@ -234,44 +297,55 @@ def make_optic_glass_material(name="OpticGlass", tint=(0.06, 0.56, 0.96)):
     return mat
 
 
-def make_weapon_palette(shroud_rgb=(0.24, 0.34, 0.48), accent_rgb=(0.82, 0.44, 0.14), coil_rgb=(0.76, 0.44, 0.16)):
+def make_weapon_palette(shroud_rgb=(0.13, 0.17, 0.22), accent_rgb=(0.74, 0.36, 0.10), coil_rgb=(0.72, 0.36, 0.14)):
     return {
+        # Matte dark cerakote / tactical polymer receiver body (#1E242C)
         "frame": make_bake_source_material(
-            "SrcObsidianFrame", base_rgb=(0.075, 0.085, 0.102), edge_rgb=(0.30, 0.34, 0.40),
-            metallic=0.35, rough_base=0.58, rough_var=0.08, bevel_radius=0.0040, edge_wear=0.45,
-            grain_scale=95.0, aniso_scale=(1.5, 1.5, 1.5), bump_strength=0.14,
+            "SrcCerakoteFrame", base_rgb=(0.045, 0.056, 0.072), edge_rgb=(0.44, 0.49, 0.56),
+            metallic=0.16, rough_base=0.58, rough_var=0.08, bevel_radius=0.0042, edge_wear=0.56,
+            grain_scale=95.0, aniso_scale=(1.5, 1.5, 1.5), bump_strength=0.18, cc0_id="painted_metal_shutter",
         ),
+        # Dark blued machined steel barrels, rails & bolts (#2A313A)
         "gunmetal": make_bake_source_material(
-            "SrcDarkGunmetal", base_rgb=(0.15, 0.175, 0.215), edge_rgb=(0.66, 0.72, 0.80),
-            metallic=0.88, rough_base=0.32, rough_var=0.09, bevel_radius=0.0044, edge_wear=0.68,
-            aniso_scale=(1.0, 5.0, 1.0),
+            "SrcBluedSteel", base_rgb=(0.075, 0.092, 0.118), edge_rgb=(0.64, 0.70, 0.78),
+            metallic=0.86, rough_base=0.28, rough_var=0.08, bevel_radius=0.0044, edge_wear=0.72,
+            aniso_scale=(1.0, 5.0, 1.0), cc0_id="blue_metal_plate",
         ),
+        # Weathered dark satin gun-titanium accents (NOT blinding toy chrome!)
         "titanium": make_bake_source_material(
-            "SrcBrushedTitanium", base_rgb=(0.48, 0.53, 0.60), edge_rgb=(0.88, 0.92, 0.96),
-            metallic=0.90, rough_base=0.25, rough_var=0.07, bevel_radius=0.0040, edge_wear=0.56,
-            aniso_scale=(1.0, 5.5, 1.0),
+            "SrcSatinTitanium", base_rgb=(0.20, 0.24, 0.29), edge_rgb=(0.76, 0.80, 0.86),
+            metallic=0.68, rough_base=0.38, rough_var=0.08, bevel_radius=0.0040, edge_wear=0.60,
+            aniso_scale=(1.0, 5.0, 1.0), cc0_id="metal_plate_02",
         ),
+        # Matte-satin painted tactical shroud / furniture
         "shroud": make_bake_source_material(
-            "SrcPaintedShroud", base_rgb=shroud_rgb, edge_rgb=(0.76, 0.80, 0.84),
-            metallic=0.42, rough_base=0.36, rough_var=0.10, bevel_radius=0.0046, edge_wear=0.72,
-            aniso_scale=(2.0, 3.0, 2.0),
+            "SrcPaintedShroud", base_rgb=tuple(c * 0.62 for c in shroud_rgb), edge_rgb=(0.64, 0.68, 0.74),
+            metallic=0.18, rough_base=0.52, rough_var=0.09, bevel_radius=0.0046, edge_wear=0.70,
+            aniso_scale=(2.0, 3.0, 2.0), cc0_id="painted_metal_shutter",
         ),
+        # Matte military accent stripes / callout markings
         "accent": make_bake_source_material(
-            "SrcAccentPaint", base_rgb=accent_rgb, edge_rgb=(0.86, 0.86, 0.86),
-            metallic=0.28, rough_base=0.38, rough_var=0.10, bevel_radius=0.0036, edge_wear=0.65,
+            "SrcAccentPaint", base_rgb=tuple(c * 0.78 for c in accent_rgb), edge_rgb=(0.72, 0.74, 0.78),
+            metallic=0.16, rough_base=0.48, rough_var=0.09, bevel_radius=0.0036, edge_wear=0.62,
+            cc0_id="painted_metal_shutter",
         ),
+        # Stippled black tactical rubber pistol grips & cheek rests (#14171B)
         "grip": make_bake_source_material(
-            "SrcRubberGrip", base_rgb=(0.055, 0.060, 0.070), edge_rgb=(0.13, 0.14, 0.16),
-            metallic=0.03, rough_base=0.88, rough_var=0.05, bevel_radius=0.003, edge_wear=0.10, knurl=True,
+            "SrcRubberGrip", base_rgb=(0.025, 0.029, 0.036), edge_rgb=(0.11, 0.12, 0.14),
+            metallic=0.04, rough_base=0.86, rough_var=0.05, bevel_radius=0.003, edge_wear=0.08,
+            knurl=True, cc0_id="rubber_tiles",
         ),
+        # Warm oxidized copper/brass magnetic accelerator coils
         "copper": make_bake_source_material(
-            "SrcCopperCoil", base_rgb=coil_rgb, edge_rgb=(0.96, 0.76, 0.44),
-            metallic=0.94, rough_base=0.24, rough_var=0.07, bevel_radius=0.0032, edge_wear=0.48,
-            aniso_scale=(4.0, 1.0, 4.0),
+            "SrcCopperCoil", base_rgb=coil_rgb, edge_rgb=(0.96, 0.74, 0.42),
+            metallic=0.92, rough_base=0.26, rough_var=0.08, bevel_radius=0.0034, edge_wear=0.52,
+            aniso_scale=(4.0, 1.0, 4.0), cc0_id="rusty_metal_02",
         ),
+        # Machined steel bolt carrier / breech pin
         "chrome": make_bake_source_material(
-            "SrcChromeBolt", base_rgb=(0.76, 0.80, 0.86), edge_rgb=(0.98, 0.99, 1.0),
-            metallic=0.96, rough_base=0.15, rough_var=0.04, bevel_radius=0.0028, edge_wear=0.30,
+            "SrcSteelBolt", base_rgb=(0.46, 0.50, 0.56), edge_rgb=(0.86, 0.90, 0.94),
+            metallic=0.92, rough_base=0.22, rough_var=0.05, bevel_radius=0.0028, edge_wear=0.32,
+            cc0_id="metal_plate_02",
         ),
     }
 
@@ -1231,12 +1305,12 @@ def build_viewmodel_arms():
     root = make_empty("ViewmodelArmsRoot", (0, 0, 0))
 
     m_primary_src = make_bake_source_material(
-        "ArmorPrimaryBakeSrc", base_rgb=(0.74, 0.77, 0.80), edge_rgb=(0.94, 0.96, 0.98),
-        metallic=0.38, rough_base=0.35, rough_var=0.08, bevel_radius=0.005, edge_wear=0.55,
+        "ArmorPrimaryBakeSrc", base_rgb=(0.76, 0.78, 0.80), edge_rgb=(0.96, 0.97, 0.99),
+        metallic=0.18, rough_base=0.52, rough_var=0.08, bevel_radius=0.005, edge_wear=0.68, cc0_id="painted_metal_shutter",
     )
     m_faction_src = make_bake_source_material(
-        "ArmorFactionBakeSrc", base_rgb=(0.78, 0.79, 0.81), edge_rgb=(0.96, 0.97, 0.99),
-        metallic=0.34, rough_base=0.34, rough_var=0.09, bevel_radius=0.0045, edge_wear=0.60,
+        "ArmorFactionBakeSrc", base_rgb=(0.80, 0.81, 0.83), edge_rgb=(0.98, 0.99, 1.0),
+        metallic=0.18, rough_base=0.50, rough_var=0.08, bevel_radius=0.0045, edge_wear=0.72, cc0_id="painted_metal_shutter",
     )
     m_trim = make_emissive_material("ArmorTrim", (0.78, 0.80, 0.84), strength=0.0)
     m_trim.node_tree.nodes["Principled BSDF"].inputs["Metallic"].default_value = 0.84
@@ -1289,6 +1363,12 @@ def build_viewmodel_arms():
     _add_faceted_plate(bm_fac, (0.062, 0.034), (0.044, 0.024), 0.21, (0.098, -0.258, -0.154), (0.36, 0.26, -0.24), bevel=0.005)
     _add_faceted_plate(bm_fac, (0.058, 0.020), (0.052, 0.016), 0.068, (0.024, -0.048, -0.066), (0.24, 0.20, -0.16), bevel=0.004)
     _add_faceted_plate(bm_trm, (0.058, 0.018), (0.054, 0.016), 0.024, (0.018, -0.014, -0.064), (0.22, 0.16, -0.14), bevel=0.003)
+    # Bolted chamfered individual knuckle armor plates & segmented finger-bridge guards (right hand)
+    for kz, ky in ((-0.068, -0.006), (-0.084, -0.008), (-0.101, -0.014), (-0.118, -0.020)):
+        _add_faceted_plate(bm_trm, (0.016, 0.014), (0.013, 0.011), 0.015, (0.020, ky, kz), (0.18, 0.14, -0.12), bevel=0.002)
+        _add_faceted_plate(bm_pri, (0.014, 0.012), (0.011, 0.010), 0.014, (0.015, ky + 0.018, kz - 0.002), (0.12, 0.10, -0.10), bevel=0.002)
+    # Right forearm outer bolted tactical armor rib + wrist latch
+    _add_faceted_plate(bm_trm, (0.018, 0.016), (0.014, 0.012), 0.14, (0.068, -0.225, -0.132), (0.36, 0.22, -0.24), bevel=0.003)
     _add_faceted_plate(bm_trm, (0.088, 0.076), (0.082, 0.070), 0.028, (0.050, -0.148, -0.128), (0.36, 0.0, -0.24), bevel=0.004)
 
     _add_anatomical_tube(bm_crb, [
@@ -1324,6 +1404,11 @@ def build_viewmodel_arms():
     _add_faceted_plate(bm_fac, (0.064, 0.036), (0.046, 0.024), 0.22, (-0.188, -0.006, -0.156), (0.38, -0.30, 0.58), bevel=0.005)
     _add_faceted_plate(bm_fac, (0.022, 0.056), (0.018, 0.048), 0.072, (-0.058, 0.206, -0.074), (-0.08, 0.34, 0.30), bevel=0.004)
     _add_faceted_plate(bm_trm, (0.088, 0.076), (0.082, 0.070), 0.028, (-0.108, 0.090, -0.126), (0.38, 0.0, 0.58), bevel=0.004)
+    # Left hand bolted knuckle armor plates & segmented finger guards + forearm tactical rib
+    for fy in (0.256, 0.238, 0.220, 0.203):
+        _add_faceted_plate(bm_trm, (0.016, 0.014), (0.013, 0.011), 0.015, (-0.016, fy, -0.084), (-0.08, 0.30, 0.28), bevel=0.002)
+        _add_faceted_plate(bm_pri, (0.014, 0.012), (0.011, 0.010), 0.014, ( 0.014, fy + 0.004, -0.082), (-0.05, 0.22, 0.22), bevel=0.002)
+    _add_faceted_plate(bm_trm, (0.018, 0.016), (0.014, 0.012), 0.15, (-0.165, 0.015, -0.134), (0.38, -0.22, 0.58), bevel=0.003)
     _add_faceted_plate(bm_glw, (0.014, 0.010), (0.014, 0.010), 0.046, (-0.142, 0.048, -0.106), (0.38, -0.15, 0.58), bevel=0.001)
 
     def _bm_to_obj(bm, name, mat):

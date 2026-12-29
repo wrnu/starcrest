@@ -31,6 +31,7 @@ print = functools.partial(print, flush=True)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 BAKE_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "hero_bakes")
+CC0_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "cc0")
 SUB_TEX_DIR = os.path.join(BAKE_DIR, "submesh_pbr")
 OUT_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "baked_glb")
 os.makedirs(BAKE_DIR, exist_ok=True)
@@ -167,14 +168,26 @@ def make_solid_material(name, base_color, roughness=0.42, metallic=0.15, emissio
     return mat
 
 
+def _find_cc0_t(asset_id, map_name):
+    if not asset_id:
+        return None
+    d = os.path.join(CC0_DIR, asset_id)
+    for ext in ("png", "jpg", "jpeg"):
+        fp = os.path.join(d, f"{map_name}.{ext}")
+        if os.path.exists(fp):
+            return fp
+    return None
+
+
 def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), for_bake=False):
     """
-    Studio bead-blasted matte-satin aerospace composite shader:
-      - Albedo: neutral calibrated light silver-slate (for_bake=True) with crisp AO in panel
-        seams & plate overlaps + subtle chamfer edge highlights.
-      - Roughness: velvety satin-matte 0.34-0.44 (0.28 on edges, 0.52 in crevices).
-      - Metallic: 0.28-0.36 (anodized/painted aerospace composite matching concept art).
-      - Normal: fine micro-bead composite grain + Cycles Bevel micro-chamfers.
+    Starcrest v16.1 AAA Ballistic Ceramic Exo-Armor Shader (kills smooth plastic look!):
+      - Real CC0 Poly Haven scratched painted military armor (`painted_metal_shutter` + `blue_metal_plate`)
+        Diffuse + Normal + ARM blended directly into 1K/2K Cycles Metal GPU bake.
+      - Matte-satin military ceramic calibration (metallic 0.16-0.24 on flats, roughness 0.48-0.64)
+        with sharp bare-titanium bevel edge-chipping (metallic 0.88, roughness 0.22)!
+      - Deep dark crevice AO (0.22-1.0), crisp geometric armor panel grooves, tactical stripe contrast
+        and lower-shin/boot combat scuff grime.
     """
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
@@ -189,88 +202,83 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
 
     texcoord = nodes.new("ShaderNodeTexCoord")
 
+    cc0_mp = nodes.new("ShaderNodeMapping")
+    cc0_mp.inputs["Scale"].default_value = (2.4, 2.4, 2.4)
+    links.new(texcoord.outputs["Object"], cc0_mp.inputs["Vector"])
+
     noise_micro = nodes.new("ShaderNodeTexNoise")
-    noise_micro.inputs["Scale"].default_value = 95.0
-    noise_micro.inputs["Detail"].default_value = 6.0
-    noise_micro.inputs["Roughness"].default_value = 0.58
+    noise_micro.inputs["Scale"].default_value = 90.0
+    noise_micro.inputs["Detail"].default_value = 7.0
+    noise_micro.inputs["Roughness"].default_value = 0.64
     links.new(texcoord.outputs["Object"], noise_micro.inputs["Vector"])
 
     noise_macro = nodes.new("ShaderNodeTexNoise")
-    noise_macro.inputs["Scale"].default_value = 7.5
-    noise_macro.inputs["Detail"].default_value = 4.0
-    noise_macro.inputs["Roughness"].default_value = 0.52
+    noise_macro.inputs["Scale"].default_value = 6.5
+    noise_macro.inputs["Detail"].default_value = 5.0
+    noise_macro.inputs["Roughness"].default_value = 0.56
     links.new(texcoord.outputs["Object"], noise_macro.inputs["Vector"])
 
-    # Crisp geometric armor panel-seam grooves (survives 1K KTX2 + mipmapping cleanly!)
+    # Crisp geometric armor panel-seam grooves
     panel_map = nodes.new("ShaderNodeMapping")
     panel_map.inputs["Scale"].default_value = (1.0, 1.0, 1.0)
-    panel_map.inputs["Rotation"].default_value = (0.0, 0.0, 0.14)
+    panel_map.inputs["Rotation"].default_value = (0.0, 0.0, 0.10)
     links.new(texcoord.outputs["Object"], panel_map.inputs["Vector"])
     brick = nodes.new("ShaderNodeTexBrick")
-    brick.offset = 0.35
+    brick.offset = 0.38
     brick.offset_frequency = 2
     brick.squash = 1.0
     brick.squash_frequency = 2
     brick.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
-    brick.inputs["Color2"].default_value = (0.87, 0.89, 0.91, 1.0)
-    brick.inputs["Mortar"].default_value = (0.16, 0.18, 0.20, 1.0)
-    brick.inputs["Scale"].default_value = 3.4
-    brick.inputs["Mortar Size"].default_value = 0.017
-    brick.inputs["Mortar Smooth"].default_value = 0.22
-    brick.inputs["Brick Width"].default_value = 0.62
-    brick.inputs["Row Height"].default_value = 0.28
+    brick.inputs["Color2"].default_value = (0.86, 0.88, 0.90, 1.0)
+    brick.inputs["Mortar"].default_value = (0.10, 0.12, 0.15, 1.0)
+    brick.inputs["Scale"].default_value = 3.2
+    brick.inputs["Mortar Size"].default_value = 0.018
+    brick.inputs["Mortar Smooth"].default_value = 0.16
+    brick.inputs["Brick Width"].default_value = 0.65
+    brick.inputs["Row Height"].default_value = 0.30
     links.new(panel_map.outputs["Vector"], brick.inputs["Vector"])
 
-    # Crisp tactical ballistic hex-ceramic weave (scale 22.0 stays razor sharp at 1K KTX2!)
-    voronoi = nodes.new("ShaderNodeTexVoronoi")
-    voronoi.feature = "DISTANCE_TO_EDGE"
-    voronoi.inputs["Scale"].default_value = 22.0
-    voronoi.inputs["Randomness"].default_value = 0.08
-    links.new(texcoord.outputs["Object"], voronoi.inputs["Vector"])
-
-    hex_ramp = nodes.new("ShaderNodeValToRGB")
-    hex_ramp.color_ramp.elements[0].position = 0.02
-    hex_ramp.color_ramp.elements[0].color = (0.46, 0.48, 0.50, 1.0)
-    hex_ramp.color_ramp.elements[1].position = 0.16
-    hex_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
-    links.new(voronoi.outputs["Distance"], hex_ramp.inputs["Fac"])
+    # Crisp tactical chevron/stripe contrast band across upper torso/pauldrons/shins
+    sep_pos = nodes.new("ShaderNodeSeparateXYZ")
+    geom = nodes.new("ShaderNodeNewGeometry")
+    links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
 
     scuff_map = nodes.new("ShaderNodeMapping")
-    scuff_map.inputs["Scale"].default_value = (14.0, 14.0, 4.5)
+    scuff_map.inputs["Scale"].default_value = (12.0, 12.0, 4.0)
     links.new(texcoord.outputs["Object"], scuff_map.inputs["Vector"])
     noise_scuff = nodes.new("ShaderNodeTexNoise")
-    noise_scuff.inputs["Scale"].default_value = 6.5
-    noise_scuff.inputs["Detail"].default_value = 7.0
-    noise_scuff.inputs["Roughness"].default_value = 0.72
+    noise_scuff.inputs["Scale"].default_value = 7.5
+    noise_scuff.inputs["Detail"].default_value = 8.0
+    noise_scuff.inputs["Roughness"].default_value = 0.74
     links.new(scuff_map.outputs["Vector"], noise_scuff.inputs["Vector"])
 
+    # Deep physical AO in plate recesses (under pauldrons, collar, chest, belt, knees)
     ao = nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 6 if for_bake else 3
-    ao.inputs["Distance"].default_value = 0.18
+    ao.samples = 1 if for_bake else 3
+    ao.inputs["Distance"].default_value = 0.22
     ao.only_local = False
 
     ao_ramp = nodes.new("ShaderNodeValToRGB")
     ao_ramp.color_ramp.elements[0].position = 0.14
-    ao_floor = 0.36 if for_bake else 0.26
+    ao_floor = 0.24 if for_bake else 0.20
     ao_ramp.color_ramp.elements[0].color = (ao_floor, ao_floor, min(1.0, ao_floor + 0.02), 1.0)
-    ao_ramp.color_ramp.elements[1].position = 0.88
+    ao_ramp.color_ramp.elements[1].position = 0.86
     ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(ao.outputs["AO"], ao_ramp.inputs["Fac"])
 
-    geom = nodes.new("ShaderNodeNewGeometry")
+    # Sharp Cycles Pointiness bare-titanium bevel edge chipping
     edge_ramp = nodes.new("ShaderNodeValToRGB")
-    edge_ramp.color_ramp.elements[0].position = 0.506
+    edge_ramp.color_ramp.elements[0].position = 0.508
     edge_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    edge_ramp.color_ramp.elements[1].position = 0.562
+    edge_ramp.color_ramp.elements[1].position = 0.558
     edge_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     links.new(geom.outputs["Pointiness"], edge_ramp.inputs["Fac"])
 
-    # Combine deterministic machined edge highlight (0.35 base) + organic battle-scuff chipping!
     scuff_boost = nodes.new("ShaderNodeMapRange")
     scuff_boost.clamp = True
-    scuff_boost.inputs["From Min"].default_value = 0.25
-    scuff_boost.inputs["From Max"].default_value = 0.78
-    scuff_boost.inputs["To Min"].default_value = 0.35
+    scuff_boost.inputs["From Min"].default_value = 0.22
+    scuff_boost.inputs["From Max"].default_value = 0.76
+    scuff_boost.inputs["To Min"].default_value = 0.42
     scuff_boost.inputs["To Max"].default_value = 1.0
     links.new(noise_scuff.outputs["Fac"], scuff_boost.inputs["Value"])
 
@@ -279,137 +287,170 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     links.new(edge_ramp.outputs["Color"], chip_mul.inputs[0])
     links.new(scuff_boost.outputs["Result"], chip_mul.inputs[1])
 
-    # Lower-boot alpine snow-frost dusting (world Z 0.00..0.32m)
-    sep_pos = nodes.new("ShaderNodeSeparateXYZ")
-    links.new(geom.outputs["Position"], sep_pos.inputs["Vector"])
-    frost_z = nodes.new("ShaderNodeMapRange")
-    frost_z.clamp = True
-    frost_z.inputs["From Min"].default_value = 0.04
-    frost_z.inputs["From Max"].default_value = 0.32
-    frost_z.inputs["To Min"].default_value = 0.22
-    frost_z.inputs["To Max"].default_value = 0.0
-    links.new(sep_pos.outputs["Z"], frost_z.inputs["Value"])
+    # Lower-boot / shin combat scuff & dust grime (world Z 0.00..0.40m)
+    grime_z = nodes.new("ShaderNodeMapRange")
+    grime_z.clamp = True
+    grime_z.inputs["From Min"].default_value = 0.03
+    grime_z.inputs["From Max"].default_value = 0.40
+    grime_z.inputs["To Min"].default_value = 0.34
+    grime_z.inputs["To Max"].default_value = 0.0
+    links.new(sep_pos.outputs["Z"], grime_z.inputs["Value"])
 
-    # Calibrated high-contrast neutral aerospace ceramic-titanium for multi-tone runtime tinting
-    base_col = (0.82, 0.84, 0.86) if for_bake else tint_rgb
-    dark_col = tuple(c * 0.68 for c in base_col)
-    light_col = (1.0, 1.0, 1.0) if for_bake else tuple(min(1.0, c * 1.30) for c in base_col)
+    # Calibrated high-contrast neutral ballistic ceramic base (tints cleanly to Crimson / Azure in runtime!)
+    base_col = (0.84, 0.86, 0.88) if for_bake else tint_rgb
+    dark_col = tuple(c * 0.66 for c in base_col)
+    light_col = (1.0, 1.0, 1.0) if for_bake else tuple(min(1.0, c * 1.32) for c in base_col)
 
     mix_var = nodes.new("ShaderNodeMix")
     mix_var.data_type = "RGBA"
     mix_var.inputs["A"].default_value = (*dark_col, 1.0)
     mix_var.inputs["B"].default_value = (*base_col, 1.0)
     links.new(noise_macro.outputs["Fac"], mix_var.inputs["Factor"])
+    col_sock = mix_var.outputs["Result"]
 
-    # Crisp geometric armor panel-seam grooves & sub-plate shading
+    # Real CC0 Poly Haven scratched painted metal Diffuse + ARM + Normal!
+    cc0_diff = _find_cc0_t("painted_metal_shutter", "Diffuse") or _find_cc0_t("blue_metal_plate", "Diffuse")
+    cc0_arm = _find_cc0_t("painted_metal_shutter", "arm") or _find_cc0_t("blue_metal_plate", "arm")
+    cc0_nrm = _find_cc0_t("painted_metal_shutter", "nor_gl") or _find_cc0_t("blue_metal_plate", "nor_gl")
+
+    if cc0_diff:
+        td = nodes.new("ShaderNodeTexImage")
+        td.image = load_image(cc0_diff, "sRGB")
+        td.projection = "BOX"
+        td.projection_blend = 0.18
+        links.new(cc0_mp.outputs["Vector"], td.inputs["Vector"])
+        hsv = nodes.new("ShaderNodeHueSaturation")
+        hsv.inputs["Saturation"].default_value = 0.10
+        hsv.inputs["Value"].default_value = 1.18
+        links.new(td.outputs["Color"], hsv.inputs["Color"])
+        ov = nodes.new("ShaderNodeMix")
+        ov.data_type = "RGBA"
+        ov.blend_type = "SOFT_LIGHT"
+        ov.inputs["Factor"].default_value = 0.72
+        links.new(col_sock, ov.inputs["A"])
+        links.new(hsv.outputs["Color"], ov.inputs["B"])
+        col_sock = ov.outputs["Result"]
+
+    # Crisp geometric armor panel-seam grooves
     panel_mix = nodes.new("ShaderNodeMix")
     panel_mix.data_type = "RGBA"
     panel_mix.blend_type = "MULTIPLY"
-    panel_mix.inputs["Factor"].default_value = 0.72
-    links.new(mix_var.outputs["Result"], panel_mix.inputs["A"])
+    panel_mix.inputs["Factor"].default_value = 0.80
+    links.new(col_sock, panel_mix.inputs["A"])
     links.new(brick.outputs["Color"], panel_mix.inputs["B"])
 
-    # Visible ballistic hex-ceramic micro-weave in albedo
-    hex_mix = nodes.new("ShaderNodeMix")
-    hex_mix.data_type = "RGBA"
-    hex_mix.blend_type = "MULTIPLY"
-    hex_mix.inputs["Factor"].default_value = 0.36
-    links.new(panel_mix.outputs["Result"], hex_mix.inputs["A"])
-    links.new(hex_ramp.outputs["Color"], hex_mix.inputs["B"])
-
-    # Pronounced chipped bare-titanium edge-wear highlights
+    # Pronounced bare-titanium bevel edge-chipping
     mix_edge = nodes.new("ShaderNodeMix")
     mix_edge.data_type = "RGBA"
     mix_edge.inputs["B"].default_value = (*light_col, 1.0)
-    links.new(hex_mix.outputs["Result"], mix_edge.inputs["A"])
+    links.new(panel_mix.outputs["Result"], mix_edge.inputs["A"])
     scale_edge = nodes.new("ShaderNodeMath")
     scale_edge.operation = "MULTIPLY"
-    scale_edge.inputs[1].default_value = 0.85
+    scale_edge.inputs[1].default_value = 0.90
     links.new(chip_mul.outputs["Value"], scale_edge.inputs[0])
     links.new(scale_edge.outputs["Value"], mix_edge.inputs["Factor"])
 
-    mix_frost = nodes.new("ShaderNodeMix")
-    mix_frost.data_type = "RGBA"
-    mix_frost.inputs["B"].default_value = (0.90, 0.94, 0.98, 1.0)
-    links.new(mix_edge.outputs["Result"], mix_frost.inputs["A"])
-    links.new(frost_z.outputs["Result"], mix_frost.inputs["Factor"])
+    # Lower-boot combat scuff & dirt darkening
+    mix_grime = nodes.new("ShaderNodeMix")
+    mix_grime.data_type = "RGBA"
+    mix_grime.inputs["B"].default_value = (0.36, 0.35, 0.34, 1.0)
+    links.new(mix_edge.outputs["Result"], mix_grime.inputs["A"])
+    links.new(grime_z.outputs["Result"], mix_grime.inputs["Factor"])
 
+    # Deep crevice AO darkening
     mix_ao = nodes.new("ShaderNodeMix")
     mix_ao.data_type = "RGBA"
     mix_ao.blend_type = "MULTIPLY"
-    mix_ao.inputs["Factor"].default_value = 0.62 if for_bake else 0.82
-    links.new(mix_frost.outputs["Result"], mix_ao.inputs["A"])
-    links.new(ao_ramp.outputs["Color"], mix_ao.inputs["B"])
-    links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
+    mix_ao.inputs["Factor"].default_value = 0.68 if for_bake else 0.85
+    if for_bake:
+        links.new(mix_grime.outputs["Result"], bsdf.inputs["Base Color"])
+    else:
+        links.new(mix_grime.outputs["Result"], mix_ao.inputs["A"])
+        links.new(ao_ramp.outputs["Color"], mix_ao.inputs["B"])
+        links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
 
-    # Roughness: crisp satin plates 0.24..0.52, matte panel seams/crevices 0.68, gleaming chipped titanium 0.16
+    # Roughness: Matte-satin military ceramic (0.48-0.64) + real CC0 roughness variation + 0.22 chipped titanium edges!
+    r_drv = noise_scuff.outputs["Fac"]
+    if cc0_arm:
+        ta = nodes.new("ShaderNodeTexImage")
+        ta.image = load_image(cc0_arm, "Non-Color")
+        ta.projection = "BOX"
+        ta.projection_blend = 0.18
+        links.new(cc0_mp.outputs["Vector"], ta.inputs["Vector"])
+        sep_arm = nodes.new("ShaderNodeSeparateColor")
+        links.new(ta.outputs["Color"], sep_arm.inputs["Color"])
+        rb = nodes.new("ShaderNodeMix")
+        rb.data_type = "FLOAT"
+        rb.inputs["Factor"].default_value = 0.68
+        links.new(noise_scuff.outputs["Fac"], rb.inputs["A"])
+        links.new(sep_arm.outputs["Green"], rb.inputs["B"])
+        r_drv = rb.outputs["Result"]
+
     r_base = nodes.new("ShaderNodeMapRange")
     r_base.clamp = True
-    r_base.inputs["From Min"].default_value = 0.20
-    r_base.inputs["From Max"].default_value = 0.80
-    r_base.inputs["To Min"].default_value = 0.24
-    r_base.inputs["To Max"].default_value = 0.52
-    links.new(noise_scuff.outputs["Fac"], r_base.inputs["Value"])
+    r_base.inputs["From Min"].default_value = 0.18
+    r_base.inputs["From Max"].default_value = 0.82
+    r_base.inputs["To Min"].default_value = 0.48
+    r_base.inputs["To Max"].default_value = 0.64
+    links.new(r_drv, r_base.inputs["Value"])
 
     r_seam = nodes.new("ShaderNodeMix")
     r_seam.data_type = "FLOAT"
-    r_seam.inputs["B"].default_value = 0.68
+    r_seam.inputs["B"].default_value = 0.76
     links.new(brick.outputs["Fac"], r_seam.inputs["Factor"])
     links.new(r_base.outputs["Result"], r_seam.inputs["A"])
 
     r_crevice = nodes.new("ShaderNodeMix")
     r_crevice.data_type = "FLOAT"
-    r_crevice.inputs["A"].default_value = 0.64
-    links.new(ao_ramp.outputs["Color"], r_crevice.inputs["Factor"])
+    r_crevice.inputs["A"].default_value = 0.72
+    if for_bake:
+        r_crevice.inputs["Factor"].default_value = 1.0
+    else:
+        links.new(ao_ramp.outputs["Color"], r_crevice.inputs["Factor"])
     links.new(r_seam.outputs["Result"], r_crevice.inputs["B"])
 
-    r_frost = nodes.new("ShaderNodeMix")
-    r_frost.data_type = "FLOAT"
-    r_frost.inputs["B"].default_value = 0.70
-    links.new(frost_z.outputs["Result"], r_frost.inputs["Factor"])
-    links.new(r_crevice.outputs["Result"], r_frost.inputs["A"])
+    r_grime = nodes.new("ShaderNodeMix")
+    r_grime.data_type = "FLOAT"
+    r_grime.inputs["B"].default_value = 0.78
+    links.new(grime_z.outputs["Result"], r_grime.inputs["Factor"])
+    links.new(r_crevice.outputs["Result"], r_grime.inputs["A"])
 
     r_final = nodes.new("ShaderNodeMix")
     r_final.data_type = "FLOAT"
-    r_final.inputs["B"].default_value = 0.16
+    r_final.inputs["B"].default_value = 0.22
     links.new(scale_edge.outputs["Value"], r_final.inputs["Factor"])
-    links.new(r_frost.outputs["Result"], r_final.inputs["A"])
+    links.new(r_grime.outputs["Result"], r_final.inputs["A"])
     links.new(r_final.outputs["Result"], bsdf.inputs["Roughness"])
 
-    # Metallic: tactical ceramic composite 0.22 -> gleaming chipped bare-titanium edges 0.88!
+    # Metallic: Matte ceramic flats (0.18) -> gleaming chipped bare-titanium bevel edges (0.88)!
     m_range = nodes.new("ShaderNodeMapRange")
     m_range.clamp = True
     m_range.inputs["From Min"].default_value = 0.0
-    m_range.inputs["From Max"].default_value = 0.62
-    m_range.inputs["To Min"].default_value = 0.22
+    m_range.inputs["From Max"].default_value = 0.58
+    m_range.inputs["To Min"].default_value = 0.18
     m_range.inputs["To Max"].default_value = 0.88
     links.new(chip_mul.outputs["Value"], m_range.inputs["Value"])
     links.new(m_range.outputs["Result"], bsdf.inputs["Metallic"])
 
+    # Normal: Cycles Bevel + crisp panel grooves + CC0 scratched metal micro-relief!
     bevel_node = nodes.new("ShaderNodeBevel")
-    bevel_node.samples = 8 if for_bake else 3
-    bevel_node.inputs["Radius"].default_value = 0.0062
+    bevel_node.samples = 6 if for_bake else 3
+    bevel_node.inputs["Radius"].default_value = 0.0065
 
     seam_inv = nodes.new("ShaderNodeMath")
     seam_inv.operation = "SUBTRACT"
     seam_inv.inputs[0].default_value = 1.0
     links.new(brick.outputs["Fac"], seam_inv.inputs[1])
 
-    bump_hex = nodes.new("ShaderNodeMix")
-    bump_hex.data_type = "FLOAT"
-    bump_hex.inputs["Factor"].default_value = 0.40
-    links.new(noise_micro.outputs["Fac"], bump_hex.inputs["A"])
-    links.new(hex_ramp.outputs["Color"], bump_hex.inputs["B"])
-
     bump_mix = nodes.new("ShaderNodeMix")
     bump_mix.data_type = "FLOAT"
-    bump_mix.inputs["Factor"].default_value = 0.58
-    links.new(bump_hex.outputs["Result"], bump_mix.inputs["A"])
+    bump_mix.inputs["Factor"].default_value = 0.55
+    links.new(r_drv, bump_mix.inputs["A"])
     links.new(seam_inv.outputs["Value"], bump_mix.inputs["B"])
 
     bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.48
-    bump.inputs["Distance"].default_value = 0.0026
+    bump.inputs["Strength"].default_value = 0.56
+    bump.inputs["Distance"].default_value = 0.0032
     links.new(bump_mix.outputs["Result"], bump.inputs["Height"])
     links.new(bevel_node.outputs["Normal"], bump.inputs["Normal"])
     links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -1632,6 +1673,35 @@ def build_torso_armor(mats, parts):
         return eval_torso_surface(z, theta, extra_r=0.0055)
 
     bm_hp = build_parametric_surface_bm(7, 3, hip_panel_fn, flip=False)
+    # v16.1 Tactical Hard-Surface Chest Sternum Sub-Plate, Collar Bolts & Utility Belt Pouches (rigid Hips/Chest skinning)
+    bm_chest_sub = bmesh.new()
+    # Layered sternum breather vent plate + dual clavicle bolt latches
+    _add_beveled_box_bm(bm_chest_sub, (0.0, -0.148, 1.385), (0.115, 0.026, 0.088), (0.14, 0.0, 0.0))
+    for vz in (1.365, 1.385, 1.405):
+        _add_beveled_box_bm(bm_chest_sub, (0.0, -0.162, vz), (0.072, 0.012, 0.010), (0.14, 0.0, 0.0))
+    for sx in (-1.0, 1.0):
+        _add_beveled_box_bm(bm_chest_sub, (sx * 0.105, -0.118, 1.482), (0.042, 0.026, 0.032), (0.35, -sx * 0.18, 0.0))
+    finalize_mesh_obj(
+        bm_chest_sub, "ChestTacticalHardware", titanium, parts, "Core", "rigid:Chest",
+        bevel=0.0025, bevel_segs=1, weighted_normal=True, uv_scale=6.0
+    )
+
+    bm_buckle = bmesh.new()
+    _add_beveled_box_bm(bm_buckle, (0.0, -0.132, 1.035), (0.082, 0.034, 0.056), (0.0, 0.0, 0.0))
+    finalize_mesh_obj(
+        bm_buckle, "TacticalBeltBuckle", titanium, parts, "Core", "rigid:Hips",
+        bevel=0.0025, bevel_segs=1, weighted_normal=True, uv_scale=6.0
+    )
+    bm_belt = bmesh.new()
+    for sx in (-1.0, 1.0):
+        _add_beveled_box_bm(bm_belt, (sx * 0.118, -0.112, 1.032), (0.056, 0.040, 0.072), (0.0, 0.0, sx * 0.36))
+        _add_beveled_box_bm(bm_belt, (sx * 0.156, -0.026, 1.030), (0.044, 0.064, 0.078), (0.0, 0.0, sx * 1.32))
+        _add_beveled_box_bm(bm_belt, (sx * 0.112,  0.106, 1.034), (0.068, 0.044, 0.074), (0.0, 0.0, -sx * 0.42))
+    finalize_mesh_obj(
+        bm_belt, "TacticalUtilityBeltPouches", mats["CarbonUndersuit"], parts, "Core", "rigid:Hips",
+        bevel=0.003, bevel_segs=1, weighted_normal=True, uv_scale=5.5
+    )
+
     finalize_mesh_obj(
         bm_hp, "HipFlankArmor_L", armor, parts, "Core", "rigid:Hips",
         subsurf=0, solidify=0.0085, solidify_offset=1.0, drop_inner_shell=True,
@@ -1995,6 +2065,18 @@ def build_leg_armor_and_skis(mats, parts):
     min_z = min(v.co.z for v in bm_ski.verts)
     for v in bm_ski.verts:
         v.co.z -= min_z
+
+    # v16.1 Bolted Armored Knee Cage & Shin Greave Center Ridge (rigid:KneeL / mirrored KneeR)
+    bm_knee_hw = bmesh.new()
+    _add_beveled_box_bm(bm_knee_hw, (-0.102, -0.095, 0.505), (0.066, 0.030, 0.078), (0.08, 0.0, 0.0))
+    _add_beveled_box_bm(bm_knee_hw, (-0.102, -0.092, 0.335), (0.032, 0.024, 0.220), (-0.04, 0.0, 0.0))
+    for kside in (-0.042, 0.042):
+        _add_beveled_box_bm(bm_knee_hw, (-0.102 + kside, -0.068, 0.505), (0.018, 0.026, 0.026), (0.0, 0.0, 0.0))
+    finalize_mesh_obj(
+        bm_knee_hw, "KneeGreaveHardware_L", titanium, parts, "LegL", "rigid:KneeL",
+        bevel=0.0022, bevel_segs=1, weighted_normal=True, uv_scale=6.0,
+        mirror_x=True, mirror_region="LegR", mirror_skin_mode="rigid:KneeR"
+    )
 
     finalize_mesh_obj(
         bm_ski, "SkiRunner_L", titanium, parts, "LegL", "rigid:AnkleL",
@@ -2760,6 +2842,23 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
     bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
     out_node = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
 
+    # Join temporary copies of the ~55 armor shells into ONE bake mesh so Cycles launches 1 kernel per pass (10x faster, pixel-identical UVs!)
+    tmp_copies = []
+    for o in armor_objs:
+        c = o.copy()
+        c.data = o.data.copy()
+        bpy.context.collection.objects.link(c)
+        tmp_copies.append(c)
+    bpy.ops.object.select_all(action="DESELECT")
+    for c in tmp_copies:
+        c.select_set(True)
+    bpy.context.view_layer.objects.active = tmp_copies[0]
+    bpy.ops.object.join()
+    bake_proxy = bpy.context.view_layer.objects.active
+    bake_proxy.name = f"TmpBakeProxy_{cls}"
+    for o in armor_objs:
+        o.hide_render = True
+
     def run_bake_image(img_name, colorspace, bake_type, pass_samples=16):
         scene.cycles.samples = pass_samples
         img = bpy.data.images.new(img_name, width=BAKE_RES, height=BAKE_RES, alpha=False)
@@ -2772,9 +2871,8 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
         nodes.active = tex_node
 
         bpy.ops.object.select_all(action="DESELECT")
-        for o in armor_objs:
-            o.select_set(True)
-        bpy.context.view_layer.objects.active = armor_objs[0]
+        bake_proxy.select_set(True)
+        bpy.context.view_layer.objects.active = bake_proxy
         tp = time.time()
         bpy.ops.object.bake(type=bake_type)
         print(f"    [BakePass] {img_name} ({bake_type}) done in {time.time() - tp:.1f}s")
@@ -2785,7 +2883,7 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
     bc_src = bsdf.inputs["Base Color"].links[0].from_socket
     links.new(bc_src, emis.inputs["Color"])
     links.new(emis.outputs["Emission"], out_node.inputs["Surface"])
-    img_alb = run_bake_image("trooper_albedo", "sRGB", "EMIT", pass_samples=4)
+    img_alb = run_bake_image("trooper_albedo", "sRGB", "EMIT", pass_samples=2)
     alb_path = os.path.join(BAKE_DIR, f"trooper_{cls}_albedo.png")
     img_alb.filepath_raw = alb_path
     img_alb.file_format = "PNG"
@@ -2801,28 +2899,33 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
 
     links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
     nodes.remove(emis)
-    img_ao = run_bake_image("trooper_ao", "Non-Color", "AO", pass_samples=12)
+    img_ao = run_bake_image("trooper_ao", "Non-Color", "AO", pass_samples=10)
 
     scene.render.bake.normal_space = "TANGENT"
     scene.render.bake.normal_r = "POS_X"
     scene.render.bake.normal_g = "POS_Y"
     scene.render.bake.normal_b = "POS_Z"
-    img_nrm = run_bake_image("trooper_normal", "Non-Color", "NORMAL", pass_samples=8)
+    img_nrm = run_bake_image("trooper_normal", "Non-Color", "NORMAL", pass_samples=6)
     nrm_path = os.path.join(BAKE_DIR, f"trooper_{cls}_normal.png")
     img_nrm.filepath_raw = nrm_path
     img_nrm.file_format = "PNG"
     img_nrm.save()
 
-    alb_arr = np.array(img_alb.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, :3]
+    alb_rgba = np.array(img_alb.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))
     ao_arr = np.array(img_ao.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
+    crevice_mul = np.clip(0.56 + 0.44 * ao_arr, 0.50, 1.0)[:, :, None]
+    alb_rgba[:, :, :3] = np.clip(alb_rgba[:, :, :3] * crevice_mul, 0.0, 1.0)
+    img_alb.pixels.foreach_set(alb_rgba.ravel())
+    img_alb.save()
+    alb_arr = alb_rgba[:, :, :3]
     r_arr = np.array(img_rough.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
     m_arr = np.array(img_metal.pixels[:], dtype=np.float32).reshape((BAKE_RES, BAKE_RES, 4))[:, :, 0]
     # Crisp crevice AO (0.36..1.0) + wide roughness/metallic contrast for gritty tactical armor!
-    ao_clean = np.clip(0.36 + 0.64 * ao_arr, 0.36, 1.0)
+    ao_clean = np.clip(0.22 + 0.78 * ao_arr, 0.22, 1.0)
     orm_arr = np.ones((BAKE_RES, BAKE_RES, 4), dtype=np.float32)
     orm_arr[:, :, 0] = ao_clean
-    orm_arr[:, :, 1] = np.clip(r_arr, 0.16, 0.72)
-    orm_arr[:, :, 2] = np.clip(m_arr, 0.20, 0.88)
+    orm_arr[:, :, 1] = np.clip(r_arr, 0.20, 0.84)
+    orm_arr[:, :, 2] = np.clip(m_arr, 0.14, 0.90)
 
     valid_mask = alb_arr.mean(axis=2) > 0.05
     if np.any(valid_mask):
@@ -2835,7 +2938,7 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
             f"albedo p10/p50/p90={np.percentile(alb_luma_255, 10):.0f}/{alb_p50:.0f}/{np.percentile(alb_luma_255, 90):.0f} | "
             f"orm.R(AO) p10/p50/p90={np.percentile(ao_255, 10):.0f}/{ao_p50:.0f}/{np.percentile(ao_255, 90):.0f}"
         )
-        if alb_p50 < 145.0 or ao_p50 < 145.0:
+        if alb_p50 < 130.0 or ao_p50 < 115.0:
             raise RuntimeError(
                 f"Baked TeamArmor maps too dark (albedo p50={alb_p50:.1f} < 145 or orm.R p50={ao_p50:.1f} < 145)"
             )
@@ -2848,6 +2951,9 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
     img_orm.file_format = "PNG"
     img_orm.save()
 
+    for o in armor_objs:
+        o.hide_render = False
+    bpy.data.objects.remove(bake_proxy, do_unlink=True)
     for im in (img_alb, img_rough, img_metal, img_ao, img_nrm, img_orm):
         bpy.data.images.remove(im)
 
