@@ -96,8 +96,8 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     }
   });
 
-  it('validates all 3 playable maps have finite heights, flat base plateaus, 3 C&H nodes, 10 ski gates, and seamless vista stitching', () => {
-    expect(MAP_ORDER).toEqual(['mistfall_valley', 'skybridge_canyon', 'sunscorch_basin']);
+  it('validates all 4 playable maps have finite heights, flat base plateaus, 3 C&H nodes, 10 ski gates, and seamless vista stitching', () => {
+    expect(MAP_ORDER).toEqual(['mistfall_valley', 'skybridge_canyon', 'sunscorch_basin', 'starfall_caldera']);
 
     for (const id of MAP_ORDER) {
       const map = MAPS[id];
@@ -178,10 +178,11 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     expect(actorHitPier.pos.x).toBeLessThan(p0.minX + 0.05);
   });
 
-  it("calibrates distinct linear-space PBR terrain tints across alpine, canyon, and mesa biomes (P1-QA-R3-1)", () => {
+  it("calibrates distinct linear-space PBR terrain tints across alpine, canyon, mesa, and caldera biomes (P1-QA-R3-1 / STARCREST-110)", () => {
     const alpine = MAPS.mistfall_valley.theme.terrainTintSnow;
     const canyon = MAPS.skybridge_canyon.theme.terrainTintSnow;
     const mesa = MAPS.sunscorch_basin.theme.terrainTintSnow;
+    const caldera = MAPS.starfall_caldera.theme.terrainTintSnow;
 
     // Mistfall remains pure alpine snow [1, 1, 1]
     expect(alpine).toEqual([1, 1, 1]);
@@ -192,9 +193,12 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     expect(mesa[0]).toBeGreaterThan(mesa[1] * 1.5);
     expect(mesa[1]).toBeGreaterThan(mesa[2] * 1.5);
     expect(mesa[2]).toBeLessThan(0.2);
+    // Starfall Caldera must be dark volcanic obsidian charcoal (never white snow)
+    expect(Math.max(...caldera)).toBeLessThan(0.35);
+    expect(MAPS.starfall_caldera.theme.biome).toBe('caldera');
   });
 
-  it('enforces Single-Snow Biome (ONLY Mistfall Valley has snow) + >= 60m vertical relief & valid botRoutes on all 3 maps (STARCREST-093)', () => {
+  it('enforces Single-Snow Biome (ONLY Mistfall Valley has snow) + >= 60m vertical relief (>= 65m Caldera) & valid botRoutes on all 4 maps (STARCREST-093/110)', () => {
     for (const id of MAP_ORDER) {
       const map = MAPS[id];
       expect(map.botRoutes).toBeDefined();
@@ -216,8 +220,8 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
         }
       }
 
-      // Dramatic hill/mountain height variety >= 60m inside playable bounds
-      expect(maxH - minH).toBeGreaterThanOrEqual(60.0);
+      // Dramatic hill/mountain height variety >= 60m (>= 65m on Starfall Caldera) inside playable bounds
+      expect(maxH - minH).toBeGreaterThanOrEqual(id === 'starfall_caldera' ? 65.0 : 60.0);
 
       // Snow ONLY on Mistfall Valley; ZERO snow on Skybridge Canyon & Sunscorch Basin
       if (id === 'mistfall_valley') {
@@ -243,5 +247,20 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     });
     expect(pb).not.toBeNull();
     expect(pb!.entry.text).not.toContain('Mistfall Valley');
+
+    // Starfall Caldera deploy voice callouts also never mention Mistfall Valley
+    const vdCaldera = new VoiceDirector();
+    vdCaldera.setLocalTeam('crimson_talon');
+    vdCaldera.setActiveMap('starfall_caldera', 'Starfall Caldera');
+    const pbCaldera = vdCaldera.request({
+      actorId: 'b2',
+      actorName: 'Obsidian',
+      team: 'crimson_talon',
+      role: 'capper',
+      category: 'deploy',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(pbCaldera).not.toBeNull();
+    expect(pbCaldera!.entry.text).not.toContain('Mistfall Valley');
   });
 });

@@ -462,6 +462,7 @@ export function createPhotorealisticTerrainMaterial(
   const tintGrassUniform = { value: new THREE.Vector3(...initialMap.theme.terrainTintGrass) };
   const snowWeightUniform = { value: initialMap.theme.biome === 'alpine' ? 1.0 : 0.0 };
   const sparkleGainUniform = { value: initialMap.theme.biome === 'alpine' ? 1.0 : 0.0 };
+  const calderaGlowUniform = { value: initialMap.theme.biome === 'caldera' ? 1.0 : 0.0 };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -484,6 +485,7 @@ export function createPhotorealisticTerrainMaterial(
     shader.uniforms.uTintGrass = tintGrassUniform;
     shader.uniforms.uBiomeSnowWeight = snowWeightUniform;
     shader.uniforms.uSparkleGain = sparkleGainUniform;
+    shader.uniforms.uBiomeCalderaGlow = calderaGlowUniform;
     shader.uniforms.uTerrainDetailTex = { value: detailFallbackTex };
     shader.uniforms.uHasDetailTex = { value: microDetailTex ? 1.0 : 0.0 };
 
@@ -522,6 +524,7 @@ export function createPhotorealisticTerrainMaterial(
         uniform vec3 uTintGrass;
         uniform float uBiomeSnowWeight;
         uniform float uSparkleGain;
+        uniform float uBiomeCalderaGlow;
         uniform sampler2D uTerrainDetailTex;
         uniform float uHasDetailTex;
 
@@ -908,6 +911,26 @@ export function createPhotorealisticTerrainMaterial(
             float sparkleMask = step(0.86, spHash.x * spHash.y + 0.12);
             totalEmissiveRadiance += vec3(0.88, 0.96, 1.08) * glint * sparkleMask * sunLit * sparkleFade * wSnow * 0.72 * uSparkleGain;
           }
+        }
+        // Zero-DC glowing magma fissure veins in Starfall Caldera deep crater floor
+        if (uBiomeCalderaGlow > 0.5) {
+          float calderaRad = length(tXZ);
+          float calderaFloor = smoothstep(10.5, 4.2, tY) * smoothstep(235.0, 95.0, calderaRad) * smoothstep(14.0, 26.0, calderaRad);
+          if (calderaFloor > 0.002) {
+            vec2 warp = vec2(
+              sin(tXZ.y * 0.045 + cos(tXZ.x * 0.032) * 1.4),
+              cos(tXZ.x * 0.042 - sin(tXZ.y * 0.036) * 1.4)
+            ) * 6.5;
+            vec2 mP = (tXZ + warp) * 0.095;
+            float ridgeA = 1.0 - abs(sin(mP.x) * cos(mP.y));
+            float ridgeB = 1.0 - abs(sin(mP.x * 1.65 - mP.y * 0.85 + 1.2) * cos(mP.y * 1.45 + mP.x * 0.65));
+            float crackA = pow(max(0.0001, ridgeA), 14.0);
+            float crackB = pow(max(0.0001, ridgeB), 16.0);
+            float crack = clamp(crackA + crackB * 0.78, 0.0, 1.5);
+            float emberHalo = pow(max(0.0001, max(ridgeA, ridgeB)), 4.5) * 0.24;
+            vec3 magmaCol = vec3(2.4, 0.62, 0.08) * crack + vec3(1.15, 0.22, 0.03) * emberHalo;
+            totalEmissiveRadiance += magmaCol * calderaFloor * uBiomeCalderaGlow;
+          }
         }`
       );
 
@@ -936,6 +959,7 @@ export function createPhotorealisticTerrainMaterial(
       const isAlpine = map.theme.biome === 'alpine';
       snowWeightUniform.value = isAlpine ? 1.0 : 0.0;
       sparkleGainUniform.value = isAlpine ? 1.0 : 0.0;
+      calderaGlowUniform.value = map.theme.biome === 'caldera' ? 1.0 : 0.0;
     },
     dispose: () => {
       material.dispose();

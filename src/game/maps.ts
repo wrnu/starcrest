@@ -151,6 +151,9 @@ function makeDefaultSurfaceFn(
     if (biome === 'canyon') {
       return h > 16 ? 'rock' : 'grass';
     }
+    if (biome === 'caldera') {
+      return h > 14 ? 'rock' : 'grass';
+    }
     return h > 22 ? 'rock' : 'grass';
   };
 }
@@ -733,23 +736,204 @@ const SUNSCORCH_BASIN: MapDefinition = {
   createColliders: () => createBaseCollidersForBases(sunscorchBases),
 };
 
+// =============================================================================
+// MAP 4: STARFALL CALDERA (Volcanic Obsidian Rollercoaster Ski Bowl & Magma Core)
+// =============================================================================
+
+const STARFALL_BASE_Z = 435;
+const STARFALL_BASE_Y = 26.0;
+const STARFALL_MID_Y = 7.5;
+
+export function getStarfallHeight(x: number, z: number): number {
+  const absX = Math.abs(x);
+  const absZ = Math.abs(z);
+
+  // Macro volcanic crater bowl: deep glowing magma basin near r < 175m, sweeping up into rollercoaster rim (r ~ 240..360m)
+  const r = Math.hypot(x * 0.92, z * 0.78);
+  const basinFloor = 2.6 + 1.1 * Math.cos(x * 0.018) * Math.cos(z * 0.016) - 3.0 * Math.exp(-((r - 88) * (r - 88)) / 4500);
+  const rimWave =
+    1.0 +
+    0.16 * Math.cos(Math.atan2(z, x) * 4.0) +
+    0.11 * Math.sin(x * 0.012) * Math.cos(z * 0.013);
+  const rimRing = 36.0 * rimWave * Math.exp(-((r - 305) * (r - 305)) / 18500);
+  const craterBowlSlope = 14.0 * smoothstep(135, 340, r);
+
+  // Outer volcanic obsidian peaks framing the caldera horizon (+48m..+58m, smooth slopes)
+  const peakNW = plateauPeak(x, z, -415, -310, 96, 98, 38.0, 1.9);
+  const peakNE = plateauPeak(x, z, 415, -310, 96, 98, 38.0, 1.9);
+  const peakSW = plateauPeak(x, z, -415, 310, 96, 98, 38.0, 1.9);
+  const peakSE = plateauPeak(x, z, 415, 310, 96, 98, 38.0, 1.9);
+
+  // Dual concentric half-pipe capper chutes along |x| ~ 225m running along z in [-320, 320]
+  const capperChutes =
+    -16.0 *
+    Math.exp(-((absX - 225) * (absX - 225)) / 4200) *
+    Math.exp(-(z * z) / 110000);
+
+  // Curved base approach ski chutes (|z| ~ 310m) & behind-base back-route diving ridges (|z| ~ 565m)
+  const approachChutes =
+    -8.5 *
+    Math.exp(-((absZ - 310) * (absZ - 310)) / 3600) *
+    Math.exp(-(x * x) / 38000);
+  const backRouteRidges =
+    34.0 *
+    Math.exp(-((absZ - 565) * (absZ - 565)) / 5200) *
+    Math.exp(-(x * x) / 95000);
+
+  // Inner basalt launch spines at (+-115, +-165) — broad Gaussian ski jump ramps (n.y > 0.45)
+  const spineNW = 21.5 * Math.exp(-(((x + 115) * (x + 115)) / 4800 + ((z + 165) * (z + 165)) / 5200));
+  const spineNE = 21.5 * Math.exp(-(((x - 115) * (x - 115)) / 4800 + ((z + 165) * (z + 165)) / 5200));
+  const spineSW = 21.5 * Math.exp(-(((x + 115) * (x + 115)) / 4800 + ((z - 165) * (z - 165)) / 5200));
+  const spineSE = 21.5 * Math.exp(-(((x - 115) * (x - 115)) / 4800 + ((z - 165) * (z - 165)) / 5200));
+
+  // Soft outer rim sealing seamlessly into the vista skirt
+  const distEdge = Math.max(absX, absZ);
+  const outerRim = 44.0 * smoothstep(565, MAP.HALF_SIZE, distEdge);
+
+  let height =
+    basinFloor +
+    craterBowlSlope +
+    rimRing +
+    peakNW +
+    peakNE +
+    peakSW +
+    peakSE +
+    capperChutes +
+    approachChutes +
+    backRouteRidges +
+    spineNW +
+    spineNE +
+    spineSW +
+    spineSE +
+    outerRim;
+
+  if (height < 2.4) {
+    height = 2.4 - 1.2 * Math.tanh((2.4 - height) / 6.0);
+  }
+
+  // Smoothstep-raise central CALDERA CORE Outpost island pad at (0, 0) cleanly above magma ring
+  const distMid = Math.hypot(x, z);
+  if (distMid < 46) {
+    const midBlend = smoothstep(14, 46, distMid);
+    height = STARFALL_MID_Y * (1 - midBlend) + height * midBlend;
+  }
+
+  // Smoothstep-flatten symmetrical base citadels at (0, +-435) to y = 26.0m
+  const dSouth = Math.hypot(x, z - STARFALL_BASE_Z);
+  const dNorth = Math.hypot(x, z + STARFALL_BASE_Z);
+  const minBaseDist = Math.min(dSouth, dNorth);
+  if (minBaseDist < 112) {
+    const blend = smoothstep(52, 112, minBaseDist);
+    height = STARFALL_BASE_Y * (1 - blend) + height * blend;
+  }
+
+  return height;
+}
+
+const getStarfallNormal = makeNormalFn(getStarfallHeight);
+const starfallBases = createBaseLayoutForMap(STARFALL_BASE_Z, STARFALL_BASE_Y);
+
+const STARFALL_CALDERA: MapDefinition = {
+  id: 'starfall_caldera',
+  name: 'Starfall Caldera',
+  subtitle: 'Volcanic Obsidian Ski Bowl',
+  size: MAP.SIZE,
+  halfSize: MAP.HALF_SIZE,
+  softBoundary: MAP.SOFT_BOUNDARY,
+  hardBoundary: MAP.HARD_BOUNDARY,
+  terrainSegments: MAP.TERRAIN_SEGMENTS,
+  baseZ: STARFALL_BASE_Z,
+  basePlateauHeight: STARFALL_BASE_Y,
+  baseFlatRadius: 52,
+  baseBlendRadius: 112,
+  midfieldFlatRadius: 14,
+  getHeight: getStarfallHeight,
+  getNormal: getStarfallNormal,
+  getSurfaceType: makeDefaultSurfaceFn(getStarfallHeight, getStarfallNormal, 'caldera'),
+  bases: starfallBases,
+  midfieldStation: { x: 0, y: STARFALL_MID_Y, z: 0 },
+  controlPoints: [
+    { id: 'caldera_core', label: 'CALDERA CORE', pos: { x: 0, y: STARFALL_MID_Y, z: 0 }, captureRadius: 5.5 },
+    { id: 'west_rim', label: 'WEST RIM', pos: { x: -225, y: getStarfallHeight(-225, -95), z: -95 }, captureRadius: 5.5 },
+    { id: 'east_rim', label: 'EAST RIM', pos: { x: 225, y: getStarfallHeight(225, 95), z: 95 }, captureRadius: 5.5 },
+  ],
+  skiGates: buildSkiGates(
+    [
+      { x: 0, z: 325, yOff: 4.5 },
+      { x: -125, z: 215, yOff: 4.5 },
+      { x: -225, z: 65, yOff: 4.5 },
+      { x: -225, z: -125, yOff: 4.5 },
+      { x: -95, z: -285, yOff: 4.5 },
+      { x: 95, z: -285, yOff: 4.5 },
+      { x: 225, z: -110, yOff: 4.5 },
+      { x: 225, z: 105, yOff: 4.5 },
+      { x: 0, z: 0, fixedY: STARFALL_MID_Y + 4.5 },
+      { x: 0, z: 360, yOff: 4.5 },
+    ],
+    getStarfallHeight
+  ),
+  botRoutes: {
+    westCapper: [
+      { x: -125, y: 0, z: 280 },
+      { x: -225, y: 0, z: 75 },
+      { x: -225, y: 0, z: -95 },
+      { x: -125, y: 0, z: -280 },
+    ],
+    eastCapper: [
+      { x: 125, y: 0, z: 280 },
+      { x: 225, y: 0, z: 75 },
+      { x: 225, y: 0, z: -95 },
+      { x: 125, y: 0, z: -280 },
+    ],
+  },
+  timeTrialStart: { pos: { x: 0, y: STARFALL_BASE_Y + 0.2, z: 382 }, yaw: 0 },
+  timeTrialParSec: { gold: 48, silver: 64, bronze: 84 },
+  theme: {
+    biome: 'caldera',
+    sunDir: [-0.55, 0.34, -0.76],
+    sunColorHex: 0xff9a4d,
+    sunIntensity: 3.15,
+    hemiSkyHex: 0x5c6fa8,
+    hemiGroundHex: 0x4a2618,
+    fogColorHex: 0x3b2832,
+    fogNear: 1180,
+    fogFar: 2350,
+    skyTopHex: 0x12172e,
+    skyHorizonHex: 0xcf5d24,
+    terrainTintSnow: [0.24, 0.22, 0.26],
+    terrainTintRock: [0.46, 0.43, 0.50],
+    terrainTintGrass: [0.58, 0.38, 0.30],
+    treeDensity: 0.0,
+    rockDensity: 1.55,
+    propsSeed: 9103,
+  },
+  createColliders: () => createBaseCollidersForBases(starfallBases),
+};
+
 export const MAP_ORDER: readonly MapId[] = [
   'mistfall_valley',
   'skybridge_canyon',
   'sunscorch_basin',
+  'starfall_caldera',
 ];
 
 export const MAPS: Record<MapId, MapDefinition> = {
   mistfall_valley: MISTFALL_VALLEY,
   skybridge_canyon: SKYBRIDGE_CANYON,
   sunscorch_basin: SUNSCORCH_BASIN,
+  starfall_caldera: STARFALL_CALDERA,
 };
 
 export const DEFAULT_MAP_ID: MapId = 'mistfall_valley';
 export const DEFAULT_MAP: MapDefinition = MAPS.mistfall_valley;
 
 export function isMapId(v: unknown): v is MapId {
-  return v === 'mistfall_valley' || v === 'skybridge_canyon' || v === 'sunscorch_basin';
+  return (
+    v === 'mistfall_valley' ||
+    v === 'skybridge_canyon' ||
+    v === 'sunscorch_basin' ||
+    v === 'starfall_caldera'
+  );
 }
 
 export function getMapDefinition(id?: string): MapDefinition {

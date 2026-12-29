@@ -22,6 +22,7 @@ import {
 import { ARMOR_CLASSES, BASE_GEOMETRY } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { MODE_META } from './modes';
+import type { GhostSample } from './timeTrialGhost';
 import type { BaseSystemsState } from './baseSystems';
 import type { AudioTelemetry } from './audio';
 import type { TelemetrySessionReport } from './telemetry';
@@ -485,6 +486,13 @@ export class GameWorld {
   private cpPylonInst: THREE.InstancedMesh | null = null;
   private cpRingInst: THREE.InstancedMesh | null = null;
   private skiGateInst: THREE.InstancedMesh | null = null;
+  private ghostMesh: THREE.Mesh | null = null;
+  private ghostMat: THREE.MeshBasicMaterial | null = null;
+  private ghostWakeAccum = 0;
+  private ghostLastPos = new THREE.Vector3();
+  private ghostHasLastPos = false;
+  private nextGateChevronMesh: THREE.Mesh | null = null;
+  private nextGateChevronTime = 0;
   private readonly tmpObjColor = new THREE.Color();
   private thirdPersonWeaponTemplates: Record<WeaponId, THREE.Group> | null = null;
 
@@ -628,6 +636,7 @@ export class GameWorld {
     this.terrainMaterialBundle.setSunDirection(this.sunDir);
     this.registerTerrainMaterialWithCsm(this.terrainMaterialBundle);
     this.buildBiomeSkyDome();
+    this.buildTimeTrialHelpers();
     this.buildMapContent(this.currentMap);
 
     // CTF Flags (machined lance + vertex-waving cloth)
@@ -959,7 +968,13 @@ export class GameWorld {
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.setHex(theme.fogColorHex);
       this.scene.fog.density =
-        theme.biome === 'mesa' ? 0.00038 : theme.biome === 'canyon' ? 0.00058 : 0.00055;
+        theme.biome === 'mesa'
+          ? 0.00038
+          : theme.biome === 'canyon'
+            ? 0.00058
+            : theme.biome === 'caldera'
+              ? 0.00050
+              : 0.00055;
     }
     applyThemeToAtmosphereUniforms(this.atmoUniforms, this.sunDir, theme);
     this.terrainMaterialBundle.setMapTheme(map);
@@ -970,6 +985,8 @@ export class GameWorld {
       this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(1.55, 0.72, 0.40);
     } else if (theme.biome === 'canyon') {
       this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(0.76, 0.78, 0.92);
+    } else if (theme.biome === 'caldera') {
+      this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(0.50, 0.44, 0.48);
     } else {
       this.biomeSurfaceUniforms.uScBiomeRockTint.value.set(1.0, 1.0, 1.0);
     }
@@ -981,22 +998,35 @@ export class GameWorld {
     }
 
     // Per-biome Poly Haven 1K HDRI + cached PMREM (0 GPU texture drift across repeated map switches!)
+    // Starfall Caldera reuses the cached canyon twilight PMREM (0 extra HDR download or RT allocation)
     const biomeHdr =
-      this.assets.envHdrByBiome?.[theme.biome] ??
-      (theme.biome === 'alpine' ? this.assets.envHdr : null);
-    let biomeRt = this.envRTByBiome[theme.biome] ?? null;
+      theme.biome === 'caldera'
+        ? null
+        : this.assets.envHdrByBiome?.[theme.biome] ??
+          (theme.biome === 'alpine' ? this.assets.envHdr : null);
+    let biomeRt =
+      theme.biome === 'caldera'
+        ? this.envRTByBiome.canyon ?? this.envRT
+        : this.envRTByBiome[theme.biome] ?? null;
     if (!biomeRt && biomeHdr) {
       biomeRt = this.pmremGenerator.fromEquirectangular(biomeHdr);
       this.envRTByBiome[theme.biome] = biomeRt;
     }
     const activeEnvTex = biomeRt?.texture ?? this.envRT?.texture ?? null;
     const envRotY =
-      theme.biome === 'canyon'
+      theme.biome === 'canyon' || theme.biome === 'caldera'
         ? THREE.MathUtils.degToRad(142)
         : theme.biome === 'mesa'
           ? THREE.MathUtils.degToRad(-24)
           : THREE.MathUtils.degToRad(38);
-    const envInt = theme.biome === 'canyon' ? 1.05 : theme.biome === 'mesa' ? 1.24 : 1.18;
+    const envInt =
+      theme.biome === 'canyon'
+        ? 1.05
+        : theme.biome === 'caldera'
+          ? 1.08
+          : theme.biome === 'mesa'
+            ? 1.24
+            : 1.18;
     if (activeEnvTex) {
       this.scene.environment = activeEnvTex;
       this.scene.environmentIntensity = envInt;
@@ -1021,7 +1051,7 @@ export class GameWorld {
         this.biomeSkyMat.uniforms.uSunColor.value.setHex(theme.sunColorHex);
         this.biomeSkyMat.uniforms.uSunDir.value.copy(this.sunDir);
         this.biomeSkyDome.visible = true;
-        this.scene.background = new THREE.Color(theme.skyHorizonHex);
+        this.scene.background = null;
       }
     }
   }
@@ -1381,7 +1411,115 @@ export class GameWorld {
     }
   }
 
-  syncModeObjectives(mode: GameModeId, modeState: ModeRuntimeState): void {
+  private buildTimeTrialHelpers(): void {
+    // 1. Single-DC Translucent 3D Holographic Ghost Trooper (visible ONLY in time_trial)
+    const ghostParts: THREE.BufferGeometry[] = [];
+    const addPart = (geo: THREE.BufferGeometry, x: number, y: number, z: number): void => {
+      const g = geo.index ? geo.toNonIndexed() : geo;
+      g.translate(x, y, z);
+      ghostParts.push(g);
+    };
+    addPart(new THREE.BoxGeometry(0.56, 0.78, 0.34), 0, 1.15, 0); // Torso armor
+    addPart(new THREE.BoxGeometry(0.34, 0.34, 0.34), 0, 1.72, 0.02); // Helmet
+    addPart(new THREE.BoxGeometry(0.30, 0.14, 0.08), 0, 1.74, -0.17); // Visor
+    addPart(new THREE.BoxGeometry(0.40, 0.56, 0.22), 0, 1.24, 0.25); // Jetpack
+    addPart(new THREE.BoxGeometry(0.18, 0.72, 0.20), -0.16, 0.42, 0); // Left leg/boot
+    addPart(new THREE.BoxGeometry(0.18, 0.72, 0.20), 0.16, 0.42, 0); // Right leg/boot
+    addPart(new THREE.BoxGeometry(0.15, 0.58, 0.16), -0.38, 1.16, -0.04); // Left arm
+    addPart(new THREE.BoxGeometry(0.15, 0.58, 0.16), 0.38, 1.16, -0.04); // Right arm
+
+    const mergedGhost = mergeGeometries(ghostParts, false);
+    for (const p of ghostParts) p.dispose();
+    if (mergedGhost) {
+      const ghostMat = new THREE.MeshBasicMaterial({
+        color: 0x52f2ff,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const ghostMesh = new THREE.Mesh(mergedGhost, ghostMat);
+      ghostMesh.name = 'TimeTrialGhost';
+      ghostMesh.visible = false;
+      ghostMesh.frustumCulled = false;
+      this.ghostMesh = ghostMesh;
+      this.ghostMat = ghostMat;
+      this.extraDisposables.push(mergedGhost, ghostMat);
+      this.scene.add(ghostMesh);
+    }
+
+    // 2. Single-DC Pulsing 3D Next-Gate Chevron Beacon (visible ONLY in time_trial)
+    const chevParts: THREE.BufferGeometry[] = [];
+    const diamond = new THREE.OctahedronGeometry(1.15, 0);
+    const dNonIdx = diamond.index ? diamond.toNonIndexed() : diamond;
+    dNonIdx.scale(0.85, 1.45, 0.85);
+    chevParts.push(dNonIdx);
+    const wingL = new THREE.BoxGeometry(2.1, 0.34, 0.34);
+    const wl = wingL.index ? wingL.toNonIndexed() : wingL;
+    wl.rotateZ(-0.55);
+    wl.translate(-0.78, 1.65, 0);
+    chevParts.push(wl);
+    const wingR = new THREE.BoxGeometry(2.1, 0.34, 0.34);
+    const wr = wingR.index ? wingR.toNonIndexed() : wingR;
+    wr.rotateZ(0.55);
+    wr.translate(0.78, 1.65, 0);
+    chevParts.push(wr);
+    const ptr = new THREE.ConeGeometry(0.65, 1.9, 4);
+    const pNonIdx = ptr.index ? ptr.toNonIndexed() : ptr;
+    pNonIdx.rotateX(-Math.PI / 2);
+    pNonIdx.translate(0, 0, -1.65);
+    chevParts.push(pNonIdx);
+
+    const mergedChev = mergeGeometries(chevParts, false);
+    for (const p of chevParts) p.dispose();
+    if (mergedChev) {
+      const chevMat = new THREE.MeshBasicMaterial({
+        color: 0xffe04a,
+        transparent: true,
+        opacity: 0.88,
+        toneMapped: false,
+      });
+      const chevMesh = new THREE.Mesh(mergedChev, chevMat);
+      chevMesh.name = 'TimeTrialNextGateChevron';
+      chevMesh.visible = false;
+      this.nextGateChevronMesh = chevMesh;
+      this.extraDisposables.push(mergedChev, chevMat);
+      this.scene.add(chevMesh);
+    }
+  }
+
+  updateTimeTrialGhost(sample: GhostSample | null, source: 'pb' | 'gold_par', dt = 0.016): void {
+    if (!this.ghostMesh || !this.ghostMat) return;
+    if (!sample) {
+      this.ghostMesh.visible = false;
+      this.ghostHasLastPos = false;
+      return;
+    }
+    this.ghostMesh.visible = true;
+    this.ghostMesh.position.set(sample.x, sample.y, sample.z);
+    this.ghostMesh.rotation.set(0, sample.yaw, 0);
+    this.ghostMat.color.setHex(source === 'pb' ? 0x52f2ff : 0xffcf48);
+
+    // Subtle sparse holographic wake sparks while skiing or jetting (0 extra DC)
+    if (sample.skiing || sample.jetting) {
+      this.ghostWakeAccum += Math.max(0, dt);
+      if (this.ghostWakeAccum >= 0.09) {
+        this.ghostWakeAccum = 0;
+        const vx = this.ghostHasLastPos ? (sample.x - this.ghostLastPos.x) * 4 : 0;
+        const vy = this.ghostHasLastPos ? (sample.y - this.ghostLastPos.y) * 4 : 0;
+        const vz = this.ghostHasLastPos ? (sample.z - this.ghostLastPos.z) * 4 : 0;
+        this.vfx?.spawnJetEmber(
+          { x: sample.x, y: sample.y + (sample.jetting ? 0.9 : 0.25), z: sample.z },
+          { x: vx, y: vy, z: vz }
+        );
+      }
+    }
+    this.ghostLastPos.set(sample.x, sample.y, sample.z);
+    this.ghostHasLastPos = true;
+  }
+
+  syncModeObjectives(mode: GameModeId, modeState: ModeRuntimeState, dt = 0.016): void {
     const showCnh = mode === 'cnh';
     if (this.cpPylonInst && this.cpRingInst) {
       this.cpPylonInst.visible = showCnh;
@@ -1417,6 +1555,32 @@ export class GameWorld {
           this.skiGateInst.setColorAt(i, this.tmpObjColor);
         }
         if (this.skiGateInst.instanceColor) this.skiGateInst.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // Pulsing 3D Next-Gate Chevron Beacon (visible ONLY in time_trial while unfinished)
+    if (this.nextGateChevronMesh) {
+      const gates = this.currentMap.skiGates;
+      const nextIdx = modeState.timeTrial.nextGateIndex;
+      const showChevron = showGates && !modeState.timeTrial.finished && nextIdx >= 0 && nextIdx < gates.length;
+      this.nextGateChevronMesh.visible = showChevron;
+      if (showChevron) {
+        this.nextGateChevronTime += Math.max(0, dt);
+        const curGate = gates[nextIdx];
+        const bobY = Math.sin(this.nextGateChevronTime * 4.2) * 1.15;
+        this.nextGateChevronMesh.position.set(curGate.pos.x, curGate.pos.y + 12.2 + bobY, curGate.pos.z);
+        let targetYaw = curGate.yaw;
+        if (nextIdx + 1 < gates.length) {
+          const nxtGate = gates[nextIdx + 1];
+          const dx = nxtGate.pos.x - curGate.pos.x;
+          const dz = nxtGate.pos.z - curGate.pos.z;
+          if (Math.hypot(dx, dz) > 1e-3) {
+            targetYaw = Math.atan2(-dx, -dz);
+          }
+        }
+        this.nextGateChevronMesh.rotation.set(0, targetYaw, 0);
+        const pulse = 1.0 + Math.sin(this.nextGateChevronTime * 5.0) * 0.1;
+        this.nextGateChevronMesh.scale.setScalar(pulse);
       }
     }
   }
@@ -1796,6 +1960,11 @@ export class GameWorld {
         sx *= variant === 1 ? (2.0 + rng() * 0.95) : (1.35 + rng() * 0.55);
         sy *= variant === 0 ? (1.9 + rng() * 0.90) : (1.45 + rng() * 0.65);
         sz *= variant === 1 ? (1.9 + rng() * 0.90) : (1.35 + rng() * 0.55);
+      } else if (m.theme.biome === 'caldera' && isRimMonolith) {
+        // Tall angular obsidian basalt columns ringing Starfall Caldera outer rim
+        sx *= 1.14;
+        sy *= variant === 0 ? (2.25 + rng() * 1.15) : (1.65 + rng() * 0.80);
+        sz *= 1.14;
       }
 
       this.tmpPos.set(x, y - 0.38 * sy, z);
@@ -1832,7 +2001,14 @@ export class GameWorld {
     const capGeo = new THREE.OctahedronGeometry(0.36, 0);
     capGeo.translate(0, 5.45, 0);
     const pylonMat = new THREE.MeshStandardMaterial({ color: 0x2d3642, metalness: 0.78, roughness: 0.36 });
-    const capHex = m.theme.biome === 'mesa' ? 0xff9a38 : m.theme.biome === 'canyon' ? 0x62d8ff : 0x52f2ff;
+    const capHex =
+      m.theme.biome === 'caldera'
+        ? 0xff7a29
+        : m.theme.biome === 'mesa'
+          ? 0xff9a38
+          : m.theme.biome === 'canyon'
+            ? 0x62d8ff
+            : 0x52f2ff;
     const capMat = new THREE.MeshBasicMaterial({ color: capHex });
     this.setupCsmForMaterial(pylonMat);
     const pylonInst = new THREE.InstancedMesh(pylonGeo, pylonMat, beaconCoords.length);
@@ -4097,13 +4273,18 @@ export class GameWorld {
     const m = this.currentMap;
     // Smooth cinematic establishing orbit over the active map's hero vista (base fortress / Skybridge / mesas)
     const isSky = Boolean(m.hasSkybridge);
-    // Hero establishing framing: on Skybridge Canyon, frame the dramatic viaduct arch & base citadel
-    // from a mid-canyon angle so far opposite-bank props stay frustum-culled (<= 95 DC guaranteed)
+    const isCaldera = m.theme.biome === 'caldera';
+    // Hero establishing framing: on Skybridge Canyon, frame the viaduct arch & base citadel;
+    // on Starfall Caldera, frame the elevated obsidian citadel overlooking the glowing crater floor (<= 85 DC)
     const focusX = 0;
-    const focusZ = isSky ? m.baseZ - 58 : m.baseZ - 14;
-    const focusY = isSky ? 24 : m.bases.crimson_talon.center.y + 9;
-    const radius = isSky ? 58 : 74;
-    const ang = isSky ? 0.72 + Math.sin(timeSec * 0.18) * 0.34 : timeSec * 0.14 + 0.42;
+    const focusZ = isSky ? m.baseZ - 58 : isCaldera ? m.baseZ - 32 : m.baseZ - 14;
+    const focusY = isSky ? 24 : isCaldera ? m.bases.crimson_talon.center.y + 4 : m.bases.crimson_talon.center.y + 9;
+    const radius = isSky ? 58 : isCaldera ? 70 : 74;
+    const ang = isSky
+      ? 0.72 + Math.sin(timeSec * 0.18) * 0.34
+      : isCaldera
+        ? 0.56 + Math.sin(timeSec * 0.16) * 0.38
+        : timeSec * 0.14 + 0.42;
     const camX = focusX + Math.sin(ang) * radius;
     const camZ = focusZ - Math.cos(ang) * radius;
     const groundY = m.getHeight(camX, camZ);
@@ -4515,6 +4696,9 @@ export class GameWorld {
   }
 
   render(): void {
+    if (this.biomeSkyDome && this.biomeSkyDome.visible) {
+      this.biomeSkyDome.position.copy(this.camera.position);
+    }
     this.csm.update();
     // Sync viewmodel camera rotation with world camera so sun & HDRI reflections sweep across machined gunmetal
     this.viewmodelCamera.quaternion.copy(this.camera.quaternion);
@@ -4536,7 +4720,7 @@ export class GameWorld {
     this.glowSpriteTex.dispose();
 
     const disposedRTs = new Set<THREE.WebGLRenderTarget>();
-    for (const biome of ['alpine', 'canyon', 'mesa'] as const) {
+    for (const biome of ['alpine', 'canyon', 'mesa', 'caldera'] as const) {
       const rt = this.envRTByBiome[biome];
       if (rt && !disposedRTs.has(rt)) {
         disposedRTs.add(rt);

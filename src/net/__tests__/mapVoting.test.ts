@@ -1,0 +1,218 @@
+import { describe, expect, it } from 'vitest';
+import { MAP_ORDER } from '../../game/maps';
+import { MatchSimulation } from '../../game/sim';
+import {
+  decodeServerSnapshot,
+  isServerControlMessage,
+  parseClientControlMessage,
+  PROTOCOL_VERSION,
+  type ServerControlMessage,
+  type ServerSnapshot,
+} from '../protocol';
+import {
+  buildMapVoteCandidates,
+  computeMapVoteTallies,
+  MatchRoom,
+  type RoomClientSocket,
+} from '../../../server/src/room';
+import { RoomManager } from '../../../server/src/roomManager';
+
+function createFakeSocket(clientId: string, callsign: string): RoomClientSocket & {
+  jsonOut: ServerControlMessage[];
+  snapshots: ServerSnapshot[];
+} {
+  const jsonOut: ServerControlMessage[] = [];
+  const snapshots: ServerSnapshot[] = [];
+  return {
+    clientId,
+    callsign,
+    pingMs: 0,
+    jsonOut,
+    snapshots,
+    sendBinary(data: Uint8Array) {
+      const snap = decodeServerSnapshot(data);
+      if (snap) snapshots.push(snap);
+    },
+    sendJson(msg: ServerControlMessage) {
+      jsonOut.push(msg);
+    },
+  };
+}
+
+describe('MP Post-Match Map & Mode Voting + Seamless Rotation (STARCREST-112)', () => {
+  it('keeps PROTOCOL_VERSION = 5 and validates additive map_vote / map_vote_state / preferredMode strictly', () => {
+    expect(PROTOCOL_VERSION).toBe(5);
+
+    const parseObj = (obj: unknown) => parseClientControlMessage(JSON.stringify(obj));
+    expect(parseObj({ type: 'map_vote', candidateIndex: 0 })).toEqual({
+      type: 'map_vote',
+      candidateIndex: 0,
+    });
+    expect(parseObj({ type: 'map_vote', candidateIndex: 2 })).toEqual({
+      type: 'map_vote',
+      candidateIndex: 2,
+    });
+    // Reject out-of-bounds, negative, non-integer, null/NaN, and string payloads
+    expect(parseObj({ type: 'map_vote', candidateIndex: -1 })).toBeNull();
+    expect(parseObj({ type: 'map_vote', candidateIndex: 8 })).toBeNull();
+    expect(parseObj({ type: 'map_vote', candidateIndex: 99 })).toBeNull();
+    expect(parseObj({ type: 'map_vote', candidateIndex: 1.5 })).toBeNull();
+    expect(parseObj({ type: 'map_vote', candidateIndex: null })).toBeNull();
+    expect(parseObj({ type: 'map_vote', candidateIndex: '1' })).toBeNull();
+
+    expect(
+      parseObj({ type: 'room_join', quickPlay: true, preferredMode: 'cnh' })
+    ).toEqual({
+      type: 'room_join',
+      code: undefined,
+      quickPlay: true,
+      preferredTeam: undefined,
+      preferredMode: 'cnh',
+      spectator: false,
+    });
+
+    expect(
+      isServerControlMessage({
+        type: 'map_vote_state',
+        vote: { candidates: [], tallies: [], endsAtMs: 0, winningIndex: 0 },
+      })
+    ).toBe(true);
+  });
+
+  it('generates 3 distinct rotated candidates covering all 3 other arenas + wildcard mode rotation', () => {
+    for (const mapId of MAP_ORDER) {
+      const cands = buildMapVoteCandidates(mapId, 'ctf');
+      expect(cands).toHaveLength(3);
+      const maps = new Set(cands.map((c) => c.mapId));
+      expect(maps.size).toBe(3);
+      expect(maps.has(mapId)).toBe(false);
+      // Candidates 0 and 1 keep current mode; candidate 2 rotates to an alternate MP mode
+      expect(cands[0].mode).toBe('ctf');
+      expect(cands[1].mode).toBe('ctf');
+      expect(cands[2].mode).not.toBe('ctf');
+    }
+  });
+
+  it('tallies votes accurately, breaks ties by lowest index, and falls back to Candidate 0 with 0 votes', () => {
+    expect(computeMapVoteTallies(3, [])).toEqual({ tallies: [0, 0, 0], winningIndex: 0 });
+    expect(computeMapVoteTallies(3, [2, 2, 1])).toEqual({ tallies: [0, 1, 2], winningIndex: 2 });
+    // Tie between 1 and 2 -> lowest index (1) wins
+    expect(computeMapVoteTallies(3, [2, 1])).toEqual({ tallies: [0, 1, 1], winningIndex: 1 });
+    // Invalid indices ignored safely
+    expect(computeMapVoteTallies(3, [-1, 99, 1])).toEqual({ tallies: [0, 1, 0], winningIndex: 1 });
+  });
+
+  it('transitions MatchSimulation.resetForRematch onto a new map & mode while preserving human loadouts', () => {
+    const sim = new MatchSimulation({ seed: 42, mapId: 'mistfall_valley', mode: 'ctf', teamSize: 3 });
+    const h1 = sim.addHumanPlayer('p1', 'Alpha', 'crimson_talon');
+    const h2 = sim.addHumanPlayer('p2', 'Bravo', 'azure_spire');
+    h1.armorClass = 'heavy';
+    h2.armorClass = 'light';
+
+    sim.resetForRematch(999, { mapId: 'starfall_caldera', mode: 'cnh' });
+    expect(sim.map.id).toBe('starfall_caldera');
+    expect(sim.settings.mapId).toBe('starfall_caldera');
+    expect(sim.settings.mode).toBe('cnh');
+    expect(sim.modeState.mode).toBe('cnh');
+    expect(sim.modeState.controlPoints.map((c) => c.id)).toContain('caldera_core');
+
+    const p1After = sim.actors.find((a) => a.id === 'p1');
+    const p2After = sim.actors.find((a) => a.id === 'p2');
+    expect(p1After?.controller).toBe('human');
+    expect(p1After?.armorClass).toBe('heavy');
+    expect(p2After?.controller).toBe('human');
+    expect(p2After?.armorClass).toBe('light');
+  });
+
+  it('runs full server MatchRoom post-match vote -> rejects spectator/invalid votes -> transitions room seamlessly on expiry', () => {
+    const room = new MatchRoom({
+      code: 'VOTE',
+      name: 'Vote Test Arena',
+      privacy: 'public',
+      botBackfill: true,
+      mapId: 'mistfall_valley',
+      mode: 'ctf',
+      teamSize: 2,
+    });
+
+    const p1 = createFakeSocket('c1', 'HostPilot');
+    const p2 = createFakeSocket('c2', 'Wingman');
+    const spec = createFakeSocket('s1', 'Observer');
+
+    expect(room.addClient(p1, 'crimson_talon', false).ok).toBe(true);
+    expect(room.addClient(p2, 'azure_spire', false).ok).toBe(true);
+    expect(room.addClient(spec, undefined, true).ok).toBe(true);
+
+    // Before match end, voting must be rejected
+    expect(room.castMapVote('c1', 0)).toBe(false);
+
+    // Trigger match end and step once to initiate the 12s post-match vote countdown
+    room.sim.ctf.winner = 'crimson_talon';
+    room.stepOneTick();
+
+    const voteMsgsP1 = p1.jsonOut.filter((m) => m.type === 'map_vote_state');
+    expect(voteMsgsP1.length).toBeGreaterThanOrEqual(1);
+    const initialVote = (voteMsgsP1[voteMsgsP1.length - 1] as Extract<ServerControlMessage, { type: 'map_vote_state' }>).vote;
+    expect(initialVote.candidates).toHaveLength(3);
+
+    // Find Starfall Caldera candidate index
+    const calderaIdx = initialVote.candidates.findIndex((c) => c.mapId === 'starfall_caldera');
+    expect(calderaIdx).toBeGreaterThanOrEqual(0);
+
+    // Spectator & out-of-bounds votes must be rejected
+    expect(room.castMapVote('s1', calderaIdx)).toBe(false);
+    expect(room.castMapVote('c1', 99)).toBe(false);
+    expect(room.castMapVote('c1', -1)).toBe(false);
+
+    // Both human players vote for Starfall Caldera
+    expect(room.castMapVote('c1', calderaIdx)).toBe(true);
+    expect(room.castMapVote('c2', calderaIdx)).toBe(true);
+
+    const latestState = room.getMapVoteState('c1');
+    expect(latestState?.tallies[calderaIdx]).toBe(2);
+    expect(latestState?.winningIndex).toBe(calderaIdx);
+    expect(latestState?.yourVoteIndex).toBe(calderaIdx);
+
+    const joinedCountBefore = p1.jsonOut.filter((m) => m.type === 'room_joined').length;
+    const specJoinedBefore = spec.jsonOut.filter((m) => m.type === 'room_joined').length;
+
+    // Advance 12.2 seconds of fixed 60 Hz ticks so podium countdown completes
+    for (let i = 0; i < 735; i++) {
+      room.stepOneTick();
+    }
+
+    // Room seamlessly rotated to Starfall Caldera with zero disconnects & preserved players/spectators
+    expect(room.sim.map.id).toBe('starfall_caldera');
+    expect(room.sim.settings.mapId).toBe('starfall_caldera');
+    expect(room.sim.ctf.winner).toBeNull();
+    expect(room.humanCount).toBe(2);
+    expect(room.spectatorCount).toBe(1);
+
+    const joinedAfter = p1.jsonOut.filter((m) => m.type === 'room_joined');
+    const specJoinedAfter = spec.jsonOut.filter((m) => m.type === 'room_joined');
+    expect(joinedAfter.length).toBe(joinedCountBefore + 1);
+    expect(specJoinedAfter.length).toBe(specJoinedBefore + 1);
+    const lastJoin = joinedAfter[joinedAfter.length - 1] as Extract<ServerControlMessage, { type: 'room_joined' }>;
+    expect(lastJoin.settings?.mapId).toBe('starfall_caldera');
+
+    room.dispose();
+  });
+
+  it('prefers matching preferredMode in RoomManager.findOrCreateQuickPlayRoom', () => {
+    const mgr = new RoomManager();
+    const ctf = mgr.createRoom({ name: 'Public CTF', privacy: 'public', botBackfill: true, mode: 'ctf' });
+    const cnh = mgr.createRoom({ name: 'Public CNH', privacy: 'public', botBackfill: true, mode: 'cnh' });
+    expect(ctf.ok && cnh.ok).toBe(true);
+
+    const foundCnh = mgr.findOrCreateQuickPlayRoom('cnh');
+    expect(foundCnh.ok).toBe(true);
+    if (foundCnh.ok && cnh.ok) {
+      expect(foundCnh.room.code).toBe(cnh.room.code);
+    }
+
+    const foundDm = mgr.findOrCreateQuickPlayRoom('dm');
+    expect(foundDm.ok).toBe(true); // falls back cleanly to an existing public room
+
+    mgr.dispose();
+  });
+});

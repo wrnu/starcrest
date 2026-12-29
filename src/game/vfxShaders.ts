@@ -837,3 +837,115 @@ export function createSnowfallMaterial(atlas: THREE.Texture): THREE.ShaderMateri
     toneMapped: false,
   });
 }
+
+/**
+ * Generates a procedural 128x128 twin-rail ski-boot carve decal texture (0 disk bytes).
+ *   R = groove depth/shade, G = subtle raised outer berm highlight, A = coverage
+ */
+export function createSkiTrackTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  for (let y = 0; y < size; y++) {
+    const ny = (y / (size - 1)) * 2 - 1;
+    const lenMask = Math.max(0, 1 - Math.pow(Math.abs(ny), 2.6));
+    for (let x = 0; x < size; x++) {
+      const nx = (x / (size - 1)) * 2 - 1;
+      const railL = Math.exp(-Math.pow((nx + 0.42) / 0.14, 2));
+      const railR = Math.exp(-Math.pow((nx - 0.42) / 0.14, 2));
+      const groove = Math.min(1, railL + railR);
+
+      const rimL = Math.exp(-Math.pow((nx + 0.62) / 0.10, 2)) + Math.exp(-Math.pow((nx + 0.22) / 0.09, 2));
+      const rimR = Math.exp(-Math.pow((nx - 0.62) / 0.10, 2)) + Math.exp(-Math.pow((nx - 0.22) / 0.09, 2));
+      const rim = Math.min(1, (rimL + rimR) * 0.55);
+
+      const grain = 0.84 + 0.16 * fbm2D(nx * 6.5 + 2.1, ny * 9.5 + 4.3, 2);
+      const alpha = Math.min(1, (groove * 0.88 + rim * 0.34) * lenMask * grain);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(groove * 255);
+      data[idx + 1] = Math.round(rim * 255);
+      data[idx + 2] = 0;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Single-DC Biome-Tinted Instanced Terrain Ski Carve Track Shader (STARCREST-113).
+ * Reads per-instance attribute aTrackMeta: x = ageNorm (0..1), y = alphaScale, z = biomeIdx (0..3).
+ */
+export function createSkiTrackMaterial(trackTex: THREE.Texture): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTrackMap: { value: trackTex },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec3 aTrackMeta;
+      varying vec2 vUv;
+      varying vec3 vMeta;
+
+      void main() {
+        vUv = uv;
+        vMeta = aTrackMeta;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uTrackMap;
+      varying vec2 vUv;
+      varying vec3 vMeta;
+
+      void main() {
+        vec4 s = texture2D(uTrackMap, vUv);
+        float alpha = s.a * vMeta.y;
+        if (alpha < 0.01) discard;
+
+        float bIdx = vMeta.z;
+        vec3 baseCol = vec3(0.58, 0.72, 0.88);
+        vec3 rimCol  = vec3(0.86, 0.93, 1.00);
+        if (bIdx > 2.5) {
+          baseCol = vec3(0.26, 0.18, 0.16);
+          rimCol  = vec3(0.54, 0.30, 0.18);
+        } else if (bIdx > 1.5) {
+          baseCol = vec3(0.62, 0.34, 0.18);
+          rimCol  = vec3(0.84, 0.56, 0.34);
+        } else if (bIdx > 0.5) {
+          baseCol = vec3(0.42, 0.45, 0.50);
+          rimCol  = vec3(0.62, 0.65, 0.70);
+        }
+
+        vec3 col = mix(baseCol, rimCol, s.g * 0.45);
+        gl_FragColor = vec4(col, alpha * 0.72);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    blending: THREE.NormalBlending,
+    side: THREE.FrontSide,
+  });
+}

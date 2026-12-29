@@ -43,7 +43,14 @@ export function applyThemeToAtmosphereUniforms(
   uniforms.uAtmoSunScatterColor.value.setHex(theme.sunColorHex);
   uniforms.uAtmoFadeStart.value = theme.fogNear;
   uniforms.uAtmoFadeEnd.value = theme.fogFar;
-  uniforms.uAtmoDensity.value = theme.biome === 'mesa' ? 0.00032 : theme.biome === 'canyon' ? 0.00048 : 0.00042;
+  uniforms.uAtmoDensity.value =
+    theme.biome === 'mesa'
+      ? 0.00032
+      : theme.biome === 'canyon'
+        ? 0.00048
+        : theme.biome === 'caldera'
+          ? 0.00046
+          : 0.00042;
 }
 
 /**

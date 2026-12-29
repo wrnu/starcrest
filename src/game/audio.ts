@@ -1425,11 +1425,29 @@ export class SoundEngine {
     const dragNorm = clamp(params.dragIntensity ?? 0, 0, 1);
     const mapId = params.mapId ?? 'mistfall_valley';
     const windRate =
-      mapId === 'skybridge_canyon' ? 0.84 : mapId === 'sunscorch_basin' ? 0.93 : 1.0;
+      mapId === 'skybridge_canyon'
+        ? 0.84
+        : mapId === 'sunscorch_basin'
+          ? 0.93
+          : mapId === 'starfall_caldera'
+            ? 0.88
+            : 1.0;
     const windFreqScale =
-      mapId === 'skybridge_canyon' ? 0.78 : mapId === 'sunscorch_basin' ? 1.08 : 1.0;
+      mapId === 'skybridge_canyon'
+        ? 0.78
+        : mapId === 'sunscorch_basin'
+          ? 1.08
+          : mapId === 'starfall_caldera'
+            ? 0.86
+            : 1.0;
     const windQ =
-      mapId === 'skybridge_canyon' ? 2.4 : mapId === 'sunscorch_basin' ? 1.5 : 0.85;
+      mapId === 'skybridge_canyon'
+        ? 2.4
+        : mapId === 'sunscorch_basin'
+          ? 1.5
+          : mapId === 'starfall_caldera'
+            ? 2.0
+            : 0.85;
     const windLevel =
       (0.055 + altNorm * 0.09 + airSpeedBoost * 0.21 + dragNorm * 0.08) *
       this.getSfxGainScale('wind_alpine_loop');

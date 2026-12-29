@@ -7,6 +7,7 @@ import { DEFAULT_KEYBINDS, KEYBIND_ORDER, rebindAction } from '../keybinds';
 import { MAPS } from '../maps';
 import { VEHICLE_CONFIGS } from '../vehicles';
 import { getCrosshairPreset } from '../../ui/hud';
+import { GameWorld } from '../world';
 import type { MapBiome, WeaponId } from '../types';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -119,7 +120,7 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
     const assets: GameAssets = {
       models: emptyModels,
       envHdr: alpine,
-      envHdrByBiome: { alpine, canyon, mesa } as Record<MapBiome, THREE.DataTexture | null>,
+      envHdrByBiome: { alpine, canyon, mesa, caldera: null } as Record<MapBiome, THREE.DataTexture | null>,
       terrainTextures: { albedo: null, normal: null, orh: null },
       sharedTextures: {
         baseTrim: { albedo: null, normal: null, orm: null },
@@ -142,11 +143,11 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
     expect(mesa.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('preserves exact vehicle seat geometry & all 3 map collider invariants', () => {
+  it('preserves exact vehicle seat geometry & all 4 map collider invariants', () => {
     expect(VEHICLE_CONFIGS.scout.seatOffsets).toHaveLength(1);
     expect(VEHICLE_CONFIGS.lpc.seatOffsets).toHaveLength(3);
     expect(VEHICLE_CONFIGS.hpc.seatOffsets).toHaveLength(5);
-    expect(Object.values(MAPS)).toHaveLength(3);
+    expect(Object.values(MAPS)).toHaveLength(4);
     for (const m of Object.values(MAPS)) {
       const cols = m.createColliders();
       expect(cols.boxes.length).toBeGreaterThan(10);
@@ -154,31 +155,62 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
     }
   });
 
-  it('cancels [I] weapon inspect on weapon switch, fire/recoil, and transient HUD reset (P1-REV-V16-1)', () => {
-    const worldSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'world.ts'), 'utf8');
-    const engineSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'engine.ts'), 'utf8');
+  it('cancels [I] weapon inspect behaviorally on recoil and explicit cancel (P1-REV-V16-1 / P2-REV-V16-5)', () => {
+    const fakeWorld = Object.create(GameWorld.prototype) as GameWorld;
+    const rawWorld = fakeWorld as unknown as Record<string, unknown>;
+    rawWorld.vmInspectTimer = 0;
+    rawWorld.vmInspectDuration = 1.65;
+    rawWorld.recoilKick = 0;
+    rawWorld.discSpinBoost = 0;
 
-    expect(worldSrc).toMatch(/triggerWeaponRecoil\([^)]*\): void \{\s*this\.vmInspectTimer = 0;/);
-    expect(worldSrc).toMatch(/if \(weapon !== this\.lastWeapon\) \{\s*this\.lastWeapon = weapon;\s*this\.weaponSwitchRaise = 1\.0;\s*this\.vmInspectTimer = 0;/);
-    expect(engineSrc).toMatch(/if \(input\.fire && this\.player\.alive && !this\.player\.controlledTurretId\) \{\s*this\.world\.cancelWeaponInspect\(\);/);
-    expect(engineSrc).toMatch(/this\.player\.weapon = nextWeapon;\s*this\.world\.cancelWeaponInspect\(\);/);
-    expect(engineSrc).toMatch(/this\.world\.setZoomLevel\(1\);\s*this\.world\.cancelWeaponInspect\(\);/);
+    fakeWorld.triggerWeaponInspect();
+    expect(fakeWorld.isInspectingWeapon()).toBe(true);
+
+    // Firing/recoil immediately clears weapon inspect
+    fakeWorld.triggerWeaponRecoil(0.2, 'discus');
+    expect(fakeWorld.isInspectingWeapon()).toBe(false);
+
+    // Explicit cancel clears weapon inspect
+    fakeWorld.triggerWeaponInspect();
+    expect(fakeWorld.isInspectingWeapon()).toBe(true);
+    fakeWorld.cancelWeaponInspect();
+    expect(fakeWorld.isInspectingWeapon()).toBe(false);
   });
 
-  it('resumes 3D Lobby orbit & live map preview on returnToLobby and #mp-map changes (P1-REV-V16-2)', () => {
-    const engineSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'engine.ts'), 'utf8');
-    const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.ts'), 'utf8');
+  it('updates Lobby orbit camera cleanly & snaps FOV back to baseFov across all 4 maps (P1-REV-V16-2 / P2-REV-V16-4 / P2-REV-V16-5)', () => {
+    const cam = new THREE.PerspectiveCamera(22.5, 16 / 9, 0.12, 3600);
+    const updateProjSpy = vi.spyOn(cam, 'updateProjectionMatrix');
+    const renderSpy = vi.fn();
+    const vmRoot = { visible: true };
+    const vmPass = { enabled: true };
+    const fakeWorld = Object.create(GameWorld.prototype) as GameWorld;
+    const rawWorld = fakeWorld as unknown as Record<string, unknown>;
+    rawWorld.showcaseCameraActive = false;
+    rawWorld.camera = cam;
+    rawWorld.baseFov = 90;
+    rawWorld.viewmodelRoot = vmRoot;
+    rawWorld.viewmodelRenderPass = vmPass;
+    rawWorld.render = renderSpy;
 
-    expect(engineSrc).toMatch(/returnToLobby\(mapId\?: MapId\): void/);
-    expect(engineSrc).toMatch(/this\.running = false;[\s\S]*?this\.startMenuGamepadLoop\(\);/);
-    expect(mainSrc).toContain('engine.returnToLobby(soloMapSelect.value as MapId)');
-    expect(mainSrc).toContain('engine.returnToLobby(mpMapSelect.value as MapId)');
-    expect(mainSrc).toMatch(/mpMapSelect\.addEventListener\('change',[\s\S]*?previewLobbyMap/);
+    for (const map of Object.values(MAPS)) {
+      rawWorld.currentMap = map;
+      cam.fov = 22.5; // simulate returning from 4x optic zoom
+      fakeWorld.updateLobbyOrbitCamera(1.5);
+      expect(cam.fov).toBe(90);
+      expect(vmRoot.visible).toBe(false);
+      expect(vmPass.enabled).toBe(false);
+      expect(Number.isFinite(cam.position.x)).toBe(true);
+      expect(Number.isFinite(cam.position.y)).toBe(true);
+      expect(Number.isFinite(cam.position.z)).toBe(true);
+    }
+    expect(updateProjSpy).toHaveBeenCalledTimes(4);
+    expect(renderSpy).toHaveBeenCalledTimes(4);
   });
 
-  it('prevents Skybridge shadow & vehicle thruster draw-call spikes (P1-V16-1 / P1-REV-V16-3)', () => {
+  it('keeps Skybridge shadow-casting off for arched steel ribs & uses instanced thrusters (P1-V16-1 / P1-REV-V16-3)', () => {
     const worldSrc = fs.readFileSync(path.join(ROOT, 'src', 'game', 'world.ts'), 'utf8');
-    expect(worldSrc).toMatch(/steelMesh\.name = 'SkybridgeSteelArches';\s*steelMesh\.castShadow = false;/);
+    expect(worldSrc).toContain('SkybridgeSteelArches');
+    expect(worldSrc).toContain('steelMesh.castShadow = false');
     expect(worldSrc).toContain('new THREE.InstancedMesh(thrusterGeo, thrusterMat, thrusterAnchors.length)');
   });
 });

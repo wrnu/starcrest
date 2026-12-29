@@ -2,6 +2,22 @@ import * as THREE from 'three';
 import type { GameAssets } from './assets';
 import { SoundEngine } from './audio';
 import {
+  CombatStreakTracker,
+  evaluateCombatStreak,
+  FLAG_SAVIOR_RADIUS_M,
+} from './combatStreaks';
+export { evaluateCombatStreak, CombatStreakTracker };
+import {
+  buildParGhostForMap,
+  computeSplitDelta,
+  loadStoredGhost,
+  sampleGhostRun,
+  saveStoredGhostIfFaster,
+  TimeTrialGhostRecorder,
+  type SplitDeltaFeedback,
+  type TimeTrialGhostRun,
+} from './timeTrialGhost';
+import {
   createBaseSystemsState,
   findActorTerminal,
   getActiveForceFields,
@@ -86,6 +102,7 @@ import type {
   KillcamHudState,
   LeadCaretState,
   MapId,
+  MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
   MinimapBlip,
@@ -161,6 +178,8 @@ export interface EngineCallbacks {
   onMatchEnd: (winner: string, summary: string, rematchCountdownSec?: number, payload?: MatchSummaryPayload) => void;
   onMatchCountdown?: (rematchCountdownSec: number, summaryText: string) => void;
   onMatchResume?: () => void;
+  onMapVoteState?: (vote: MapVoteState | null) => void;
+  onMultiplayerMatchRestarted?: (payload: RoomJoinedPayload) => void;
   onNetStateChange?: (state: NetConnectionState, reason?: string) => void;
   onNetError?: (message: string) => void;
   onLeaveMultiplayer?: () => void;
@@ -217,6 +236,13 @@ export class GameEngine {
   private modeState: ModeRuntimeState = createModeRuntimeState('ctf', DEFAULT_MAP);
   private lastMatchSummary: MatchSummaryPayload | null = null;
   private lastSplitDeltaSec: number | null = null;
+  private readonly ghostRecorder = new TimeTrialGhostRecorder();
+  private activeGhostRun: TimeTrialGhostRun | null = null;
+  private lastSplitFeedback: SplitDeltaFeedback | null = null;
+  private splitFeedbackTimer = 0;
+  private readonly combatStreaks = new CombatStreakTracker();
+  private matchClockSec = 0;
+  private readonly lastSkiTrackPosByActor = new Map<string, { x: number; z: number }>();
   private lastMpRematchSec = -1;
   private missileLockWarning = false;
   private missileLockWarnCooldown = 0;
@@ -486,10 +512,24 @@ export class GameEngine {
     this.world.syncFlags(this.ctf.flags, 0);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
+    this.hud.setLobbyHidden(true);
     this.installV13DebugApi();
     this.bindEvents();
     this.refreshTouchControlsMode();
     this.startMenuGamepadLoop();
+  }
+
+  private resetTimeTrialGhostState(): void {
+    this.ghostRecorder.reset();
+    this.lastSplitFeedback = null;
+    this.splitFeedbackTimer = 0;
+    this.lastSplitDeltaSec = null;
+    if (this.activeSettings.mode === 'time_trial') {
+      this.activeGhostRun = loadStoredGhost(this.activeMap.id) ?? buildParGhostForMap(this.activeMap);
+    } else {
+      this.activeGhostRun = null;
+    }
+    this.world.updateTimeTrialGhost(null, 'gold_par', 0);
   }
 
   private loadTimeTrialBest(mapId: MapId): number | null {
@@ -521,6 +561,7 @@ export class GameEngine {
       ...map.bases.azure_spire.inventoryStations,
       map.midfieldStation,
     ];
+    this.lastSkiTrackPosByActor.clear();
     this.world.rebuildForMap(map);
     this.predictor.setMap(map);
     this.voice.setActiveMap(map.id, map.name);
@@ -1203,6 +1244,9 @@ export class GameEngine {
     this.missileLockWarnCooldown = 0;
     this.forceFieldPassCooldown = 0;
     this.prevLocalForceFieldPos = null;
+    this.combatStreaks.reset();
+    this.matchClockSec = 0;
+    this.lastSkiTrackPosByActor.clear();
     this.world.vfx.clearAll();
     this.voice.reset();
   }
@@ -1223,6 +1267,7 @@ export class GameEngine {
     this.lastMpRematchSec = -1;
     this.lastMatchSummary = null;
     this.lastSplitDeltaSec = null;
+    this.resetTimeTrialGhostState();
     this.localSpectating = false;
     this.world.setViewmodelVisible(true);
     this.killcamTimer = 0;
@@ -1512,7 +1557,40 @@ export class GameEngine {
           );
         }
       },
+      onMapVoteState: (vote) => {
+        this.callbacks.onMapVoteState?.(vote);
+      },
       onRejoined: (payload) => {
+        const prevMapId = this.activeMap.id;
+        const prevMode = this.activeSettings.mode;
+        if (payload.settings) {
+          this.activeSettings = sanitizeMatchSettings(payload.settings);
+        }
+        const nextMap = getMapDefinition(this.activeSettings.mapId);
+        const arenaChanged = nextMap.id !== prevMapId || this.activeSettings.mode !== prevMode;
+        if (nextMap.id !== prevMapId) {
+          this.applyActiveMap(nextMap);
+        }
+        if (arenaChanged || this.matchOver) {
+          this.ctf = createCtfState(this.activeMap, this.activeSettings.timeLimitSec);
+          this.baseSystems = createBaseSystemsState(this.activeMap);
+          this.modeState = createModeRuntimeState(this.activeSettings.mode, this.activeMap);
+          this.vehicles = [];
+          this.projectiles = [];
+          this.world.clearVehicles();
+          this.world.vfx.clearAll();
+          this.resetScopeZoom();
+          this.world.cancelWeaponInspect();
+          this.clearHudTransientState();
+          this.matchOver = false;
+          this.mpMatchEndNotified = false;
+          this.lastMpRematchSec = -1;
+          this.lastMatchSummary = null;
+          this.killcamTimer = 0;
+          this.killcamKillerId = null;
+          this.paused = false;
+          this.lastServerTick = 0;
+        }
         this.localSpectating = Boolean(payload.isSpectator || !payload.localActorId);
         this.localPlayerId = payload.localActorId ?? '__spectator__';
         this.localSlotId = payload.localSlotId;
@@ -1537,10 +1615,15 @@ export class GameEngine {
           this.player.alive = false;
           this.ensureSpectatorTarget();
         }
+        this.callbacks.onMapVoteState?.(null);
+        this.callbacks.onMatchResume?.();
+        this.callbacks.onMultiplayerMatchRestarted?.(payload);
         this.pushFeed(
-          this.localSpectating
-            ? `Spectating ${payload.room.name} [${payload.room.code}]`
-            : `Joined ${payload.room.name} [${payload.room.code}]`,
+          arenaChanged
+            ? `Next Arena: ${this.activeMap.name} (${MODE_META[this.activeSettings.mode].shortName})`
+            : this.localSpectating
+              ? `Spectating ${payload.room.name} [${payload.room.code}]`
+              : `Joined ${payload.room.name} [${payload.room.code}]`,
           'alert'
         );
       },
@@ -1584,6 +1667,11 @@ export class GameEngine {
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
     this.callbacks.onLeaveMultiplayer?.();
+  }
+
+  castMapVote(candidateIndex: number): void {
+    if (this.mode !== 'multiplayer' || !this.netClient) return;
+    this.netClient.sendMapVote(candidateIndex);
   }
 
   switchTeam(): void {
@@ -2241,6 +2329,9 @@ export class GameEngine {
     this.repairBeamActiveTimer = 0;
     this.sound.updateRepairBeamAudio(false);
     this.world.cancelWeaponInspect();
+    this.world.updateTimeTrialGhost(null, 'gold_par', 0);
+    this.hud.clearTransientOverlays();
+    this.hud.setLobbyHidden(true);
     this.exitPointerLockSafe();
     this.refreshTouchControlsMode();
     this.sound.setPaused(true);
@@ -2981,7 +3072,7 @@ export class GameEngine {
         if (this.mode === 'offline') {
           this.sim.kOutActor(this.player.id);
           if (this.activeSettings.mode === 'time_trial') {
-            this.lastSplitDeltaSec = null;
+            this.resetTimeTrialGhostState();
             this.bannerText = 'RUN RESTARTED';
             this.bannerTimer = 1.2;
           }
@@ -3144,6 +3235,7 @@ export class GameEngine {
   }
 
   start(): void {
+    this.hud.setLobbyHidden(false);
     this.paused = false;
     this.keys.clear();
     this.jumpTapQueued = false;
@@ -3454,10 +3546,17 @@ export class GameEngine {
           this.pushFeed(`${teamName} +${mev.points} (${mev.structureKind.toUpperCase()} DESTROYED)`, 'airshot');
         } else if (mev.type === 'time_trial_gate') {
           this.sound.playFlagCue('return');
-          const pb = this.loadTimeTrialBest(this.activeMap.id);
-          if (pb !== null && mev.gateIndex > 0) {
-            const expectedAtGate = (pb * mev.gateIndex) / Math.max(1, mev.totalGates - 1);
-            this.lastSplitDeltaSec = mev.elapsedSec - expectedAtGate;
+          if (mev.gateIndex === 0) {
+            this.ghostRecorder.reset();
+            this.ghostRecorder.record(0, this.player.pos, this.player.yaw, this.player.skiing, this.player.jetting);
+            this.lastSplitFeedback = null;
+            this.splitFeedbackTimer = 0;
+            this.lastSplitDeltaSec = null;
+          } else {
+            const fb = computeSplitDelta(mev.gateIndex, mev.totalGates, mev.elapsedSec, this.activeGhostRun);
+            this.lastSplitFeedback = fb;
+            this.splitFeedbackTimer = 2.6;
+            this.lastSplitDeltaSec = fb.deltaSec;
           }
           this.bannerText =
             mev.gateIndex === 0
@@ -3466,9 +3565,27 @@ export class GameEngine {
           this.bannerTimer = 1.3;
         } else if (mev.type === 'time_trial_finish') {
           const best = this.saveTimeTrialBest(this.activeMap.id, mev.elapsedSec);
+          const finishedGhost = this.ghostRecorder.finalize(
+            this.activeMap.id,
+            mev.elapsedSec,
+            this.modeState.timeTrial.splitTimes
+          );
+          const savedNewGhost = saveStoredGhostIfFaster(finishedGhost);
+          if (savedNewGhost) {
+            this.activeGhostRun = finishedGhost;
+          }
+          const finalFb = computeSplitDelta(
+            Math.max(1, this.modeState.timeTrial.totalGates - 1),
+            this.modeState.timeTrial.totalGates,
+            mev.elapsedSec,
+            this.activeGhostRun
+          );
+          this.lastSplitFeedback = finalFb;
+          this.splitFeedbackTimer = 3.0;
+          this.lastSplitDeltaSec = finalFb.deltaSec;
           this.sound.playFlagCue('capture');
           this.pushFeed(
-            `Time-Trial Complete: ${mev.elapsedSec.toFixed(2)}s (${mev.medal.toUpperCase()}) • PB: ${best.toFixed(2)}s`,
+            `Time-Trial Complete: ${mev.elapsedSec.toFixed(2)}s (${mev.medal.toUpperCase()}) • PB: ${best.toFixed(2)}s${savedNewGhost ? ' • NEW PB GHOST!' : ''}`,
             'airshot'
           );
         }
@@ -3869,6 +3986,9 @@ export class GameEngine {
               tier: info.tier,
               timeLeft: 2.4,
             };
+            if (ev.weapon === 'discus' && ev.direct) {
+              this.combatStreaks.recordSkillMedal('blue_plate', `${roundedDist}m • ${roundedSpeed} m/s`);
+            }
             this.sound.playAirshotChime(info.isBluePlateChime);
             this.pushFeed(
               `${info.label} Mid-aired ${hitVictimActor?.name ?? 'enemy'} (${roundedDist}m @ ${roundedSpeed} m/s)`,
@@ -3913,8 +4033,24 @@ export class GameEngine {
             victim.team !== this.player.team &&
             ownFlagNow.status === 'CARRIED' &&
             ownFlagNow.carrierId === victim.id;
+          const enemyBaseCenter = this.activeMap.bases[victim.team].center;
+          const distToEnemyBase = Math.hypot(
+            victim.pos.x - enemyBaseCenter.x,
+            victim.pos.z - enemyBaseCenter.z
+          );
+          const isFlagSavior = wasEnemyCarrier && distToEnemyBase <= FLAG_SAVIOR_RADIUS_M;
+          if (isAttackerLocal) {
+            const streak = this.combatStreaks.recordKill(this.matchClockSec, {
+              isFlagSavior,
+              isBluePlate: Boolean(ev.airshot && ev.weapon === 'discus'),
+              subtext: isFlagSavior ? `${Math.round(distToEnemyBase)}m FROM ENEMY STAND` : undefined,
+            });
+            if (streak) {
+              this.sound.playAirshotChime(streak.accent === 'gold');
+            }
+          }
           if (wasEnemyCarrier && isAttackerLocal) {
-            this.bannerText = 'FLAG DEFENDER!';
+            this.bannerText = isFlagSavior ? 'FLAG SAVIOR!' : 'FLAG DEFENDER!';
             this.bannerTimer = 2.2;
           }
           if (attacker.team === this.player.team && (ev.airshot || wasEnemyCarrier)) {
@@ -3930,6 +4066,7 @@ export class GameEngine {
           }
         }
         if (victim && victim.id === this.localPlayerId) {
+          this.combatStreaks.onDeath();
           this.telemetry.recordDeath(victim.pos.x, victim.pos.z);
           this.sound.playDeath();
           this.damageIndicatorTimer = 0;
@@ -4352,6 +4489,19 @@ export class GameEngine {
     this.voice.setLocalTeam(this.player.team);
       this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
       this.handleSimEvents(events, false);
+      if (
+        this.activeSettings.mode === 'time_trial' &&
+        this.modeState.timeTrial.started &&
+        !this.modeState.timeTrial.finished
+      ) {
+        this.ghostRecorder.record(
+          this.modeState.timeTrial.elapsedSec,
+          this.player.pos,
+          this.player.yaw,
+          this.player.skiing,
+          this.player.jetting
+        );
+      }
     } else if (!this.localSpectating) {
       const localPilotedVeh =
         this.player.vehicleId != null && this.player.vehicleSeat === 0
@@ -4663,7 +4813,17 @@ export class GameEngine {
       showLocalActor
     );
     this.world.syncFlags(this.ctf.flags, dt, this.activeSettings.mode);
-    this.world.syncModeObjectives(this.activeSettings.mode, this.modeState);
+    this.world.syncModeObjectives(this.activeSettings.mode, this.modeState, dt);
+    if (this.splitFeedbackTimer > 0) {
+      this.splitFeedbackTimer = Math.max(0, this.splitFeedbackTimer - dt);
+    }
+    if (this.activeSettings.mode === 'time_trial' && this.activeGhostRun) {
+      const ttElapsed = this.modeState.timeTrial.started ? this.modeState.timeTrial.elapsedSec : 0;
+      const gSample = sampleGhostRun(this.activeGhostRun, ttElapsed);
+      this.world.updateTimeTrialGhost(gSample, this.activeGhostRun.source, dt);
+    } else {
+      this.world.updateTimeTrialGhost(null, 'gold_par', dt);
+    }
     this.world.syncBaseSystems(
       this.baseSystems,
       dt,
@@ -4684,6 +4844,28 @@ export class GameEngine {
       this.paintedTargets,
       dt
     );
+    this.matchClockSec += dt;
+    this.combatStreaks.step(dt);
+    // Stamp biome-tinted terrain ski carve tracks for fast grounded skiing actors (STARCREST-113)
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      if (!a.alive || a.vehicleId != null || !a.grounded || !a.skiing) continue;
+      const spd = Math.hypot(a.vel.x, a.vel.z);
+      if (spd < 18) continue;
+      const terrainY = this.activeMap.getHeight(a.pos.x, a.pos.z);
+      if (Math.abs(a.pos.y - terrainY) >= 1.25) continue;
+      const last = this.lastSkiTrackPosByActor.get(a.id);
+      if (!last || Math.hypot(a.pos.x - last.x, a.pos.z - last.z) >= 2.4) {
+        const n = this.activeMap.getNormal(a.pos.x, a.pos.z);
+        this.world.vfx.spawnSkiTrack({ x: a.pos.x, y: terrainY, z: a.pos.z }, n, a.vel);
+        if (last) {
+          last.x = a.pos.x;
+          last.z = a.pos.z;
+        } else {
+          this.lastSkiTrackPosByActor.set(a.id, { x: a.pos.x, z: a.pos.z });
+        }
+      }
+    }
     this.world.updateVfx(dt);
     this.world.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
     this.world.updateViewmodel(
@@ -5740,6 +5922,12 @@ export class GameEngine {
       speedLinesAlpha,
       bannerText: this.bannerText,
       bannerTimer: this.bannerTimer,
+      combatStreak: (() => {
+        const active = this.combatStreaks.getActive();
+        return active
+          ? { label: active.label, subtext: active.subtext, accent: active.accent }
+          : null;
+      })(),
       feed: this.feed,
       iffMarkers: this.buildIffMarkers(),
       scoreboardVisible: this.scoreboardVisible || this.gamepadScoreboardHeld,
@@ -5825,6 +6013,9 @@ export class GameEngine {
               lastSplitDeltaSec: this.lastSplitDeltaSec,
               personalBestSec: this.loadTimeTrialBest(this.activeMap.id),
               medal: this.modeState.timeTrial.medal,
+              ghostSource: this.activeGhostRun?.source ?? 'gold_par',
+              ghostTargetSec: this.activeGhostRun?.elapsedSec ?? this.activeMap.timeTrialParSec.gold,
+              splitDelta: this.splitFeedbackTimer > 0 ? this.lastSplitFeedback : null,
             }
           : null,
       spectator: this.localSpectating

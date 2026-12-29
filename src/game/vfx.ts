@@ -7,6 +7,8 @@ import {
   createRibbonMaterial,
   createScorchDecalMaterial,
   createScorchDecalTexture,
+  createSkiTrackMaterial,
+  createSkiTrackTexture,
   createShockwaveRingMaterial,
   createSnowfallMaterial,
   createVfxAtlasTexture,
@@ -19,6 +21,8 @@ const LOBES_PER_EXPLOSION = 2;
 const MAX_BEAMS = 12;
 const MAX_EXPLOSION_LIGHTS = 2;
 const MAX_SCORCH_DECALS = 32;
+const MAX_SKI_TRACKS = 96;
+const SKI_TRACK_LIFETIME_SEC = 7.0;
 const MAX_SHELL_CASINGS = 24;
 const SNOW_COUNT_HIGH = 900;
 const SNOW_COUNT_BALANCED = 450;
@@ -29,6 +33,7 @@ export interface VfxTelemetry {
   activeAlphaParticles: number;
   activeExplosions: number;
   activeDecals: number;
+  activeSkiTracks: number;
   activeRibbonTrails: number;
   snowFlakeCount: number;
   trauma: number;
@@ -243,6 +248,15 @@ interface ScorchDecalSlot {
   mode: number; // 0 = fire/orange embers, 1 = plasma/cyan embers
 }
 
+interface SkiTrackSlot {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  biomeIdx: number;
+}
+
 interface ShellCasingSlot {
   active: boolean;
   age: number;
@@ -278,6 +292,7 @@ export class VfxSystem {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly atlas: THREE.CanvasTexture;
   private readonly scorchTex: THREE.CanvasTexture;
+  private readonly skiTrackTex: THREE.CanvasTexture;
 
   private readonly additiveBatch: ParticleBatch;
   private readonly alphaBatch: ParticleBatch;
@@ -313,6 +328,17 @@ export class VfxSystem {
   private readonly decals: ScorchDecalSlot[] = [];
   private decalCursor = 0;
 
+  private readonly skiTrackMesh: THREE.InstancedMesh;
+  private readonly skiTrackMat: THREE.ShaderMaterial;
+  private readonly skiTrackMetaAttr: THREE.InstancedBufferAttribute;
+  private readonly skiTrackMetaArr: Float32Array;
+  private readonly skiTracks: SkiTrackSlot[] = [];
+  private skiTrackCursor = 0;
+  private readonly tmpTrackFwd = new THREE.Vector3();
+  private readonly tmpTrackRight = new THREE.Vector3();
+  private readonly tmpTrackUp = new THREE.Vector3();
+  private readonly tmpTrackBasis = new THREE.Matrix4();
+
   // Pooled 3D spinning brass shell casings for Chaingun
   private readonly shellMesh: THREE.InstancedMesh;
   private readonly shellGeo: THREE.CylinderGeometry;
@@ -343,6 +369,17 @@ export class VfxSystem {
   setBiome(biome: MapBiome): void {
     this.activeBiome = biome;
     this.snowMesh.visible = biome === 'alpine';
+    this.clearSkiTracks();
+  }
+
+  clearSkiTracks(): void {
+    for (let i = 0; i < this.skiTracks.length; i++) {
+      this.skiTracks[i].active = false;
+    }
+    if (this.skiTrackMesh) {
+      this.skiTrackMesh.count = 0;
+      this.skiTrackMesh.visible = false;
+    }
   }
 
   setMap(map: MapDefinition): void {
@@ -352,6 +389,8 @@ export class VfxSystem {
   private elapsed = 0;
   private trauma = 0;
   private activeRibbonTrails = 0;
+  private calderaEmberAccum = 0;
+  private calderaSteamAccum = 0;
 
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -368,6 +407,7 @@ export class VfxSystem {
     this.camera = camera;
     this.atlas = createVfxAtlasTexture();
     this.scorchTex = createScorchDecalTexture();
+    this.skiTrackTex = createSkiTrackTexture();
 
     // 1 & 2. GPU-Instanced Particle Batches (2 draw calls total)
     this.additiveBatch = this.createParticleBatch(MAX_ADDITIVE_PARTICLES, true, 'VfxAdditiveParticles');
@@ -473,6 +513,35 @@ export class VfxSystem {
     }
     this.decalMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.decalMesh);
+
+    // 4b. 96-Slot Biome-Tinted Instanced Terrain Ski Carve Tracks (1 DC when active, 0 when empty)
+    const skiGeo = new THREE.PlaneGeometry(0.85, 2.3);
+    skiGeo.rotateX(-Math.PI / 2);
+    this.skiTrackMetaArr = new Float32Array(MAX_SKI_TRACKS * 3);
+    this.skiTrackMetaAttr = new THREE.InstancedBufferAttribute(this.skiTrackMetaArr, 3);
+    this.skiTrackMetaAttr.setUsage(THREE.DynamicDrawUsage);
+    skiGeo.setAttribute('aTrackMeta', this.skiTrackMetaAttr);
+
+    this.skiTrackMat = createSkiTrackMaterial(this.skiTrackTex);
+    this.skiTrackMesh = new THREE.InstancedMesh(skiGeo, this.skiTrackMat, MAX_SKI_TRACKS);
+    this.skiTrackMesh.frustumCulled = false;
+    this.skiTrackMesh.name = 'VfxSkiTrackDecals';
+    this.skiTrackMesh.count = 0;
+    this.skiTrackMesh.visible = false;
+    for (let i = 0; i < MAX_SKI_TRACKS; i++) {
+      this.skiTracks.push({
+        active: false,
+        age: 0,
+        maxAge: SKI_TRACK_LIFETIME_SEC,
+        pos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        biomeIdx: 0,
+      });
+      this.tmpMat4.makeScale(0, 0, 0);
+      this.skiTrackMesh.setMatrixAt(i, this.tmpMat4);
+    }
+    this.skiTrackMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.skiTrackMesh);
 
     // 5. Pooled 3D Spinning Metallic Brass Shell Casings (1 draw call, 24 casings)
     this.shellGeo = new THREE.CylinderGeometry(0.011, 0.012, 0.058, 8);
@@ -1081,6 +1150,41 @@ export class VfxSystem {
     this.spawnScorchDecal(pos, n, isGrenade ? 5.2 : 3.9, isGrenade ? 0 : 1);
   }
 
+  spawnSkiTrack(pos: Vec3, normal: Vec3, vel: Vec3): void {
+    const horizSpd = Math.hypot(vel.x, vel.z);
+    if (horizSpd < 1.0) return;
+    const slot = this.skiTracks[this.skiTrackCursor];
+    this.skiTrackCursor = (this.skiTrackCursor + 1) % MAX_SKI_TRACKS;
+
+    const n = normalizeImpactNormal(normal);
+    this.tmpTrackUp.set(n.x, n.y, n.z).normalize();
+    this.tmpTrackFwd.set(vel.x, 0, vel.z).normalize();
+    const dotUp = this.tmpTrackFwd.dot(this.tmpTrackUp);
+    this.tmpTrackFwd.addScaledVector(this.tmpTrackUp, -dotUp);
+    if (this.tmpTrackFwd.lengthSq() < 1e-4) {
+      this.tmpTrackFwd.set(0, 0, -1);
+    } else {
+      this.tmpTrackFwd.normalize();
+    }
+    this.tmpTrackRight.crossVectors(this.tmpTrackUp, this.tmpTrackFwd).normalize();
+    this.tmpTrackFwd.crossVectors(this.tmpTrackRight, this.tmpTrackUp).normalize();
+    this.tmpTrackBasis.makeBasis(this.tmpTrackRight, this.tmpTrackUp, this.tmpTrackFwd);
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = SKI_TRACK_LIFETIME_SEC;
+    slot.pos.set(pos.x + n.x * 0.04, pos.y + n.y * 0.04, pos.z + n.z * 0.04);
+    slot.quat.setFromRotationMatrix(this.tmpTrackBasis);
+    slot.biomeIdx =
+      this.activeBiome === 'caldera'
+        ? 3
+        : this.activeBiome === 'mesa'
+          ? 2
+          : this.activeBiome === 'canyon'
+            ? 1
+            : 0;
+  }
+
   spawnScorchDecal(pos: Vec3, normal: Vec3, scale = 3.8, mode = 0): void {
     const slot = this.decals[this.decalCursor];
     this.decalCursor = (this.decalCursor + 1) % MAX_SCORCH_DECALS;
@@ -1410,6 +1514,7 @@ export class VfxSystem {
         const isGrass = surface === 'grass';
         const isMesa = this.activeBiome === 'mesa';
         const isCanyon = this.activeBiome === 'canyon';
+        const isCaldera = this.activeBiome === 'caldera';
         this.emitParticle(this.alphaBatch, {
           x: pos.x + rightX * side * 0.5,
           y: pos.y + 0.22,
@@ -1417,9 +1522,9 @@ export class VfxSystem {
           vx: backX * (3.5 + Math.random() * 4) + rightX * side * 2.5,
           vy: 1.2 + Math.random() * 2.2,
           vz: backZ * (3.5 + Math.random() * 4) + rightZ * side * 2.5,
-          r: isMesa ? 0.78 : isCanyon ? 0.46 : isGrass ? 0.55 : 0.85,
-          g: isMesa ? 0.52 : isCanyon ? 0.50 : isGrass ? 0.62 : 0.88,
-          b: isMesa ? 0.30 : isCanyon ? 0.48 : isGrass ? 0.52 : 0.92,
+          r: isCaldera ? 0.34 : isMesa ? 0.78 : isCanyon ? 0.46 : isGrass ? 0.55 : 0.85,
+          g: isCaldera ? 0.26 : isMesa ? 0.52 : isCanyon ? 0.50 : isGrass ? 0.62 : 0.88,
+          b: isCaldera ? 0.24 : isMesa ? 0.30 : isCanyon ? 0.48 : isGrass ? 0.52 : 0.92,
           a: 0.56,
           startSize: 0.42,
           endSize: 1.35 + carveIntensity * 0.45,
@@ -1825,6 +1930,33 @@ export class VfxSystem {
       this.decalMetaAttr.needsUpdate = true;
     }
 
+    // Biome-Tinted Terrain Ski Carve Tracks (7.0s lifetime, smooth fade over final 2.5s)
+    let activeSkiTracks = 0;
+    for (let i = 0; i < MAX_SKI_TRACKS; i++) {
+      const tr = this.skiTracks[i];
+      if (!tr.active) continue;
+      tr.age += dt;
+      if (tr.age >= tr.maxAge) {
+        tr.active = false;
+        continue;
+      }
+      const rem = tr.maxAge - tr.age;
+      const alphaScale = rem < 2.5 ? Math.max(0, rem / 2.5) : 1.0;
+      this.tmpScale.set(1, 1, 1);
+      this.tmpMat4.compose(tr.pos, tr.quat, this.tmpScale);
+      this.skiTrackMesh.setMatrixAt(activeSkiTracks, this.tmpMat4);
+      this.skiTrackMetaArr[activeSkiTracks * 3] = tr.age / tr.maxAge;
+      this.skiTrackMetaArr[activeSkiTracks * 3 + 1] = alphaScale;
+      this.skiTrackMetaArr[activeSkiTracks * 3 + 2] = tr.biomeIdx;
+      activeSkiTracks++;
+    }
+    this.skiTrackMesh.count = activeSkiTracks;
+    this.skiTrackMesh.visible = activeSkiTracks > 0;
+    if (activeSkiTracks > 0) {
+      this.skiTrackMesh.instanceMatrix.needsUpdate = true;
+      this.skiTrackMetaAttr.needsUpdate = true;
+    }
+
     // 3D Spinning Metallic Brass Shell Casings
     let activeShells = 0;
     for (let i = 0; i < MAX_SHELL_CASINGS; i++) {
@@ -1904,6 +2036,53 @@ export class VfxSystem {
       p.mat.opacity = (1 - t) * 0.72;
     }
 
+    // Starfall Caldera ambient rising volcanic embers & geothermal steam wisps (0 extra DC!)
+    if (this.activeBiome === 'caldera') {
+      this.calderaEmberAccum += dt;
+      if (this.calderaEmberAccum >= 0.08) {
+        this.calderaEmberAccum = 0;
+        const cam = this.camera.position;
+        const emberCount = this.quality === 'balanced' ? 1 : 2;
+        for (let e = 0; e < emberCount; e++) {
+          const ex = cam.x + (Math.random() - 0.5) * 68;
+          const ez = cam.z + (Math.random() - 0.5) * 68;
+          const gy = this.map.getHeight(ex, ez);
+          const ey = Math.max(gy + 0.6, cam.y - 12 + Math.random() * 20);
+          this.emitParticle(this.additiveBatch, {
+            x: ex,
+            y: ey,
+            z: ez,
+            vx: (Math.random() - 0.5) * 1.4,
+            vy: 1.4 + Math.random() * 2.1,
+            vz: (Math.random() - 0.5) * 1.4,
+            r: 2.8,
+            g: 1.05 + Math.random() * 0.55,
+            b: 0.18,
+            a: 0.85,
+            startSize: 0.16 + Math.random() * 0.14,
+            endSize: 0.04,
+            lifetime: 1.8 + Math.random() * 1.4,
+            cell: 10,
+            gravity: 1.6,
+            drag: 0.35,
+            stretch: 0.6,
+          });
+        }
+      }
+      this.calderaSteamAccum += dt;
+      if (this.calderaSteamAccum >= 0.55) {
+        this.calderaSteamAccum = 0;
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 32 + Math.random() * 155;
+        const sx = Math.cos(ang) * rad;
+        const sz = Math.sin(ang) * rad;
+        const sy = this.map.getHeight(sx, sz);
+        if (sy < 11.5) {
+          this.spawnSteamWisp({ x: sx, y: sy + 0.4, z: sz });
+        }
+      }
+    }
+
     this.snowMat.uniforms.uCameraPos.value.copy(this.camera.position);
     this.snowMat.uniforms.uTime.value = this.elapsed;
   }
@@ -1917,6 +2096,10 @@ export class VfxSystem {
     for (let i = 0; i < this.decals.length; i++) {
       if (this.decals[i].active) activeDecals++;
     }
+    let activeSkiTracks = 0;
+    for (let i = 0; i < this.skiTracks.length; i++) {
+      if (this.skiTracks[i].active) activeSkiTracks++;
+    }
     const addCount = this.additiveBatch.allocator.count;
     const alphaCount = this.alphaBatch.allocator.count;
     return {
@@ -1925,6 +2108,7 @@ export class VfxSystem {
       activeAlphaParticles: alphaCount,
       activeExplosions,
       activeDecals,
+      activeSkiTracks,
       activeRibbonTrails: this.activeRibbonTrails,
       snowFlakeCount: this.snowMesh.visible ? this.snowGeo.instanceCount : 0,
       trauma: Math.round(this.trauma * 1000) / 1000,
@@ -1960,6 +2144,7 @@ export class VfxSystem {
     for (const d of this.decals) d.active = false;
     this.decalMesh.count = 0;
     this.decalMesh.visible = false;
+    this.clearSkiTracks();
     for (const sh of this.shells) sh.active = false;
     this.shellMesh.count = 0;
     this.shellMesh.visible = false;
@@ -1983,6 +2168,7 @@ export class VfxSystem {
   dispose(): void {
     this.atlas.dispose();
     this.scorchTex.dispose();
+    this.skiTrackTex.dispose();
     this.additiveBatch.geo.dispose();
     this.additiveBatch.mat.dispose();
     this.alphaBatch.geo.dispose();
@@ -1999,6 +2185,8 @@ export class VfxSystem {
     for (const p of this.pillarPulses) p.mat.dispose();
     this.decalMesh.geometry.dispose();
     this.decalMat.dispose();
+    this.skiTrackMesh.geometry.dispose();
+    this.skiTrackMat.dispose();
     this.shellGeo.dispose();
     this.shellMat.dispose();
     this.discusRibbon.geo.dispose();

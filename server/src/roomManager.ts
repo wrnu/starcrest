@@ -116,21 +116,30 @@ export class RoomManager {
     return { ok: true, room };
   }
 
-  findOrCreateQuickPlayRoom():
+  findOrCreateQuickPlayRoom(preferredMode?: GameModeId):
     | { ok: true; room: MatchRoom }
     | { ok: false; code: string; message: string } {
-    let best: MatchRoom | null = null;
+    const wantMode = preferredMode && preferredMode !== 'time_trial' ? preferredMode : undefined;
+    let bestMatching: MatchRoom | null = null;
+    let bestAny: MatchRoom | null = null;
     for (const room of this.rooms.values()) {
       if (room.privacy !== 'public' || room.sim.settings.mode === 'time_trial' || room.isFull()) continue;
-      if (!best || room.humanCount > best.humanCount) {
-        best = room;
+      if (wantMode && room.sim.settings.mode === wantMode) {
+        if (!bestMatching || room.humanCount > bestMatching.humanCount) {
+          bestMatching = room;
+        }
+      }
+      if (!bestAny || room.humanCount > bestAny.humanCount) {
+        bestAny = room;
       }
     }
-    if (best) return { ok: true, room: best };
+    if (bestMatching) return { ok: true, room: bestMatching };
+    if (bestAny) return { ok: true, room: bestAny };
     return this.createRoom({
-      name: 'Public Mistfall 5v5',
+      name: wantMode ? `Public ${wantMode.toUpperCase()} Arena` : 'Public Mistfall 5v5',
       privacy: 'public',
       botBackfill: true,
+      mode: wantMode ?? 'ctf',
     });
   }
 

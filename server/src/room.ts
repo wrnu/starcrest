@@ -1,4 +1,6 @@
 import { PHYSICS } from '../../src/game/config';
+import { getMapDefinition, MAP_ORDER } from '../../src/game/maps';
+import { getModeDefaults, MODE_META } from '../../src/game/modes';
 import type { TelemetryStore } from './telemetryStore';
 import { HITSCAN_INTERP_BUFFER_SEC, MAX_HITSCAN_REWIND_SEC, MatchSimulation, type SimEvent } from '../../src/game/sim';
 import type {
@@ -6,6 +8,8 @@ import type {
   BotDifficulty,
   GameModeId,
   MapId,
+  MapVoteCandidate,
+  MapVoteState,
   PackId,
   PlayerCommand,
   QuickCommKey,
@@ -31,7 +35,54 @@ import {
 const TICK_NS = BigInt(Math.round(PHYSICS.FIXED_DT * 1e9));
 const MAX_SUBSTEPS = 4;
 const SNAPSHOT_EVERY_N_TICKS = 3; // 20 Hz from 60 Hz sim
-const REMATCH_DELAY_SEC = 10.0;
+const REMATCH_DELAY_SEC = 12.0;
+
+const MP_VOTE_MODE_CYCLE: readonly GameModeId[] = ['ctf', 'cnh', 'rabbit', 'dnd', 'dm'];
+
+export function buildMapVoteCandidates(
+  currentMapId: MapId,
+  currentMode: GameModeId
+): MapVoteCandidate[] {
+  const curIdx = Math.max(0, MAP_ORDER.indexOf(currentMapId));
+  const map0 = MAP_ORDER[(curIdx + 1) % MAP_ORDER.length];
+  const map1 = MAP_ORDER[(curIdx + 2) % MAP_ORDER.length];
+  const map2 = MAP_ORDER[(curIdx + 3) % MAP_ORDER.length];
+
+  const baseMode: GameModeId = currentMode === 'time_trial' ? 'ctf' : currentMode;
+  const modeIdx = MP_VOTE_MODE_CYCLE.indexOf(baseMode);
+  const altMode: GameModeId =
+    MP_VOTE_MODE_CYCLE[(modeIdx >= 0 ? modeIdx + 1 : 1) % MP_VOTE_MODE_CYCLE.length];
+
+  const mk = (mapId: MapId, mode: GameModeId): MapVoteCandidate => ({
+    mapId,
+    mode,
+    mapName: getMapDefinition(mapId).name,
+    modeShortName: MODE_META[mode].shortName,
+  });
+
+  return [mk(map0, baseMode), mk(map1, baseMode), mk(map2, altMode)];
+}
+
+export function computeMapVoteTallies(
+  candidateCount: number,
+  votes: Iterable<number>
+): { tallies: number[]; winningIndex: number } {
+  const tallies = new Array<number>(Math.max(0, candidateCount)).fill(0);
+  for (const idx of votes) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < tallies.length) {
+      tallies[idx] += 1;
+    }
+  }
+  let winningIndex = 0;
+  let bestCount = -1;
+  for (let i = 0; i < tallies.length; i++) {
+    if (tallies[i] > bestCount) {
+      bestCount = tallies[i];
+      winningIndex = i;
+    }
+  }
+  return { tallies, winningIndex };
+}
 const RATE_LIMIT_TOKENS_PER_SEC = 75;
 const TEAM_ORDER_COOLDOWN_MS = 500;
 const TURRET_CONTROL_COOLDOWN_MS = 250;
@@ -107,6 +158,9 @@ export class MatchRoom {
 
   private pendingEvents: SimEvent[] = [];
   private rematchCountdownSec = 0;
+  private mapVoteCandidates: MapVoteCandidate[] = [];
+  private readonly mapVotes = new Map<string, number>();
+  private mapVoteEndsAtMs = 0;
   private emptySinceMs: number | null = Date.now();
   private lastHrNs: bigint = process.hrtime.bigint();
   private accumNs = 0n;
@@ -185,6 +239,10 @@ export class MatchRoom {
         seed: this.sim.config.seed,
       });
       this.sendSnapshotToClient(player);
+      const vState = this.getMapVoteState(clientId);
+      if (vState) {
+        player.socket.sendJson({ type: 'map_vote_state', vote: vState });
+      }
       return true;
     }
     const spec = this.spectators.get(clientId);
@@ -201,6 +259,10 @@ export class MatchRoom {
         seed: this.sim.config.seed,
       });
       this.sendSnapshotToSpectator(spec);
+      const vState = this.getMapVoteState(clientId);
+      if (vState) {
+        spec.socket.sendJson({ type: 'map_vote_state', vote: vState });
+      }
       return true;
     }
     return false;
@@ -399,6 +461,9 @@ export class MatchRoom {
     const player = this.clients.get(clientId);
     if (!player) return false;
     this.clients.delete(clientId);
+    if (this.mapVotes.delete(clientId) && this.mapVoteCandidates.length > 0) {
+      this.broadcastMapVoteState();
+    }
 
     this.sim.removeHumanPlayer(player.actorId);
     this.syncSlotAssignments();
@@ -785,22 +850,107 @@ export class MatchRoom {
     }
   }
 
+  getMapVoteState(clientId?: string): MapVoteState | null {
+    if (this.sim.ctf.winner === null || this.mapVoteCandidates.length === 0) return null;
+    const { tallies, winningIndex } = computeMapVoteTallies(
+      this.mapVoteCandidates.length,
+      this.mapVotes.values()
+    );
+    const yourVote =
+      clientId && this.clients.has(clientId)
+        ? (this.mapVotes.get(clientId) ?? null)
+        : null;
+    return {
+      candidates: this.mapVoteCandidates,
+      tallies,
+      endsAtMs: this.mapVoteEndsAtMs,
+      winningIndex,
+      yourVoteIndex: yourVote,
+    };
+  }
+
+  private startMapVote(): void {
+    this.mapVoteCandidates = buildMapVoteCandidates(
+      this.sim.settings.mapId,
+      this.sim.settings.mode
+    );
+    this.mapVotes.clear();
+    this.mapVoteEndsAtMs = Date.now() + REMATCH_DELAY_SEC * 1000;
+    this.broadcastMapVoteState();
+  }
+
+  private broadcastMapVoteState(): void {
+    if (this.mapVoteCandidates.length === 0) return;
+    for (const [cid, player] of this.clients) {
+      const state = this.getMapVoteState(cid);
+      if (state) {
+        player.socket.sendJson({ type: 'map_vote_state', vote: state });
+      }
+    }
+    const specState = this.getMapVoteState();
+    if (specState) {
+      for (const spec of this.spectators.values()) {
+        spec.socket.sendJson({ type: 'map_vote_state', vote: specState });
+      }
+    }
+  }
+
+  castMapVote(clientId: string, candidateIndex: number): boolean {
+    if (!this.clients.has(clientId)) return false;
+    if (this.sim.ctf.winner === null || this.mapVoteCandidates.length === 0) return false;
+    if (!Number.isInteger(candidateIndex) || candidateIndex < 0 || candidateIndex >= this.mapVoteCandidates.length) {
+      return false;
+    }
+    this.mapVotes.set(clientId, candidateIndex);
+    this.broadcastMapVoteState();
+    return true;
+  }
+
   stepOneTick(): void {
-    // Handle post-match podium countdown -> automatic rematch
+    // Handle post-match podium countdown -> voted arena/mode seamless rotation
     if (this.sim.ctf.winner !== null) {
       if (this.rematchCountdownSec <= 0) {
         this.rematchCountdownSec = REMATCH_DELAY_SEC;
+        if (this.mapVoteCandidates.length === 0) {
+          this.startMapVote();
+        }
       } else {
         this.rematchCountdownSec = Math.max(0, this.rematchCountdownSec - PHYSICS.FIXED_DT);
         if (this.rematchCountdownSec <= 0) {
-          this.sim.resetForRematch((this.sim.config.seed + 1013904223) >>> 0);
+          const { winningIndex } = computeMapVoteTallies(
+            this.mapVoteCandidates.length,
+            this.mapVotes.values()
+          );
+          const pick = this.mapVoteCandidates[winningIndex] ?? null;
+          this.mapVoteCandidates = [];
+          this.mapVotes.clear();
+          this.mapVoteEndsAtMs = 0;
+
+          const nextSeed = (this.sim.config.seed + 1013904223) >>> 0;
+          if (pick) {
+            const modeDefs = getModeDefaults(pick.mode);
+            this.sim.resetForRematch(nextSeed, {
+              mapId: pick.mapId,
+              mode: pick.mode,
+              scoreLimit: modeDefs.scoreLimit,
+              timeLimitSec: modeDefs.timeLimitSec,
+            });
+          } else {
+            this.sim.resetForRematch(nextSeed);
+          }
+
           this.matchStartTick = this.sim.tick;
           this.tickDurationsMs.length = 0;
           this.genOnlineTicks = 0;
           this.genTotalTicks = 0;
           this.syncSlotAssignments();
+          for (const cid of this.clients.keys()) {
+            this.resendRoomJoined(cid);
+          }
+          for (const sid of this.spectators.keys()) {
+            this.resendRoomJoined(sid);
+          }
           this.broadcastRoster();
-          this.broadcastSnapshots();
           return;
         }
       }
@@ -881,6 +1031,7 @@ export class MatchRoom {
         this.rematchCountdownSec = REMATCH_DELAY_SEC;
         this.broadcastRoster();
         this.broadcastMatchSummary();
+        this.startMapVote();
         if (this.telemetryStore) {
           let tickP95 = 0;
           if (this.tickDurationsMs.length > 0) {

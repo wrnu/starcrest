@@ -92,6 +92,7 @@ import {
   DND_SCORING,
   MODE_META,
   RABBIT_SCORING,
+  getModeDefaults,
   sanitizeMatchSettings,
   type CombatRulesContext,
   type ModeEvent,
@@ -268,9 +269,9 @@ function createEmptyPaintedTarget(team: Team): PaintedTargetState {
 }
 
 export class MatchSimulation {
-  readonly map: MapDefinition;
-  readonly settings: MatchSettings;
-  readonly colliders: WorldColliders;
+  map: MapDefinition;
+  settings: MatchSettings;
+  colliders: WorldColliders;
   readonly config: {
     seed: number;
     teamSize: number;
@@ -548,7 +549,7 @@ export class MatchSimulation {
     return true;
   }
 
-  resetForRematch(seed?: number): void {
+  resetForRematch(seed?: number, nextSettings?: Partial<MatchSettings>): void {
     const humans = this.actors
       .filter((a) => a.controller === 'human')
       .map((a) => ({
@@ -560,6 +561,26 @@ export class MatchSimulation {
         pack: a.pack,
         loadoutSlots: [...a.loadoutSlots],
       }));
+
+    if (nextSettings) {
+      const modeChanged = nextSettings.mode !== undefined && nextSettings.mode !== this.settings.mode;
+      const modeDefaults = modeChanged && nextSettings.mode ? getModeDefaults(nextSettings.mode) : undefined;
+      const merged = sanitizeMatchSettings({
+        ...this.settings,
+        ...(modeDefaults ?? {}),
+        ...nextSettings,
+      });
+      this.settings = merged;
+      this.config.teamSize = merged.teamSize;
+      this.config.mapId = merged.mapId;
+      this.config.mode = merged.mode;
+      this.config.botDifficulty = merged.botDifficulty;
+      this.config.scoreLimit = merged.scoreLimit;
+      this.config.timeLimitSec = merged.timeLimitSec;
+      this.config.friendlyFire = merged.friendlyFire;
+      this.map = getMapDefinition(merged.mapId);
+      this.colliders = this.map.createColliders();
+    }
 
     this.reset(seed);
     for (const h of humans) {

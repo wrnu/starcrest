@@ -16,6 +16,7 @@ import type {
   FlagStatus,
   GameModeId,
   MapId,
+  MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
   PackId,
@@ -321,8 +322,10 @@ export type ClientControlMessage =
       code?: string;
       quickPlay?: boolean;
       preferredTeam?: Team;
+      preferredMode?: GameModeId;
       spectator?: boolean;
     }
+  | { type: 'map_vote'; candidateIndex: number }
   | { type: 'room_leave' }
   | { type: 'team_switch'; team: Team }
   | { type: 'quick_comms'; key: QuickCommKey }
@@ -362,6 +365,7 @@ export type ServerControlMessage =
       serverTimeMs: number;
     }
   | { type: 'match_summary'; summary: MatchSummaryPayload }
+  | { type: 'map_vote_state'; vote: MapVoteState }
   | { type: 'pong'; clientTimeMs: number; serverTimeMs: number }
   | { type: 'error'; code: string; message: string };
 
@@ -1561,13 +1565,26 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
         rec.preferredTeam === 'crimson_talon' || rec.preferredTeam === 'azure_spire'
           ? rec.preferredTeam
           : undefined;
+      const preferredMode = isGameModeId(rec.preferredMode) ? rec.preferredMode : undefined;
       return {
         type: 'room_join',
         code: typeof rec.code === 'string' ? sanitizeRoomCode(rec.code) : undefined,
         quickPlay: Boolean(rec.quickPlay),
         preferredTeam,
+        preferredMode,
         spectator: Boolean(rec.spectator),
       };
+    }
+    case 'map_vote': {
+      if (
+        typeof rec.candidateIndex !== 'number' ||
+        !Number.isInteger(rec.candidateIndex) ||
+        rec.candidateIndex < 0 ||
+        rec.candidateIndex >= 8
+      ) {
+        return null;
+      }
+      return { type: 'map_vote', candidateIndex: rec.candidateIndex };
     }
     case 'room_leave':
       return { type: 'room_leave' };
@@ -1673,6 +1690,7 @@ export function isServerControlMessage(raw: unknown): raw is ServerControlMessag
     t === 'sim_events' ||
     t === 'chat' ||
     t === 'match_summary' ||
+    t === 'map_vote_state' ||
     t === 'pong' ||
     t === 'error'
   );

@@ -829,7 +829,6 @@ class AeroBuilder:
         length = d.length
         if length < 1e-4:
             return
-        before_v = set(self.bm.verts)
         before_f = set(self.bm.faces)
         res = bmesh.ops.create_cone(
             self.bm, cap_ends=True, cap_tris=False, segments=segs, radius1=r, radius2=r, depth=length

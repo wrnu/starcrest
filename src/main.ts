@@ -28,6 +28,7 @@ import type {
   GameModeId,
   GraphicsQuality,
   MapId,
+  MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
   RoomPrivacy,
@@ -133,8 +134,11 @@ const pauseOverlay = document.getElementById('pause-overlay') as HTMLElement;
 const endOverlay = document.getElementById('end-overlay') as HTMLElement;
 const endTitle = document.getElementById('end-title') as HTMLElement;
 const endSummary = document.getElementById('end-summary') as HTMLElement;
+const endMapVoteEl = document.getElementById('end-map-vote') as HTMLElement;
+const endMapVoteGridEl = document.getElementById('end-map-vote-grid') as HTMLElement;
 const endAccoladesEl = document.getElementById('end-accolades') as HTMLElement;
 const endStatsTableEl = document.getElementById('end-stats-table') as HTMLElement;
+const mpModeFiltersEl = document.getElementById('mp-mode-filters') as HTMLElement;
 
 // v13 Match Setup, Visor, Spectator & Keybinds DOM refs
 const soloMapSelect = document.getElementById('solo-map') as HTMLSelectElement;
@@ -369,6 +373,81 @@ function setMpControlsDisabled(disabled: boolean): void {
   mpSpectateBtn.disabled = disabled || !assetsReady;
 }
 
+let activeBrowserModeFilter: 'all' | GameModeId = 'all';
+let lastFetchedPublicRooms: RoomSummary[] = [];
+let browserRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let activeMapVoteState: MapVoteState | null = null;
+
+function stopBrowserAutoRefresh(): void {
+  if (browserRefreshTimer !== null) {
+    clearInterval(browserRefreshTimer);
+    browserRefreshTimer = null;
+  }
+}
+
+function syncBrowserAutoRefresh(): void {
+  const shouldRun =
+    startOverlay.classList.contains('visible') && panelMp.classList.contains('visible');
+  if (shouldRun && browserRefreshTimer === null) {
+    browserRefreshTimer = setInterval(() => {
+      if (startOverlay.classList.contains('visible') && panelMp.classList.contains('visible')) {
+        void refreshPublicRooms();
+      } else {
+        stopBrowserAutoRefresh();
+      }
+    }, 8000);
+  } else if (!shouldRun) {
+    stopBrowserAutoRefresh();
+  }
+}
+
+function renderMapVoteOverlay(vote: MapVoteState | null): void {
+  activeMapVoteState = vote;
+  const isMp = engine?.getMode() === 'multiplayer';
+  if (!isMp || !vote || !Array.isArray(vote.candidates) || vote.candidates.length === 0) {
+    endMapVoteEl.classList.add('hidden');
+    endMapVoteGridEl.replaceChildren();
+    return;
+  }
+  endMapVoteEl.classList.remove('hidden');
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < vote.candidates.length; i++) {
+    const cand = vote.candidates[i];
+    const votes = vote.tallies[i] ?? 0;
+    const isMine = vote.yourVoteIndex === i;
+    const isLeading = vote.winningIndex === i;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `map-vote-card${isMine ? ' selected' : ''}${isLeading ? ' leading' : ''}`;
+    btn.dataset.candidateIndex = String(i);
+
+    const topRow = document.createElement('div');
+    topRow.className = 'map-vote-top';
+    const keySpan = document.createElement('span');
+    keySpan.className = 'map-vote-key';
+    keySpan.textContent = `[${i + 1}]`;
+    const modeSpan = document.createElement('span');
+    modeSpan.className = 'map-vote-mode';
+    modeSpan.textContent = cand.modeShortName;
+    topRow.append(keySpan, modeSpan);
+
+    const mapNameEl = document.createElement('div');
+    mapNameEl.className = 'map-vote-name';
+    mapNameEl.textContent = cand.mapName;
+
+    const countEl = document.createElement('div');
+    countEl.className = 'map-vote-count';
+    countEl.textContent = `${votes} ${votes === 1 ? 'VOTE' : 'VOTES'}${isLeading ? ' • LEADING' : ''}`;
+
+    btn.append(topRow, mapNameEl, countEl);
+    btn.addEventListener('click', () => {
+      engine?.castMapVote(i);
+    });
+    frag.appendChild(btn);
+  }
+  endMapVoteGridEl.replaceChildren(frag);
+}
+
 function setActiveTab(tab: 'solo' | 'mp'): void {
   const isMp = tab === 'mp';
   tabSolo.classList.toggle('active', !isMp);
@@ -380,6 +459,7 @@ function setActiveTab(tab: 'solo' | 'mp'): void {
   if (isMp) {
     void refreshPublicRooms();
   }
+  syncBrowserAutoRefresh();
 }
 
 function syncPrivacyUi(): void {
@@ -391,32 +471,57 @@ function syncPrivacyUi(): void {
 }
 
 function renderRoomList(rooms: RoomSummary[]): void {
-  if (rooms.length === 0) {
+  lastFetchedPublicRooms = rooms;
+  const filtered =
+    activeBrowserModeFilter === 'all'
+      ? rooms
+      : rooms.filter((r) => (r.mode ?? 'ctf') === activeBrowserModeFilter);
+  if (filtered.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'mp-room-empty';
-    empty.textContent = 'No public rooms active yet — click QUICK PLAY or CREATE ROOM.';
+    empty.textContent =
+      rooms.length > 0 && activeBrowserModeFilter !== 'all'
+        ? `No public ${MODE_META[activeBrowserModeFilter].shortName} rooms active — switch filter or CREATE ROOM.`
+        : 'No public rooms active yet — click QUICK PLAY or CREATE ROOM.';
     mpRoomListEl.replaceChildren(empty);
     return;
   }
 
   const frag = document.createDocumentFragment();
-  for (const r of rooms) {
+  for (const r of filtered) {
     const row = document.createElement('div');
     row.className = 'mp-room-row';
 
     const nameEl = document.createElement('span');
     nameEl.className = 'mp-room-name';
-    const mapShort = r.mapId ? getMapDefinition(r.mapId).name.split(' ')[0] : 'Mistfall';
-    const modeShort = r.mode ? MODE_META[r.mode].shortName : 'CTF';
-    const ffTag = r.friendlyFire ? ' • FF' : '';
-    nameEl.textContent = `${r.name} (${mapShort} • ${modeShort}${ffTag})`;
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'mp-room-title';
+    titleSpan.textContent = r.name;
+    const badgesWrap = document.createElement('span');
+    badgesWrap.className = 'mp-room-badges';
+    const mapBadge = document.createElement('span');
+    mapBadge.className = 'mp-room-badge map';
+    mapBadge.textContent = r.mapId ? getMapDefinition(r.mapId).name : 'Mistfall Valley';
+    const modeBadge = document.createElement('span');
+    modeBadge.className = 'mp-room-badge mode';
+    modeBadge.textContent = r.mode ? MODE_META[r.mode].shortName : 'CTF';
+    badgesWrap.append(mapBadge, modeBadge);
+    if (r.friendlyFire) {
+      const ffBadge = document.createElement('span');
+      ffBadge.className = 'mp-room-badge ff';
+      ffBadge.textContent = 'FF';
+      badgesWrap.appendChild(ffBadge);
+    }
+    nameEl.append(titleSpan, badgesWrap);
 
     const codeEl = document.createElement('span');
     codeEl.className = 'mp-room-code';
     codeEl.textContent = r.code;
 
     const popEl = document.createElement('span');
-    popEl.textContent = `${r.humanCount}/${r.maxHumans}`;
+    popEl.className = 'mp-room-pop';
+    const specCount = r.spectatorCount ?? 0;
+    popEl.textContent = specCount > 0 ? `${r.humanCount}/${r.maxHumans} (+${specCount}S)` : `${r.humanCount}/${r.maxHumans}`;
 
     const scoreEl = document.createElement('span');
     scoreEl.textContent = `${r.score.crimson_talon}-${r.score.azure_spire}`;
@@ -562,8 +667,10 @@ async function launchMultiplayerAction(
     started = true;
     matchEnded = false;
     startOverlay.classList.remove('visible');
+    stopBrowserAutoRefresh();
     pauseOverlay.classList.remove('visible');
     endOverlay.classList.remove('visible');
+    renderMapVoteOverlay(null);
     setMpStatus('');
     updateUrlRoomParam(joined.room.code);
     engine.startMultiplayer(netClient, joined);
@@ -936,11 +1043,38 @@ mpRefreshBtn.addEventListener('click', () => {
   void refreshPublicRooms();
 });
 
+mpModeFiltersEl.addEventListener('click', (ev) => {
+  const btn = (ev.target as HTMLElement | null)?.closest('.mp-filter-chip') as HTMLButtonElement | null;
+  if (!btn) return;
+  const raw = btn.dataset.mode ?? 'all';
+  activeBrowserModeFilter = raw === 'all' ? 'all' : (raw as GameModeId);
+  for (const el of Array.from(mpModeFiltersEl.querySelectorAll('.mp-filter-chip'))) {
+    el.classList.toggle('active', el === btn);
+  }
+  renderRoomList(lastFetchedPublicRooms);
+});
+
 mpQuickPlayBtn.addEventListener('click', () => {
   void launchMultiplayerAction(() => {
     if (!netClient) throw new Error('Not connected');
-    return netClient.joinRoom({ quickPlay: true });
+    const preferredMode = activeBrowserModeFilter !== 'all' ? activeBrowserModeFilter : undefined;
+    return netClient.joinRoom({ quickPlay: true, preferredMode });
   }, 'Connecting to Quick Play...');
+});
+
+window.addEventListener('keydown', (ev) => {
+  if (!endOverlay.classList.contains('visible') || engine?.getMode() !== 'multiplayer') return;
+  if (!activeMapVoteState || activeMapVoteState.candidates.length === 0) return;
+  const target = ev.target as HTMLElement | null;
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+  let idx = -1;
+  if (ev.code === 'Digit1' || ev.key === '1') idx = 0;
+  else if (ev.code === 'Digit2' || ev.key === '2') idx = 1;
+  else if (ev.code === 'Digit3' || ev.key === '3') idx = 2;
+  if (idx >= 0 && idx < activeMapVoteState.candidates.length) {
+    ev.preventDefault();
+    engine.castMapVote(idx);
+  }
 });
 
 mpCreateBtn.addEventListener('click', () => {
@@ -1095,8 +1229,10 @@ playBtn.addEventListener('click', () => {
   started = true;
   matchEnded = false;
   startOverlay.classList.remove('visible');
+  stopBrowserAutoRefresh();
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
+  renderMapVoteOverlay(null);
   updateUrlRoomParam(null);
   engine.startOffline(readSoloMatchSettings());
   updatePauseOverlayForMode();
@@ -1215,6 +1351,7 @@ void loadGameAssets(renderer, (pct) => {
       endSummary.textContent = summary;
       renderMatchSummaryOverlay(payload ?? engine?.getMatchSummary());
       const isMp = engine?.getMode() === 'multiplayer';
+      if (!isMp) renderMapVoteOverlay(null);
       rematchBtn.classList.toggle('hidden', isMp);
       rematchBtn.textContent =
         engine?.getMatchSettings().mode === 'time_trial' ? 'RUN AGAIN' : 'PLAY REMATCH';
@@ -1232,8 +1369,19 @@ void loadGameAssets(renderer, (pct) => {
     },
     onMatchResume: () => {
       matchEnded = false;
+      renderMapVoteOverlay(null);
       endOverlay.classList.remove('visible');
       pauseOverlay.classList.remove('visible');
+    },
+    onMapVoteState: (vote) => {
+      renderMapVoteOverlay(vote);
+    },
+    onMultiplayerMatchRestarted: () => {
+      matchEnded = false;
+      renderMapVoteOverlay(null);
+      endOverlay.classList.remove('visible');
+      pauseOverlay.classList.remove('visible');
+      updatePauseOverlayForMode();
     },
     onNetError: (message) => {
       if (pauseOverlay.classList.contains('visible')) {

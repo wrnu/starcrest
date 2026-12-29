@@ -697,7 +697,7 @@ export function createStarcrestServer(
         case 'room_join': {
           let target: MatchRoom | undefined;
           if (msg.quickPlay || !msg.code) {
-            const found = rooms.findOrCreateQuickPlayRoom();
+            const found = rooms.findOrCreateQuickPlayRoom(msg.preferredMode);
             if (!found.ok) {
               session.sendJson({
                 type: 'error',
@@ -811,6 +811,11 @@ export function createStarcrestServer(
         case 'spectate_toggle': {
           if (!session.room) return;
           session.room.handleSpectateToggle(session.clientId, msg.spectate);
+          break;
+        }
+        case 'map_vote': {
+          if (!session.room) return;
+          session.room.castMapVote(session.clientId, msg.candidateIndex);
           break;
         }
         case 'ping': {

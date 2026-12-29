@@ -309,6 +309,10 @@ export class HudRenderer {
   private readonly boundaryEl: HTMLElement;
   private readonly hitmarkerEl: HTMLElement;
   private readonly bannerEl: HTMLElement;
+  private readonly ttSplitEl: HTMLElement;
+  private readonly streakBannerEl: HTMLElement;
+  private readonly streakLabelEl: HTMLElement;
+  private readonly streakSubEl: HTMLElement;
   private readonly feedEl: HTMLElement;
   private readonly commsEl: HTMLElement;
   private readonly commsTitleEl: HTMLElement;
@@ -415,6 +419,11 @@ export class HudRenderer {
       <div class="killcam-banner" id="hud-killcam-banner"></div>
       <div class="boundary-warning" id="hud-boundary">OUT OF BOUNDS &mdash; RETURNING TO VALLEY</div>
       <div class="banner-toast" id="hud-banner"></div>
+      <div class="hud-tt-split" id="hud-tt-split"></div>
+      <div class="hud-streak-banner" id="hud-streak-banner">
+        <div class="streak-label" id="hud-streak-label"></div>
+        <div class="streak-sub" id="hud-streak-sub"></div>
+      </div>
       <div class="accolade-toast" id="hud-accolade">
         <div class="accolade-title" id="hud-accolade-title"></div>
         <div class="accolade-sub" id="hud-accolade-sub"></div>
@@ -732,6 +741,10 @@ export class HudRenderer {
     this.boundaryEl = this.root.querySelector('#hud-boundary') as HTMLElement;
     this.hitmarkerEl = this.root.querySelector('#hud-hitmarker') as HTMLElement;
     this.bannerEl = this.root.querySelector('#hud-banner') as HTMLElement;
+    this.ttSplitEl = this.root.querySelector('#hud-tt-split') as HTMLElement;
+    this.streakBannerEl = this.root.querySelector('#hud-streak-banner') as HTMLElement;
+    this.streakLabelEl = this.root.querySelector('#hud-streak-label') as HTMLElement;
+    this.streakSubEl = this.root.querySelector('#hud-streak-sub') as HTMLElement;
     this.feedEl = this.root.querySelector('#hud-feed') as HTMLElement;
     this.commsEl = this.root.querySelector('#hud-comms') as HTMLElement;
     this.commsTitleEl = this.root.querySelector('#hud-comms-title') as HTMLElement;
@@ -1547,7 +1560,16 @@ export class HudRenderer {
       sig += `|${snap.playerKills ?? 0}|${(snap.dmLeaders ?? []).map((l) => `${l.name}:${l.kills}`).join(',')}`;
     } else if (mode === 'time_trial' && snap.timeTrial) {
       const tt = snap.timeTrial;
-      sig += `|${tt.elapsedSec.toFixed(2)}|${tt.nextGateIndex}|${Math.round(tt.peakSpeedMs)}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}`;
+      sig += `|${tt.elapsedSec.toFixed(2)}|${tt.nextGateIndex}|${Math.round(tt.peakSpeedMs)}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}|${tt.ghostSource ?? ''}|${tt.ghostTargetSec?.toFixed(2) ?? ''}`;
+    }
+    const sd = mode === 'time_trial' ? snap.timeTrial?.splitDelta : null;
+    if (sd && sd.formatted) {
+      const ahead = (sd.deltaSec ?? 0) <= 0;
+      const refTag = sd.source === 'pb' ? 'VS PB' : 'VS GOLD';
+      this.ttSplitEl.textContent = `GATE ${sd.gateIndex + 1}/${sd.totalGates} • ${sd.formatted} (${refTag})`;
+      this.ttSplitEl.className = `hud-tt-split visible ${ahead ? 'ahead' : 'behind'}`;
+    } else {
+      this.ttSplitEl.className = 'hud-tt-split';
     }
     if (sig === this.lastModeBarSig) return;
     this.lastModeBarSig = sig;
@@ -1602,11 +1624,16 @@ export class HudRenderer {
       }
     } else if (mode === 'time_trial' && snap.timeTrial) {
       const tt = snap.timeTrial;
+      const refLabel = tt.ghostSource === 'pb' ? 'VS PB' : 'VS GOLD';
+      const refSec = tt.ghostTargetSec ?? tt.personalBestSec;
       frag.append(
         mkSpan('mode-timer trial', formatStopwatch(tt.elapsedSec)),
         mkSpan('mode-pill gold', `GATE ${Math.min(tt.nextGateIndex, tt.totalGates)} / ${tt.totalGates}`),
         mkSpan('mode-pill', `PEAK ${Math.round(tt.peakSpeedMs)} m/s`)
       );
+      if (refSec != null && Number.isFinite(refSec)) {
+        frag.append(mkSpan(tt.ghostSource === 'pb' ? 'mode-pill ghost-pb' : 'mode-pill gold', `${refLabel} ${refSec.toFixed(2)}s`));
+      }
       if (tt.lastSplitDeltaSec !== null) {
         const sign = tt.lastSplitDeltaSec <= 0 ? '' : '+';
         frag.append(
@@ -1661,6 +1688,36 @@ export class HudRenderer {
       frag.appendChild(row);
     }
     this.chatListEl.replaceChildren(frag);
+  }
+
+  setLobbyHidden(hidden: boolean): void {
+    this.root.classList.toggle('hud-lobby-hidden', hidden);
+  }
+
+  clearTransientOverlays(): void {
+    this.scopeOverlayEl.className = 'hud-scope-overlay';
+    this.missileLockEl.className = 'hud-missile-lock';
+    this.streakBannerEl.className = 'hud-streak-banner';
+    this.streakLabelEl.textContent = '';
+    this.streakSubEl.textContent = '';
+    this.ttSplitEl.className = 'hud-tt-split';
+    this.ttSplitEl.textContent = '';
+    this.terminalMenuEl.className = 'hud-panel hud-terminal';
+    this.commandCircuitEl.className = 'hud-panel hud-command-circuit';
+    this.vehiclePadMenuEl.className = 'hud-panel hud-vehicle-pad';
+    this.commsEl.className = 'hud-panel comms-menu';
+    this.scoreboardEl.className = 'hud-panel scoreboard-overlay';
+    this.chatInputWrapEl.className = 'hud-chat-input-row';
+    this.accoladeEl.className = 'accolade-toast';
+    this.bannerEl.className = 'banner-toast';
+    this.boundaryEl.className = 'boundary-warning';
+    this.respawnEl.className = 'respawn-banner';
+    this.killcamBannerEl.className = 'killcam-banner';
+    this.spectatorBannerEl.className = 'spectator-banner';
+    this.damageArcEl.className = 'damage-arc-wrap';
+    this.leadCaretEl.style.display = 'none';
+    this.leadTickEl.style.display = 'none';
+    this.mortarArcEl.style.display = 'none';
   }
 
   render(snap: HudSnapshot): void {
@@ -2187,6 +2244,15 @@ export class HudRenderer {
         `VOICE ${t.voicePlayed}/${t.voicePlayed + t.voiceSuppressed}`;
     } else {
       this.telemetryEl.className = 'hud-panel hud-telemetry';
+    }
+
+    // Real-time Combat Streak & Skill Medal Banner (STARCREST-113)
+    if (snap.combatStreak) {
+      this.streakLabelEl.textContent = snap.combatStreak.label;
+      this.streakSubEl.textContent = snap.combatStreak.subtext ?? '';
+      this.streakBannerEl.className = `hud-streak-banner visible ${snap.combatStreak.accent}`;
+    } else {
+      this.streakBannerEl.className = 'hud-streak-banner';
     }
 
     // Scoreboard

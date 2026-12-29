@@ -714,6 +714,7 @@ export async function loadGameAssets(
     alpine: null,
     canyon: null,
     mesa: null,
+    caldera: null,
   };
   let envHdr: THREE.DataTexture | null = null;
   let ktx2OkCount = 0;
@@ -935,6 +936,7 @@ export function disposeGameAssets(assets: GameAssets): void {
     disposeTex(assets.envHdrByBiome.alpine);
     disposeTex(assets.envHdrByBiome.canyon);
     disposeTex(assets.envHdrByBiome.mesa);
+    disposeTex(assets.envHdrByBiome.caldera);
   }
   disposeTex(assets.terrainTextures.albedo);
   disposeTex(assets.terrainTextures.normal);

@@ -21,7 +21,7 @@
       <!-- Start / Title Overlay -->
       <div id="start-overlay" class="overlay visible">
         <div class="overlay-card lobby-card">
-          <div class="eyebrow">HIGH-VELOCITY SKI-JET ARENA &bull; 3 MAPS &bull; 6 MODES &bull; MP</div>
+          <div class="eyebrow">HIGH-VELOCITY SKI-JET ARENA &bull; 4 MAPS &bull; 6 MODES &bull; MP</div>
           <h1 class="title">STAR<span class="accent">CREST</span></h1>
 
           <div class="lobby-tabs" role="tablist">
@@ -66,6 +66,7 @@
                     <option value="mistfall_valley" selected>Mistfall Valley (Alpine)</option>
                     <option value="skybridge_canyon">Skybridge Canyon (Twin-Tower)</option>
                     <option value="sunscorch_basin">Sunscorch Basin (Red-Rock)</option>
+                    <option value="starfall_caldera">Starfall Caldera (Volcanic Bowl)</option>
                   </select>
                 </label>
                 <label>
@@ -248,6 +249,7 @@
                         <option value="mistfall_valley" selected>Mistfall Valley</option>
                         <option value="skybridge_canyon">Skybridge Canyon</option>
                         <option value="sunscorch_basin">Sunscorch Basin</option>
+                        <option value="starfall_caldera">Starfall Caldera</option>
                       </select>
                     </label>
                     <label class="mp-field">
@@ -341,12 +343,20 @@
             <div class="mp-browser">
               <div class="mp-browser-header">
                 <span class="mp-box-title">PUBLIC ROOM BROWSER</span>
+                <div id="mp-mode-filters" class="mp-mode-filters" role="group" aria-label="Filter rooms by mode">
+                  <button class="mp-filter-chip active" data-mode="all" type="button">ALL</button>
+                  <button class="mp-filter-chip" data-mode="ctf" type="button">CTF</button>
+                  <button class="mp-filter-chip" data-mode="rabbit" type="button">RABBIT</button>
+                  <button class="mp-filter-chip" data-mode="cnh" type="button">C&amp;H</button>
+                  <button class="mp-filter-chip" data-mode="dnd" type="button">D&amp;D</button>
+                  <button class="mp-filter-chip" data-mode="dm" type="button">DM</button>
+                </div>
                 <button id="mp-refresh-btn" class="mini-btn" type="button">REFRESH</button>
               </div>
               <div class="mp-room-head">
-                <span>ROOM</span>
+                <span>ROOM / MAP &amp; MODE</span>
                 <span>CODE</span>
-                <span>HUMANS</span>
+                <span>PLAYERS</span>
                 <span>SCORE</span>
                 <span></span>
               </div>
@@ -499,6 +509,10 @@
           <div class="eyebrow">MATCH COMPLETE</div>
           <h2 id="end-title" class="title small">CRIMSON TALON VICTORY</h2>
           <p id="end-summary" class="subtitle"></p>
+          <div id="end-map-vote" class="end-map-vote hidden">
+            <div class="end-map-vote-header">NEXT ARENA VOTE &mdash; PRESS <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> OR CLICK</div>
+            <div id="end-map-vote-grid" class="end-map-vote-grid"></div>
+          </div>
           <div id="end-accolades" class="end-accolades"></div>
           <div id="end-stats-table" class="end-stats-table"></div>
           <div id="end-telemetry-strip" class="telemetry-strip"></div>

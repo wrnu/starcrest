@@ -4,6 +4,7 @@ import type {
   BotDifficulty,
   GameModeId,
   MapId,
+  MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
   NetConnectionState,
@@ -52,6 +53,7 @@ export interface NetClientCallbacks {
   onRoomList?: (rooms: RoomSummary[]) => void;
   onChat?: (msg: NetChatPayload) => void;
   onMatchSummary?: (summary: MatchSummaryPayload) => void;
+  onMapVoteState?: (vote: MapVoteState) => void;
   onError?: (code: string, message: string) => void;
 }
 
@@ -333,6 +335,10 @@ export class NetClient {
         this.callbacks.onMatchSummary?.(msg.summary);
         break;
       }
+      case 'map_vote_state': {
+        this.callbacks.onMapVoteState?.(msg.vote);
+        break;
+      }
       case 'pong': {
         const now = performance.now();
         const rtt = Math.max(0, Math.min(1000, now - msg.clientTimeMs));
@@ -464,6 +470,7 @@ export class NetClient {
     code?: string;
     quickPlay?: boolean;
     preferredTeam?: Team;
+    preferredMode?: GameModeId;
     spectator?: boolean;
   }): Promise<RoomJoinedPayload> {
     if (!this.transport || this.transport.readyState !== 'open') {
@@ -480,6 +487,7 @@ export class NetClient {
         code: opts.code,
         quickPlay: opts.quickPlay,
         preferredTeam: opts.preferredTeam,
+        preferredMode: opts.preferredMode,
         spectator: opts.spectator,
       });
     });
@@ -512,6 +520,10 @@ export class NetClient {
 
   sendVehicleInteract(): void {
     this.sendControl({ type: 'vehicle_interact' });
+  }
+
+  sendMapVote(candidateIndex: number): void {
+    this.sendControl({ type: 'map_vote', candidateIndex });
   }
 
   sendOutpostInteract(): void {

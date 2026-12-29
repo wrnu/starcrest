@@ -6,8 +6,23 @@ export interface Vec3 {
 
 export type Team = 'crimson_talon' | 'azure_spire';
 
-export type MapId = 'mistfall_valley' | 'skybridge_canyon' | 'sunscorch_basin';
-export type MapBiome = 'alpine' | 'canyon' | 'mesa';
+export type MapId = 'mistfall_valley' | 'skybridge_canyon' | 'sunscorch_basin' | 'starfall_caldera';
+export type MapBiome = 'alpine' | 'canyon' | 'mesa' | 'caldera';
+
+export interface MapVoteCandidate {
+  mapId: MapId;
+  mode: GameModeId;
+  mapName: string;
+  modeShortName: string;
+}
+
+export interface MapVoteState {
+  candidates: MapVoteCandidate[];
+  tallies: number[];
+  endsAtMs: number;
+  winningIndex: number;
+  yourVoteIndex?: number | null;
+}
 export type GameModeId = 'ctf' | 'rabbit' | 'cnh' | 'dnd' | 'dm' | 'time_trial';
 export type BotDifficulty = 'rookie' | 'veteran' | 'ace';
 export type SpectatorCameraMode = 'follow' | 'freecam';
@@ -774,6 +789,11 @@ export interface HudSnapshot {
   speedLinesAlpha: number;
   bannerText: string;
   bannerTimer: number;
+  combatStreak?: {
+    label: string;
+    subtext?: string;
+    accent: 'gold' | 'cyan' | 'crimson';
+  } | null;
   feed: FeedEvent[];
   iffMarkers: IffMarker[];
   scoreboardVisible: boolean;
@@ -809,6 +829,16 @@ export interface HudSnapshot {
     lastSplitDeltaSec: number | null;
     personalBestSec: number | null;
     medal: 'gold' | 'silver' | 'bronze' | 'none';
+    ghostSource?: 'pb' | 'gold_par';
+    ghostTargetSec?: number;
+    splitDelta?: {
+      gateIndex: number;
+      totalGates: number;
+      elapsedSec: number;
+      deltaSec: number | null;
+      source: 'pb' | 'gold_par';
+      formatted: string;
+    } | null;
   } | null;
   spectator?: SpectatorHudState | null;
   killcam?: KillcamHudState | null;
