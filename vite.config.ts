@@ -16,7 +16,8 @@ export default defineConfig({
           if (
             id.includes('/src/game/audio.ts') ||
             id.includes('/src/game/audioSynth.ts') ||
-            id.includes('/src/game/voice.ts')
+            id.includes('/src/game/voice.ts') ||
+            id.includes('/src/net/voiceChat.ts')
           ) {
             return 'game-audio';
           }

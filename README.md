@@ -4,7 +4,7 @@
 
 ---
 
-## Core Features (v18.1)
+## Core Features (v18.2)
 
 - **Authentic 1998 *Starsiege: Tribes* (T1) Movement & Tap-to-Ski Physics:** Shared-pool WASD jetpack thrust vectoring (`sidePower` / `upForce` / `sideForce` scaled against class `jetForwardSpeed`, with `minJetEnergy` ignition hysteresis and pure-vertical liftoff), simultaneous **`Space + RMB` Jump-Jetting**, pure ballistic unpowered air flight, pure geometric slope projection & perpendicular ski-edge carving (strict **Tap-to-Ski** — tap `Space` repeatedly on slopes), progressive touchdown ground traction, steep-slope sliding, T1 linear-dominant air drag glide, biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
 - **4 Distinct Maps & Biomes:**
@@ -16,7 +16,9 @@
   - **Capture the Flag (CTF)**, **Capture & Hold (C&H)**, **Defend & Destroy (D&D)**, **Rabbit**, **Deathmatch (FFA)**, and **Ski Time-Trial**.
   - **Ski Time-Trial PB Ghost Runner:** 10Hz holographic Personal Best / Gold-Par ghost racer, live per-gate `±0.00s` split deltas, and a 3D next-gate chevron beacon.
   - Tied CTF, C&H, and D&D matches at `0:00` automatically enter **120-second Sudden Death Overtime** (next score wins immediately), synchronized over `Protocol v5`.
-- **Multiplayer Post-Match Map & Mode Voting + Upgraded Room Browser:**
+- **Multiplayer Live Voice Comms + Post-Match Map & Mode Voting:**
+  - **Zero-dependency WebRTC P2P Opus Audio Mesh** signaled over `/ws` (`Protocol v5` wire-compatible) with **Team** (strict sender-side isolation), **All Room**, and **Proximity 3D** (live HRTF `PannerNode` spatialization) channels.
+  - Listen-first zero-popup opt-in, **Push-to-Talk (`L-Alt`, `180 ms` hangover)** & **Open Mic (VAD)**, instant Mic Mute (`N`), Deafen, optional Helmet Radio EQ + PTT squelch, live active-speaker HUD with 5-bar RMS meters, 3D IFF / Scoreboard speaking indicators, MP Pause per-player mute roster, and optional `VOICE_ICE_SERVERS_JSON` / `TURN_URL` server config.
   - Authoritative Node/WebSocket server (`Protocol v5`) with seamless in-room map/mode rotation after post-match voting, late-join sync, and live room cards in the Multiplayer Lobby.
 - **AAA Brutalist Architecture, 1K PBR Materials & Diegetic In-Game Armory Terminal:**
   - Sculpted brutalist bases, PBR armor/weapon/vehicle liveries with `[I]` **Weapon Inspect**, and **100% solid physical colliders** across all environmental props (granite boulders, basalt canyon spires, sandstone mesas, obsidian columns, alpine pine trunks & inner canopies, and crest boundary beacons) plus base Inventory Stations, Tokamak Generators, Vehicle Pad Pedestals, Skybridge Pier Footings/Cross-Ties, Turrets, Bunker Radar, Midfield Outpost, and field Deployables — accelerated by a deterministic 32m 2D spatial hash grid shared identically by client and server.
@@ -53,6 +55,7 @@
 | Terminal Quick-Equip / Hardpoint Select | `Enter` / `1`–`5` (in Armory) | `A` / D-Pad |
 | Command Circuit / Optical Scope | `O` / `Z` | `View` / `RS` |
 | Pass Flag / 1P-3P Cam / Chat | `F` / `C` / `T` | `X` |
+| Push-to-Talk / Mic Mute (MP Voice) | `L-Alt` / `N` | — |
 | Radio Comms / Respawn / Scoreboard | `V` / `K` / `Tab` | D-Pad / `View` |
 | Mute / Telemetry / Pause | `M` / `F3` / `Esc` | `Menu` |
 
@@ -78,5 +81,7 @@ npm test
 ## Production Hosting & Deployment
 
 Starcrest ships as a hardened single-origin production server (`dist/` + `/ws` + `/health` + `/ready`) with Brotli/gzip compression, CSP & HTTP security headers, `ETag`/`304` caching, proxy-aware WebSocket rate/origin guards, and non-root Docker / Fly.io / Render configs.
+
+For self-hosted NAT traversal on strict corporate/mobile networks, configure optional `VOICE_ICE_SERVERS_JSON` (JSON array of `{ urls, username?, credential? }`) or `TURN_URL` / `TURN_USERNAME` / `TURN_CREDENTIAL` environment variables on the server.
 
 See **[DEPLOYMENT.md](./DEPLOYMENT.md)** for full Docker, `docker compose`, Fly.io, Render, Railway, Caddy, and Nginx instructions.

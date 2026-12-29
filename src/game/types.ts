@@ -251,6 +251,7 @@ export interface AudioSettings {
   sfxVolume: number; // 0..1
   ambientVolume: number; // 0..1
   musicVolume: number; // 0..1
+  voiceVolume?: number; // 0..1, default 0.90
   spatialMode: SpatialAudioMode;
 }
 
@@ -531,6 +532,7 @@ export interface IffMarker {
   screenX: number;
   screenY: number;
   kind: 'crimson' | 'azure' | 'flag-crimson' | 'flag-azure' | 'flag-rabbit';
+  speaking?: boolean;
 }
 
 export interface ScoreRow {
@@ -547,6 +549,9 @@ export interface ScoreRow {
   controller?: ActorController;
   pingMs?: number;
   armorClass?: ArmorClassId;
+  voiceClientId?: string;
+  voiceSpeaking?: boolean;
+  voiceMutedByLocal?: boolean;
 }
 
 export interface RoomSummary {
@@ -832,6 +837,7 @@ export interface HudSnapshot {
   gamepadGlyphs?: GamepadGlyphStyle;
   touchControlsActive?: boolean;
   activeComm: ActiveCommState | null;
+  voice?: VoiceHudState | null;
   mapId?: MapId;
   mapName?: string;
   mode?: GameModeId;
@@ -889,3 +895,88 @@ export interface HudSnapshot {
 }
 
 export type GraphicsQuality = 'high' | 'balanced';
+
+export type VoiceChannelMode = 'team' | 'all' | 'proximity';
+export type VoiceInputMode = 'ptt' | 'vad';
+export type VoiceMicState =
+  | 'idle'
+  | 'requesting'
+  | 'ready'
+  | 'denied'
+  | 'no_device'
+  | 'insecure_context'
+  | 'unsupported';
+
+export interface VoiceIceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface VoicePeerInfo {
+  clientId: string;
+  actorId: string | null;
+  callsign: string;
+  team: Team | 'spectator';
+  enabled: boolean;
+  channel: VoiceChannelMode;
+  speaking: boolean;
+  muted: boolean;
+}
+
+export type VoiceSignalPayload =
+  | { kind: 'offer'; sdp: string }
+  | { kind: 'answer'; sdp: string }
+  | { kind: 'ice'; candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null };
+
+export interface VoiceSettings {
+  enabled: boolean;
+  inputMode: VoiceInputMode;
+  channel: VoiceChannelMode;
+  deafened: boolean;
+  radioFilter: boolean;
+  vadThresholdDb: number;
+  inputDeviceId: string;
+}
+
+export interface VoiceSpeakerHudEntry {
+  clientId: string;
+  actorId: string | null;
+  callsign: string;
+  team: Team | 'spectator';
+  channel: VoiceChannelMode;
+  level: number;
+  isLocal: boolean;
+  mutedByLocal: boolean;
+}
+
+export interface VoiceRosterHudEntry {
+  clientId: string;
+  actorId: string | null;
+  callsign: string;
+  team: Team | 'spectator';
+  enabled: boolean;
+  channel: VoiceChannelMode;
+  speaking: boolean;
+  mutedSelf: boolean;
+  mutedByLocal: boolean;
+  connected: boolean;
+  level: number;
+}
+
+export interface VoiceHudState {
+  enabled: boolean;
+  micState: VoiceMicState;
+  inputMode: VoiceInputMode;
+  channel: VoiceChannelMode;
+  transmitting: boolean;
+  mutedSelf: boolean;
+  deafened: boolean;
+  localLevel: number;
+  connectedPeers: number;
+  eligiblePeers: number;
+  pttKeyLabel: string;
+  muteKeyLabel: string;
+  activeSpeakers: VoiceSpeakerHudEntry[];
+  roster: VoiceRosterHudEntry[];
+}

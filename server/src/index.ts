@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
+import type { VoiceIceServerConfig } from '../../src/game/types';
 import {
   decodeClientInput,
   parseClientControlMessage,
@@ -16,7 +17,7 @@ import { RoomManager } from './roomManager';
 import { MAX_TELEMETRY_BODY_BYTES, TelemetryStore } from './telemetryStore';
 
 const HEARTBEAT_MS = 15_000;
-const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
+const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
 const ROOM_CREATE_COOLDOWN_MS = 3_000;
 const DEFAULT_MAX_TOTAL_CLIENTS = 256;
 const DEFAULT_MAX_WS_PER_IP = 16;
@@ -59,7 +60,7 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Frame-Options': 'SAMEORIGIN',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
   // Note: Three.js r172 basis_transcoder.js Emscripten embind blob workers require 'unsafe-eval' + blob:,
   // and GLTFLoader embedded KTX2 textures fetch object URLs via connect-src blob:/data:.
   'Content-Security-Policy':
@@ -87,6 +88,74 @@ export interface StarcrestServerOptions {
   roomCreateCooldownMs?: number;
   telemetryFilePath?: string;
   disableTelemetry?: boolean;
+  iceServers?: VoiceIceServerConfig[];
+}
+
+export const DEFAULT_VOICE_ICE_SERVERS: readonly VoiceIceServerConfig[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+const ICE_URL_RE = /^(stuns?|turns?):[^\s]+$/i;
+
+function isValidIceUrl(u: unknown): u is string {
+  return typeof u === 'string' && u.length > 5 && u.length <= 512 && ICE_URL_RE.test(u.trim());
+}
+
+function sanitizeIceServerEntry(raw: unknown): VoiceIceServerConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  let urls: string | string[];
+  if (typeof rec.urls === 'string') {
+    if (!isValidIceUrl(rec.urls)) return null;
+    urls = rec.urls.trim();
+  } else if (Array.isArray(rec.urls) && rec.urls.length > 0 && rec.urls.length <= 8) {
+    const cleaned: string[] = [];
+    for (const u of rec.urls) {
+      if (!isValidIceUrl(u)) return null;
+      cleaned.push(u.trim());
+    }
+    urls = cleaned;
+  } else {
+    return null;
+  }
+  const out: VoiceIceServerConfig = { urls };
+  if (typeof rec.username === 'string' && rec.username.length > 0 && rec.username.length <= 256) {
+    out.username = rec.username;
+  }
+  if (typeof rec.credential === 'string' && rec.credential.length > 0 && rec.credential.length <= 256) {
+    out.credential = rec.credential;
+  }
+  return out;
+}
+
+export function resolveVoiceIceServers(env: NodeJS.ProcessEnv = process.env): VoiceIceServerConfig[] {
+  const rawJson = env.VOICE_ICE_SERVERS_JSON?.trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        const valid: VoiceIceServerConfig[] = [];
+        for (const item of parsed) {
+          if (valid.length >= 8) break;
+          const entry = sanitizeIceServerEntry(item);
+          if (entry) valid.push(entry);
+        }
+        if (valid.length > 0) return valid;
+      }
+    } catch {
+      // Fall back to default STUN servers on malformed env JSON
+    }
+  }
+  const servers: VoiceIceServerConfig[] = DEFAULT_VOICE_ICE_SERVERS.map((s) => ({ ...s }));
+  const turnUrl = env.TURN_URL?.trim();
+  if (turnUrl && isValidIceUrl(turnUrl)) {
+    const turnEntry: VoiceIceServerConfig = { urls: turnUrl };
+    if (env.TURN_USERNAME) turnEntry.username = env.TURN_USERNAME;
+    if (env.TURN_CREDENTIAL) turnEntry.credential = env.TURN_CREDENTIAL;
+    servers.push(turnEntry);
+  }
+  return servers;
 }
 
 export interface StarcrestServerHandle {
@@ -287,6 +356,9 @@ export function createStarcrestServer(
   const maxWsPerIp =
     options.maxWsPerIp ?? parsePositiveIntEnv('MAX_WS_PER_IP', DEFAULT_MAX_WS_PER_IP);
   const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+  const voiceIceServers = options.iceServers
+    ? options.iceServers.map((s) => sanitizeIceServerEntry(s)).filter((s): s is VoiceIceServerConfig => s !== null)
+    : resolveVoiceIceServers();
 
   let nextClientNum = 1;
   let shuttingDown = false;
@@ -635,6 +707,7 @@ export function createStarcrestServer(
             protocolVersion: PROTOCOL_VERSION,
             clientId: session.clientId,
             serverTimeMs: Date.now(),
+            iceServers: voiceIceServers,
           });
           break;
         }
@@ -816,6 +889,16 @@ export function createStarcrestServer(
         case 'map_vote': {
           if (!session.room) return;
           session.room.castMapVote(session.clientId, msg.candidateIndex);
+          break;
+        }
+        case 'voice_state': {
+          if (!session.room) return;
+          session.room.handleVoiceState(session.clientId, msg);
+          break;
+        }
+        case 'voice_signal': {
+          if (!session.room) return;
+          session.room.handleVoiceSignal(session.clientId, msg.targetClientId, msg.signal);
           break;
         }
         case 'ping': {

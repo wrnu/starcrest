@@ -354,6 +354,8 @@ export class HudRenderer {
   private readonly minimapCanvas: HTMLCanvasElement;
   private readonly minimapCtx: CanvasRenderingContext2D | null;
   private readonly minimapLabelEl: HTMLElement;
+  private readonly voiceSpeakersEl: HTMLElement;
+  private readonly voiceLocalEl: HTMLElement;
   private readonly weaponSlotEls: Array<{ el: HTMLElement; labelEl: HTMLElement; ammoEl: HTMLElement; weaponId: WeaponId | null }> = [];
   private readonly iffPool: HTMLElement[] = [];
 
@@ -368,6 +370,7 @@ export class HudRenderer {
   private terminalMenuWasOpen = false;
   private lastFeedSignature = '';
   private lastScoreboardSignature = '';
+  private lastVoiceSig = '';
   private lastVgsBranch = '';
   private lastCmdTurretSig = '';
   private lastCmdSnapshot: CommandCircuitSnapshot | null = null;
@@ -515,6 +518,9 @@ export class HudRenderer {
       <div class="hitmarker" id="hud-hitmarker"></div>
 
       <div class="hud-feed" id="hud-feed"></div>
+
+      <div class="hud-voice-speakers" id="hud-voice-speakers"></div>
+      <div class="hud-panel hud-voice-local" id="hud-voice-local"></div>
 
       <div class="hud-panel hud-tactical-comm" id="hud-tactical-comm">
         <div class="tcomm-header">
@@ -800,6 +806,8 @@ export class HudRenderer {
     this.commsEl = this.root.querySelector('#hud-comms') as HTMLElement;
     this.commsTitleEl = this.root.querySelector('#hud-comms-title') as HTMLElement;
     this.commsBodyEl = this.root.querySelector('#hud-comms-body') as HTMLElement;
+    this.voiceSpeakersEl = this.root.querySelector('#hud-voice-speakers') as HTMLElement;
+    this.voiceLocalEl = this.root.querySelector('#hud-voice-local') as HTMLElement;
     this.tacticalCommEl = this.root.querySelector('#hud-tactical-comm') as HTMLElement;
     this.tacticalCommSpeakerEl = this.root.querySelector('#tcomm-speaker') as HTMLElement;
     this.tacticalCommRoleEl = this.root.querySelector('#tcomm-role') as HTMLElement;
@@ -1724,6 +1732,16 @@ export class HudRenderer {
         botPill.className = 'sb-bot-pill';
         botPill.textContent = 'BOT';
         nameCell.appendChild(botPill);
+      } else if (showPing && r.voiceSpeaking) {
+        const vPill = document.createElement('span');
+        vPill.className = 'sb-voice-pill speaking';
+        vPill.textContent = 'TX';
+        nameCell.appendChild(vPill);
+      } else if (showPing && r.voiceMutedByLocal) {
+        const vPill = document.createElement('span');
+        vPill.className = 'sb-voice-pill muted';
+        vPill.textContent = 'MUTED';
+        nameCell.appendChild(vPill);
       }
 
       const capCell = document.createElement('span');
@@ -2646,16 +2664,19 @@ export class HudRenderer {
       this.feedEl.replaceChildren(frag);
     }
 
+    // Live MP Voice Comms HUD (zero-churn signature cached, strictly textContent/createElement)
+    this.renderVoiceHud(snap.voice ?? null);
+
     // 3D-projected IFF markers
     const count = Math.min(snap.iffMarkers.length, this.iffPool.length);
     for (let i = 0; i < count; i++) {
       const m = snap.iffMarkers[i];
       const el = this.iffPool[i];
       this.setDisplay(el, 'flex');
-      this.setClass(el, `iff-marker ${m.kind}`);
+      this.setClass(el, m.speaking ? `iff-marker ${m.kind} speaking` : `iff-marker ${m.kind}`);
       this.setLeftTop(el, `${m.screenX}px`, `${m.screenY}px`);
       const lbl = el.firstElementChild as HTMLElement;
-      this.setText(lbl, `${m.label} ${Math.round(m.distance)}m`);
+      this.setText(lbl, `${m.speaking ? '◉ ' : ''}${m.label} ${Math.round(m.distance)}m`);
     }
     for (let i = count; i < this.iffPool.length; i++) {
       this.setDisplay(this.iffPool[i], 'none');
@@ -2697,7 +2718,7 @@ export class HudRenderer {
       let sbSig = `${showPing ? 'mp' : 'sp'}:`;
       for (let i = 0; i < snap.scoreboard.length; i++) {
         const r = snap.scoreboard[i];
-        sbSig += `${r.id}:${r.name}:${r.team}:${r.caps}:${r.kills}:${r.deaths}:${r.pingMs ?? ''}:${r.controller ?? ''};`;
+        sbSig += `${r.id}:${r.name}:${r.team}:${r.caps}:${r.kills}:${r.deaths}:${r.pingMs ?? ''}:${r.controller ?? ''}:${r.voiceSpeaking ? 1 : 0}:${r.voiceMutedByLocal ? 1 : 0};`;
       }
       if (sbSig !== this.lastScoreboardSignature) {
         this.lastScoreboardSignature = sbSig;
@@ -2705,5 +2726,111 @@ export class HudRenderer {
         this.renderScoreboardTeam(this.sbAsEl, snap.scoreboard, 'azure_spire', showPing);
       }
     }
+  }
+
+  private renderVoiceHud(voice: HudSnapshot['voice']): void {
+    if (!voice) {
+      if (this.lastVoiceSig !== 'off') {
+        this.lastVoiceSig = 'off';
+        this.voiceSpeakersEl.replaceChildren();
+        this.setClass(this.voiceLocalEl, 'hud-panel hud-voice-local');
+      }
+      return;
+    }
+    let sig = `${voice.enabled ? 1 : 0}|${voice.micState}|${voice.inputMode}|${voice.channel}|${voice.transmitting ? 1 : 0}|${voice.mutedSelf ? 1 : 0}|${voice.deafened ? 1 : 0}|${voice.connectedPeers}/${voice.eligiblePeers}|${voice.pttKeyLabel}|`;
+    for (let i = 0; i < voice.activeSpeakers.length; i++) {
+      const sp = voice.activeSpeakers[i];
+      const qLvl = Math.min(4, Math.max(0, Math.round(sp.level * 4)));
+      sig += `${sp.clientId}:${sp.callsign}:${sp.team}:${sp.channel}:${qLvl}:${sp.isLocal ? 1 : 0};`;
+    }
+    if (sig === this.lastVoiceSig) return;
+    this.lastVoiceSig = sig;
+
+    // 1. Active Speaker Stack (strictly createElement + textContent)
+    const spFrag = document.createDocumentFragment();
+    for (let i = 0; i < voice.activeSpeakers.length; i++) {
+      const sp = voice.activeSpeakers[i];
+      const pill = document.createElement('div');
+      const teamCls =
+        sp.team === 'crimson_talon'
+          ? 'crimson'
+          : sp.team === 'azure_spire'
+            ? 'azure'
+            : 'spec';
+      pill.className = `voice-speaker-pill ${teamCls}${sp.isLocal ? ' local' : ''}`;
+
+      const chTag = document.createElement('span');
+      chTag.className = `voice-ch-tag ${sp.channel}`;
+      chTag.textContent =
+        sp.channel === 'proximity' ? 'PROX' : sp.channel === 'all' ? 'ALL' : 'TEAM';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'voice-speaker-name';
+      nameEl.textContent = sp.isLocal ? `${sp.callsign} (YOU)` : sp.callsign;
+
+      const bars = document.createElement('span');
+      bars.className = 'voice-bars';
+      const litCount = Math.min(5, Math.max(1, Math.round(sp.level * 5)));
+      for (let b = 0; b < 5; b++) {
+        const bar = document.createElement('span');
+        bar.className = b < litCount ? 'voice-bar lit' : 'voice-bar';
+        bars.appendChild(bar);
+      }
+
+      pill.append(chTag, nameEl, bars);
+      spFrag.appendChild(pill);
+    }
+    this.voiceSpeakersEl.replaceChildren(spFrag);
+
+    // 2. Local Voice Status Pill
+    const chLabel =
+      voice.channel === 'proximity' ? 'PROX' : voice.channel === 'all' ? 'ALL' : 'TEAM';
+    let stateText = `[${voice.pttKeyLabel}] PTT`;
+    let stateCls = '';
+    if (!voice.enabled) {
+      stateText = 'VOICE OFF';
+      stateCls = 'muted';
+    } else if (voice.deafened) {
+      stateText = 'DEAFENED';
+      stateCls = 'muted';
+    } else if (voice.mutedSelf) {
+      stateText = 'MIC MUTED';
+      stateCls = 'muted';
+    } else if (voice.transmitting) {
+      stateText = 'TX ●';
+      stateCls = 'tx';
+    } else if (voice.micState === 'denied') {
+      stateText = 'MIC DENIED';
+      stateCls = 'warn';
+    } else if (voice.micState === 'no_device') {
+      stateText = 'LISTEN ONLY';
+      stateCls = 'warn';
+    } else if (voice.micState === 'insecure_context') {
+      stateText = 'HTTPS REQ';
+      stateCls = 'warn';
+    } else if (voice.micState === 'unsupported') {
+      stateText = 'LISTEN ONLY';
+      stateCls = 'warn';
+    } else if (voice.inputMode === 'vad') {
+      stateText = 'OPEN MIC';
+      stateCls = 'ready';
+    }
+
+    this.setClass(
+      this.voiceLocalEl,
+      `hud-panel hud-voice-local visible${stateCls ? ' ' + stateCls : ''}`
+    );
+    const localFrag = document.createDocumentFragment();
+    const chEl = document.createElement('span');
+    chEl.className = `voice-ch-tag ${voice.channel}`;
+    chEl.textContent = chLabel;
+    const stEl = document.createElement('span');
+    stEl.className = 'voice-local-state';
+    stEl.textContent = stateText;
+    const peersEl = document.createElement('span');
+    peersEl.className = 'voice-local-peers';
+    peersEl.textContent = `VOICE ${voice.connectedPeers}/${voice.eligiblePeers}`;
+    localFrag.append(chEl, stEl, peersEl);
+    this.voiceLocalEl.replaceChildren(localFrag);
   }
 }

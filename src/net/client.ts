@@ -18,6 +18,10 @@ import type {
   TeamOrderKind,
   Vec3,
   VehicleKind,
+  VoiceChannelMode,
+  VoiceIceServerConfig,
+  VoicePeerInfo,
+  VoiceSignalPayload,
   WeaponId,
 } from '../game/types';
 import {
@@ -54,6 +58,8 @@ export interface NetClientCallbacks {
   onChat?: (msg: NetChatPayload) => void;
   onMatchSummary?: (summary: MatchSummaryPayload) => void;
   onMapVoteState?: (vote: MapVoteState) => void;
+  onVoicePeers?: (peers: VoicePeerInfo[]) => void;
+  onVoiceSignal?: (fromClientId: string, signal: VoiceSignalPayload) => void;
   onError?: (code: string, message: string) => void;
 }
 
@@ -114,8 +120,11 @@ export class NetClient {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
 
+  private iceServers: VoiceIceServerConfig[] = [];
   private pendingMatchSummary: MatchSummaryPayload | null = null;
   private pendingMapVoteState: MapVoteState | null = null;
+  private pendingVoicePeers: VoicePeerInfo[] | null = null;
+  private pendingVoiceSignals: Array<{ fromClientId: string; signal: VoiceSignalPayload }> = [];
 
   constructor(
     callbacks: NetClientCallbacks = {},
@@ -140,6 +149,22 @@ export class NetClient {
       this.pendingMapVoteState = null;
       this.callbacks.onMapVoteState(vote);
     }
+    if (this.pendingVoicePeers && this.callbacks.onVoicePeers) {
+      const peers = this.pendingVoicePeers;
+      this.pendingVoicePeers = null;
+      this.callbacks.onVoicePeers(peers);
+    }
+    if (this.pendingVoiceSignals.length > 0 && this.callbacks.onVoiceSignal) {
+      const queued = this.pendingVoiceSignals;
+      this.pendingVoiceSignals = [];
+      for (let i = 0; i < queued.length; i++) {
+        this.callbacks.onVoiceSignal(queued[i].fromClientId, queued[i].signal);
+      }
+    }
+  }
+
+  getIceServers(): VoiceIceServerConfig[] {
+    return this.iceServers.map((s) => ({ ...s }));
   }
 
   getState(): NetConnectionState {
@@ -287,6 +312,7 @@ export class NetClient {
     switch (msg.type) {
       case 'welcome': {
         this.clientId = msg.clientId;
+        this.iceServers = Array.isArray(msg.iceServers) ? msg.iceServers : [];
         this.reconnectAttempt = 0;
         this.setState('connected');
         this.startPingLoop();
@@ -314,6 +340,8 @@ export class NetClient {
         this.lastSnapshotTimeMs = performance.now();
         this.pendingMatchSummary = null;
         this.pendingMapVoteState = null;
+        this.pendingVoicePeers = null;
+        this.pendingVoiceSignals = [];
         const payload: RoomJoinedPayload = {
           room: msg.room,
           localActorId: msg.localActorId,
@@ -359,6 +387,22 @@ export class NetClient {
           this.callbacks.onMapVoteState(msg.vote);
         } else {
           this.pendingMapVoteState = msg.vote;
+        }
+        break;
+      }
+      case 'voice_peers': {
+        if (this.callbacks.onVoicePeers) {
+          this.callbacks.onVoicePeers(msg.peers);
+        } else {
+          this.pendingVoicePeers = msg.peers;
+        }
+        break;
+      }
+      case 'voice_signal': {
+        if (this.callbacks.onVoiceSignal) {
+          this.callbacks.onVoiceSignal(msg.fromClientId, msg.signal);
+        } else if (this.pendingVoiceSignals.length < 32) {
+          this.pendingVoiceSignals.push({ fromClientId: msg.fromClientId, signal: msg.signal });
         }
         break;
       }
@@ -520,6 +564,8 @@ export class NetClient {
     this.activeRoomCode = '';
     this.pendingMatchSummary = null;
     this.pendingMapVoteState = null;
+    this.pendingVoicePeers = null;
+    this.pendingVoiceSignals = [];
     this.sendControl({ type: 'room_leave' });
   }
 
@@ -573,6 +619,29 @@ export class NetClient {
     this.sendControl({ type: 'spectate_toggle', spectate });
   }
 
+  sendVoiceState(state: {
+    enabled: boolean;
+    channel: VoiceChannelMode;
+    speaking: boolean;
+    muted: boolean;
+  }): void {
+    this.sendControl({
+      type: 'voice_state',
+      enabled: state.enabled,
+      channel: state.channel,
+      speaking: state.speaking,
+      muted: state.muted,
+    });
+  }
+
+  sendVoiceSignal(targetClientId: string, signal: VoiceSignalPayload): void {
+    this.sendControl({
+      type: 'voice_signal',
+      targetClientId,
+      signal,
+    });
+  }
+
   sendInputPacket(commands: readonly PlayerCommand[]): void {
     if (!this.transport || this.transport.readyState !== 'open' || commands.length === 0) return;
     const encoded = encodeClientInput(commands, this.inputScratch);
@@ -594,6 +663,8 @@ export class NetClient {
     this.clientId = '';
     this.pendingMatchSummary = null;
     this.pendingMapVoteState = null;
+    this.pendingVoicePeers = null;
+    this.pendingVoiceSignals = [];
     this.clearReconnectTimer();
     this.closeTransportOnly();
     this.setState('disconnected');

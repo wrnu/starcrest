@@ -52,7 +52,7 @@
               <div><kbd>O</kbd> Command Circuit &bull; <kbd>Z</kbd> Scope</div>
               <div><kbd>F</kbd> Pass Flag &bull; <kbd>C</kbd> 1P/3P &bull; <kbd>I</kbd> Inspect</div>
               <div><kbd>V</kbd> Radio &bull; <kbd>K</kbd> Respawn &bull; <kbd>Tab</kbd> Scores</div>
-              <div><kbd>M</kbd> Mute &bull; <kbd>F3</kbd> Telemetry &bull; <kbd>Esc</kbd> Pause</div>
+              <div><kbd>L-Alt</kbd> Push-to-Talk &bull; <kbd>N</kbd> Mic Mute &bull; <kbd>M</kbd> Mute &bull; <kbd>Esc</kbd> Pause</div>
             </div>
             <div class="controls-gamepad-legend">
               <span class="gp-legend-tag">GAMEPAD</span>
@@ -134,7 +134,7 @@
                 </select>
               </label>
             </div>
-            <div class="settings-row settings-row-5">
+            <div class="settings-row settings-row-6">
               <label>
                 Master <span id="start-master-val">80%</span>
                 <input id="start-master" type="range" min="0" max="100" step="5" value="80" />
@@ -150,6 +150,10 @@
               <label>
                 Music <span id="start-music-val">45%</span>
                 <input id="start-music" type="range" min="0" max="100" step="5" value="45" />
+              </label>
+              <label>
+                Voice <span id="start-voice-val">90%</span>
+                <input id="start-voice" type="range" min="0" max="100" step="5" value="90" />
               </label>
               <label>
                 Spatial Audio
@@ -365,6 +369,49 @@
               </div>
             </div>
 
+            <div id="mp-voice-panel" class="mp-voice-panel">
+              <div class="mp-voice-header">
+                <span class="mp-box-title">LIVE VOICE COMMS</span>
+                <label class="ctrl-check" for="mp-voice-enabled">
+                  <input id="mp-voice-enabled" type="checkbox" checked />
+                  <span>Enabled</span>
+                </label>
+                <label class="ctrl-check" for="mp-voice-radio">
+                  <input id="mp-voice-radio" type="checkbox" checked />
+                  <span>Radio EQ</span>
+                </label>
+                <label class="ctrl-check" for="mp-voice-deafen">
+                  <input id="mp-voice-deafen" type="checkbox" />
+                  <span>Deafen</span>
+                </label>
+                <button id="mp-voice-enable-mic" class="mini-btn" type="button">ENABLE MIC</button>
+                <span id="mp-voice-mic-status" class="voice-mic-pill">LISTEN READY</span>
+              </div>
+              <div class="settings-row settings-row-3 mp-voice-row">
+                <label>
+                  Input Mode
+                  <select id="mp-voice-mode" class="quality-select">
+                    <option value="ptt" selected>Push-to-Talk [L-ALT]</option>
+                    <option value="vad">Open Mic (VAD)</option>
+                  </select>
+                </label>
+                <label>
+                  Channel
+                  <select id="mp-voice-channel" class="quality-select">
+                    <option value="team" selected>Team Only</option>
+                    <option value="all">All Room</option>
+                    <option value="proximity">Proximity 3D</option>
+                  </select>
+                </label>
+                <label>
+                  Microphone
+                  <select id="mp-voice-device" class="quality-select">
+                    <option value="" selected>Default Microphone</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
             <div id="mp-status" class="mp-status" aria-live="polite"></div>
           </div>
         </div>
@@ -396,7 +443,7 @@
               </select>
             </label>
           </div>
-          <div class="settings-row settings-row-5">
+          <div class="settings-row settings-row-6">
             <label>
               Master <span id="pause-master-val">80%</span>
               <input id="pause-master" type="range" min="0" max="100" step="5" value="80" />
@@ -412,6 +459,10 @@
             <label>
               Music <span id="pause-music-val">45%</span>
               <input id="pause-music" type="range" min="0" max="100" step="5" value="45" />
+            </label>
+            <label>
+              Voice <span id="pause-voice-val">90%</span>
+              <input id="pause-voice" type="range" min="0" max="100" step="5" value="90" />
             </label>
             <label>
               Spatial Audio
@@ -466,6 +517,53 @@
               </label>
               <span id="pause-gamepad-status" class="gamepad-status-pill">GAMEPAD: NOT DETECTED</span>
             </div>
+          </div>
+          <div id="pause-mp-voice-panel" class="mp-voice-panel hidden">
+            <div class="mp-voice-header">
+              <span class="mp-box-title">VOICE COMMS</span>
+              <label class="ctrl-check" for="pause-voice-enabled">
+                <input id="pause-voice-enabled" type="checkbox" checked />
+                <span>On</span>
+              </label>
+              <label class="ctrl-check" for="pause-voice-radio">
+                <input id="pause-voice-radio" type="checkbox" checked />
+                <span>Radio EQ</span>
+              </label>
+              <label class="ctrl-check" for="pause-voice-deafen">
+                <input id="pause-voice-deafen" type="checkbox" />
+                <span>Deafen</span>
+              </label>
+              <button id="pause-voice-enable-mic" class="mini-btn" type="button">ENABLE MIC</button>
+              <span id="pause-voice-mic-status" class="voice-mic-pill">LISTEN READY</span>
+            </div>
+            <div class="settings-row settings-row-3 mp-voice-row">
+              <label>
+                Mode
+                <select id="pause-voice-mode" class="quality-select">
+                  <option value="ptt" selected>Push-to-Talk</option>
+                  <option value="vad">Open Mic (VAD)</option>
+                </select>
+              </label>
+              <label>
+                Channel
+                <select id="pause-voice-channel" class="quality-select">
+                  <option value="team" selected>Team Only</option>
+                  <option value="all">All Room</option>
+                  <option value="proximity">Proximity 3D</option>
+                </select>
+              </label>
+              <label>
+                Microphone
+                <select id="pause-voice-device" class="quality-select">
+                  <option value="" selected>Default Microphone</option>
+                </select>
+              </label>
+            </div>
+            <div class="pause-voice-meter-row">
+              <span class="pause-voice-meter-lbl">MIC LEVEL</span>
+              <div class="pause-voice-meter-track"><div id="pause-voice-meter-fill" class="pause-voice-meter-fill"></div></div>
+            </div>
+            <div id="pause-voice-roster" class="pause-voice-roster"></div>
           </div>
           <div id="pause-offline-actions" class="btn-row">
             <button id="resume-btn" class="primary-btn">RESUME</button>

@@ -20,9 +20,13 @@ import type {
   TeamOrderKind,
   Vec3,
   VehicleKind,
+  VoiceChannelMode,
+  VoicePeerInfo,
+  VoiceSignalPayload,
   WeaponId,
 } from '../../src/game/types';
 import {
+  canPeerHearVoice,
   encodeServerSnapshot,
   sanitizeChatText,
   type ServerControlMessage,
@@ -94,6 +98,21 @@ const MAX_QUEUE_LEN = 16;
 const MAX_SPECTATORS = 8;
 const CHAT_RATE_TOKENS_PER_SEC = 1.25; // 1 msg / 800ms
 const CHAT_RATE_MAX_BURST = 4;
+const VOICE_STATE_TOKENS_PER_SEC = 12;
+const VOICE_STATE_MAX_BURST = 16;
+const VOICE_SIGNAL_TOKENS_PER_SEC = 30;
+const VOICE_SIGNAL_MAX_BURST = 60;
+
+interface ClientVoiceState {
+  enabled: boolean;
+  channel: VoiceChannelMode;
+  speaking: boolean;
+  muted: boolean;
+  stateTokens: number;
+  lastStateRefillMs: number;
+  signalTokens: number;
+  lastSignalRefillMs: number;
+}
 
 export interface RoomClientSocket {
   readonly clientId: string;
@@ -119,12 +138,14 @@ interface ConnectedPlayer {
   lastMapVoteMs: number;
   chatTokens: number;
   lastChatRefillMs: number;
+  voice: ClientVoiceState;
 }
 
 interface ConnectedSpectator {
   socket: RoomClientSocket;
   chatTokens: number;
   lastChatRefillMs: number;
+  voice: ClientVoiceState;
 }
 
 export interface MatchRoomOptions {
@@ -242,6 +263,7 @@ export class MatchRoom {
       });
       this.sendSnapshotToClient(player);
       this.sendLateJoinMatchState(player.socket, clientId);
+      this.sendVoicePeersToSocket(player.socket, clientId);
       return true;
     }
     const spec = this.spectators.get(clientId);
@@ -259,6 +281,7 @@ export class MatchRoom {
       });
       this.sendSnapshotToSpectator(spec);
       this.sendLateJoinMatchState(spec.socket, clientId);
+      this.sendVoicePeersToSocket(spec.socket, clientId);
       return true;
     }
     return false;
@@ -353,6 +376,7 @@ export class MatchRoom {
       socket,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
+      voice: this.createDefaultVoiceState(nowMs),
     };
     this.spectators.set(socket.clientId, spec);
     this.emptySinceMs = null;
@@ -370,6 +394,7 @@ export class MatchRoom {
     this.broadcastRoster(socket.clientId);
     this.sendSnapshotToSpectator(spec);
     this.sendLateJoinMatchState(socket, socket.clientId);
+    this.broadcastVoicePeers();
     return { ok: true };
   }
 
@@ -419,6 +444,7 @@ export class MatchRoom {
       lastMapVoteMs: 0,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
+      voice: this.createDefaultVoiceState(nowMs),
     });
     this.emptySinceMs = null;
 
@@ -441,6 +467,7 @@ export class MatchRoom {
     this.flushImmediateEvents(this.sim.drainPendingEvents());
     this.sendSnapshotToClient(this.clients.get(socket.clientId)!);
     this.sendLateJoinMatchState(socket, socket.clientId);
+    this.broadcastVoicePeers();
 
     return { ok: true, actorId: actor.id, slotId };
   }
@@ -453,6 +480,7 @@ export class MatchRoom {
         this.emptySinceMs = Date.now();
       } else {
         this.broadcastRoster();
+        this.broadcastVoicePeers();
       }
       return true;
     }
@@ -472,6 +500,7 @@ export class MatchRoom {
     } else {
       this.broadcastRoster();
       this.flushImmediateEvents(this.sim.drainPendingEvents());
+      this.broadcastVoicePeers();
     }
     return true;
   }
@@ -592,6 +621,176 @@ export class MatchRoom {
     this.broadcastRoster();
     this.flushImmediateEvents(this.sim.drainPendingEvents());
     this.broadcastSnapshots();
+    this.broadcastVoicePeers();
+  }
+
+  private createDefaultVoiceState(nowMs: number): ClientVoiceState {
+    const isFfa = this.sim.settings.mode === 'dm' || this.sim.settings.mode === 'rabbit';
+    return {
+      enabled: true,
+      channel: isFfa ? 'all' : 'team',
+      speaking: false,
+      muted: false,
+      stateTokens: VOICE_STATE_MAX_BURST,
+      lastStateRefillMs: nowMs,
+      signalTokens: VOICE_SIGNAL_MAX_BURST,
+      lastSignalRefillMs: nowMs,
+    };
+  }
+
+  getVoicePeers(): VoicePeerInfo[] {
+    const peers: VoicePeerInfo[] = [];
+    for (const [clientId, p] of this.clients) {
+      const actor = this.sim.getActorById(p.actorId);
+      peers.push({
+        clientId,
+        actorId: p.actorId,
+        callsign: p.socket.callsign,
+        team: actor?.team ?? 'crimson_talon',
+        enabled: p.voice.enabled,
+        channel: p.voice.channel,
+        speaking: p.voice.enabled && !p.voice.muted && p.voice.speaking,
+        muted: p.voice.muted,
+      });
+    }
+    for (const [clientId, s] of this.spectators) {
+      peers.push({
+        clientId,
+        actorId: null,
+        callsign: s.socket.callsign,
+        team: 'spectator',
+        enabled: s.voice.enabled,
+        channel: s.voice.channel,
+        speaking: s.voice.enabled && !s.voice.muted && s.voice.speaking,
+        muted: s.voice.muted,
+      });
+    }
+    return peers;
+  }
+
+  private getVoicePeersForRecipient(allPeers: VoicePeerInfo[], recipientClientId: string): VoicePeerInfo[] {
+    const recipient = allPeers.find((p) => p.clientId === recipientClientId);
+    if (!recipient) return allPeers;
+    const mode = this.sim.settings.mode;
+    return allPeers.map((peer) => {
+      if (peer.clientId === recipientClientId) return peer;
+      if (!canPeerHearVoice(peer, recipient, mode)) {
+        return peer.speaking ? { ...peer, speaking: false } : peer;
+      }
+      return peer;
+    });
+  }
+
+  private sendVoicePeersToSocket(socket: RoomClientSocket, recipientClientId: string): void {
+    const allPeers = this.getVoicePeers();
+    socket.sendJson({
+      type: 'voice_peers',
+      peers: this.getVoicePeersForRecipient(allPeers, recipientClientId),
+    });
+  }
+
+  broadcastVoicePeers(): void {
+    const allPeers = this.getVoicePeers();
+    for (const [clientId, p] of this.clients) {
+      p.socket.sendJson({
+        type: 'voice_peers',
+        peers: this.getVoicePeersForRecipient(allPeers, clientId),
+      });
+    }
+    for (const [clientId, s] of this.spectators) {
+      s.socket.sendJson({
+        type: 'voice_peers',
+        peers: this.getVoicePeersForRecipient(allPeers, clientId),
+      });
+    }
+  }
+
+  handleVoiceState(
+    clientId: string,
+    state: { enabled: boolean; channel: VoiceChannelMode; speaking: boolean; muted: boolean }
+  ): void {
+    const holder = this.clients.get(clientId) ?? this.spectators.get(clientId);
+    if (!holder) return;
+    const nowMs = Date.now();
+    const v = holder.voice;
+    const elapsedSec = Math.max(0, (nowMs - v.lastStateRefillMs) / 1000);
+    v.lastStateRefillMs = nowMs;
+    v.stateTokens = Math.min(
+      VOICE_STATE_MAX_BURST,
+      v.stateTokens + elapsedSec * VOICE_STATE_TOKENS_PER_SEC
+    );
+    if (v.stateTokens < 1) return;
+    v.stateTokens -= 1;
+
+    const nextEnabled = Boolean(state.enabled);
+    const nextMuted = Boolean(state.muted);
+    const nextSpeaking = nextEnabled && !nextMuted && Boolean(state.speaking);
+    const nextChannel = state.channel;
+
+    const changed =
+      v.enabled !== nextEnabled ||
+      v.channel !== nextChannel ||
+      v.speaking !== nextSpeaking ||
+      v.muted !== nextMuted;
+    if (!changed) return;
+
+    v.enabled = nextEnabled;
+    v.channel = nextChannel;
+    v.speaking = nextSpeaking;
+    v.muted = nextMuted;
+    this.broadcastVoicePeers();
+  }
+
+  handleVoiceSignal(fromClientId: string, targetClientId: string, signal: VoiceSignalPayload): void {
+    if (fromClientId === targetClientId) return;
+    const fromPlayer = this.clients.get(fromClientId);
+    const fromSpec = !fromPlayer ? this.spectators.get(fromClientId) : undefined;
+    const fromHolder = fromPlayer ?? fromSpec;
+    const targetPlayer = this.clients.get(targetClientId);
+    const targetSpec = !targetPlayer ? this.spectators.get(targetClientId) : undefined;
+    const targetHolder = targetPlayer ?? targetSpec;
+    if (!fromHolder || !targetHolder) return;
+    if (!fromHolder.voice.enabled || !targetHolder.voice.enabled) return;
+
+    const fromTeam: Team | 'spectator' = fromPlayer
+      ? (this.sim.getActorById(fromPlayer.actorId)?.team ?? 'crimson_talon')
+      : 'spectator';
+    const targetTeam: Team | 'spectator' = targetPlayer
+      ? (this.sim.getActorById(targetPlayer.actorId)?.team ?? 'crimson_talon')
+      : 'spectator';
+    const fromPeer = {
+      clientId: fromClientId,
+      team: fromTeam,
+      enabled: fromHolder.voice.enabled,
+      channel: fromHolder.voice.channel,
+    };
+    const targetPeer = {
+      clientId: targetClientId,
+      team: targetTeam,
+      enabled: targetHolder.voice.enabled,
+      channel: targetHolder.voice.channel,
+    };
+    const mode = this.sim.settings.mode;
+    if (!canPeerHearVoice(fromPeer, targetPeer, mode) && !canPeerHearVoice(targetPeer, fromPeer, mode)) {
+      return;
+    }
+
+    const nowMs = Date.now();
+    const v = fromHolder.voice;
+    const elapsedSec = Math.max(0, (nowMs - v.lastSignalRefillMs) / 1000);
+    v.lastSignalRefillMs = nowMs;
+    v.signalTokens = Math.min(
+      VOICE_SIGNAL_MAX_BURST,
+      v.signalTokens + elapsedSec * VOICE_SIGNAL_TOKENS_PER_SEC
+    );
+    if (v.signalTokens < 1) return;
+    v.signalTokens -= 1;
+
+    targetHolder.socket.sendJson({
+      type: 'voice_signal',
+      fromClientId,
+      signal,
+    });
   }
 
   handleQuickComm(clientId: string, key: QuickCommKey): void {
@@ -975,6 +1174,7 @@ export class MatchRoom {
             this.resendRoomJoined(sid);
           }
           this.broadcastRoster();
+          this.broadcastVoicePeers();
           return;
         }
       }

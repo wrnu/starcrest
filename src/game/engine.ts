@@ -79,6 +79,7 @@ import {
   sanitizeMatchSettings,
 } from './modes';
 import {
+  formatKeyCode,
   loadStoredKeybinds,
   type KeybindMap,
 } from './keybinds';
@@ -127,6 +128,9 @@ import type {
   TeamOrderState,
   Vec3,
   VehicleKind,
+  VoiceHudState,
+  VoiceMicState,
+  VoiceSettings,
   WeaponId,
 } from './types';
 import {
@@ -157,6 +161,7 @@ import {
   type TestFxKind,
 } from './world';
 import type { NetClient, RoomJoinedPayload } from '../net/client';
+import { VoiceChatManager } from '../net/voiceChat';
 import { SnapshotInterpolator } from '../net/interpolation';
 import { ClientPredictor } from '../net/prediction';
 import { sanitizeChatText, type ServerSnapshot, type SnapshotActor } from '../net/protocol';
@@ -209,6 +214,7 @@ export class GameEngine {
   private readonly hud: HudRenderer;
   private readonly sound: SoundEngine;
   private readonly voice: VoiceCommsEngine;
+  private readonly voiceChat: VoiceChatManager;
   readonly telemetry: TelemetryCollector;
   private readonly callbacks: EngineCallbacks;
 
@@ -349,6 +355,7 @@ export class GameEngine {
   private touchFire = false;
   private touchJet = false;
   private touchJumpHeld = false;
+  private touchVoicePttHeld = false;
   private lastGamepadStatusSig = '';
   private menuGamepadRafId = 0;
   private menuGamepadLastMs = 0;
@@ -488,6 +495,7 @@ export class GameEngine {
     this.sound.prefetchSfx();
     this.voice = new VoiceCommsEngine(this.sound);
     this.voice.prefetch();
+    this.voiceChat = new VoiceChatManager(this.sound);
     this.callbacks = callbacks;
     this.telemetry = new TelemetryCollector({
       mode: 'offline',
@@ -714,6 +722,7 @@ export class GameEngine {
     if (this.paused || this.matchOver || this.terminalMenuOpen || this.commandCircuitOpen) return;
     this.chatOpen = true;
     this.chatScope = scope;
+    this.voiceChat.forceReleasePtt();
     this.keys.clear();
     this.mouseLeft = false;
     this.mouseRight = false;
@@ -1441,6 +1450,7 @@ export class GameEngine {
     if (this.mode === 'multiplayer') {
       this.detachNetClient(true);
     }
+    this.voiceChat.leaveRoom();
     this.resetOfflineMatchState(settings);
     this.start();
   }
@@ -1529,6 +1539,18 @@ export class GameEngine {
     this.clearHudTransientState();
     this.prevYaw = this.player.yaw;
 
+    // Enter voice room BEFORE binding netClient callbacks so pendingVoicePeers/pendingVoiceSignals flush cleanly
+    this.voiceChat.enterRoom({
+      localClientId: netClient.getClientId(),
+      mode: this.activeSettings.mode,
+      iceServers: netClient.getIceServers(),
+      localCallsign: this.player.name,
+      localActorId: this.localSpectating ? null : this.localPlayerId,
+      localTeam: this.localSpectating ? 'spectator' : this.player.team,
+      sendState: (s) => netClient.sendVoiceState(s),
+      sendSignal: (targetClientId, signal) => netClient.sendVoiceSignal(targetClientId, signal),
+    });
+
     netClient.setCallbacks({
       onStateChange: (state, reason) => {
         this.netState = state;
@@ -1565,6 +1587,12 @@ export class GameEngine {
       },
       onMapVoteState: (vote) => {
         this.callbacks.onMapVoteState?.(vote);
+      },
+      onVoicePeers: (peers) => {
+        this.voiceChat.updatePeers(peers);
+      },
+      onVoiceSignal: (fromClientId, signal) => {
+        void this.voiceChat.handleSignal(fromClientId, signal);
       },
       onRejoined: (payload) => {
         const prevMapId = this.activeMap.id;
@@ -1637,6 +1665,16 @@ export class GameEngine {
           this.player.alive = false;
           this.ensureSpectatorTarget();
         }
+        this.voiceChat.enterRoom({
+          localClientId: netClient.getClientId(),
+          mode: this.activeSettings.mode,
+          iceServers: netClient.getIceServers(),
+          localCallsign: this.player.name,
+          localActorId: this.localSpectating ? null : this.localPlayerId,
+          localTeam: this.localSpectating ? 'spectator' : this.player.team,
+          sendState: (s) => netClient.sendVoiceState(s),
+          sendSignal: (targetClientId, signal) => netClient.sendVoiceSignal(targetClientId, signal),
+        });
         this.callbacks.onMapVoteState?.(null);
         this.callbacks.onMatchResume?.();
         this.callbacks.onMultiplayerMatchRestarted?.(payload);
@@ -1702,9 +1740,48 @@ export class GameEngine {
     this.netClient.switchTeam(target);
   }
 
+  setVoiceSettings(partial: Partial<VoiceSettings>): void {
+    this.voiceChat.setSettings(partial);
+  }
+
+  getVoiceSettings(): VoiceSettings {
+    return this.voiceChat.getSettings();
+  }
+
+  requestVoiceMic(): Promise<VoiceMicState> {
+    this.sound.unlock();
+    return this.voiceChat.requestMicrophone();
+  }
+
+  togglePeerVoiceMute(clientId: string): boolean {
+    return this.voiceChat.togglePeerMute(clientId);
+  }
+
+  setPeerVoiceVolume(clientId: string, volume: number): void {
+    this.voiceChat.setPeerVolume(clientId, volume);
+  }
+
+  enumerateVoiceDevices(): Promise<MediaDeviceInfo[]> {
+    return this.voiceChat.enumerateInputDevices();
+  }
+
+  getVoiceHudState(): VoiceHudState | null {
+    if (this.mode !== 'multiplayer') return null;
+    return this.voiceChat.getHudSnapshot(
+      formatKeyCode(this.keybinds.pushToTalk),
+      formatKeyCode(this.keybinds.voiceMute)
+    );
+  }
+
+  getVoicePeerDiagnostics() {
+    return this.voiceChat.getPeerDiagnostics();
+  }
+
   private detachNetClient(leaveAndDisconnect: boolean): void {
     this.pendingMpLoadout = null;
     this.lastSyncedTacticalRefs = {};
+    this.touchVoicePttHeld = false;
+    this.voiceChat.leaveRoom();
     if (!this.netClient) return;
     const client = this.netClient;
     this.netClient = null;
@@ -2275,6 +2352,9 @@ export class GameEngine {
 
   private readonly handleVisibilityChange = (): void => {
     this.sound.setDocumentHidden(document.hidden);
+    if (document.hidden) {
+      this.voiceChat.forceReleasePtt();
+    }
   };
 
   private readonly handleWindowBlur = (): void => {
@@ -2296,6 +2376,8 @@ export class GameEngine {
     this.touchFire = false;
     this.touchJet = false;
     this.touchJumpHeld = false;
+    this.touchVoicePttHeld = false;
+    this.voiceChat.forceReleasePtt();
   };
 
   private readonly handleGlobalPointerDown = (e: PointerEvent): void => {
@@ -2685,6 +2767,11 @@ export class GameEngine {
     if (touch && touch.activeThisFrame) {
       this.activeInputMethod = 'touch';
     }
+    const nextTouchPtt = Boolean(touch?.voicePttHeld && this.mode === 'multiplayer');
+    if (nextTouchPtt !== this.touchVoicePttHeld) {
+      this.touchVoicePttHeld = nextTouchPtt;
+      this.voiceChat.setPttHeld(nextTouchPtt);
+    }
 
     const blockingOverlayOpen =
       this.paused ||
@@ -2918,9 +3005,29 @@ export class GameEngine {
       this.telemetryOverlayVisible = !this.telemetryOverlayVisible;
       return;
     }
-    if (this.paused) return;
 
     const kb = this.keybinds;
+    // Live MP Voice PTT & Mic Mute stay active even while paused or voting on next arena!
+    if (this.mode === 'multiplayer' && !this.terminalMenuOpen) {
+      const kbModal =
+        typeof document !== 'undefined' ? document.getElementById('keybinds-overlay') : null;
+      if (!kbModal || !kbModal.classList.contains('visible')) {
+        if (e.code === kb.pushToTalk) {
+          e.preventDefault();
+          if (!e.repeat) {
+            this.sound.unlock();
+            this.voiceChat.setPttHeld(true);
+          }
+          return;
+        }
+        if (!e.repeat && e.code === kb.voiceMute) {
+          this.voiceChat.toggleSelfMute();
+          return;
+        }
+      }
+    }
+
+    if (this.paused) return;
     if (e.code === kb.jumpSki || e.code === kb.scoreboard || e.code === 'Space' || e.code === 'Tab') {
       e.preventDefault();
     }
@@ -3143,6 +3250,9 @@ export class GameEngine {
   };
 
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
+    if (e.code === this.keybinds.pushToTalk) {
+      this.voiceChat.setPttHeld(false);
+    }
     if (e.code === this.keybinds.scoreboard || e.code === 'Tab') {
       this.scoreboardVisible = false;
     }
@@ -3376,6 +3486,7 @@ export class GameEngine {
       document.body.classList.remove('touch-controls-active');
     }
     this.flushTelemetry(true);
+    this.voiceChat.dispose();
     this.voice.dispose();
     this.sound.dispose();
     this.world.dispose();
@@ -4941,6 +5052,9 @@ export class GameEngine {
         rs.textures
       );
     }
+    if (this.mode === 'multiplayer') {
+      this.voiceChat.tick(dt, (actorId) => this.actorPool.get(actorId)?.pos ?? null);
+    }
     const hudSnap = this.buildHudSnapshot();
     this.hud.render(hudSnap);
     if (this.touchControls) {
@@ -4971,6 +5085,8 @@ export class GameEngine {
           ),
           carryingEnemyFlag: hudSnap.carryingEnemyFlag,
           commsOpen: hudSnap.commsOpen,
+          showVoicePtt: this.mode === 'multiplayer' && Boolean(hudSnap.voice?.enabled),
+          voiceTransmitting: Boolean(hudSnap.voice?.transmitting),
         });
       }
     }
@@ -5205,7 +5321,7 @@ export class GameEngine {
     this.world.camera.updateMatrixWorld();
   }
 
-  private buildIffMarkers(): IffMarker[] {
+  private buildIffMarkers(speakingActorIds?: ReadonlySet<string>): IffMarker[] {
     const markers: IffMarker[] = [];
 
     if (this.activeSettings.mode === 'ctf') {
@@ -5279,6 +5395,7 @@ export class GameEngine {
           screenX: proj.x,
           screenY: proj.y,
           kind: a.team === 'crimson_talon' ? 'crimson' : 'azure',
+          speaking: speakingActorIds ? speakingActorIds.has(a.id) : false,
         });
       }
     }
@@ -5901,6 +6018,34 @@ export class GameEngine {
     const mortarArcHint = this.computeMortarArcHint();
     const minimap = this.buildMinimapSnapshot();
     const piloted = this.findActivePilotedTurret();
+    const voiceHud =
+      this.mode === 'multiplayer'
+        ? this.voiceChat.getHudSnapshot(
+            formatKeyCode(this.keybinds.pushToTalk),
+            formatKeyCode(this.keybinds.voiceMute)
+          )
+        : null;
+    const speakingActorIds = new Set<string>();
+    const voiceRosterByActor = new Map<
+      string,
+      { clientId: string; speaking: boolean; mutedByLocal: boolean }
+    >();
+    if (voiceHud) {
+      for (let i = 0; i < voiceHud.activeSpeakers.length; i++) {
+        const sp = voiceHud.activeSpeakers[i];
+        if (sp.actorId) speakingActorIds.add(sp.actorId);
+      }
+      for (let i = 0; i < voiceHud.roster.length; i++) {
+        const r = voiceHud.roster[i];
+        if (r.actorId) {
+          voiceRosterByActor.set(r.actorId, {
+            clientId: r.clientId,
+            speaking: r.speaking,
+            mutedByLocal: r.mutedByLocal,
+          });
+        }
+      }
+    }
 
     return {
       speedMs,
@@ -5984,27 +6129,34 @@ export class GameEngine {
           : null;
       })(),
       feed: this.feed,
-      iffMarkers: this.buildIffMarkers(),
+      iffMarkers: this.buildIffMarkers(speakingActorIds),
       scoreboardVisible: this.scoreboardVisible || this.gamepadScoreboardHeld,
-      scoreboard: this.actors.map((a) => ({
-        id: a.id,
-        name: a.name,
-        team: a.team,
-        score: Math.round(a.score ?? 0),
-        kills: a.kills,
-        deaths: a.deaths,
-        caps: a.caps,
-        bluePlates: a.bluePlates ?? 0,
-        topSpeedMs: Math.round((a.topSpeedMs ?? 0) * 10) / 10,
-        isPlayer: a.id === this.localPlayerId,
-        controller: a.controller,
-        pingMs:
-          this.mode === 'multiplayer' && a.controller === 'human'
-            ? a.id === this.localPlayerId
-              ? localPing
-              : (this.pingByActorId.get(a.id) ?? 0)
-            : undefined,
-      })),
+      scoreboard: this.actors.map((a) => {
+        const vRow = voiceRosterByActor.get(a.id);
+        const isLocal = a.id === this.localPlayerId;
+        return {
+          id: a.id,
+          name: a.name,
+          team: a.team,
+          score: Math.round(a.score ?? 0),
+          kills: a.kills,
+          deaths: a.deaths,
+          caps: a.caps,
+          bluePlates: a.bluePlates ?? 0,
+          topSpeedMs: Math.round((a.topSpeedMs ?? 0) * 10) / 10,
+          isPlayer: isLocal,
+          controller: a.controller,
+          pingMs:
+            this.mode === 'multiplayer' && a.controller === 'human'
+              ? isLocal
+                ? localPing
+                : (this.pingByActorId.get(a.id) ?? 0)
+              : undefined,
+          voiceClientId: vRow?.clientId,
+          voiceSpeaking: isLocal ? Boolean(voiceHud?.transmitting) : Boolean(vRow?.speaking),
+          voiceMutedByLocal: Boolean(vRow?.mutedByLocal),
+        };
+      }),
       commsOpen: this.commsOpen,
       muted: this.sound.isMuted(),
       carryingEnemyFlag,
@@ -6013,6 +6165,7 @@ export class GameEngine {
       gamepadGlyphs: this.gamepad.getStatus().glyphStyle,
       touchControlsActive: this.touchControlsActive,
       activeComm: this.voice.getActiveCommState(),
+      voice: voiceHud,
       mapId: this.activeMap.id,
       mapName: this.activeMap.name,
       mode: this.activeSettings.mode,

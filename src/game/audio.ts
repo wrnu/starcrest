@@ -24,8 +24,18 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   sfxVolume: 0.9,
   ambientVolume: 0.65,
   musicVolume: 0.45,
+  voiceVolume: 0.9,
   spatialMode: 'hrtf',
 };
+
+export interface VoicePeerAudioChain {
+  setGain(v: number): void;
+  setRadioFilter(on: boolean): void;
+  setSpatial(on: boolean, pos?: Vec3 | null): void;
+  updatePosition(pos: Vec3 | null): void;
+  getLevel(): number;
+  dispose(): void;
+}
 
 export interface VoiceSlotMeta {
   active: boolean;
@@ -327,7 +337,12 @@ export class SoundEngine {
   private ambientBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
   private radioBus: GainNode | null = null;
+  private voiceChatBus: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private voiceChatActive = false;
+  private voiceDeafened = false;
+  private liveVoiceDuckActive = false;
+  private readonly voicePeerChains = new Set<{ panner: PannerNode; dispose(): void }>();
   private activeVoiceSource: AudioBufferSourceNode | null = null;
   private activeVoiceNodes: AudioNode[] = [];
   private reverbSend: GainNode | null = null;
@@ -730,6 +745,8 @@ export class SoundEngine {
     this.ambientBus = ctx.createGain();
     this.uiBus = ctx.createGain();
     this.radioBus = ctx.createGain();
+    this.voiceChatBus = ctx.createGain();
+    this.voiceChatBus.gain.value = this.voiceDeafened ? 0 : clamp(this.settings.voiceVolume ?? 0.9, 0, 1);
     this.musicGain = ctx.createGain();
     this.musicGain.gain.value = clamp(this.settings.musicVolume, 0, 1);
     this.musicLoopGain = ctx.createGain();
@@ -746,6 +763,7 @@ export class SoundEngine {
     this.ambientBus.connect(this.masterBus);
     this.uiBus.connect(this.masterBus);
     this.radioBus.connect(this.masterBus);
+    this.voiceChatBus.connect(this.masterBus);
     this.musicLoopGain.connect(this.musicGain);
     this.musicGain.connect(this.masterBus);
     this.reverbSend.connect(this.reverbNode);
@@ -950,25 +968,41 @@ export class SoundEngine {
     if (!this.ctx || !this.masterBus || !this.sfxBus || !this.ambientBus || !this.uiBus) return;
     const now = this.ctx.currentTime;
     const musicAudibleWhilePaused = this.musicState === 'menu' || this.musicStingActive;
-    const masterSilenced = this.muted || this.hidden || (this.paused && !musicAudibleWhilePaused);
+    const voiceAudibleWhilePaused = this.voiceChatActive && !this.voiceDeafened;
+    const masterSilenced =
+      this.muted || this.hidden || (this.paused && !musicAudibleWhilePaused && !voiceAudibleWhilePaused);
     const masterTarget = masterSilenced ? 0 : clamp(this.settings.masterVolume, 0, 1) * 0.85;
     const gameplayMul = this.paused ? 0 : 1;
-    const sfxVol = clamp(this.settings.sfxVolume, 0, 1) * gameplayMul;
+    const duckSfx = this.liveVoiceDuckActive ? 0.84 : 1.0;
+    const duckAmbient = this.liveVoiceDuckActive ? 0.66 : 1.0;
+    const duckMusic = this.liveVoiceDuckActive ? 0.66 : 1.0;
+    const duckTc = this.liveVoiceDuckActive ? 0.06 : 0.28;
+    const sfxVol = clamp(this.settings.sfxVolume, 0, 1) * gameplayMul * duckSfx;
     const ambientVol =
-      clamp(this.settings.ambientVolume, 0, 1) * (this.activeVoiceSource ? 0.75 : 1.0) * gameplayMul;
-    const musicVol = clamp(this.settings.musicVolume, 0, 1);
+      clamp(this.settings.ambientVolume, 0, 1) *
+      (this.activeVoiceSource ? 0.75 : 1.0) *
+      duckAmbient *
+      gameplayMul;
+    const musicVol = clamp(this.settings.musicVolume, 0, 1) * duckMusic;
+    const voiceVol =
+      this.muted || this.hidden || this.voiceDeafened
+        ? 0
+        : clamp(this.settings.voiceVolume ?? 0.9, 0, 1);
 
     this.masterBus.gain.setTargetAtTime(masterTarget, now, masterSilenced ? 0.04 : 0.02);
-    this.sfxBus.gain.setTargetAtTime(sfxVol, now, 0.02);
+    this.sfxBus.gain.setTargetAtTime(sfxVol, now, duckTc);
     if (this.radioBus) {
-      this.radioBus.gain.setTargetAtTime(sfxVol, now, 0.02);
+      this.radioBus.gain.setTargetAtTime(sfxVol, now, 0.04);
+    }
+    if (this.voiceChatBus) {
+      this.voiceChatBus.gain.setTargetAtTime(voiceVol, now, 0.025);
     }
     this.ambientBus.gain.cancelScheduledValues?.(now);
-    this.ambientBus.gain.setTargetAtTime(ambientVol, now, 0.02);
-    this.uiBus.gain.setTargetAtTime(sfxVol * 0.92, now, 0.02);
+    this.ambientBus.gain.setTargetAtTime(ambientVol, now, duckTc);
+    this.uiBus.gain.setTargetAtTime(clamp(this.settings.sfxVolume, 0, 1) * gameplayMul * 0.92, now, 0.02);
     if (this.musicGain) {
       const musicActive = !this.muted && !this.hidden && (!this.paused || musicAudibleWhilePaused);
-      this.musicGain.gain.setTargetAtTime(musicActive ? musicVol : 0, now, 0.06);
+      this.musicGain.gain.setTargetAtTime(musicActive ? musicVol : 0, now, duckTc);
     }
   }
 
@@ -978,6 +1012,7 @@ export class SoundEngine {
       sfxVolume: clamp(partial.sfxVolume ?? this.settings.sfxVolume, 0, 1),
       ambientVolume: clamp(partial.ambientVolume ?? this.settings.ambientVolume, 0, 1),
       musicVolume: clamp(partial.musicVolume ?? this.settings.musicVolume, 0, 1),
+      voiceVolume: clamp(partial.voiceVolume ?? this.settings.voiceVolume ?? 0.9, 0, 1),
       spatialMode: partial.spatialMode ?? this.settings.spatialMode,
     };
     if (this.ctx) {
@@ -988,8 +1023,221 @@ export class SoundEngine {
       for (let i = 0; i < this.projLoops.length; i++) this.projLoops[i].panner.panningModel = model;
       for (let i = 0; i < this.botLoops.length; i++) this.botLoops[i].panner.panningModel = model;
       for (let i = 0; i < this.beaconLoops.length; i++) this.beaconLoops[i].panner.panningModel = model;
+      for (const chain of this.voicePeerChains) chain.panner.panningModel = model;
     }
     this.applyBusVolumes();
+  }
+
+  getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  getVoiceChatBus(): GainNode | null {
+    return this.voiceChatBus;
+  }
+
+  setVoiceChatActive(active: boolean): void {
+    if (this.voiceChatActive === active) return;
+    this.voiceChatActive = active;
+    this.applyBusVolumes();
+  }
+
+  setVoiceDeafened(deafened: boolean): void {
+    if (this.voiceDeafened === deafened) return;
+    this.voiceDeafened = deafened;
+    this.applyBusVolumes();
+  }
+
+  setLiveVoiceDucking(active: boolean): void {
+    if (this.liveVoiceDuckActive === active) return;
+    this.liveVoiceDuckActive = active;
+    this.applyBusVolumes();
+  }
+
+  playRadioSquelch(transmitStart: boolean): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.muted || this.hidden || this.voiceDeafened) return;
+    const dest = this.voiceChatBus ?? this.uiBus;
+    if (!dest) return;
+    try {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(transmitStart ? 1180 : 960, now);
+      osc.frequency.exponentialRampToValueAtTime(transmitStart ? 1480 : 720, now + 0.032);
+      const peak = transmitStart ? 0.07 : 0.055;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.038);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  createVoicePeerNodes(
+    stream: MediaStream,
+    opts: { radioFilter: boolean; spatial: boolean; gain: number }
+  ): VoicePeerAudioChain | null {
+    if (!this.ctx || !this.voiceChatBus) return null;
+    const ctx = this.ctx;
+    const bus = this.voiceChatBus;
+    let source: MediaStreamAudioSourceNode;
+    try {
+      source = ctx.createMediaStreamSource(stream);
+    } catch {
+      return null;
+    }
+
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.value = opts.radioFilter ? 240 : 10;
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 2400;
+    presence.Q.value = 1.1;
+    presence.gain.value = opts.radioFilter ? 3.0 : 0;
+
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = opts.radioFilter ? 4600 : 20000;
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.45;
+    const timeBuf = new Float32Array(analyser.fftSize);
+
+    const peerGain = ctx.createGain();
+    peerGain.gain.value = clamp(opts.gain, 0, 2);
+
+    const panner = this.createPanner(ctx, 6, 55, 1.4);
+    panner.distanceModel = 'inverse';
+
+    source.connect(hpf);
+    hpf.connect(presence);
+    presence.connect(lpf);
+    lpf.connect(analyser);
+    analyser.connect(peerGain);
+
+    let spatialConnected = false;
+    let disposed = false;
+    const applyRouting = (spatial: boolean): void => {
+      if (disposed) return;
+      try {
+        peerGain.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        panner.disconnect();
+      } catch {
+        // ignore
+      }
+      if (spatial) {
+        peerGain.connect(panner);
+        panner.connect(bus);
+        spatialConnected = true;
+      } else {
+        peerGain.connect(bus);
+        spatialConnected = false;
+      }
+    };
+    applyRouting(opts.spatial);
+
+    const handle: VoicePeerAudioChain = {
+      setGain(v: number): void {
+        if (disposed) return;
+        peerGain.gain.setTargetAtTime(clamp(v, 0, 2), ctx.currentTime, 0.02);
+      },
+      setRadioFilter(on: boolean): void {
+        if (disposed) return;
+        const now = ctx.currentTime;
+        hpf.frequency.setTargetAtTime(on ? 240 : 10, now, 0.02);
+        presence.gain.setTargetAtTime(on ? 3.0 : 0, now, 0.02);
+        lpf.frequency.setTargetAtTime(on ? 4600 : 20000, now, 0.02);
+      },
+      setSpatial(on: boolean, pos?: Vec3 | null): void {
+        if (disposed) return;
+        if (on !== spatialConnected) {
+          applyRouting(on);
+        }
+        if (on && pos) {
+          handle.updatePosition(pos);
+        }
+      },
+      updatePosition(pos: Vec3 | null): void {
+        if (disposed || !pos || !spatialConnected) return;
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) return;
+        const now = ctx.currentTime;
+        if (panner.positionX) {
+          panner.positionX.setValueAtTime(pos.x, now);
+          panner.positionY.setValueAtTime(pos.y, now);
+          panner.positionZ.setValueAtTime(pos.z, now);
+        } else {
+          panner.setPosition(pos.x, pos.y, pos.z);
+        }
+      },
+      getLevel(): number {
+        if (disposed) return 0;
+        try {
+          analyser.getFloatTimeDomainData(timeBuf);
+          let sumSq = 0;
+          for (let i = 0; i < timeBuf.length; i++) {
+            sumSq += timeBuf[i] * timeBuf[i];
+          }
+          const rms = Math.sqrt(sumSq / timeBuf.length);
+          return clamp(rms * 2.8, 0, 1);
+        } catch {
+          return 0;
+        }
+      },
+      dispose(): void {
+        if (disposed) return;
+        disposed = true;
+        try {
+          source.disconnect();
+          hpf.disconnect();
+          presence.disconnect();
+          lpf.disconnect();
+          analyser.disconnect();
+          peerGain.disconnect();
+          panner.disconnect();
+        } catch {
+          // ignore
+        }
+      },
+    };
+
+    const tracked = {
+      panner,
+      dispose: () => {
+        this.voicePeerChains.delete(tracked);
+        handle.dispose();
+      },
+    };
+    this.voicePeerChains.add(tracked);
+
+    return {
+      setGain: handle.setGain,
+      setRadioFilter: handle.setRadioFilter,
+      setSpatial: handle.setSpatial,
+      updatePosition: handle.updatePosition,
+      getLevel: handle.getLevel,
+      dispose: tracked.dispose,
+    };
   }
 
   getSettings(): AudioSettings {
@@ -2355,6 +2603,14 @@ export class SoundEngine {
       }
       this.oneShotPool[i].active = false;
     }
+
+    for (const chain of [...this.voicePeerChains]) {
+      chain.dispose();
+    }
+    this.voicePeerChains.clear();
+    this.voiceChatBus = null;
+    this.voiceChatActive = false;
+    this.liveVoiceDuckActive = false;
 
     this.rawSfxBuffers.clear();
     this.inflightRawFetches.clear();

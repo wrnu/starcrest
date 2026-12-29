@@ -30,10 +30,43 @@ import type {
   TurretKind,
   Vec3,
   VehicleKind,
+  VoiceChannelMode,
+  VoiceIceServerConfig,
+  VoicePeerInfo,
+  VoiceSignalPayload,
   WeaponId,
 } from '../game/types';
 
 export const PROTOCOL_VERSION = 5;
+
+export const VOICE_SDP_MAX_CHARS = 16384;
+export const VOICE_ICE_MAX_CHARS = 2048;
+export const VOICE_CLIENT_ID_MAX_CHARS = 64;
+
+export interface VoiceAccessPeer {
+  clientId: string;
+  team: Team | 'spectator';
+  enabled: boolean;
+  channel: VoiceChannelMode;
+}
+
+export function isVoiceChannelMode(v: unknown): v is VoiceChannelMode {
+  return v === 'team' || v === 'all' || v === 'proximity';
+}
+
+export function canPeerHearVoice(
+  speaker: VoiceAccessPeer,
+  listener: VoiceAccessPeer,
+  mode: GameModeId
+): boolean {
+  if (!speaker.enabled || !listener.enabled) return false;
+  if (speaker.clientId === listener.clientId) return false;
+  const isFfa = mode === 'dm' || mode === 'rabbit';
+  if (isFfa || speaker.channel === 'all' || speaker.channel === 'proximity') {
+    return true;
+  }
+  return speaker.team === listener.team;
+}
 
 export const PACKET_CLIENT_INPUT = 0x01;
 export const PACKET_SERVER_SNAPSHOT = 0x02;
@@ -338,10 +371,12 @@ export type ClientControlMessage =
   | { type: 'k_out' }
   | { type: 'chat'; scope: 'all' | 'team'; text: string }
   | { type: 'spectate_toggle'; spectate: boolean }
+  | { type: 'voice_state'; enabled: boolean; channel: VoiceChannelMode; speaking: boolean; muted: boolean }
+  | { type: 'voice_signal'; targetClientId: string; signal: VoiceSignalPayload }
   | { type: 'ping'; clientTimeMs: number };
 
 export type ServerControlMessage =
-  | { type: 'welcome'; protocolVersion: number; clientId: string; serverTimeMs: number }
+  | { type: 'welcome'; protocolVersion: number; clientId: string; serverTimeMs: number; iceServers?: VoiceIceServerConfig[] }
   | { type: 'room_list'; rooms: RoomSummary[] }
   | {
       type: 'room_joined';
@@ -366,6 +401,8 @@ export type ServerControlMessage =
     }
   | { type: 'match_summary'; summary: MatchSummaryPayload }
   | { type: 'map_vote_state'; vote: MapVoteState }
+  | { type: 'voice_peers'; peers: VoicePeerInfo[] }
+  | { type: 'voice_signal'; fromClientId: string; signal: VoiceSignalPayload }
   | { type: 'pong'; clientTimeMs: number; serverTimeMs: number }
   | { type: 'error'; code: string; message: string };
 
@@ -1501,8 +1538,10 @@ const VALID_ORDERS = new Set<string>([
   'waypoint',
 ]);
 
+const VOICE_CLIENT_ID_RE = /^[A-Za-z0-9_-]+$/;
+
 export function parseClientControlMessage(raw: string): ClientControlMessage | null {
-  if (raw.length > 4096) return null;
+  if (raw.length > 32768) return null;
   let obj: unknown;
   try {
     obj = JSON.parse(raw);
@@ -1513,6 +1552,7 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
   const rec = obj as Record<string, unknown>;
   const type = rec.type;
   if (typeof type !== 'string') return null;
+  if (type !== 'voice_signal' && raw.length > 4096) return null;
 
   switch (type) {
     case 'hello': {
@@ -1667,6 +1707,84 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
     }
     case 'spectate_toggle':
       return { type: 'spectate_toggle', spectate: Boolean(rec.spectate) };
+    case 'voice_state': {
+      if (!isVoiceChannelMode(rec.channel)) return null;
+      return {
+        type: 'voice_state',
+        enabled: Boolean(rec.enabled),
+        channel: rec.channel,
+        speaking: Boolean(rec.speaking),
+        muted: Boolean(rec.muted),
+      };
+    }
+    case 'voice_signal': {
+      if (
+        typeof rec.targetClientId !== 'string' ||
+        rec.targetClientId.length === 0 ||
+        rec.targetClientId.length > VOICE_CLIENT_ID_MAX_CHARS ||
+        !VOICE_CLIENT_ID_RE.test(rec.targetClientId)
+      ) {
+        return null;
+      }
+      if (!rec.signal || typeof rec.signal !== 'object') return null;
+      const sig = rec.signal as Record<string, unknown>;
+      if (sig.kind === 'offer' || sig.kind === 'answer') {
+        if (
+          typeof sig.sdp !== 'string' ||
+          sig.sdp.length < 4 ||
+          sig.sdp.length > VOICE_SDP_MAX_CHARS ||
+          !sig.sdp.startsWith('v=0')
+        ) {
+          return null;
+        }
+        return {
+          type: 'voice_signal',
+          targetClientId: rec.targetClientId,
+          signal: { kind: sig.kind, sdp: sig.sdp },
+        };
+      }
+      if (sig.kind === 'ice') {
+        if (typeof sig.candidate !== 'string' || sig.candidate.length > VOICE_ICE_MAX_CHARS) {
+          return null;
+        }
+        let sdpMid: string | null | undefined = undefined;
+        if (sig.sdpMid !== undefined) {
+          if (sig.sdpMid === null) {
+            sdpMid = null;
+          } else if (typeof sig.sdpMid === 'string' && sig.sdpMid.length <= 64) {
+            sdpMid = sig.sdpMid;
+          } else {
+            return null;
+          }
+        }
+        let sdpMLineIndex: number | null | undefined = undefined;
+        if (sig.sdpMLineIndex !== undefined) {
+          if (sig.sdpMLineIndex === null) {
+            sdpMLineIndex = null;
+          } else if (
+            typeof sig.sdpMLineIndex === 'number' &&
+            Number.isInteger(sig.sdpMLineIndex) &&
+            sig.sdpMLineIndex >= 0 &&
+            sig.sdpMLineIndex <= 16
+          ) {
+            sdpMLineIndex = sig.sdpMLineIndex;
+          } else {
+            return null;
+          }
+        }
+        return {
+          type: 'voice_signal',
+          targetClientId: rec.targetClientId,
+          signal: {
+            kind: 'ice',
+            candidate: sig.candidate,
+            ...(sdpMid !== undefined ? { sdpMid } : {}),
+            ...(sdpMLineIndex !== undefined ? { sdpMLineIndex } : {}),
+          },
+        };
+      }
+      return null;
+    }
     case 'ping': {
       const t =
         typeof rec.clientTimeMs === 'number' && Number.isFinite(rec.clientTimeMs)
@@ -1691,6 +1809,8 @@ export function isServerControlMessage(raw: unknown): raw is ServerControlMessag
     t === 'chat' ||
     t === 'match_summary' ||
     t === 'map_vote_state' ||
+    t === 'voice_peers' ||
+    t === 'voice_signal' ||
     t === 'pong' ||
     t === 'error'
   );

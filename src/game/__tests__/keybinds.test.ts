@@ -13,8 +13,8 @@ import {
 } from '../keybinds';
 
 describe('Keybind Remapping & Persistence (STARCREST-081)', () => {
-  it('defines all 28 keybind actions with default bindings and labels', () => {
-    expect(KEYBIND_ORDER.length).toBe(28);
+  it('defines all 30 keybind actions with default bindings and labels', () => {
+    expect(KEYBIND_ORDER.length).toBe(30);
     for (const action of KEYBIND_ORDER) {
       expect(typeof DEFAULT_KEYBINDS[action]).toBe('string');
       expect(DEFAULT_KEYBINDS[action].length).toBeGreaterThan(0);
@@ -22,6 +22,10 @@ describe('Keybind Remapping & Persistence (STARCREST-081)', () => {
     }
     // Tap-to-Ski canon default: Space for jumpSki
     expect(DEFAULT_KEYBINDS.jumpSki).toBe('Space');
+    // Live Voice Comms defaults (STARCREST-132)
+    expect(DEFAULT_KEYBINDS.pushToTalk).toBe('AltLeft');
+    expect(DEFAULT_KEYBINDS.voiceMute).toBe('KeyN');
+    expect(new Set(Object.values(DEFAULT_KEYBINDS)).size).toBe(30);
   });
 
   it('conflict-swaps bindings cleanly without leaving any action unbound and rejects reserved keys', () => {
@@ -46,6 +50,7 @@ describe('Keybind Remapping & Persistence (STARCREST-081)', () => {
     expect(formatKeyCode('Digit4')).toBe('4');
     expect(formatKeyCode('Space')).toBe('SPACE');
     expect(formatKeyCode('ShiftLeft')).toBe('L-SHIFT');
+    expect(formatKeyCode('AltLeft')).toBe('L-ALT');
 
     const recovered = sanitizeKeybinds({ moveForward: 'Escape', passFlag: 12345, jetpack: 'KeyU' });
     expect(recovered.moveForward).toBe('KeyW');

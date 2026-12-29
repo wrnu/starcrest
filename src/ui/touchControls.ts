@@ -43,6 +43,7 @@ export interface TouchInputFrame {
   pausePressed: boolean;
   terminalPressed: boolean;
   passFlagPressed: boolean;
+  voicePttHeld: boolean;
 }
 
 export interface TouchHudState {
@@ -59,6 +60,8 @@ export interface TouchHudState {
   showTerminalPill: boolean;
   carryingEnemyFlag: boolean;
   commsOpen: boolean;
+  showVoicePtt?: boolean;
+  voiceTransmitting?: boolean;
 }
 
 const STICK_MAX_RADIUS = 46;
@@ -186,6 +189,7 @@ export class TouchControlsOverlay {
   private readonly radioBtn: HTMLButtonElement;
   private readonly camBtn: HTMLButtonElement;
   private readonly camLabelEl: HTMLSpanElement;
+  private readonly micBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly termPillBtn: HTMLButtonElement;
   private readonly passFlagPillBtn: HTMLButtonElement;
@@ -204,6 +208,7 @@ export class TouchControlsOverlay {
   private fireLastX = 0;
   private fireLastY = 0;
   private jetPointerId: number | null = null;
+  private micPointerId: number | null = null;
 
   private moveForward = 0;
   private moveRight = 0;
@@ -211,6 +216,7 @@ export class TouchControlsOverlay {
   private pendingLookDy = 0;
   private fireHeld = false;
   private jetHeld = false;
+  private voicePttHeld = false;
   private activeSinceLastConsume = false;
 
   private jumpPressed = false;
@@ -311,6 +317,7 @@ export class TouchControlsOverlay {
     this.cmdBtn.appendChild(this.cmdLabelEl);
 
     this.radioBtn = this.makeBtn('tc-util-btn', 'RADIO', 'radio');
+    this.micBtn = this.makeBtn('tc-util-btn tc-util-mic hidden', 'MIC', 'mic');
 
     this.camBtn = this.makeBtn('tc-util-btn', '', 'cam');
     this.camLabelEl = document.createElement('span');
@@ -326,6 +333,7 @@ export class TouchControlsOverlay {
       this.bcnBtn,
       this.cmdBtn,
       this.radioBtn,
+      this.micBtn,
       this.camBtn,
       this.pauseBtn
     );
@@ -649,6 +657,33 @@ export class TouchControlsOverlay {
     this.bindTapButton(this.passFlagPillBtn, () => {
       this.passFlagPressed = true;
     });
+
+    // 7. MP Hold-to-Talk MIC button (STARCREST-132)
+    this.micBtn.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.micPointerId = e.pointerId;
+      this.voicePttHeld = true;
+      this.activeSinceLastConsume = true;
+      this.micBtn.classList.add('pressed');
+      try {
+        this.micBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic events
+      }
+    });
+    const endMic = (e: PointerEvent) => {
+      if (this.micPointerId !== null && e.pointerId !== this.micPointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.micPointerId = null;
+      this.voicePttHeld = false;
+      this.micBtn.classList.remove('pressed');
+    };
+    this.micBtn.addEventListener('pointerup', endMic);
+    this.micBtn.addEventListener('pointercancel', endMic);
+    this.micBtn.addEventListener('lostpointercapture', endMic);
   }
 
   private resetStickVisual(): void {
@@ -666,16 +701,19 @@ export class TouchControlsOverlay {
     if (this.lookPointerId !== null) this.safeRelease(this.lookZone, this.lookPointerId);
     if (this.firePointerId !== null) this.safeRelease(this.fireBtn, this.firePointerId);
     if (this.jetPointerId !== null) this.safeRelease(this.jetBtn, this.jetPointerId);
+    if (this.micPointerId !== null) this.safeRelease(this.micBtn, this.micPointerId);
 
     this.resetStickVisual();
     this.lookPointerId = null;
     this.firePointerId = null;
     this.jetPointerId = null;
+    this.micPointerId = null;
     this.pendingLookDx = 0;
     this.pendingLookDy = 0;
     this.fireHeld = false;
     this.jetHeld = false;
     this.skiHeld = false;
+    this.voicePttHeld = false;
     this.activeSinceLastConsume = false;
 
     this.jumpPressed = false;
@@ -696,6 +734,7 @@ export class TouchControlsOverlay {
     this.fireBtn.classList.remove('pressed');
     this.jetBtn.classList.remove('pressed');
     this.skiBtn.classList.remove('pressed');
+    this.micBtn.classList.remove('pressed');
   }
 
   setVisible(visible: boolean): void {
@@ -727,7 +766,7 @@ export class TouchControlsOverlay {
   }
 
   updateState(state: TouchHudState): void {
-    const sig = `${state.pack}|${state.packActive ? 1 : 0}|${state.beltGrenades}|${state.repairKits}|${state.repairKitActive ? 1 : 0}|${state.mines}|${state.beacons}|${state.zoomLevel}|${state.cameraMode}|${state.pilotingTurret ? 1 : 0}|${state.showTerminalPill ? 1 : 0}|${state.carryingEnemyFlag ? 1 : 0}|${state.commsOpen ? 1 : 0}`;
+    const sig = `${state.pack}|${state.packActive ? 1 : 0}|${state.beltGrenades}|${state.repairKits}|${state.repairKitActive ? 1 : 0}|${state.mines}|${state.beacons}|${state.zoomLevel}|${state.cameraMode}|${state.pilotingTurret ? 1 : 0}|${state.showTerminalPill ? 1 : 0}|${state.carryingEnemyFlag ? 1 : 0}|${state.commsOpen ? 1 : 0}|${state.showVoicePtt ? 1 : 0}|${state.voiceTransmitting ? 1 : 0}`;
     if (sig === this.lastStateSig) return;
     this.lastStateSig = sig;
 
@@ -746,6 +785,8 @@ export class TouchControlsOverlay {
     this.camLabelEl.textContent = state.cameraMode.toUpperCase();
     this.termPillBtn.classList.toggle('visible', state.showTerminalPill);
     this.passFlagPillBtn.classList.toggle('visible', state.carryingEnemyFlag);
+    this.micBtn.classList.toggle('hidden', !state.showVoicePtt);
+    this.micBtn.classList.toggle('active', Boolean(state.voiceTransmitting));
   }
 
   consumeFrame(settings: ControllerSettings, zoomLevel: number): TouchInputFrame {
@@ -789,6 +830,7 @@ export class TouchControlsOverlay {
       pausePressed: this.pausePressed,
       terminalPressed: this.terminalPressed,
       passFlagPressed: this.passFlagPressed,
+      voicePttHeld: this.voicePttHeld,
     };
 
     this.activeSinceLastConsume = false;

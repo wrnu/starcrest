@@ -19,6 +19,8 @@ export type KeyAction =
   | 'quickComms'
   | 'chatAll'
   | 'chatTeam'
+  | 'pushToTalk'
+  | 'voiceMute'
   | 'respawn'
   | 'scoreboard'
   | 'mute'
@@ -61,6 +63,8 @@ export const DEFAULT_KEYBINDS: Readonly<KeybindMap> = {
   quickComms: 'KeyV',
   chatAll: 'KeyT',
   chatTeam: 'KeyY',
+  pushToTalk: 'AltLeft',
+  voiceMute: 'KeyN',
   respawn: 'KeyK',
   scoreboard: 'Tab',
   mute: 'KeyM',
@@ -92,6 +96,8 @@ export const KEYBIND_ORDER: readonly KeyAction[] = [
   'quickComms',
   'chatAll',
   'chatTeam',
+  'pushToTalk',
+  'voiceMute',
   'respawn',
   'scoreboard',
   'mute',
@@ -123,6 +129,8 @@ export const KEYBIND_LABELS: Record<KeyAction, string> = {
   quickComms: 'Quick Comms (VGS)',
   chatAll: 'All Chat',
   chatTeam: 'Team Chat',
+  pushToTalk: 'Push-to-Talk (Voice)',
+  voiceMute: 'Toggle Mic Mute',
   respawn: 'Respawn / Restart Run',
   scoreboard: 'Scoreboard',
   mute: 'Mute Audio',

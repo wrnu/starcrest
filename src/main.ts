@@ -35,9 +35,14 @@ import type {
   RoomSummary,
   SpatialAudioMode,
   TouchControlsMode,
+  VoiceChannelMode,
+  VoiceInputMode,
+  VoiceMicState,
+  VoiceSettings,
 } from './game/types';
 import { GameWorld } from './game/world';
 import { NetClient } from './net/client';
+import { loadStoredVoiceSettings, saveVoiceSettings, sanitizeVoiceSettings } from './net/voiceChat';
 import { sanitizeCallsign, sanitizeRoomCode, sanitizeRoomName } from './net/protocol';
 
 const AUDIO_STORAGE_KEY = 'starcrest_audio_v1';
@@ -257,6 +262,33 @@ const pauseMusic = document.getElementById('pause-music') as HTMLInputElement | 
 const startMusicVal = document.getElementById('start-music-val') as HTMLElement | null;
 const pauseMusicVal = document.getElementById('pause-music-val') as HTMLElement | null;
 
+const startVoice = document.getElementById('start-voice') as HTMLInputElement | null;
+const pauseVoice = document.getElementById('pause-voice') as HTMLInputElement | null;
+const startVoiceVal = document.getElementById('start-voice-val') as HTMLElement | null;
+const pauseVoiceVal = document.getElementById('pause-voice-val') as HTMLElement | null;
+
+// Live Voice Comms DOM refs (STARCREST-133)
+const mpVoiceEnabled = document.getElementById('mp-voice-enabled') as HTMLInputElement | null;
+const mpVoiceRadio = document.getElementById('mp-voice-radio') as HTMLInputElement | null;
+const mpVoiceDeafen = document.getElementById('mp-voice-deafen') as HTMLInputElement | null;
+const mpVoiceMode = document.getElementById('mp-voice-mode') as HTMLSelectElement | null;
+const mpVoiceChannel = document.getElementById('mp-voice-channel') as HTMLSelectElement | null;
+const mpVoiceDevice = document.getElementById('mp-voice-device') as HTMLSelectElement | null;
+const mpVoiceEnableMicBtn = document.getElementById('mp-voice-enable-mic') as HTMLButtonElement | null;
+const mpVoiceMicStatus = document.getElementById('mp-voice-mic-status') as HTMLElement | null;
+
+const pauseMpVoicePanel = document.getElementById('pause-mp-voice-panel') as HTMLElement | null;
+const pauseVoiceEnabled = document.getElementById('pause-voice-enabled') as HTMLInputElement | null;
+const pauseVoiceRadio = document.getElementById('pause-voice-radio') as HTMLInputElement | null;
+const pauseVoiceDeafen = document.getElementById('pause-voice-deafen') as HTMLInputElement | null;
+const pauseVoiceMode = document.getElementById('pause-voice-mode') as HTMLSelectElement | null;
+const pauseVoiceChannel = document.getElementById('pause-voice-channel') as HTMLSelectElement | null;
+const pauseVoiceDevice = document.getElementById('pause-voice-device') as HTMLSelectElement | null;
+const pauseVoiceEnableMicBtn = document.getElementById('pause-voice-enable-mic') as HTMLButtonElement | null;
+const pauseVoiceMicStatus = document.getElementById('pause-voice-mic-status') as HTMLElement | null;
+const pauseVoiceMeterFill = document.getElementById('pause-voice-meter-fill') as HTMLElement | null;
+const pauseVoiceRosterEl = document.getElementById('pause-voice-roster') as HTMLElement | null;
+
 const startSpatial = document.getElementById('start-spatial') as HTMLSelectElement;
 const pauseSpatial = document.getElementById('pause-spatial') as HTMLSelectElement;
 
@@ -303,6 +335,10 @@ function loadStoredAudioSettings(): AudioSettings {
         typeof parsed.musicVolume === 'number' && Number.isFinite(parsed.musicVolume)
           ? Math.max(0, Math.min(1, parsed.musicVolume))
           : DEFAULT_AUDIO_SETTINGS.musicVolume,
+      voiceVolume:
+        typeof parsed.voiceVolume === 'number' && Number.isFinite(parsed.voiceVolume)
+          ? Math.max(0, Math.min(1, parsed.voiceVolume))
+          : (DEFAULT_AUDIO_SETTINGS.voiceVolume ?? 0.9),
       spatialMode: parsed.spatialMode === 'stereo' ? 'stereo' : 'hrtf',
     };
   } catch {
@@ -615,7 +651,11 @@ function updatePauseOverlayForMode(): void {
   pauseOfflineActions.classList.toggle('hidden', isMp);
   pauseMpActions.classList.toggle('hidden', !isMp);
   pauseMpBar.classList.toggle('hidden', !isMp);
+  pauseMpVoicePanel?.classList.toggle('hidden', !isMp);
   pauseMpToast.textContent = '';
+  if (isMp) {
+    refreshPauseVoicePanel();
+  }
 
   const specLabel = engine?.isSpectating() ? 'REJOIN TEAM' : 'SPECTATE';
   soloSpectateToggleBtn.textContent = specLabel;
@@ -785,11 +825,155 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
     pauseMusicVal.textContent = `${muPct}%`;
   }
 
+  const vPct = String(Math.round((currentAudio.voiceVolume ?? 0.9) * 100));
+  if (startVoice && pauseVoice) {
+    startVoice.value = vPct;
+    pauseVoice.value = vPct;
+  }
+  if (startVoiceVal && pauseVoiceVal) {
+    startVoiceVal.textContent = `${vPct}%`;
+    pauseVoiceVal.textContent = `${vPct}%`;
+  }
+
   startSpatial.value = currentAudio.spatialMode;
   pauseSpatial.value = currentAudio.spatialMode;
 
   if (persist) saveAudioSettings(currentAudio);
   engine?.setAudioSettings(currentAudio);
+}
+
+let currentVoiceSettings: VoiceSettings = loadStoredVoiceSettings();
+let pauseVoicePollTimer: number | null = null;
+let lastPauseVoiceRosterSig = '';
+
+function formatMicStatePill(state: VoiceMicState, enabled: boolean, deafened: boolean): string {
+  if (!enabled) return 'VOICE OFF';
+  if (deafened) return 'DEAFENED';
+  switch (state) {
+    case 'ready': return 'MIC READY';
+    case 'requesting': return 'REQUESTING...';
+    case 'denied': return 'MIC DENIED';
+    case 'no_device': return 'NO MIC';
+    case 'insecure_context': return 'HTTPS REQ';
+    case 'unsupported': return 'LISTEN ONLY';
+    default: return 'LISTEN READY';
+  }
+}
+
+function syncVoiceSettings(partial: Partial<VoiceSettings>, persist = true): void {
+  currentVoiceSettings = sanitizeVoiceSettings({ ...currentVoiceSettings, ...partial });
+  if (mpVoiceEnabled) mpVoiceEnabled.checked = currentVoiceSettings.enabled;
+  if (pauseVoiceEnabled) pauseVoiceEnabled.checked = currentVoiceSettings.enabled;
+  if (mpVoiceRadio) mpVoiceRadio.checked = currentVoiceSettings.radioFilter;
+  if (pauseVoiceRadio) pauseVoiceRadio.checked = currentVoiceSettings.radioFilter;
+  if (mpVoiceDeafen) mpVoiceDeafen.checked = currentVoiceSettings.deafened;
+  if (pauseVoiceDeafen) pauseVoiceDeafen.checked = currentVoiceSettings.deafened;
+  if (mpVoiceMode) mpVoiceMode.value = currentVoiceSettings.inputMode;
+  if (pauseVoiceMode) pauseVoiceMode.value = currentVoiceSettings.inputMode;
+  if (mpVoiceChannel) mpVoiceChannel.value = currentVoiceSettings.channel;
+  if (pauseVoiceChannel) pauseVoiceChannel.value = currentVoiceSettings.channel;
+  if (mpVoiceDevice) mpVoiceDevice.value = currentVoiceSettings.inputDeviceId;
+  if (pauseVoiceDevice) pauseVoiceDevice.value = currentVoiceSettings.inputDeviceId;
+  if (persist) saveVoiceSettings(currentVoiceSettings);
+  engine?.setVoiceSettings(currentVoiceSettings);
+  const state = engine?.getVoiceHudState()?.micState ?? 'idle';
+  const pill = formatMicStatePill(state, currentVoiceSettings.enabled, currentVoiceSettings.deafened);
+  if (mpVoiceMicStatus) mpVoiceMicStatus.textContent = pill;
+  if (pauseVoiceMicStatus) pauseVoiceMicStatus.textContent = pill;
+}
+
+async function populateVoiceDevices(): Promise<void> {
+  const devices = engine
+    ? await engine.enumerateVoiceDevices()
+    : typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices
+      ? (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'audioinput')
+      : [];
+  const selects = [mpVoiceDevice, pauseVoiceDevice].filter((s): s is HTMLSelectElement => Boolean(s));
+  for (const sel of selects) {
+    const frag = document.createDocumentFragment();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = 'Default Microphone';
+    frag.appendChild(defOpt);
+    for (let i = 0; i < devices.length; i++) {
+      const d = devices[i];
+      if (!d.deviceId) continue;
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Microphone ${i + 1}`;
+      frag.appendChild(opt);
+    }
+    sel.replaceChildren(frag);
+    sel.value = currentVoiceSettings.inputDeviceId;
+  }
+}
+
+function refreshPauseVoicePanel(): void {
+  if (!engine || engine.getMode() !== 'multiplayer') return;
+  const vHud = engine.getVoiceHudState();
+  if (!vHud) return;
+  const pill = formatMicStatePill(vHud.micState, vHud.enabled, vHud.deafened);
+  if (pauseVoiceMicStatus) pauseVoiceMicStatus.textContent = pill;
+  if (mpVoiceMicStatus) mpVoiceMicStatus.textContent = pill;
+  if (pauseVoiceMeterFill) {
+    const pct = Math.min(100, Math.max(0, Math.round(vHud.localLevel * 100)));
+    pauseVoiceMeterFill.style.width = `${pct}%`;
+    pauseVoiceMeterFill.classList.toggle('tx', vHud.transmitting);
+  }
+  if (!pauseVoiceRosterEl) return;
+  let sig = '';
+  for (let i = 0; i < vHud.roster.length; i++) {
+    const r = vHud.roster[i];
+    sig += `${r.clientId}:${r.callsign}:${r.team}:${r.speaking ? 1 : 0}:${r.mutedByLocal ? 1 : 0}:${r.connected ? 1 : 0};`;
+  }
+  if (sig === lastPauseVoiceRosterSig) return;
+  lastPauseVoiceRosterSig = sig;
+
+  const frag = document.createDocumentFragment();
+  if (vHud.roster.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'pause-voice-empty';
+    empty.textContent = 'No other human players in room.';
+    frag.appendChild(empty);
+  } else {
+    for (let i = 0; i < vHud.roster.length; i++) {
+      const r = vHud.roster[i];
+      const row = document.createElement('div');
+      row.className = `pause-voice-row ${r.team === 'crimson_talon' ? 'crimson' : r.team === 'azure_spire' ? 'azure' : 'spec'}`;
+      const dot = document.createElement('span');
+      dot.className = r.speaking ? 'voice-dot speaking' : r.connected ? 'voice-dot connected' : 'voice-dot';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'pause-voice-name';
+      nameEl.textContent = r.callsign;
+      const chEl = document.createElement('span');
+      chEl.className = 'pause-voice-ch';
+      chEl.textContent = r.channel === 'proximity' ? 'PROX' : r.channel.toUpperCase();
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = r.mutedByLocal ? 'mini-btn voice-mute-btn muted' : 'mini-btn voice-mute-btn';
+      btn.textContent = r.mutedByLocal ? 'UNMUTE' : 'MUTE';
+      btn.addEventListener('click', () => {
+        engine?.togglePeerVoiceMute(r.clientId);
+        lastPauseVoiceRosterSig = '';
+        refreshPauseVoicePanel();
+      });
+      row.append(dot, nameEl, chEl, btn);
+      frag.appendChild(row);
+    }
+  }
+  pauseVoiceRosterEl.replaceChildren(frag);
+}
+
+function setPauseVoicePolling(active: boolean): void {
+  if (pauseVoicePollTimer !== null) {
+    window.clearInterval(pauseVoicePollTimer);
+    pauseVoicePollTimer = null;
+  }
+  if (active && engine?.getMode() === 'multiplayer') {
+    lastPauseVoiceRosterSig = '';
+    refreshPauseVoicePanel();
+    pauseVoicePollTimer = window.setInterval(refreshPauseVoicePanel, 120);
+  }
 }
 
 let currentVisorEnabled = loadStoredVisor();
@@ -1020,6 +1204,7 @@ function syncLeadIndicator(enabled: boolean, persist = true): void {
 // Initialize audio sliders, lead caret toggle, visor, and tabs immediately
 syncQuality(currentQuality, false);
 syncAudio(currentAudio, false);
+syncVoiceSettings(currentVoiceSettings, false);
 syncLeadIndicator(currentLeadIndicator, false);
 syncVisor(currentVisorEnabled, false);
 syncController(currentController, false);
@@ -1184,6 +1369,38 @@ startMusic?.addEventListener('input', () =>
 pauseMusic?.addEventListener('input', () =>
   syncAudio({ musicVolume: Number(pauseMusic.value) / 100 })
 );
+startVoice?.addEventListener('input', () =>
+  syncAudio({ voiceVolume: Number(startVoice.value) / 100 })
+);
+pauseVoice?.addEventListener('input', () =>
+  syncAudio({ voiceVolume: Number(pauseVoice.value) / 100 })
+);
+
+mpVoiceEnabled?.addEventListener('change', () => syncVoiceSettings({ enabled: mpVoiceEnabled.checked }));
+pauseVoiceEnabled?.addEventListener('change', () => syncVoiceSettings({ enabled: pauseVoiceEnabled.checked }));
+mpVoiceRadio?.addEventListener('change', () => syncVoiceSettings({ radioFilter: mpVoiceRadio.checked }));
+pauseVoiceRadio?.addEventListener('change', () => syncVoiceSettings({ radioFilter: pauseVoiceRadio.checked }));
+mpVoiceDeafen?.addEventListener('change', () => syncVoiceSettings({ deafened: mpVoiceDeafen.checked }));
+pauseVoiceDeafen?.addEventListener('change', () => syncVoiceSettings({ deafened: pauseVoiceDeafen.checked }));
+mpVoiceMode?.addEventListener('change', () => syncVoiceSettings({ inputMode: mpVoiceMode.value as VoiceInputMode }));
+pauseVoiceMode?.addEventListener('change', () => syncVoiceSettings({ inputMode: pauseVoiceMode.value as VoiceInputMode }));
+mpVoiceChannel?.addEventListener('change', () => syncVoiceSettings({ channel: mpVoiceChannel.value as VoiceChannelMode }));
+pauseVoiceChannel?.addEventListener('change', () => syncVoiceSettings({ channel: pauseVoiceChannel.value as VoiceChannelMode }));
+mpVoiceDevice?.addEventListener('change', () => syncVoiceSettings({ inputDeviceId: mpVoiceDevice.value }));
+pauseVoiceDevice?.addEventListener('change', () => syncVoiceSettings({ inputDeviceId: pauseVoiceDevice.value }));
+
+const handleEnableMicClick = async (): Promise<void> => {
+  if (!engine) return;
+  const st = await engine.requestVoiceMic();
+  const pill = formatMicStatePill(st, currentVoiceSettings.enabled, currentVoiceSettings.deafened);
+  if (mpVoiceMicStatus) mpVoiceMicStatus.textContent = pill;
+  if (pauseVoiceMicStatus) pauseVoiceMicStatus.textContent = pill;
+  if (st === 'ready') {
+    await populateVoiceDevices();
+  }
+};
+mpVoiceEnableMicBtn?.addEventListener('click', () => void handleEnableMicClick());
+pauseVoiceEnableMicBtn?.addEventListener('click', () => void handleEnableMicClick());
 startSpatial.addEventListener('change', () =>
   syncAudio({ spatialMode: startSpatial.value as SpatialAudioMode })
 );
@@ -1343,9 +1560,11 @@ void loadGameAssets(renderer, (pct) => {
       if (!started || matchEnded) return;
       if (paused) updatePauseOverlayForMode();
       pauseOverlay.classList.toggle('visible', paused);
+      setPauseVoicePolling(paused);
     },
     onMatchEnd: (winner, summary, rematchCountdownSec, payload) => {
       matchEnded = true;
+      setPauseVoicePolling(false);
       pauseOverlay.classList.remove('visible');
       endTitle.textContent = winner;
       endSummary.textContent = summary;
@@ -1389,6 +1608,7 @@ void loadGameAssets(renderer, (pct) => {
       }
     },
     onLeaveMultiplayer: () => {
+      setPauseVoicePolling(false);
       started = false;
       matchEnded = false;
     },
@@ -1400,6 +1620,8 @@ void loadGameAssets(renderer, (pct) => {
   engine.setFov(currentFov);
   engine.setQuality(currentQuality);
   engine.setAudioSettings(currentAudio);
+  engine.setVoiceSettings(currentVoiceSettings);
+  void populateVoiceDevices();
   engine.setLeadIndicatorEnabled(currentLeadIndicator);
   engine.setVisorEnabled(currentVisorEnabled);
   engine.setKeybinds(currentKeybinds);
