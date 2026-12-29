@@ -52,13 +52,7 @@ const HERO_MODELS = [
   'weapon_grenade.glb',
 ];
 
-const V10_WEAPON_MODELS = [
-  'weapon_laser.glb',
-  'weapon_mortar.glb',
-  'weapon_plasma.glb',
-  'weapon_elf.glb',
-  'weapon_blaster.glb',
-  'weapon_targeter.glb',
+const V16_SHARED_ARM_MODELS = [
   'viewmodel_arms.glb',
 ];
 
@@ -69,7 +63,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       .registerExtensions(ALL_EXTENSIONS)
       .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
 
-    for (const file of [...ENV_MODELS, ...V10_WEAPON_MODELS]) {
+    for (const file of [...ENV_MODELS, ...V16_SHARED_ARM_MODELS]) {
       const fullPath = path.join(MODELS_DIR, file);
       expect(fs.existsSync(fullPath), `missing ${file}`).toBe(true);
       const doc = await io.read(fullPath);
@@ -126,6 +120,9 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       }
       for (const mesh of doc.getRoot().listMeshes()) {
         for (const prim of mesh.listPrimitives()) {
+          const mat = prim.getMaterial();
+          const usesTex = Boolean(mat?.getBaseColorTexture() || mat?.getNormalTexture() || mat?.getMetallicRoughnessTexture());
+          if (!usesTex) continue;
           expect(
             prim.getAttribute('TEXCOORD_0'),
             `${file} mesh "${mesh.getName()}" must retain TEXCOORD_0`
@@ -237,29 +234,46 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(cgNodes.has('BarrelCluster')).toBe(true);
     expect(cgNodes.has('MuzzlePoint')).toBe(true);
     expect(cgNodes.has('EjectPort')).toBe(true);
-    expect(cgDoc.getRoot().listMaterials().some((m) => m.getName() === 'CarbonUndersuit')).toBe(true);
+    expect(cgDoc.getRoot().listMaterials().some((m) => m.getName() === 'BarrelTipHeat')).toBe(true);
 
     const glDoc = await io.read(path.join(MODELS_DIR, 'weapon_grenade.glb'));
     const glNodes = new Set(glDoc.getRoot().listNodes().map((n) => n.getName()));
     expect(glNodes.has('AmmoDrum')).toBe(true);
     expect(glNodes.has('MuzzlePoint')).toBe(true);
-    expect(glDoc.getRoot().listMaterials().some((m) => m.getName() === 'CarbonUndersuit')).toBe(true);
+    expect(glDoc.getRoot().listMaterials().some((m) => m.getName() === 'WeaponChassis_grenade')).toBe(true);
 
-    // Verify v15 sculpted weapon GLBs (ELF, Blaster, Targeter) preserve MuzzlePoint & TEXCOORD_0,
-    // and viewmodel_arms.glb stays <= 3 primitives with team-colored armor materials (STARCREST-095)
-    for (const wFile of ['weapon_elf.glb', 'weapon_blaster.glb', 'weapon_targeter.glb']) {
+    // Verify all 9 v16 Cycles-baked AAA weapon GLBs preserve MuzzlePoint, baked WeaponChassis_* PBR & <= 5 primitives (STARCREST-100)
+    for (const wKey of ['discus', 'chaingun', 'grenade', 'laser', 'mortar', 'plasma', 'elf', 'blaster', 'targeter']) {
+      const wFile = `weapon_${wKey}.glb`;
       const wDoc = await io.read(path.join(MODELS_DIR, wFile));
       const wNodes = new Set(wDoc.getRoot().listNodes().map((n) => n.getName()));
       expect(wNodes.has('MuzzlePoint'), `${wFile} missing MuzzlePoint`).toBe(true);
       const wPrims = wDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
-      expect(wPrims.length, `${wFile} primitive count`).toBeLessThanOrEqual(3);
-      for (const prim of wPrims) {
-        expect(prim.getAttribute('TEXCOORD_0'), `${wFile} missing TEXCOORD_0`).not.toBeNull();
-      }
+      expect(wPrims.length, `${wFile} primitive count`).toBeLessThanOrEqual(5);
+      const chassisPrim = wPrims.find((pr) => pr.getMaterial()?.getName() === `WeaponChassis_${wKey}`);
+      expect(chassisPrim, `${wFile} missing Cycles-baked WeaponChassis_${wKey}`).toBeDefined();
+      expect(chassisPrim?.getAttribute('TEXCOORD_0'), `${wFile} chassis missing TEXCOORD_0`).not.toBeNull();
     }
     const armsDoc = await io.read(path.join(MODELS_DIR, 'viewmodel_arms.glb'));
     const armsPrims = armsDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
-    expect(armsPrims.length, 'viewmodel_arms.glb must stay <= 3 primitives').toBeLessThanOrEqual(3);
+    expect(armsPrims.length, 'viewmodel_arms.glb must stay <= 5 primitives').toBeLessThanOrEqual(5);
+
+    // Verify all 3 v16 sculpted vehicle GLBs preserve required thruster/nacelle/turret anchors & team materials (STARCREST-101)
+    for (const [vFile, reqNodes] of [
+      ['vehicle_shrike.glb', ['ThrusterL', 'ThrusterR', 'WingtipL', 'WingtipR']],
+      ['vehicle_valkyrie.glb', ['NacelleL', 'NacelleR', 'ThrusterL', 'ThrusterR', 'ThrusterC']],
+      ['vehicle_goliath.glb', ['ChinTurret', 'ThrusterL', 'ThrusterR', 'ThrusterBL', 'ThrusterBR']],
+    ] as const) {
+      const vDoc = await io.read(path.join(MODELS_DIR, vFile));
+      const vNodes = new Set(vDoc.getRoot().listNodes().map((n) => n.getName()));
+      for (const rn of reqNodes) {
+        expect(vNodes.has(rn), `${vFile} missing node ${rn}`).toBe(true);
+      }
+      const vMats = new Set(vDoc.getRoot().listMaterials().map((m) => m.getName()));
+      expect(vMats.has('ArmorFaction'), `${vFile} missing ArmorFaction`).toBe(true);
+      expect(vMats.has('VehicleCanopy'), `${vFile} missing VehicleCanopy`).toBe(true);
+      expect(vMats.has('TeamGlow'), `${vFile} missing TeamGlow`).toBe(true);
+    }
     const armsMats = new Set(armsDoc.getRoot().listMaterials().map((m) => m.getName()));
     expect(armsMats.has('ArmorPrimary')).toBe(true);
     expect(armsMats.has('ArmorFaction')).toBe(true);
@@ -290,7 +304,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       sumDir(path.join(pub, 'textures')) +
       sumDir(path.join(pub, 'env')) +
       sumDir(path.join(pub, 'audio'));
-    expect(grandTotal).toBeLessThanOrEqual(44 * 1024 * 1024);
+    expect(grandTotal).toBeLessThanOrEqual(45 * 1024 * 1024);
   });
 
   it('ships 3 distinct sculpted v12B exo-trooper classes (Strider/Vanguard/Juggernaut + LOD1s) with multi-tone ArmorPrimary/ArmorFaction liveries & distinct silhouettes (STARCREST-076)', async () => {

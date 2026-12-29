@@ -762,8 +762,15 @@ export function createPhotorealisticTerrainMaterial(
           colRock = sampleTriplanarArray(uAlbedoArray, vWorldPos, dWPdx, dWPdy, tWorldN, 0.115, 0.028, tDistBlend, tCamDist, 1.0).rgb * uTintRock;
           // Geological sedimentary strata bands on non-snow canyon monoliths & sandstone mesas
           if (uBiomeSnowWeight < 0.5) {
-            float strata = 0.88 + 0.14 * sin(tY * 0.42 + windDrift * 0.25) + 0.06 * cos(tY * 1.05 - windDrift * 0.15);
+            // Crisp multi-frequency geological sedimentary cliff strata for Skybridge basalt & Sunscorch sandstone mesas
+            float strataWarp = windDrift * 0.28 + sin(tXZ.x * 0.015 - tXZ.y * 0.012) * 1.4;
+            float bandBroad = sin(tY * 0.46 + strataWarp);
+            float bandFine = cos(tY * 1.38 - strataWarp * 0.5);
+            float ledgeStep = smoothstep(-0.35, 0.55, bandBroad);
+            float strata = 0.78 + 0.28 * ledgeStep + 0.09 * bandFine;
             colRock *= strata;
+            // Subtle warm ochre/terracotta mineral banding on Sunscorch mesas vs cool slate bands in Skybridge
+            colRock *= mix(vec3(0.94, 0.96, 1.02), vec3(1.08, 0.96, 0.86), clamp(ledgeStep * (1.0 - uBiomeSnowWeight), 0.0, 1.0));
           }
         }
         if (wMeadow > 0.005) {
@@ -773,10 +780,15 @@ export function createPhotorealisticTerrainMaterial(
           colConcrete = textureGrad(uAlbedoArray, vec3(tXZ * 0.16, 3.0), dXZdx * 0.16, dXZdy * 0.16).rgb;
           vec2 baseCenter = dSouth < dNorth ? vec2(0.0, uBaseZ) : vec2(0.0, -uBaseZ);
           vec2 relBase = tXZ - baseCenter;
-          // 4m architectural expansion slab seams with darkened joint filler
-          vec2 slabGrid = abs(fract(relBase * 0.25) - 0.5);
-          float jointLine = smoothstep(0.472, 0.498, max(slabGrid.x, slabGrid.y));
-          colConcrete *= (1.0 - jointLine * 0.34);
+          // 6m modular brutalist tactical concrete slab joints + recessed drainage seams + secondary 3m bevel score
+          vec2 slabGrid6 = abs(fract(relBase / 6.0) - 0.5);
+          float jointMajor = smoothstep(0.478, 0.498, max(slabGrid6.x, slabGrid6.y));
+          vec2 slabGrid3 = abs(fract(relBase / 3.0) - 0.5);
+          float jointMinor = smoothstep(0.488, 0.499, max(slabGrid3.x, slabGrid3.y));
+          // Subtle per-slab concrete pour tonal variation (eliminates flat parking-lot uniformity!)
+          vec2 slabCell = floor(relBase / 6.0);
+          float slabShade = 0.90 + 0.16 * fract(sin(dot(slabCell, vec2(127.1, 311.7))) * 43758.5453);
+          colConcrete *= slabShade * (1.0 - jointMajor * 0.44 - jointMinor * 0.16);
           // Multi-ring tactical landing-pad markings (outer amber hazard band + inner ring)
           float outerRing = smoothstep(uBaseFlatRadius - 2.9, uBaseFlatRadius - 2.4, dBase)
                           * (1.0 - smoothstep(uBaseFlatRadius - 1.1, uBaseFlatRadius - 0.6, dBase));
@@ -794,9 +806,11 @@ export function createPhotorealisticTerrainMaterial(
           // Weathered boot/ski skid streaks + drifted alpine snow rim
           float skidNoise = sin(relBase.x * 1.4 + sin(relBase.y * 0.6)) * cos(relBase.y * 1.1);
           colConcrete *= (0.94 + 0.06 * skidNoise);
-          float rimDrift = smoothstep(uBaseFlatRadius - 5.5, uBaseFlatRadius + 2.8, dBase + apronDriftNoise * 1.4);
-          vec3 rimCol = mix(vec3(0.42, 0.40, 0.38) * uTintRock, vec3(0.83, 0.89, 0.96) * uTintSnow, uBiomeSnowWeight);
-          colConcrete = mix(colConcrete, rimCol, rimDrift * 0.52);
+          // Strong organic snow / basalt / desert sand drift incursion around outer base apron perimeter
+          float driftDetail = sin(relBase.x * 0.38 + cos(relBase.y * 0.31) * 1.6) * 2.2;
+          float rimDrift = smoothstep(uBaseFlatRadius - 8.5, uBaseFlatRadius + 2.5, dBase + apronDriftNoise * 1.8 + driftDetail);
+          vec3 rimCol = mix(vec3(0.46, 0.42, 0.36) * uTintGrass, vec3(0.84, 0.90, 0.97) * uTintSnow, uBiomeSnowWeight);
+          colConcrete = mix(colConcrete, rimCol, rimDrift * 0.78);
         }
 
         vec3 blendedAlbedo = colSnow * wSnow + colRock * wRock + colMeadow * wMeadow + colConcrete * wConcrete;

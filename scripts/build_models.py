@@ -1222,20 +1222,31 @@ def build_repair_pad():
 # ---------------------------------------------------------------------------
 
 def build_flag_pole():
+    """AAA ceremonial fluted titanium Flag Lance with octagonal socket, stabilizing fins & glowing collar."""
     reset_scene()
     p = get_base_palette()
     root = make_empty("FlagPoleRoot", (0, 0, 0))
 
     bm = bmesh.new()
-    bm_cyl(bm, 0.26, 0.16, 0.30, segs=8, center=(0, 0, 0.15))
-    bm_cyl(bm, 0.060, 0.036, 4.15, segs=12, center=(0, 0, 2.22))
-    for rz in (1.4, 2.8, 4.12):
-        bm_cyl(bm, 0.088, 0.088, 0.14, segs=12, center=(0, 0, rz))
-    finalize_mesh(bm, "FlagPoleMast", p["BaseTrimSheet"], trim_band=BAND_TRUSS, smooth=True, parent=root)
+    bm_cyl(bm, 0.42, 0.30, 0.24, segs=8, center=(0, 0, 0.12))
+    bm_cyl(bm, 0.24, 0.14, 0.26, segs=8, center=(0, 0, 0.34))
+    bm_cyl(bm, 0.068, 0.038, 4.18, segs=12, center=(0, 0, 2.24))
+    for rz in (0.75, 1.55, 2.45, 3.35, 4.10):
+        bm_cyl(bm, 0.095, 0.088, 0.13, segs=12, center=(0, 0, rz))
+    for k in range(4):
+        ang = k * math.pi * 0.5
+        bm_box(bm, 0.06, 0.22, 0.55, center=(math.cos(ang) * 0.16, math.sin(ang) * 0.16, 0.46), rot=(0, 0, ang))
+    finalize_mesh(bm, "FlagPoleMast", p["BaseTrimSheet"], bevel_width=0.015, trim_band=BAND_TRUSS, smooth=False, parent=root)
 
     bm = bmesh.new()
-    bm_cyl(bm, 0.10, 0.01, 0.38, segs=8, center=(0, 0, 4.38))
+    bm_cyl(bm, 0.12, 0.015, 0.46, segs=8, center=(0, 0, 4.44))
+    bm_cyl(bm, 0.18, 0.18, 0.07, segs=8, center=(0, 0, 0.52))
     finalize_mesh(bm, "FlagPoleFinial", p["TeamAccent"], smooth=False, parent=root)
+
+    bm = bmesh.new()
+    bm_cyl(bm, 0.27, 0.27, 0.055, segs=16, center=(0, 0, 0.26))
+    bm_cyl(bm, 0.082, 0.082, 0.08, segs=12, center=(0, 0, 4.18))
+    finalize_mesh(bm, "FlagPoleGlow", p["TeamBeacon"], smooth=False, parent=root)
 
     export_glb("flag_pole.glb")
 
@@ -1453,15 +1464,28 @@ def build_alpine_pine_variant(filename, is_lod1=False):
 # ---------------------------------------------------------------------------
 
 def build_high_poly_rock(name, seed, scale_xyz=(1.15, 0.95, 0.72)):
+    """Sculpts sharp, angular, faceted stratified cliff crags & stepped mesa monoliths (v16 STARCREST-104)."""
     rng = random.Random(seed)
     bm = bmesh.new()
-    bmesh.ops.create_icosphere(bm, subdivisions=5, radius=2.05)  # ~20,480 tris!
+    bmesh.ops.create_icosphere(bm, subdivisions=5, radius=2.10)
 
-    # Generate deterministic Voronoi cleavage planes & fracture directions
+    # Distinct angular silhouettes across variants:
+    # seed%3 == 0: towering jagged granite/basalt spire
+    # seed%3 == 1: broad flat-topped stratified sandstone/granite mesa outcrop
+    # seed%3 == 2: diagonal fractured cliff slab crag
+    variant = seed % 3
+    if variant == 0:
+        sx, sy, sz = 1.05, 0.92, 1.38
+    elif variant == 1:
+        sx, sy, sz = 1.62, 1.32, 0.88
+    else:
+        sx, sy, sz = 1.28, 0.88, 1.15
+
+    # Sharp fracture cleavage planes (high 0.88 flatten factor for crisp geological facets!)
     planes = []
-    for _ in range(14):
-        n = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.6, 1.0))).normalized()
-        d = rng.uniform(1.15, 1.95)
+    for _ in range(18):
+        n = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.35, 0.95))).normalized()
+        d = rng.uniform(1.05, 1.85)
         planes.append((n, d))
 
     phase1 = rng.uniform(0, 10)
@@ -1470,27 +1494,37 @@ def build_high_poly_rock(name, seed, scale_xyz=(1.15, 0.95, 0.72)):
 
     for v in bm.verts:
         p = v.co.copy()
-        # Macro anisotropic crag shape
-        p.x *= scale_xyz[0]
-        p.y *= scale_xyz[1]
-        p.z *= scale_xyz[2]
+        p.x *= sx
+        p.y *= sy
+        p.z *= sz
 
-        # Angular rock cleavage planes (flatten facets cleanly like real alpine granite!)
+        # Crisp flat-topped mesa plateau on variant 1
+        if variant == 1 and p.z > 0.95:
+            p.z = 0.95 + (p.z - 0.95) * 0.14
+
+        # Strong angular geological cleavage facets
         for pn, pd in planes:
             proj = p.dot(pn)
             if proj > pd:
-                p -= pn * (proj - pd) * 0.72
+                p -= pn * (proj - pd) * 0.88
 
-        # Multi-octave granite strata & ridged fractures
-        s1 = 0.16 * math.sin(p.z * 2.8 + p.x * 0.9 + phase1) * math.cos(p.y * 1.4 + phase2)
-        s2 = 0.08 * abs(math.sin(p.x * 3.7 - p.y * 2.9 + p.z * 1.8 + phase3))
-        s3 = 0.035 * math.sin(p.x * 9.5 + p.z * 7.2) * math.cos(p.y * 8.4 - p.x * 4.1)
+        # Terraced horizontal sedimentary strata ledges (reads dramatically in Sunscorch & Skybridge!)
+        strata_step = math.floor(p.z * 2.4 + 0.25 * math.sin(p.x * 0.8 + phase1)) / 2.4
+        p.z = p.z * 0.72 + strata_step * 0.28
+        ledge_in = 0.12 * math.sin(p.z * 4.8 + phase2)
+        radial_xy = Vector((p.x, p.y, 0.0))
+        if radial_xy.length > 0.15:
+            p += radial_xy.normalized() * ledge_in
+
+        # Sharp crystalline fracture micro-ridges
+        s2 = 0.075 * abs(math.sin(p.x * 3.4 - p.y * 2.8 + p.z * 1.9 + phase3))
+        s3 = 0.032 * math.sin(p.x * 8.8 + p.z * 6.4) * math.cos(p.y * 7.6 - p.x * 3.9)
         n_dir = p.normalized() if p.length > 1e-4 else Vector((0, 0, 1))
-        p += n_dir * (s1 - s2 + s3)
+        p += n_dir * (-s2 + s3)
 
-        # Natural grounded flat bottom skirt
-        if p.z < -0.52:
-            p.z = -0.52 + (p.z + 0.52) * 0.20
+        # Grounded broad base skirt so rocks anchor solidly into terrain slopes
+        if p.z < -0.50:
+            p.z = -0.50 + (p.z + 0.50) * 0.16
 
         v.co = p
 
@@ -1946,25 +1980,36 @@ def build_weapon_plasma():
 
 
 def build_inventory_terminal():
-    """Iconic sci-fi upright concave resupply bay joined into 2 draw calls (BaseTrimSheet + TerminalStatusGlow)."""
+    """AAA concave sci-fi Armory Resupply Bay — flared armor wings, holo gantry arch, cryo cells & standing pad (2 draw calls)."""
     reset_scene()
     root = make_empty("InventoryTerminalRoot", (0, 0, 0))
-    m_base = _make_v10_mat("BaseTrimSheet", (0.64, 0.68, 0.74), metallic=0.65, roughness=0.42)
-    m_glow = _make_v10_mat("TerminalStatusGlow", (0.20, 1.0, 0.62), metallic=0.1, roughness=0.12, emission=(0.20, 1.0, 0.62), emission_strength=2.8)
+    m_base = _make_v10_mat("BaseTrimSheet", (0.66, 0.70, 0.76), metallic=0.68, roughness=0.40)
+    m_glow = _make_v10_mat("TerminalStatusGlow", (0.16, 1.0, 0.58), metallic=0.1, roughness=0.12, emission=(0.16, 1.0, 0.58), emission_strength=3.0)
 
     body_parts = [
-        _v10_add_cyl("FloorPad", 2.35, 0.26, (0, 0, 0.13), m_base, verts=8, uv_scale=0.35),
-        _v10_add_cyl("InnerStep", 1.75, 0.14, (0, 0, 0.30), m_base, verts=8, uv_scale=0.45),
-        _v10_add_box("BackSpine", (2.1, 0.55, 3.6), (0, 1.35, 1.95), m_base, bevel=0.08, uv_scale=0.3),
-        _v10_add_box("TopArch", (3.2, 1.55, 0.45), (0, 0.85, 3.72), m_base, bevel=0.06, uv_scale=0.3),
+        # Stepped octagonal armored platform deck
+        _v10_add_cyl("FloorPadOuter", 2.48, 0.24, (0, 0, 0.12), m_base, verts=8, uv_scale=0.32),
+        _v10_add_cyl("FloorPadInner", 1.88, 0.14, (0, 0, 0.28), m_base, verts=8, uv_scale=0.40),
+        # Armored concave back bulkhead + angled diagnostic console desk
+        _v10_add_box("BackSpineCore", (2.25, 0.68, 3.72), (0, 1.42, 1.98), m_base, bevel=0.09, uv_scale=0.28),
+        _v10_add_box("BackArmorRibL", (0.44, 0.92, 3.60), (-1.12, 1.32, 1.94), m_base, bevel=0.06, uv_scale=0.32),
+        _v10_add_box("BackArmorRibR", (0.44, 0.92, 3.60), ( 1.12, 1.32, 1.94), m_base, bevel=0.06, uv_scale=0.32),
+        _v10_add_box("DiagConsole", (1.65, 0.58, 0.42), (0, 1.00, 1.32), m_base, rot=(0.45, 0, 0), bevel=0.05, uv_scale=0.40),
+        # Sculpted overhanging holographic gantry arch + dorsal comms fin
+        _v10_add_box("TopArchMain", (3.55, 1.72, 0.48), (0, 0.80, 3.82), m_base, bevel=0.08, uv_scale=0.28),
+        _v10_add_box("TopArchCrest", (2.20, 1.10, 0.34), (0, 0.95, 4.18), m_base, bevel=0.06, uv_scale=0.35),
     ]
     glow_parts = [
-        _v10_add_cyl("PadHaloRing", 1.88, 0.08, (0, 0, 0.28), m_glow, verts=16, uv_scale=0.5),
-        _v10_add_box("HoloProjector", (1.6, 0.35, 0.14), (0, 0.55, 3.45), m_glow, bevel=0.02, uv_scale=0.5),
+        _v10_add_cyl("PadHaloRing", 1.96, 0.08, (0, 0, 0.31), m_glow, verts=20, uv_scale=0.5),
+        _v10_add_box("HoloProjector", (1.75, 0.38, 0.14), (0, 0.48, 3.54), m_glow, bevel=0.02, uv_scale=0.5),
+        _v10_add_box("ConsoleScreen", (1.28, 0.08, 0.28), (0, 0.78, 1.48), m_glow, rot=(0.45, 0, 0), bevel=0.015, uv_scale=0.5),
     ]
     for side in (-1, 1):
-        body_parts.append(_v10_add_box(f"SidePylon_{side}", (0.62, 1.45, 3.35), (side * 1.45, 0.75, 1.82), m_base, rot=(0, 0, -side * 0.28), bevel=0.06, uv_scale=0.35))
-        glow_parts.append(_v10_add_box(f"StatusStrip_{side}", (0.12, 0.14, 2.75), (side * 1.12, 0.22, 1.75), m_glow, bevel=0.02, uv_scale=0.5))
+        # Flared angled side armor wing-pylons + cryo canisters + corner buttress feet
+        body_parts.append(_v10_add_box(f"SidePylon_{side}", (0.64, 1.56, 3.45), (side * 1.54, 0.74, 1.88), m_base, rot=(0, 0, -side * 0.28), bevel=0.07, uv_scale=0.32))
+        body_parts.append(_v10_add_box(f"PylonFoot_{side}", (0.86, 1.12, 0.55), (side * 1.66, 0.66, 0.38), m_base, rot=(0, 0, -side * 0.28), bevel=0.06, uv_scale=0.35))
+        body_parts.append(_v10_add_cyl(f"CryoCell_{side}", 0.22, 2.25, (side * 1.88, 1.05, 1.75), m_base, verts=12, uv_scale=0.45))
+        glow_parts.append(_v10_add_box(f"StatusStrip_{side}", (0.14, 0.14, 2.85), (side * 1.18, 0.18, 1.82), m_glow, bevel=0.02, uv_scale=0.5))
 
     _v10_join(body_parts, "TerminalChassis", root)
     _v10_join(glow_parts, "TerminalStatusGlowMesh", root)
@@ -1972,69 +2017,89 @@ def build_inventory_terminal():
 
 
 def build_base_generator():
-    """Armored cylindrical plasma reactor core joined into 3 draw calls (Chassis, Core, Spinning ContainmentRings)."""
+    """AAA Multi-Stage Plasma Fusion Reactor — octagonal pedestal, 4 arched containment buttresses, coolant pipes & tilted gimbal rings."""
     reset_scene()
     root = make_empty("BaseGeneratorRoot", (0, 0, 0))
-    m_base = _make_v10_mat("BaseTrimSheet", (0.58, 0.62, 0.68), metallic=0.70, roughness=0.42)
-    m_ti = _make_v10_mat("BrushedTitanium", (0.74, 0.78, 0.84), metallic=0.88, roughness=0.30)
-    m_core = _make_v10_mat("GeneratorCoreGlow", (0.28, 0.92, 1.0), metallic=0.1, roughness=0.10, emission=(0.28, 0.92, 1.0), emission_strength=3.2)
+    m_base = _make_v10_mat("BaseTrimSheet", (0.62, 0.66, 0.72), metallic=0.72, roughness=0.40)
+    m_ti = _make_v10_mat("BrushedTitanium", (0.76, 0.80, 0.86), metallic=0.88, roughness=0.28)
+    m_core = _make_v10_mat("GeneratorCoreGlow", (0.22, 0.94, 1.0), metallic=0.1, roughness=0.10, emission=(0.22, 0.94, 1.0), emission_strength=3.4)
 
     chassis_parts = [
-        _v10_add_cyl("GenPedestal", 2.35, 0.75, (0, 0, 0.375), m_base, verts=12, uv_scale=0.3),
-        _v10_add_cyl("GenCap", 2.05, 0.65, (0, 0, 4.35), m_base, verts=12, uv_scale=0.3),
-        _v10_add_cyl("GenSpire", 0.55, 1.15, (0, 0, 5.15), m_base, verts=12, uv_scale=0.4),
+        _v10_add_cyl("GenPedestalBase", 2.55, 0.56, (0, 0, 0.28), m_base, verts=8, uv_scale=0.28),
+        _v10_add_cyl("GenPedestalTier", 2.15, 0.36, (0, 0, 0.72), m_base, verts=8, uv_scale=0.32),
+        _v10_add_cyl("GenCapLower", 2.15, 0.42, (0, 0, 4.22), m_base, verts=8, uv_scale=0.30),
+        _v10_add_cyl("GenCapUpper", 1.65, 0.44, (0, 0, 4.62), m_base, verts=8, uv_scale=0.34),
+        _v10_add_cyl("GenCrownSpire", 0.52, 1.15, (0, 0, 5.25), m_ti, verts=12, uv_scale=0.45),
+    ]
+    core_parts = [
+        _v10_add_cyl("GeneratorCoreCyl", 0.86, 3.38, (0, 0, 2.48), m_core, verts=18, uv_scale=0.5),
     ]
     for i in range(4):
         ang = i * (math.pi / 2) + math.pi / 4
-        rx = math.cos(ang) * 1.85
-        ry = math.sin(ang) * 1.85
-        chassis_parts.append(_v10_add_box(f"SupportRib_{i}", (0.48, 0.78, 3.65), (rx, ry, 2.40), m_base, rot=(0, 0, ang), bevel=0.05, uv_scale=0.35))
+        ca, sa = math.cos(ang), math.sin(ang)
+        # Sculpted arched heavy containment ribs + cooling manifold pipes + glowing vertical conduits
+        chassis_parts.append(_v10_add_box(f"ButtressLower_{i}", (0.58, 0.92, 1.65), (ca * 1.98, sa * 1.98, 1.38), m_base, rot=(0, 0, ang), bevel=0.06, uv_scale=0.32))
+        chassis_parts.append(_v10_add_box(f"ButtressUpper_{i}", (0.48, 0.76, 1.85), (ca * 1.82, sa * 1.82, 3.15), m_base, rot=(0, 0, ang), bevel=0.05, uv_scale=0.34))
+        chassis_parts.append(_v10_add_cyl(f"CoolPipe_{i}", 0.15, 3.25, (ca * 2.26, sa * 2.26, 2.45), m_ti, verts=10, uv_scale=0.5))
+        core_parts.append(_v10_add_box(f"CoolantConduit_{i}", (0.14, 0.14, 2.85), (ca * 1.50, sa * 1.50, 2.48), m_core, rot=(0, 0, ang), bevel=0.02, uv_scale=0.5))
     _v10_join(chassis_parts, "GeneratorChassis", root)
+    _v10_join(core_parts, "GeneratorCore", root)
 
-    _v10_add_cyl("GeneratorCore", 0.92, 3.35, (0, 0, 2.40), m_core, root, verts=16, uv_scale=0.5)
-
-    ring_parts = [
-        _v10_add_cyl(f"MagRing_{idx}", 1.48, 0.24, (0, 0, 2.40 + dz), m_ti, verts=16, uv_scale=0.4)
-        for idx, dz in enumerate((-0.95, 0.0, 0.95))
-    ]
-    _v10_join(ring_parts, "ContainmentRings", root, pivot=(0.0, 0.0, 2.40))
+    # 3 dramatic angled magnetic containment gimbal rings spinning around the plasma core!
+    ring_parts = []
+    for idx, (dz, rx, ry) in enumerate(((-0.88, 0.24, 0.0), (0.0, -0.18, 0.22), (0.88, 0.20, -0.18))):
+        ring_parts.append(_v10_add_cyl(f"MagRing_{idx}", 1.48, 0.20, (0, 0, 2.48 + dz), m_ti, rot=(rx, ry, 0), verts=18, uv_scale=0.4))
+        for k in range(4):
+            a2 = k * math.pi * 0.5
+            ring_parts.append(_v10_add_box(f"FieldNode_{idx}_{k}", (0.28, 0.28, 0.30), (math.cos(a2) * 1.48, math.sin(a2) * 1.48, 2.48 + dz), m_base, rot=(rx, ry, a2), bevel=0.03, uv_scale=0.5))
+    _v10_join(ring_parts, "ContainmentRings", root, pivot=(0.0, 0.0, 2.48))
     export_glb("base_generator.glb")
 
 
 def build_base_turret():
-    """Articulated dual-barrel defense turret with TurretBase -> TurretYaw -> TurretBarrel (3 joined meshes)."""
+    """AAA Faceted Armored Sci-Fi Defense Turret (TurretBase -> TurretYaw -> TurretBarrel, exact pivots!)."""
     reset_scene()
     root = make_empty("BaseTurretRoot", (0, 0, 0))
-    m_base = _make_v10_mat("BaseTrimSheet", (0.58, 0.62, 0.68), metallic=0.72, roughness=0.40)
-    m_gun = _make_v10_mat("GunmetalBarrels", (0.24, 0.27, 0.31), metallic=0.86, roughness=0.36)
-    m_glow = _make_v10_mat("TurretSensorGlow", (1.0, 0.42, 0.25), metallic=0.1, roughness=0.12, emission=(1.0, 0.42, 0.25), emission_strength=3.0)
+    m_base = _make_v10_mat("BaseTrimSheet", (0.60, 0.64, 0.70), metallic=0.74, roughness=0.38)
+    m_gun = _make_v10_mat("GunmetalBarrels", (0.22, 0.25, 0.30), metallic=0.88, roughness=0.32)
+    m_glow = _make_v10_mat("TurretSensorGlow", (1.0, 0.36, 0.20), metallic=0.1, roughness=0.10, emission=(1.0, 0.36, 0.20), emission_strength=3.4)
 
     base_parts = [
-        _v10_add_cyl("MountRing", 1.35, 0.45, (0, 0, 0.225), m_base, verts=12, uv_scale=0.4),
-        _v10_add_cyl("SwivelCollar", 0.92, 0.48, (0, 0, 0.68), m_base, verts=12, uv_scale=0.5),
+        _v10_add_cyl("MountPlinth", 1.48, 0.38, (0, 0, 0.19), m_base, verts=8, uv_scale=0.35),
+        _v10_add_cyl("SwivelRing", 1.12, 0.32, (0, 0, 0.52), m_gun, verts=12, uv_scale=0.45),
+        _v10_add_cyl("SwivelCollar", 0.88, 0.38, (0, 0, 0.80), m_base, verts=12, uv_scale=0.50),
     ]
+    for k in range(4):
+        ang = k * math.pi * 0.5 + math.pi * 0.25
+        base_parts.append(_v10_add_box(f"BaseAnchor_{k}", (0.42, 0.58, 0.44), (math.cos(ang) * 1.24, math.sin(ang) * 1.24, 0.24), m_base, rot=(0, 0, ang), bevel=0.04, uv_scale=0.45))
     turret_base = _v10_join(base_parts, "TurretBase", root, pivot=(0.0, 0.0, 0.0))
 
     yaw_parts = [
-        _v10_add_box("TurretHousing", (1.35, 1.55, 0.82), (0, -0.08, 1.30), m_base, bevel=0.06, uv_scale=0.45),
-        _v10_add_box("TurretCheekL", (0.24, 1.15, 0.62), (-0.72, -0.05, 1.33), m_base, bevel=0.04, uv_scale=0.5),
-        _v10_add_box("TurretCheekR", (0.24, 1.15, 0.62), (0.72, -0.05, 1.33), m_base, bevel=0.04, uv_scale=0.5),
-        _v10_add_box("SensorEye", (0.46, 0.16, 0.24), (0, 0.72, 1.51), m_glow, bevel=0.02, uv_scale=0.6),
+        # Sloped faceted armored turret cupola + counterweight rear battery + rooftop radar fin
+        _v10_add_box("TurretCore", (1.42, 1.68, 0.86), (0, -0.08, 1.32), m_base, bevel=0.10, uv_scale=0.42),
+        _v10_add_box("TurretRoofArmor", (1.16, 1.35, 0.24), (0, -0.14, 1.78), m_base, rot=(0.08, 0, 0), bevel=0.06, uv_scale=0.45),
+        _v10_add_box("TurretRearPack", (1.06, 0.58, 0.68), (0, -1.04, 1.30), m_gun, bevel=0.05, uv_scale=0.50),
+        _v10_add_box("TurretSensorFin", (0.14, 0.68, 0.38), (0, -0.42, 2.02), m_base, rot=(-0.22, 0, 0), bevel=0.03, uv_scale=0.55),
+        # Twin angled outboard ammo-feed cheek pods
+        _v10_add_box("TurretCheekL", (0.34, 1.28, 0.66), (-0.82, -0.05, 1.34), m_base, rot=(0, 0.14, 0), bevel=0.05, uv_scale=0.48),
+        _v10_add_box("TurretCheekR", (0.34, 1.28, 0.66), ( 0.82, -0.05, 1.34), m_base, rot=(0, -0.14, 0), bevel=0.05, uv_scale=0.48),
+        # Recessed armored brow & glowing cyclops targeting optic
+        _v10_add_box("SensorBrow", (0.64, 0.28, 0.16), (0, 0.72, 1.70), m_gun, rot=(0.18, 0, 0), bevel=0.03, uv_scale=0.55),
+        _v10_add_box("SensorEye", (0.50, 0.16, 0.22), (0, 0.76, 1.54), m_glow, bevel=0.02, uv_scale=0.6),
     ]
     turret_yaw = _v10_join(yaw_parts, "TurretYaw", turret_base, pivot=(0.0, 0.0, 1.05))
 
     barrel_parts = [
-        _v10_add_box("BarrelCradle", (0.86, 0.75, 0.42), (0, 0.70, 1.29), m_gun, bevel=0.04, uv_scale=0.5),
+        _v10_add_box("BarrelCradle", (0.94, 0.86, 0.48), (0, 0.72, 1.29), m_gun, bevel=0.05, uv_scale=0.5),
+        _v10_add_box("BarrelRecoilBlock", (0.76, 0.42, 0.32), (0, 1.22, 1.29), m_base, bevel=0.04, uv_scale=0.5),
     ]
     for side in (-1, 1):
-        barrel_parts.append(_v10_add_cyl(f"BarrelTube_{side}", 0.11, 2.05, (side * 0.26, 1.67, 1.29), m_gun, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
-        barrel_parts.append(_v10_add_cyl(f"BarrelTip_{side}", 0.145, 0.24, (side * 0.26, 2.65, 1.29), m_gun, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
+        barrel_parts.append(_v10_add_cyl(f"BarrelJacket_{side}", 0.145, 0.95, (side * 0.28, 1.48, 1.29), m_base, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
+        barrel_parts.append(_v10_add_cyl(f"BarrelTube_{side}", 0.105, 2.15, (side * 0.28, 1.74, 1.29), m_gun, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
+        barrel_parts.append(_v10_add_cyl(f"BarrelBrake_{side}", 0.155, 0.28, (side * 0.28, 2.74, 1.29), m_gun, rot=(math.pi / 2, 0, 0), verts=14, uv_scale=0.6))
     turret_barrel = _v10_join(barrel_parts, "TurretBarrel", turret_yaw, pivot=(0.0, 0.35, 1.29))
-    # Shift barrel local position relative to turret_yaw pivot (0, 0, 1.05)
     turret_barrel.location = (0.0, 0.35, 0.24)
     export_glb("base_turret.glb")
-
-
 
 
 def build_weapon_elf():

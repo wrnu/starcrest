@@ -762,6 +762,14 @@ export class GameEngine {
         this.startOffline({ ...this.activeSettings, mapId });
         return { mapId: this.activeMap.id, name: this.activeMap.name };
       },
+      previewLobbyMap: (mapId: MapId) => {
+        this.previewLobbyMap(mapId);
+        return { mapId: this.activeMap.id, name: this.activeMap.name };
+      },
+      triggerWeaponInspect: () => {
+        this.world.triggerWeaponInspect();
+        return { inspecting: this.world.isInspectingWeapon() };
+      },
       setMode: (mode: GameModeId, extra?: Partial<MatchSettings>) => {
         this.startOffline({ ...this.activeSettings, ...extra, mode });
         return { mode: this.activeSettings.mode, mapId: this.activeMap.id };
@@ -2194,6 +2202,17 @@ export class GameEngine {
     this.pollControllers(0);
   };
 
+  private lobbyOrbitElapsed = 0;
+
+  previewLobbyMap(mapId: MapId): void {
+    if (this.running) return;
+    const map = getMapDefinition(mapId);
+    if (this.activeMap.id !== map.id) {
+      this.applyActiveMap(map);
+      this.world.updateLobbyOrbitCamera(this.lobbyOrbitElapsed);
+    }
+  }
+
   private readonly menuGamepadLoop = (now: number): void => {
     if (this.running) {
       this.menuGamepadRafId = 0;
@@ -2203,6 +2222,9 @@ export class GameEngine {
     const dt = this.menuGamepadLastMs > 0 ? clampDelta((now - this.menuGamepadLastMs) / 1000) : 1 / 60;
     this.menuGamepadLastMs = now;
     this.pollControllers(dt);
+    // Live cinematic 3D orbiting background vista behind the Lobby overlay!
+    this.lobbyOrbitElapsed += dt;
+    this.world.updateLobbyOrbitCamera(this.lobbyOrbitElapsed);
   };
 
   private startMenuGamepadLoop(): void {
@@ -2905,6 +2927,14 @@ export class GameEngine {
       if (e.code === kb.cameraToggle) {
         this.toggleCameraMode();
       }
+      if (e.code === kb.weaponInspect && !uiBlocked && this.player.alive && this.cameraMode === '1p' && this.player.vehicleId == null) {
+        if (this.world.isInspectingWeapon()) {
+          this.world.cancelWeaponInspect();
+        } else {
+          this.resetScopeZoom();
+          this.world.triggerWeaponInspect();
+        }
+      }
       if (e.code === kb.respawn && !uiBlocked && (this.player.alive || this.activeSettings.mode === 'time_trial')) {
         this.resetScopeZoom();
         if (this.mode === 'offline') {
@@ -2975,11 +3005,14 @@ export class GameEngine {
       }
       return;
     }
-    this.player.yaw -= e.movementX * scale;
+    const dYaw = e.movementX * scale;
+    const dPitch = e.movementY * scale;
+    this.player.yaw -= dYaw;
     this.player.pitch = Math.max(
       -Math.PI / 2 + 0.04,
-      Math.min(Math.PI / 2 - 0.04, this.player.pitch - e.movementY * scale)
+      Math.min(Math.PI / 2 - 0.04, this.player.pitch - dPitch)
     );
+    this.world.addViewmodelLookSway(dYaw, dPitch);
   };
 
   private readonly handleWheel = (e: WheelEvent): void => {
@@ -4615,7 +4648,8 @@ export class GameEngine {
       speedMs,
       this.player.alive,
       this.player.chaingunSpin,
-      this.localSpectating || effectiveThirdPerson || this.zoomLevel > 1 || Boolean(this.player.controlledTurretId) || (this.player.vehicleId != null && this.player.vehicleSeat === 0)
+      this.localSpectating || effectiveThirdPerson || this.zoomLevel > 1 || Boolean(this.player.controlledTurretId) || (this.player.vehicleId != null && this.player.vehicleSeat === 0),
+      carveRight
     );
 
     const renT0 = performance.now();
@@ -5652,6 +5686,7 @@ export class GameEngine {
         azure_spire: this.ctf.flags.azure_spire.status,
       },
       matchTimeRemaining: this.ctf.matchTimeRemaining,
+      weaponCooldown: this.player.weaponCooldown,
       hitmarkerTimer: this.hitmarkerTimer,
       hitmarkerAirshot: this.hitmarkerAirshot,
       killConfirmTimer: this.killConfirmTimer,

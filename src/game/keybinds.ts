@@ -14,6 +14,7 @@ export type KeyAction =
   | 'interact'
   | 'scope'
   | 'cameraToggle'
+  | 'weaponInspect'
   | 'commandCircuit'
   | 'quickComms'
   | 'chatAll'
@@ -55,6 +56,7 @@ export const DEFAULT_KEYBINDS: Readonly<KeybindMap> = {
   interact: 'KeyE',
   scope: 'KeyZ',
   cameraToggle: 'KeyC',
+  weaponInspect: 'KeyI',
   commandCircuit: 'KeyO',
   quickComms: 'KeyV',
   chatAll: 'KeyT',
@@ -85,6 +87,7 @@ export const KEYBIND_ORDER: readonly KeyAction[] = [
   'interact',
   'scope',
   'cameraToggle',
+  'weaponInspect',
   'commandCircuit',
   'quickComms',
   'chatAll',
@@ -115,6 +118,7 @@ export const KEYBIND_LABELS: Record<KeyAction, string> = {
   interact: 'Use Inventory Terminal',
   scope: 'Optical Scope',
   cameraToggle: 'Toggle 1P / 3P Camera',
+  weaponInspect: 'Inspect Weapon',
   commandCircuit: 'Command Circuit / Radar',
   quickComms: 'Quick Comms (VGS)',
   chatAll: 'All Chat',

@@ -5,7 +5,7 @@ import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { clampHdrTextureRadiance } from './postfxGuard';
-import type { Team } from './types';
+import type { MapBiome, Team } from './types';
 
 export type ModelKey =
   | 'trooper_light'
@@ -24,6 +24,9 @@ export type ModelKey =
   | 'weapon_blaster'
   | 'weapon_targeter'
   | 'viewmodel_arms'
+  | 'vehicle_shrike'
+  | 'vehicle_valkyrie'
+  | 'vehicle_goliath'
   | 'inventory_terminal'
   | 'base_generator'
   | 'base_turret'
@@ -65,6 +68,7 @@ export interface SharedEnvTextures {
 export interface GameAssets {
   models: Record<ModelKey, THREE.Group>;
   envHdr: THREE.DataTexture | null;
+  envHdrByBiome: Record<MapBiome, THREE.DataTexture | null>;
   terrainTextures: TerrainKtx2Set;
   sharedTextures: SharedEnvTextures;
   ktx2Loaded: boolean;
@@ -89,6 +93,9 @@ const MODEL_KEYS: ModelKey[] = [
   'weapon_blaster',
   'weapon_targeter',
   'viewmodel_arms',
+  'vehicle_shrike',
+  'vehicle_valkyrie',
+  'vehicle_goliath',
   'inventory_terminal',
   'base_generator',
   'base_turret',
@@ -264,6 +271,10 @@ function createFallbackModel(key: ModelKey): THREE.Group {
     const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.5, 1), mat);
     rock.name = 'AlpineRock';
     group.add(rock);
+  } else if (key.startsWith('vehicle_')) {
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.0, 4.8), mat);
+    hull.name = 'VehicleFallbackHull';
+    group.add(hull);
   } else if (key.startsWith('alpine_pine')) {
     const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 3.0, 6), mat);
     trunk.position.y = 1.5;
@@ -407,6 +418,19 @@ function bindSharedEnvironmentMaterials(
           aoIntensity: 1.0,
         });
         m.color.setHex(0x30353c);
+      } else if (name.includes('vehiclecanopy')) {
+        m.color.setHex(0x091c2e);
+        m.transparent = true;
+        m.opacity = 0.72;
+        m.roughness = 0.05;
+        m.metalness = 0.32;
+        m.envMapIntensity = 2.2;
+        m.depthWrite = false;
+        if ('clearcoat' in m) {
+          (m as THREE.MeshPhysicalMaterial).clearcoat = 1.0;
+          (m as THREE.MeshPhysicalMaterial).clearcoatRoughness = 0.04;
+        }
+        m.needsUpdate = true;
       } else if (name.includes('opticglass')) {
         m.transparent = true;
         m.opacity = 0.62;
@@ -528,12 +552,13 @@ function getOrCreateTeamMaterial(
     mat.emissiveIntensity = Math.max(1.75, mat.emissiveIntensity || 1.85);
     mat.roughness = 0.2;
   } else if (name.includes('visorglow')) {
+    // Polarized reflective ballistic mirror visor — reflects biome sky & sun cleanly!
     mat.color.setHex(palette.visorHex);
     mat.emissive.setHex(palette.visorHex);
-    mat.emissiveIntensity = Math.max(1.9, mat.emissiveIntensity || 1.9);
-    mat.roughness = 0.05;
-    mat.metalness = 0.65;
-    mat.envMapIntensity = 2.2;
+    mat.emissiveIntensity = 1.35;
+    mat.roughness = 0.06;
+    mat.metalness = 0.78;
+    mat.envMapIntensity = 2.35;
   } else if (name.includes('trooperlod1atlas')) {
     const atlas = getOrCreateLod1AtlasMaps(team);
     mat.color.setHex(0xffffff);
@@ -632,7 +657,12 @@ export async function loadGameAssets(
     ['orh', 'textures/terrain_orh.ktx2', false],
   ] as const;
 
-  const totalItems = MODEL_KEYS.length + sharedSpecs.length + terrainSpecs.length + 1;
+  const hdrSpecs: ReadonlyArray<readonly [MapBiome, string]> = [
+    ['alpine', 'env/mistfall_alpine_1k.hdr'],
+    ['canyon', 'env/skybridge_twilight_1k.hdr'],
+    ['mesa', 'env/sunscorch_desert_1k.hdr'],
+  ];
+  const totalItems = MODEL_KEYS.length + sharedSpecs.length + terrainSpecs.length + hdrSpecs.length;
   let completed = 0;
   const tickProgress = (): void => {
     completed++;
@@ -654,26 +684,34 @@ export async function loadGameAssets(
     mechRubber: { albedo: null, normal: null, orm: null },
     mechCarbon: { albedo: null, normal: null, orm: null },
   };
+  const envHdrByBiome: Record<MapBiome, THREE.DataTexture | null> = {
+    alpine: null,
+    canyon: null,
+    mesa: null,
+  };
   let envHdr: THREE.DataTexture | null = null;
   let ktx2OkCount = 0;
   const missingTrooperLod1 = new Set<string>();
 
   const tasks: Promise<void>[] = [];
 
-  // 1. Load 2K Alpine HDRI
-  tasks.push(
-    rgbeLoader
-      .loadAsync(`${normalizedBase}env/alps_field_2k.hdr`)
-      .then((tex) => {
-        clampHdrTextureRadiance(tex, 512);
-        tex.mapping = THREE.EquirectangularReflectionMapping;
-        envHdr = tex;
-      })
-      .catch((err) => {
-        console.warn('[Starcrest] Failed to load alps_field_2k.hdr, using Sky fallback:', err);
-      })
-      .finally(tickProgress)
-  );
+  // 1. Load 3 dedicated per-biome CC0 1K Poly Haven HDRIs (Mistfall, Skybridge, Sunscorch)
+  for (const [biome, relPath] of hdrSpecs) {
+    tasks.push(
+      rgbeLoader
+        .loadAsync(`${normalizedBase}${relPath}`)
+        .then((tex) => {
+          clampHdrTextureRadiance(tex, 512);
+          tex.mapping = THREE.EquirectangularReflectionMapping;
+          envHdrByBiome[biome] = tex;
+          if (biome === 'alpine') envHdr = tex;
+        })
+        .catch((err) => {
+          console.warn(`[Starcrest] Failed to load ${relPath}, using Sky fallback:`, err);
+        })
+        .finally(tickProgress)
+    );
+  }
 
   // 2. Load 4-Layer Terrain KTX2 Texture Arrays
   for (const [slot, relPath, isColor] of terrainSpecs) {
@@ -770,7 +808,8 @@ export async function loadGameAssets(
 
   return {
     models,
-    envHdr,
+    envHdr: envHdr ?? envHdrByBiome.canyon ?? envHdrByBiome.mesa,
+    envHdrByBiome,
     terrainTextures,
     sharedTextures,
     ktx2Loaded: ktx2OkCount === sharedSpecs.length + terrainSpecs.length,
@@ -812,6 +851,7 @@ export function isDecorativeNoShadow(mat: THREE.Material | THREE.Material[]): bo
     n.includes('teamtrim') ||
     n.includes('plasma') ||
     n.includes('opticglass') ||
+    n.includes('vehiclecanopy') ||
     n.includes('commandglow') ||
     n.includes('commsglow') ||
     n.includes('lasercyan') ||
@@ -864,6 +904,11 @@ export function disposeGameAssets(assets: GameAssets): void {
   };
 
   disposeTex(assets.envHdr);
+  if (assets.envHdrByBiome) {
+    disposeTex(assets.envHdrByBiome.alpine);
+    disposeTex(assets.envHdrByBiome.canyon);
+    disposeTex(assets.envHdrByBiome.mesa);
+  }
   disposeTex(assets.terrainTextures.albedo);
   disposeTex(assets.terrainTextures.normal);
   disposeTex(assets.terrainTextures.orh);

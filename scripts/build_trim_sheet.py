@@ -251,7 +251,7 @@ def build_trim_sheet():
         rough_base=0.80,
         rough_var=0.14,
         noise_scale=10.0,
-        bump_strength=0.34,
+        bump_strength=0.22,
         frost_strength=0.30,
         cc0_id="brushed_concrete_03",
     )
@@ -287,7 +287,7 @@ def build_trim_sheet():
         rough_var=0.10,
         noise_scale=14.0,
         aniso_stretch=(3.2, 0.8, 1.0),
-        bump_strength=0.16,
+        bump_strength=0.10,
         edge_wear_rgb=(0.88, 0.92, 0.96),
         edge_wear_strength=0.48,
         cc0_id="metal_plate_02",
@@ -363,73 +363,71 @@ def build_trim_sheet():
     high_objs.append(create_obj_from_bm("HP_Backing", bm_back, mat_recess, smooth=False))
 
     # =========================================================================
-    # BAND 0 (v: 0.00..0.18 -> Y: -2.00..-1.28): Weathered Brutalist Alpine Concrete
+    # BAND 0 (v: 0.00..0.18 -> Y: -2.00..-1.28): Monumental Poured Brutalist Concrete Slabs
     # =========================================================================
     bm_b0 = bmesh.new()
-    for i in range(4):
-        cx = -1.5 + i * 1.0
-        # Two stacked brutalist formwork precast slabs with recessed grout joints
-        bm_box(bm_b0, 0.95, 0.31, 0.09, cx, -1.82, 0.045, bevel_w=0.016)
-        bm_box(bm_b0, 0.95, 0.30, 0.09, cx, -1.49, 0.045, bevel_w=0.016)
-        # Upper frost-dusted coping cornice ledge
-        bm_box(bm_b0, 0.98, 0.055, 0.11, cx, -1.31, 0.055, bevel_w=0.010)
+    for i in range(2):
+        cx = -1.0 + i * 2.0
+        # Large-scale bold precast brutalist concrete blocks with deep chamfered expansion seams
+        bm_box(bm_b0, 1.94, 0.34, 0.095, cx, -1.81, 0.0475, bevel_w=0.020)
+        bm_box(bm_b0, 1.94, 0.30, 0.095, cx, -1.48, 0.0475, bevel_w=0.020)
+        # Clean overhanging poured coping cornice lip
+        bm_box(bm_b0, 1.98, 0.055, 0.112, cx, -1.31, 0.056, bevel_w=0.012)
     high_objs.append(create_obj_from_bm("HP_Band0_Concrete", bm_b0, mat_concrete))
 
     bm_b0_bolts = bmesh.new()
-    for i in range(4):
-        cx = -1.5 + i * 1.0
-        for bx in (cx - 0.35, cx + 0.35):
-            for by in (-1.91, -1.73, -1.58, -1.40):
-                bm_cyl(bm_b0_bolts, 0.020, 0.105, bx, by, 0.052, segs=6)
-        bm_box(bm_b0_bolts, 0.025, 0.70, 0.055, cx - 0.5, -1.64, 0.028)
+    for i in range(2):
+        cx = -1.0 + i * 2.0
+        # Recessed architectural form-tie anchor bolts (clean brutalist rhythm)
+        for bx in (cx - 0.72, cx, cx + 0.72):
+            for by in (-1.81, -1.48):
+                bm_cyl(bm_b0_bolts, 0.022, 0.104, bx, by, 0.052, segs=6)
+        bm_box(bm_b0_bolts, 0.032, 0.70, 0.055, cx - 1.0, -1.64, 0.028)
     high_objs.append(create_obj_from_bm("HP_Band0_Bolts", bm_b0_bolts, mat_dark_steel, smooth=False))
 
     # =========================================================================
-    # BAND 1 (v: 0.18..0.34 -> Y: -1.28..-0.64): Anti-Slip Aerospace Floor & Ramp Decking
+    # BAND 1 (v: 0.18..0.34 -> Y: -1.28..-0.64): Clean Modular Aerospace Deck Plates
     # =========================================================================
     bm_b1_tread = bmesh.new()
-    bm_box(bm_b1_tread, 4.04, 0.60, 0.055, 0.0, -0.96, 0.0275, bevel_w=0.008)
-    for row in range(8):
-        ry = -1.20 + row * 0.068
-        bm_box(bm_b1_tread, 3.96, 0.020, 0.022, 0.0, ry, 0.064, bevel_w=0.004)
-        for col in range(16):
-            rx = -1.875 + col * 0.25 + (0.055 if row % 2 == 0 else -0.055)
-            ang = math.radians(32 if (col + row) % 2 == 0 else -32)
-            bm_box(bm_b1_tread, 0.11, 0.018, 0.028, rx, ry, 0.068, bevel_w=0.004, rot=(0, 0, ang))
+    for i in range(4):
+        cx = -1.5 + i * 1.0
+        # Crisp modular beveled steel deck plates with subtle recessed anti-slip center pad
+        bm_box(bm_b1_tread, 0.95, 0.56, 0.064, cx, -0.96, 0.032, bevel_w=0.012)
+        for row in range(3):
+            ry = -1.10 + row * 0.14
+            bm_box(bm_b1_tread, 0.74, 0.026, 0.018, cx, ry, 0.068, bevel_w=0.004)
     high_objs.append(create_obj_from_bm("HP_Band1_Tread", bm_b1_tread, mat_tread))
 
     bm_b1_rails = bmesh.new()
-    for ry in (-1.255, -0.665):
-        bm_box(bm_b1_rails, 4.04, 0.052, 0.095, 0.0, ry, 0.0475, bevel_w=0.010)
-        for col in range(16):
-            rx = -1.875 + col * 0.25
-            bm_cyl(bm_b1_rails, 0.015, 0.106, rx, ry, 0.053, segs=6)
+    for ry in (-1.252, -0.668):
+        bm_box(bm_b1_rails, 4.04, 0.056, 0.095, 0.0, ry, 0.0475, bevel_w=0.010)
+        for col in range(8):
+            rx = -1.75 + col * 0.50
+            bm_cyl(bm_b1_rails, 0.016, 0.106, rx, ry, 0.053, segs=6)
     high_objs.append(create_obj_from_bm("HP_Band1_Rails", bm_b1_rails, mat_titanium))
 
     # =========================================================================
-    # BAND 2 (v: 0.34..0.54 -> Y: -0.64..+0.16): Chamfered Titanium Exterior Armor Cladding
+    # BAND 2 (v: 0.34..0.54 -> Y: -0.64..+0.16): Clean Brutalist Titanium Armor Slabs (Low-Noise!)
     # =========================================================================
     bm_b2_ti = bmesh.new()
-    for i in range(4):
-        cx = -1.5 + i * 1.0
-        # Upper beveled staggered hull plate
-        bm_box(bm_b2_ti, 0.94, 0.34, 0.088, cx, -0.03, 0.044, bevel_w=0.016)
-        # Lower flanking armor ribs around recessed cooling louver bay
-        bm_box(bm_b2_ti, 0.20, 0.34, 0.095, cx - 0.37, -0.43, 0.0475, bevel_w=0.012)
-        bm_box(bm_b2_ti, 0.20, 0.34, 0.095, cx + 0.37, -0.43, 0.0475, bevel_w=0.012)
-        bm_box(bm_b2_ti, 0.95, 0.045, 0.102, cx, -0.23, 0.051, bevel_w=0.008)
-        bm_box(bm_b2_ti, 0.95, 0.042, 0.102, cx, -0.61, 0.051, bevel_w=0.008)
-        for bx in (cx - 0.39, cx + 0.39):
-            for by in (-0.14, 0.08, -0.52, -0.34):
-                bm_cyl(bm_b2_ti, 0.018, 0.108, bx, by, 0.054, segs=6)
+    for i in range(2):
+        cx = -1.0 + i * 2.0
+        # Large monumental chamfered composite titanium slabs (eliminates busy stripe tiling!)
+        bm_box(bm_b2_ti, 1.92, 0.44, 0.092, cx, -0.08, 0.046, bevel_w=0.022)
+        bm_box(bm_b2_ti, 1.92, 0.28, 0.092, cx, -0.47, 0.046, bevel_w=0.020)
+        # Subtle recessed structural reveal bar between upper & lower slab
+        bm_box(bm_b2_ti, 1.94, 0.032, 0.068, cx, -0.31, 0.034, bevel_w=0.006)
+        # Crisp corner hex fasteners
+        for bx in (cx - 0.84, cx + 0.84):
+            for by in (-0.22, 0.07, -0.55, -0.39):
+                bm_cyl(bm_b2_ti, 0.020, 0.106, bx, by, 0.053, segs=6)
     high_objs.append(create_obj_from_bm("HP_Band2_Titanium", bm_b2_ti, mat_titanium))
 
     bm_b2_vents = bmesh.new()
-    for i in range(4):
-        cx = -1.5 + i * 1.0
-        for s in range(5):
-            sy = -0.54 + s * 0.055
-            bm_box(bm_b2_vents, 0.52, 0.038, 0.018, cx, sy, 0.042, rot=(math.radians(32), 0.0, 0.0))
+    # One clean recessed architectural louver bay per 4m repeat (instead of 4 noisy stripes!)
+    for s_idx in range(4):
+        sy = -0.54 + s_idx * 0.046
+        bm_box(bm_b2_vents, 0.82, 0.032, 0.022, 1.0, sy, 0.096, rot=(math.radians(28), 0.0, 0.0))
     high_objs.append(create_obj_from_bm("HP_Band2_Louvers", bm_b2_vents, mat_dark_steel, smooth=False))
 
     # =========================================================================

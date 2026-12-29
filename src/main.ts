@@ -809,7 +809,10 @@ soloModeSelect.addEventListener('change', () => {
   soloTimeMinInput.value = String(Math.round(defs.timeLimitSec / 60));
   updateSoloSetupUi();
 });
-soloMapSelect.addEventListener('change', updateSoloSetupUi);
+soloMapSelect.addEventListener('change', () => {
+  updateSoloSetupUi();
+  engine?.previewLobbyMap(soloMapSelect.value as MapId);
+});
 soloFfCheck.addEventListener('change', updateSoloSetupUi);
 mpModeSelect.addEventListener('change', () => {
   const defs = getModeDefaults(mpModeSelect.value as GameModeId);

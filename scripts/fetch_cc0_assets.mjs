@@ -1,10 +1,6 @@
 #!/usr/bin/env node
 /**
- * Starcrest v3 — CC0 Photogrammetry & Alpine HDRI Fetcher (STARCREST-010)
- *
- * Fetches verified CC0 assets from Poly Haven API into assets_raw/cc0/
- * (gitignored), copies the alpine HDRI into public/env/, and generates
- * ASSETS_ATTRIBUTION.md.
+ * Starcrest v16 (STARCREST-104) — CC0 Photogrammetry & 3× Per-Biome 1K HDRI Fetcher
  */
 
 import fs from 'node:fs';
@@ -20,12 +16,32 @@ const FORCE = process.argv.includes('--force');
 fs.mkdirSync(RAW_DIR, { recursive: true });
 fs.mkdirSync(PUBLIC_ENV_DIR, { recursive: true });
 
-const HDRI_SPEC = {
-  id: 'alps_field',
-  fallbackId: 'bergen',
-  resolution: '2k',
-  outName: 'alps_field_2k.hdr',
-};
+const HDRI_SPECS = [
+  {
+    biome: 'alpine',
+    id: 'alps_field',
+    fallbackId: 'bergen',
+    resolution: '1k',
+    outName: 'mistfall_alpine_1k.hdr',
+    role: 'Mistfall Valley Alpine Sky & PMREM IBL Environment (1K HDR)',
+  },
+  {
+    biome: 'canyon',
+    id: 'kloppenheim_02_puresky',
+    fallbackId: 'evening_road_01_puresky',
+    resolution: '1k',
+    outName: 'skybridge_twilight_1k.hdr',
+    role: 'Skybridge Canyon Twilight Sky & PMREM IBL Environment (1K HDR)',
+  },
+  {
+    biome: 'mesa',
+    id: 'syferfontein_1d_clear_puresky',
+    fallbackId: 'sandsloot',
+    resolution: '1k',
+    outName: 'sunscorch_desert_1k.hdr',
+    role: 'Sunscorch Basin Desert Sky & PMREM IBL Environment (1K HDR)',
+  },
+];
 
 const TEXTURE_SPECS = [
   { id: 'snow_02', role: 'Terrain Biome 0 — Alpine Snow', resolution: '2k', maps: ['Diffuse', 'nor_gl', 'arm', 'Displacement'] },
@@ -40,7 +56,7 @@ const TEXTURE_SPECS = [
 
 async function fetchJson(url) {
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'StarcrestAssetPipeline/3.0 (CC0 game asset fetcher)' },
+    headers: { 'User-Agent': 'StarcrestAssetPipeline/16.0 (CC0 game asset fetcher)' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return res.json();
@@ -51,7 +67,7 @@ async function downloadFile(url, destPath) {
     return false;
   }
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'StarcrestAssetPipeline/3.0 (CC0 game asset fetcher)' },
+    headers: { 'User-Agent': 'StarcrestAssetPipeline/16.0 (CC0 game asset fetcher)' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -70,66 +86,64 @@ function pickFormat(resObj, preferPng) {
 }
 
 async function main() {
-  console.log('=== Starcrest v3 — Fetching Poly Haven CC0 Assets ===');
+  console.log('=== Starcrest v16 — Fetching 3 Per-Biome Poly Haven CC0 1K HDRIs & Textures ===');
   const attributions = [];
 
-  // 1. Alpine HDRI
-  let hdriId = HDRI_SPEC.id;
-  let hdriFiles;
-  try {
-    hdriFiles = await fetchJson(`https://api.polyhaven.com/files/${hdriId}`);
-  } catch {
-    hdriId = HDRI_SPEC.fallbackId;
-    hdriFiles = await fetchJson(`https://api.polyhaven.com/files/${hdriId}`);
+  const legacyHdr = path.join(PUBLIC_ENV_DIR, 'alps_field_2k.hdr');
+  if (fs.existsSync(legacyHdr)) {
+    fs.rmSync(legacyHdr);
+    console.log('  [CLEAN] Removed legacy public/env/alps_field_2k.hdr');
   }
-  const hdriInfo = await fetchJson(`https://api.polyhaven.com/info/${hdriId}`).catch(() => ({}));
-  const hdrUrl =
-    hdriFiles?.hdri?.[HDRI_SPEC.resolution]?.hdr?.url ||
-    hdriFiles?.hdri?.['2k']?.hdr?.url ||
-    hdriFiles?.hdri?.['1k']?.hdr?.url;
-  if (!hdrUrl) throw new Error(`No .hdr URL found for Poly Haven asset "${hdriId}"`);
 
-  const rawHdrPath = path.join(RAW_DIR, 'env', HDRI_SPEC.outName);
-  const publicHdrPath = path.join(PUBLIC_ENV_DIR, HDRI_SPEC.outName);
-  const downloadedHdr = await downloadFile(hdrUrl, rawHdrPath);
-  fs.copyFileSync(rawHdrPath, publicHdrPath);
-  const hdrKB = (fs.statSync(publicHdrPath).size / 1024).toFixed(1);
-  console.log(`  [HDRI] ${hdriId} (${HDRI_SPEC.resolution}) -> public/env/${HDRI_SPEC.outName} (${hdrKB} KB) ${downloadedHdr ? '[downloaded]' : '[cached]'}`);
+  for (const spec of HDRI_SPECS) {
+    let hdriId = spec.id;
+    let hdriFiles;
+    try {
+      hdriFiles = await fetchJson(`https://api.polyhaven.com/files/${hdriId}`);
+    } catch {
+      hdriId = spec.fallbackId;
+      hdriFiles = await fetchJson(`https://api.polyhaven.com/files/${hdriId}`);
+    }
+    const hdriInfo = await fetchJson(`https://api.polyhaven.com/info/${hdriId}`).catch(() => ({}));
+    const hdrUrl =
+      hdriFiles?.hdri?.[spec.resolution]?.hdr?.url ||
+      hdriFiles?.hdri?.['1k']?.hdr?.url ||
+      hdriFiles?.hdri?.['2k']?.hdr?.url;
+    if (!hdrUrl) throw new Error(`No .hdr URL found for Poly Haven asset "${hdriId}"`);
 
-  attributions.push({
-    id: hdriId,
-    name: hdriInfo.name || hdriId,
-    role: 'Alpine Sky & PMREM IBL Environment (2K HDR)',
-    authors: Object.keys(hdriInfo.authors || {}).join(', ') || 'Poly Haven',
-    url: `https://polyhaven.com/a/${hdriId}`,
-  });
+    const rawHdrPath = path.join(RAW_DIR, 'env', spec.outName);
+    const publicHdrPath = path.join(PUBLIC_ENV_DIR, spec.outName);
+    const downloadedHdr = await downloadFile(hdrUrl, rawHdrPath);
+    fs.copyFileSync(rawHdrPath, publicHdrPath);
+    const hdrKB = (fs.statSync(publicHdrPath).size / 1024).toFixed(1);
+    console.log(`  [HDRI:${spec.biome}] ${hdriId} (${spec.resolution}) -> public/env/${spec.outName} (${hdrKB} KB) ${downloadedHdr ? '[downloaded]' : '[cached]'}`);
 
-  // 2. PBR Textures
+    attributions.push({
+      id: hdriId,
+      name: hdriInfo.name || hdriId,
+      role: spec.role,
+      authors: Object.keys(hdriInfo.authors || {}).join(', ') || 'Poly Haven',
+      url: `https://polyhaven.com/a/${hdriId}`,
+    });
+  }
+
   for (const spec of TEXTURE_SPECS) {
     const files = await fetchJson(`https://api.polyhaven.com/files/${spec.id}`);
     const info = await fetchJson(`https://api.polyhaven.com/info/${spec.id}`).catch(() => ({}));
     const assetDir = path.join(RAW_DIR, spec.id);
     fs.mkdirSync(assetDir, { recursive: true });
-
     const manifest = { id: spec.id, resolution: spec.resolution, maps: {} };
 
     for (const mapKey of spec.maps) {
-      // Poly Haven uses 'Diffuse' (or 'diff') and 'Displacement' (or 'disp')
       const entry =
         files[mapKey] ||
         (mapKey === 'Diffuse' ? files.diff : null) ||
         (mapKey === 'Displacement' ? files.disp : null);
-      if (!entry) {
-        console.warn(`  [WARN] ${spec.id}: map "${mapKey}" not available`);
-        continue;
-      }
+      if (!entry) continue;
       const resEntry = entry[spec.resolution] || entry['2k'] || entry['1k'];
       const preferPng = mapKey !== 'Diffuse';
       const picked = pickFormat(resEntry, preferPng);
-      if (!picked) {
-        console.warn(`  [WARN] ${spec.id}: no usable format for "${mapKey}"`);
-        continue;
-      }
+      if (!picked) continue;
       const outFile = path.join(assetDir, `${mapKey}.${picked.ext}`);
       const didDownload = await downloadFile(picked.url, outFile);
       manifest.maps[mapKey] = path.basename(outFile);
@@ -147,14 +161,13 @@ async function main() {
     });
   }
 
-  // 3. Write ASSETS_ATTRIBUTION.md
   const lines = [
     '# Starcrest Assets Attribution',
     '',
-    'All third-party surface textures and sky environments used in Starcrest v5 are sourced under the **CC0 1.0 Universal (Public Domain Dedication)** license from [Poly Haven](https://polyhaven.com/).',
-    'All 3D characters, weapons, outpost structures, and gameplay geometry are original Starcrest creations.',
+    'All third-party surface textures and per-biome sky environments used in Starcrest v16 are sourced under the **CC0 1.0 Universal (Public Domain Dedication)** license from [Poly Haven](https://polyhaven.com/).',
+    'All 3D characters, weapons, vehicles, outpost structures, and gameplay geometry are original Starcrest creations.',
     '',
-    '| Asset ID | Title | Usage in Starcrest v5 | Authors | License | Source |',
+    '| Asset ID | Title | Usage in Starcrest v16 | Authors | License | Source |',
     '| :--- | :--- | :--- | :--- | :--- | :--- |',
     ...attributions.map(
       (a) => `| \`${a.id}\` | ${a.name} | ${a.role} | ${a.authors} | CC0 1.0 | [Poly Haven](${a.url}) |`

@@ -66,6 +66,7 @@ import {
 } from './trooperAnim';
 import type {
   ActorState,
+  MapBiome,
   ArmorClassId,
   BeaconState,
   DeployableState,
@@ -318,15 +319,14 @@ interface VehicleVisual {
   kind: VehicleKind;
   team: Team;
   group: THREE.Group;
-  chassisGeo: THREE.BufferGeometry;
-  chassisMat: THREE.MeshStandardMaterial;
-  liveryGeo: THREE.BufferGeometry;
-  liveryMat: THREE.MeshStandardMaterial;
-  canopyGeo: THREE.BufferGeometry;
-  canopyMat: THREE.MeshStandardMaterial;
-  thrusterGroup: THREE.Group;
+  thrusterMeshes: THREE.Mesh[];
   thrusterGeo: THREE.BufferGeometry;
   thrusterMat: THREE.MeshBasicMaterial;
+  nacelleL: THREE.Object3D | null;
+  nacelleR: THREE.Object3D | null;
+  wingtipL: THREE.Object3D | null;
+  wingtipR: THREE.Object3D | null;
+  contrailAccum: number;
 }
 
 export class GameWorld {
@@ -345,6 +345,12 @@ export class GameWorld {
   private readonly sunDir = new THREE.Vector3();
   private readonly pmremGenerator: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private readonly envRTByBiome: Partial<Record<MapBiome, THREE.WebGLRenderTarget>> = {};
+  private vmSwayYaw = 0;
+  private vmSwayPitch = 0;
+  private vmCarveRoll = 0;
+  private vmInspectTimer = 0;
+  private readonly vmInspectDuration = 3.2;
 
   // Dedicated 62-deg FOV First-Person Viewmodel Scene & Dynamic Muzzle Lighting
   private readonly viewmodelScene: THREE.Scene;
@@ -817,12 +823,27 @@ export class GameWorld {
     const theta = THREE.MathUtils.degToRad(38);
     this.sunDir.setFromSphericalCoords(1, phi, theta).normalize();
 
-    if (this.assets.envHdr) {
-      this.envRT = this.pmremGenerator.fromEquirectangular(this.assets.envHdr);
-      this.scene.environment = this.envRT.texture;
-      this.scene.environmentIntensity = 1.15;
-      this.scene.background = this.assets.envHdr;
-      this.scene.backgroundBlurriness = 0.015;
+    // Pre-build cached PMREM for all loaded per-biome HDRIs at startup so 6x map switching has strictly 0 GPU texture drift!
+    if (this.assets.envHdrByBiome) {
+      for (const biome of ['alpine', 'canyon', 'mesa'] as const) {
+        const hdr = this.assets.envHdrByBiome[biome];
+        if (hdr) {
+          this.renderer.initTexture(hdr);
+          if (!this.envRTByBiome[biome]) {
+            this.envRTByBiome[biome] = this.pmremGenerator.fromEquirectangular(hdr);
+          }
+        }
+      }
+    }
+    const alpineHdr = this.assets.envHdrByBiome?.alpine ?? this.assets.envHdr;
+    if (alpineHdr) {
+      const rt = this.envRTByBiome.alpine ?? this.pmremGenerator.fromEquirectangular(alpineHdr);
+      this.envRT = rt;
+      this.envRTByBiome.alpine = rt;
+      this.scene.environment = rt.texture;
+      this.scene.environmentIntensity = 1.18;
+      this.scene.background = alpineHdr;
+      this.scene.backgroundBlurriness = 0.012;
       this.scene.backgroundIntensity = 1.0;
       // Align HDRI sun azimuth cleanly with directional CSM sun
       this.scene.backgroundRotation.set(0, THREE.MathUtils.degToRad(38), 0);
@@ -954,10 +975,41 @@ export class GameWorld {
       sm.color.setHex(theme.sunColorHex).multiplyScalar(2.0);
     }
 
+    // Per-biome Poly Haven 1K HDRI + cached PMREM (0 GPU texture drift across repeated map switches!)
+    const biomeHdr =
+      this.assets.envHdrByBiome?.[theme.biome] ??
+      (theme.biome === 'alpine' ? this.assets.envHdr : null);
+    let biomeRt = this.envRTByBiome[theme.biome] ?? null;
+    if (!biomeRt && biomeHdr) {
+      biomeRt = this.pmremGenerator.fromEquirectangular(biomeHdr);
+      this.envRTByBiome[theme.biome] = biomeRt;
+    }
+    const activeEnvTex = biomeRt?.texture ?? this.envRT?.texture ?? null;
+    const envRotY =
+      theme.biome === 'canyon'
+        ? THREE.MathUtils.degToRad(142)
+        : theme.biome === 'mesa'
+          ? THREE.MathUtils.degToRad(-24)
+          : THREE.MathUtils.degToRad(38);
+    const envInt = theme.biome === 'canyon' ? 1.05 : theme.biome === 'mesa' ? 1.24 : 1.18;
+    if (activeEnvTex) {
+      this.scene.environment = activeEnvTex;
+      this.scene.environmentIntensity = envInt;
+      this.scene.environmentRotation.set(0, envRotY, 0);
+      if (this.viewmodelScene) {
+        this.viewmodelScene.environment = activeEnvTex;
+        this.viewmodelScene.environmentIntensity = Math.max(1.22, envInt + 0.14);
+        this.viewmodelScene.environmentRotation.set(0, envRotY, 0);
+      }
+    }
+
     if (this.biomeSkyDome && this.biomeSkyMat) {
-      if (theme.biome === 'alpine' && this.assets.envHdr) {
+      if (biomeHdr) {
         this.biomeSkyDome.visible = false;
-        this.scene.background = this.assets.envHdr;
+        this.scene.background = biomeHdr;
+        this.scene.backgroundBlurriness = theme.biome === 'canyon' ? 0.018 : 0.012;
+        this.scene.backgroundIntensity = theme.biome === 'canyon' ? 0.88 : 1.0;
+        this.scene.backgroundRotation.set(0, envRotY, 0);
       } else {
         this.biomeSkyMat.uniforms.uTopColor.value.setHex(theme.skyTopHex);
         this.biomeSkyMat.uniforms.uHorizonColor.value.setHex(theme.skyHorizonHex);
@@ -1035,8 +1087,12 @@ export class GameWorld {
   }
 
   private buildSkybridgeStructure(): void {
-    const geos: THREE.BufferGeometry[] = [];
-    const addBox = (
+    const concreteGeos: THREE.BufferGeometry[] = [];
+    const steelGeos: THREE.BufferGeometry[] = [];
+    const glowGeos: THREE.BufferGeometry[] = [];
+
+    const pushBox = (
+      list: THREE.BufferGeometry[],
       x0: number,
       x1: number,
       y0: number,
@@ -1048,23 +1104,101 @@ export class GameWorld {
       g.translate((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
       const clean = normalizeGeometryForMerge(g, new THREE.Matrix4());
       g.dispose();
-      if (clean) geos.push(clean);
+      if (clean) list.push(clean);
     };
 
-    // Main deck slab (16m x 1.6m x 112m)
-    addBox(-8.0, 8.0, 24.4, 26.0, -56.0, 56.0);
-    // 8 paired support piers leaving 10m central underpass
+    const pushStrut = (
+      list: THREE.BufferGeometry[],
+      a: THREE.Vector3,
+      b: THREE.Vector3,
+      w: number,
+      h: number
+    ): void => {
+      const dir = new THREE.Vector3().subVectors(b, a);
+      const len = dir.length();
+      if (len < 0.05) return;
+      const g = new THREE.BoxGeometry(w, h, len);
+      const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.normalize());
+      const m = new THREE.Matrix4().compose(mid, q, new THREE.Vector3(1, 1, 1));
+      const clean = normalizeGeometryForMerge(g, m);
+      g.dispose();
+      if (clean) list.push(clean);
+    };
+
+    // 1. Exact gameplay deck slab (16m x 1.6m x 112m, y = 24.4..26.0)
+    pushBox(concreteGeos, -8.0, 8.0, 24.4, 26.0, -56.0, 56.0);
+    // 2. 8 paired support piers leaving exact 10m central underpass + battered cliff-anchor footings & tie-beams
     for (const pz of [-44, -18, 18, 44]) {
-      addBox(-7.6, -5.0, 0.0, 24.4, pz - 1.5, pz + 1.5);
-      addBox(5.0, 7.6, 0.0, 24.4, pz - 1.5, pz + 1.5);
-    }
-    // Outer parapet rails with central drop-off opening [-10, 10]
-    for (const [z0, z1] of [[-56.0, -10.0], [10.0, 56.0]] as const) {
-      addBox(-8.0, -7.35, 26.0, 27.1, z0, z1);
-      addBox(7.35, 8.0, 26.0, 27.1, z0, z1);
+      for (const sx of [-1, 1]) {
+        const px0 = sx < 0 ? -7.6 : 5.0;
+        const px1 = sx < 0 ? -5.0 : 7.6;
+        pushBox(concreteGeos, px0, px1, 0.0, 24.4, pz - 1.5, pz + 1.5);
+        // Flared outer battered concrete footing plinth (flares outward only so |x| < 5.0 underpass stays 100% open!)
+        pushBox(concreteGeos, sx < 0 ? -8.6 : 5.0, sx < 0 ? -5.0 : 8.6, 0.0, 4.2, pz - 2.2, pz + 2.2);
+        // Capital bracket supporting deck overhang
+        pushBox(steelGeos, sx < 0 ? -8.3 : 4.8, sx < 0 ? -4.8 : 8.3, 22.8, 24.4, pz - 2.0, pz + 2.0);
+      }
+      // Upper overhead under-deck cross-tie beam well above ground ski traffic (y = 22.2..23.6)
+      pushBox(steelGeos, -5.0, 5.0, 22.4, 23.8, pz - 0.9, pz + 0.9);
     }
 
-    // North & South angled ski ramps (z = -92..-56 and z = 56..92, y = 2..26)
+    // 3. Outer beveled parapet rails with central drop-off opening [-10, 10]
+    for (const [z0, z1] of [[-56.0, -10.0], [10.0, 56.0]] as const) {
+      pushBox(concreteGeos, -8.0, -7.35, 26.0, 27.1, z0, z1);
+      pushBox(concreteGeos, 7.35, 8.0, 26.0, 27.1, z0, z1);
+      // Recessed glowing deck edge strip along parapets
+      pushBox(glowGeos, -7.32, -7.24, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
+      pushBox(glowGeos, 7.24, 7.32, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
+    }
+
+    // 4. Deep triangulated diagonal steel under-deck truss girders along outer deck edges (x = +/-7.2)
+    for (const sx of [-1, 1]) {
+      const tx = sx * 7.25;
+      pushBox(steelGeos, tx - 0.35, tx + 0.35, 21.8, 22.45, -54.0, 54.0);
+      for (let z = -54; z < 54; z += 9) {
+        const zNext = z + 9;
+        const pA = new THREE.Vector3(tx, 24.3, z);
+        const pB = new THREE.Vector3(tx, 22.1, (z + zNext) * 0.5);
+        const pC = new THREE.Vector3(tx, 24.3, zNext);
+        pushStrut(steelGeos, pA, pB, 0.36, 0.36);
+        pushStrut(steelGeos, pB, pC, 0.36, 0.36);
+      }
+    }
+
+    // 5. Twin sweeping overhead steel suspension arches (y = 26..39m, completely clear above deck!) + tension hangers
+    const archSteps = 14;
+    for (let i = 0; i < archSteps; i++) {
+      const t0 = i / archSteps;
+      const t1 = (i + 1) / archSteps;
+      const z0 = -54.0 + t0 * 108.0;
+      const z1 = -54.0 + t1 * 108.0;
+      const y0 = 26.4 + Math.sin(t0 * Math.PI) * 13.4;
+      const y1 = 26.4 + Math.sin(t1 * Math.PI) * 13.4;
+      for (const sx of [-1, 1]) {
+        const ax = sx * 7.82;
+        pushStrut(steelGeos, new THREE.Vector3(ax, y0, z0), new THREE.Vector3(ax, y1, z1), 0.72, 0.88);
+        // Vertical tension hanger rods strictly outside parapet rail line (|x| = 7.82)
+        if (i > 0 && i < archSteps && Math.abs(z0) > 10.5) {
+          pushBox(steelGeos, ax - 0.14, ax + 0.14, 26.9, y0, z0 - 0.14, z0 + 0.14);
+        }
+      }
+      // Overhead lateral arch wind-bracing struts (strictly at y >= 34m!)
+      if (y0 > 34.0 && i % 2 === 0) {
+        pushBox(steelGeos, -7.8, 7.8, y0 - 0.32, y0 + 0.32, z0 - 0.32, z0 + 0.32);
+      }
+    }
+    // Twilight aviation warning beacons at twin arch apexes (y = 40.3m)
+    for (const sx of [-1, 1]) {
+      pushBox(glowGeos, sx * 7.82 - 0.42, sx * 7.82 + 0.42, 39.9, 40.6, -0.45, 0.45);
+    }
+
+    // Center illuminated ski-lane guide chevrons flush on deck (z = -50..50)
+    for (let z = -48; z <= 48; z += 8) {
+      pushBox(glowGeos, -0.22, 0.22, 26.01, 26.05, z - 1.6, z + 1.6);
+    }
+
+    // 6. North & South angled ski ramps (exact colliders z = -92..-56 and z = 56..92, y = 2..26) + ramp side curbs
     const buildRampPrism = (zLo: number, zHi: number, yLo: number, yHi: number): void => {
       const w = 14.4;
       const run = zHi - zLo;
@@ -1072,34 +1206,86 @@ export class GameWorld {
       const hyp = Math.hypot(run, rise);
       const thick = 1.4;
       const angle = Math.atan2(rise, run);
+      const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-angle, 0, 0));
       const g = new THREE.BoxGeometry(w, thick, hyp);
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(0, (yLo + yHi) * 0.5 - thick * 0.5, (zLo + zHi) * 0.5),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(-angle, 0, 0)),
+        quat,
         new THREE.Vector3(1, 1, 1)
       );
       const clean = normalizeGeometryForMerge(g, m);
       g.dispose();
-      if (clean) geos.push(clean);
+      if (clean) concreteGeos.push(clean);
+
+      // Low beveled steel curb lips along ramp edges (strictly at x = +/-7.35, outside 14.4m deck)
+      for (const sx of [-1, 1]) {
+        const cg = new THREE.BoxGeometry(0.42, 0.48, hyp);
+        const cm = new THREE.Matrix4().compose(
+          new THREE.Vector3(sx * 7.38, (yLo + yHi) * 0.5 + 0.12, (zLo + zHi) * 0.5),
+          quat,
+          new THREE.Vector3(1, 1, 1)
+        );
+        const cClean = normalizeGeometryForMerge(cg, cm);
+        cg.dispose();
+        if (cClean) steelGeos.push(cClean);
+      }
     };
     buildRampPrism(-92.0, -56.0, 2.0, 26.0);
     buildRampPrism(56.0, 92.0, 26.0, 2.0);
 
-    const merged = mergeGeometries(geos, false);
-    for (const g of geos) g.dispose();
-    if (!merged) return;
+    // Merge into strictly 3 draw calls (Concrete/Trim Deck, Dark Structural Steel Truss/Arches, Emissive Aviation/Lane Strips)
+    const mergedConc = mergeGeometries(concreteGeos, false);
+    for (const g of concreteGeos) g.dispose();
+    if (mergedConc) {
+      const mat =
+        this.baseTrimMaterialRef ??
+        new THREE.MeshStandardMaterial({ color: 0x5c6674, roughness: 0.65, metalness: 0.35 });
+      if (!this.baseTrimMaterialRef) this.mapOwnedDisposables.push(mat);
+      this.setupCsmForMaterial(mat);
+      this.mapOwnedDisposables.push(mergedConc);
+      const mesh = new THREE.Mesh(mergedConc, mat);
+      mesh.name = 'SkybridgeStructure';
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.mapRoot.add(mesh);
+    }
 
-    const mat =
-      this.baseTrimMaterialRef ??
-      new THREE.MeshStandardMaterial({ color: 0x5c6674, roughness: 0.65, metalness: 0.35 });
-    if (!this.baseTrimMaterialRef) this.mapOwnedDisposables.push(mat);
-    this.setupCsmForMaterial(mat);
-    this.mapOwnedDisposables.push(merged);
-    const mesh = new THREE.Mesh(merged, mat);
-    mesh.name = 'SkybridgeStructure';
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.mapRoot.add(mesh);
+    const mergedSteel = mergeGeometries(steelGeos, false);
+    for (const g of steelGeos) g.dispose();
+    if (mergedSteel) {
+      const mech = this.assets.sharedTextures.mechSteel;
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: 0x303946,
+        metalness: 0.82,
+        roughness: 0.38,
+        normalMap: mech.normal ?? null,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        aoMap: mech.orm ?? null,
+        roughnessMap: mech.orm ?? null,
+        metalnessMap: mech.orm ?? null,
+      });
+      this.setupCsmForMaterial(steelMat);
+      this.mapOwnedDisposables.push(mergedSteel, steelMat);
+      const steelMesh = new THREE.Mesh(mergedSteel, steelMat);
+      steelMesh.name = 'SkybridgeSteelArches';
+      steelMesh.castShadow = true;
+      steelMesh.receiveShadow = true;
+      this.mapRoot.add(steelMesh);
+    }
+
+    const mergedGlow = mergeGeometries(glowGeos, false);
+    for (const g of glowGeos) g.dispose();
+    if (mergedGlow) {
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: 0xffaa44,
+        transparent: true,
+        opacity: 0.92,
+      });
+      this.mapOwnedDisposables.push(mergedGlow, glowMat);
+      const glowMesh = new THREE.Mesh(mergedGlow, glowMat);
+      glowMesh.name = 'SkybridgeBeacons';
+      this.mapRoot.add(glowMesh);
+    }
   }
 
   private buildModeObjectives(map: MapDefinition): void {
@@ -1583,25 +1769,39 @@ export class GameWorld {
       if (this.isExcludedForScenery(x, z)) continue;
 
       const y = m.getHeight(x, z);
-      const s = 0.65 + rng() * 1.15;
+      const variant = Math.floor(rng() * 3);
+      const distEdge = Math.max(Math.abs(x), Math.abs(z));
+      const isRimMonolith = distEdge > 250 || y > 22;
+      const s = 0.72 + rng() * 1.25;
       const rotY = rng() * Math.PI * 2;
-      const rotX = (rng() - 0.5) * 0.24;
-      const rotZ = (rng() - 0.5) * 0.24;
+      const rotX = (rng() - 0.5) * (m.theme.biome === 'alpine' ? 0.22 : 0.10);
+      const rotZ = (rng() - 0.5) * (m.theme.biome === 'alpine' ? 0.22 : 0.10);
 
-      this.tmpPos.set(x, y - 0.32 * s, z);
+      let sx = s * (0.90 + rng() * 0.38);
+      let sy = s * (0.78 + rng() * 0.44);
+      let sz = s * (0.90 + rng() * 0.38);
+      if (m.theme.biome === 'canyon' && isRimMonolith) {
+        // Towering dark basalt canyon spires & fractured columns framing Skybridge gorge
+        sx *= 1.18;
+        sy *= variant === 0 ? (2.1 + rng() * 1.1) : (1.55 + rng() * 0.75);
+        sz *= 1.18;
+      } else if (m.theme.biome === 'mesa' && isRimMonolith) {
+        // Monumental layered red-rock sandstone mesas & hoodoo outcrops framing Sunscorch crater ridges!
+        sx *= variant === 1 ? (2.0 + rng() * 0.95) : (1.35 + rng() * 0.55);
+        sy *= variant === 0 ? (1.9 + rng() * 0.90) : (1.45 + rng() * 0.65);
+        sz *= variant === 1 ? (1.9 + rng() * 0.90) : (1.35 + rng() * 0.55);
+      }
+
+      this.tmpPos.set(x, y - 0.38 * sy, z);
       this.tmpEuler.set(rotX, rotY, rotZ);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(
-        s * (0.85 + rng() * 0.35),
-        s * (0.7 + rng() * 0.4),
-        s * (0.85 + rng() * 0.35)
-      );
+      this.tmpScale.set(sx, sy, sz);
       const mat = new THREE.Matrix4().compose(
         this.tmpPos,
         this.tmpQuat,
         this.tmpScale
       );
-      rockTransforms.push({ matrix: mat, variant: Math.floor(rng() * 3) });
+      rockTransforms.push({ matrix: mat, variant });
     }
 
     this.createInstancedProp(this.assets.models.alpine_pine, pineLod0Transforms, true, true);
@@ -1614,6 +1814,37 @@ export class GameWorld {
       ],
       rockTransforms
     );
+
+    // Subtle glowing Ski-Run Crest Boundary Beacons (2 instanced DC total, placed on non-blocking ridge landmarks)
+    const beaconCoords: Array<[number, number]> = [
+      [-155, -240], [155, -240], [-155, 240], [155, 240],
+      [-325, -120], [325, -120], [-325, 120], [325, 120],
+      [-135, 0], [135, 0],
+    ];
+    const pylonGeo = new THREE.CylinderGeometry(0.14, 0.28, 5.2, 6);
+    pylonGeo.translate(0, 2.6, 0);
+    const capGeo = new THREE.OctahedronGeometry(0.36, 0);
+    capGeo.translate(0, 5.45, 0);
+    const pylonMat = new THREE.MeshStandardMaterial({ color: 0x2d3642, metalness: 0.78, roughness: 0.36 });
+    const capHex = m.theme.biome === 'mesa' ? 0xff9a38 : m.theme.biome === 'canyon' ? 0x62d8ff : 0x52f2ff;
+    const capMat = new THREE.MeshBasicMaterial({ color: capHex });
+    this.setupCsmForMaterial(pylonMat);
+    const pylonInst = new THREE.InstancedMesh(pylonGeo, pylonMat, beaconCoords.length);
+    const capInst = new THREE.InstancedMesh(capGeo, capMat, beaconCoords.length);
+    pylonInst.castShadow = false;
+    pylonInst.receiveShadow = true;
+    const bMat = new THREE.Matrix4();
+    for (let i = 0; i < beaconCoords.length; i++) {
+      const [bx, bz] = beaconCoords[i];
+      const by = m.getHeight(bx, bz);
+      bMat.makeTranslation(bx, by - 0.25, bz);
+      pylonInst.setMatrixAt(i, bMat);
+      capInst.setMatrixAt(i, bMat);
+    }
+    pylonInst.instanceMatrix.needsUpdate = true;
+    capInst.instanceMatrix.needsUpdate = true;
+    this.mapOwnedDisposables.push(pylonGeo, capGeo, pylonMat, capMat, pylonInst, capInst);
+    this.mapRoot.add(pylonInst, capInst);
   }
 
   private buildAllBases(): void {
@@ -2186,10 +2417,16 @@ export class GameWorld {
     const mergedMetal = mergeGeometries(metalParts, false);
     for (let i = 0; i < metalParts.length; i++) metalParts[i].dispose();
     if (mergedMetal) {
+      const mech = this.assets.sharedTextures.mechSteel;
       const mat = new THREE.MeshStandardMaterial({
         color: teamHex,
-        metalness: 0.68,
-        roughness: 0.34,
+        metalness: 0.76,
+        roughness: 0.32,
+        normalMap: mech.normal ?? null,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        aoMap: mech.orm ?? null,
+        roughnessMap: mech.orm ?? null,
+        metalnessMap: mech.orm ?? null,
       });
       this.setupCsmForMaterial(mat);
       const mesh = new THREE.Mesh(mergedMetal, mat);
@@ -3363,214 +3600,53 @@ export class GameWorld {
     const group = new THREE.Group();
     group.rotation.order = 'YXZ';
 
-    // Multi-tone aerospace PBR materials (dark gunmetal titanium frame + faction livery trim + dark reflective canopy)
-    const chassisHex = 0x2a323e;
-    const teamHex = v.team === 'crimson_talon' ? 0xc82e3d : 0x267ee0;
+    const modelKey: ModelKey =
+      v.kind === 'scout'
+        ? 'vehicle_shrike'
+        : v.kind === 'lpc'
+          ? 'vehicle_valkyrie'
+          : 'vehicle_goliath';
+
+    const model = cloneTeamModel(this.assets.models[modelKey], v.team, false, true);
+    this.setupCsmForObject(model);
+    group.add(model);
+
+    // Attach animated additive plasma thruster plume cones to named Thruster* anchor empties
     const accentHex = v.team === 'crimson_talon' ? 0xff7848 : 0x4ce8ff;
-    const chassisParts: THREE.BufferGeometry[] = [];
-    const liveryParts: THREE.BufferGeometry[] = [];
-    const canopyParts: THREE.BufferGeometry[] = [];
-    const thrusterParts: THREE.BufferGeometry[] = [];
-
-    const addBox = (
-      list: THREE.BufferGeometry[],
-      sx: number,
-      sy: number,
-      sz: number,
-      x: number,
-      y: number,
-      z: number,
-      rx = 0,
-      ry = 0,
-      rz = 0
-    ) => {
-      const g = new THREE.BoxGeometry(sx, sy, sz);
-      if (rx) g.rotateX(rx);
-      if (ry) g.rotateY(ry);
-      if (rz) g.rotateZ(rz);
-      g.translate(x, y, z);
-      list.push(g);
-    };
-    const addCyl = (
-      list: THREE.BufferGeometry[],
-      rt: number,
-      rb: number,
-      h: number,
-      x: number,
-      y: number,
-      z: number,
-      rx = Math.PI * 0.5
-    ) => {
-      const g = new THREE.CylinderGeometry(rt, rb, h, 10);
-      if (rx) g.rotateX(rx);
-      g.translate(x, y, z);
-      list.push(g);
-    };
-
-    if (v.kind === 'scout') {
-      // Shrike Scout: sleek dark-titanium interceptor with forward-swept crimson/azure wings & enclosed fighter canopy
-      addBox(chassisParts, 1.24, 0.62, 4.1, 0, 0, 0.05); // main airframe
-      addBox(chassisParts, 0.86, 0.44, 1.65, 0, -0.06, -2.35, 0.06, 0, 0); // tapered armored nose
-      addBox(chassisParts, 0.48, 0.28, 1.15, 0, -0.14, -3.45, 0.1, 0, 0); // needle prow
-      addBox(chassisParts, 0.82, 0.22, 3.2, 0, -0.34, -0.2); // ventral keel
-      addBox(chassisParts, 0.46, 0.44, 1.95, -0.64, 0.02, 1.35); // left engine pod
-      addBox(chassisParts, 0.46, 0.44, 1.95, 0.64, 0.02, 1.35); // right engine pod
-      addCyl(chassisParts, 0.22, 0.24, 0.55, -0.64, 0.02, 2.38); // left exhaust ring
-      addCyl(chassisParts, 0.22, 0.24, 0.55, 0.64, 0.02, 2.38); // right exhaust ring
-      addCyl(chassisParts, 0.09, 0.11, 1.45, -0.44, -0.26, -2.85); // under-nose pulse laser L
-      addCyl(chassisParts, 0.09, 0.11, 1.45, 0.44, -0.26, -2.85); // under-nose pulse laser R
-
-      // Faction metallic armor trim plates & forward-swept wings
-      addBox(liveryParts, 2.15, 0.13, 1.45, -1.48, -0.04, -0.55, 0, 0.36, -0.12); // left swept wing
-      addBox(liveryParts, 2.15, 0.13, 1.45, 1.48, -0.04, -0.55, 0, -0.36, 0.12); // right swept wing
-      addBox(liveryParts, 0.16, 0.38, 0.95, -2.42, 0.02, -0.95, 0, 0.15, -0.25); // left winglet
-      addBox(liveryParts, 0.16, 0.38, 0.95, 2.42, 0.02, -0.95, 0, -0.15, 0.25); // right winglet
-      addBox(liveryParts, 0.64, 0.14, 1.55, 0, 0.19, -2.2, 0.08, 0, 0); // nose livery cowling
-      addBox(liveryParts, 0.52, 0.14, 1.25, -0.64, 0.26, 1.15); // nacelle stripe L
-      addBox(liveryParts, 0.52, 0.14, 1.25, 0.64, 0.26, 1.15); // nacelle stripe R
-      addBox(liveryParts, 0.14, 1.08, 1.38, -0.82, 0.52, 1.55, 0, 0, -0.32); // canted tail fin L
-      addBox(liveryParts, 0.14, 1.08, 1.38, 0.82, 0.52, 1.55, 0, 0, 0.32); // canted tail fin R
-
-      // Dark reflective enclosed fighter canopy
-      addBox(canopyParts, 0.88, 0.36, 1.65, 0, 0.38, -0.55);
-      addBox(canopyParts, 0.78, 0.26, 0.92, 0, 0.30, -1.55, 0.28, 0, 0);
-
-      addCyl(thrusterParts, 0.04, 0.20, 1.35, -0.64, 0.02, 3.05);
-      addCyl(thrusterParts, 0.04, 0.20, 1.35, 0.64, 0.02, 3.05);
-    } else if (v.kind === 'lpc') {
-      // Valkyrie LPC: angular 3-seat tactical troop dropship with armored side skids & twin VTOL nacelles
-      addBox(chassisParts, 2.24, 1.08, 5.4, 0, 0.12, 0.05); // armored main hull
-      addBox(chassisParts, 1.72, 0.76, 1.68, 0, -0.04, -3.05, 0.06, 0, 0); // sloped prow
-      addBox(chassisParts, 1.04, 0.24, 3.4, -1.75, -0.25, 0.55); // left boarding skid (top y = -0.13)
-      addBox(chassisParts, 1.04, 0.24, 3.4, 1.75, -0.25, 0.55); // right boarding skid (top y = -0.13)
-      addBox(chassisParts, 0.08, 0.32, 3.1, -2.23, 0.03, 0.55); // left outer safety rail
-      addBox(chassisParts, 0.08, 0.32, 3.1, 2.23, 0.03, 0.55); // right outer safety rail
-      addBox(chassisParts, 1.35, 0.22, 1.15, -1.55, 0.56, 0.95, 0, 0, 0.12); // VTOL wing pylon L
-      addBox(chassisParts, 1.35, 0.22, 1.15, 1.55, 0.56, 0.95, 0, 0, -0.12); // VTOL wing pylon R
-      addBox(chassisParts, 0.76, 0.66, 2.55, -2.05, 0.68, 1.15); // left VTOL nacelle
-      addBox(chassisParts, 0.76, 0.66, 2.55, 2.05, 0.68, 1.15); // right VTOL nacelle
-      addCyl(chassisParts, 0.32, 0.36, 0.6, -2.05, 0.64, 2.52); // nacelle exhaust nozzle L
-      addCyl(chassisParts, 0.32, 0.36, 0.6, 2.05, 0.64, 2.52); // nacelle exhaust nozzle R
-      addCyl(chassisParts, 0.13, 0.15, 1.5, -0.52, -0.32, -3.65); // twin plasma L
-      addCyl(chassisParts, 0.13, 0.15, 1.5, 0.52, -0.32, -3.65); // twin plasma R
-
-      // Faction armor trim & dorsal tail fins
-      addBox(liveryParts, 1.65, 0.18, 3.4, 0, 0.72, 0.55); // dorsal spine armor
-      addBox(liveryParts, 1.32, 0.16, 1.25, 0, 0.38, -2.95, 0.14, 0, 0); // nose livery cowl
-      addBox(liveryParts, 0.84, 0.20, 1.75, -2.05, 0.98, 1.05); // nacelle livery cowl L
-      addBox(liveryParts, 0.84, 0.20, 1.75, 2.05, 0.98, 1.05); // nacelle livery cowl R
-      addBox(liveryParts, 0.16, 1.05, 1.55, -1.12, 0.92, 2.15, 0, 0, -0.22); // tail fin L
-      addBox(liveryParts, 0.16, 1.05, 1.55, 1.12, 0.92, 2.15, 0, 0, 0.22); // tail fin R
-
-      // Dark reflective wide panoramic cockpit canopy
-      addBox(canopyParts, 1.48, 0.46, 1.72, 0, 0.62, -1.72);
-      addBox(canopyParts, 1.34, 0.32, 0.82, 0, 0.48, -2.72, 0.32, 0, 0);
-
-      addCyl(thrusterParts, 0.05, 0.30, 1.55, -2.05, 0.64, 3.25);
-      addCyl(thrusterParts, 0.05, 0.30, 1.55, 2.05, 0.64, 3.25);
-      addCyl(thrusterParts, 0.04, 0.22, 1.15, 0, 0.05, 3.15);
-    } else {
-      // Goliath HPC: heavy twin-boom 5-seat armored gunship carrier + chin mortar
-      addBox(chassisParts, 3.05, 1.55, 6.7, 0, 0.2, 0); // main armored fuselage
-      addBox(chassisParts, 2.24, 1.08, 2.05, 0, 0.05, -3.75, 0.05, 0, 0); // heavy armored prow
-      addBox(chassisParts, 1.24, 0.34, 4.9, -2.25, -0.1, 0.5); // left 2-seat gunwale bay (top y = +0.07)
-      addBox(chassisParts, 1.24, 0.34, 4.9, 2.25, -0.1, 0.5); // right 2-seat gunwale bay (top y = +0.07)
-      addBox(chassisParts, 0.10, 0.38, 4.6, -2.82, 0.24, 0.5); // left gunwale parapet rail
-      addBox(chassisParts, 0.10, 0.38, 4.6, 2.82, 0.24, 0.5); // right gunwale parapet rail
-      addBox(chassisParts, 0.90, 0.98, 4.6, -2.78, 0.72, 1.35); // left twin boom
-      addBox(chassisParts, 0.90, 0.98, 4.6, 2.78, 0.72, 1.35); // right twin boom
-      addBox(chassisParts, 5.5, 0.28, 1.05, 0, 1.15, 3.3); // rear bridge spar
-      addBox(chassisParts, 0.95, 0.55, 1.15, 0, -0.62, -3.35); // chin turret gimbal housing
-      addCyl(chassisParts, 0.30, 0.38, 1.95, 0, -0.68, -4.45); // chin heavy mortar barrel
-      addCyl(chassisParts, 0.38, 0.42, 0.65, -2.78, 0.68, 3.72); // main boom nozzle L
-      addCyl(chassisParts, 0.38, 0.42, 0.65, 2.78, 0.68, 3.72); // main boom nozzle R
-
-      // Faction heavy gunship armor trim plates & twin boom stabilizers
-      addBox(liveryParts, 2.25, 0.24, 4.2, 0, 1.06, 0.55); // dorsal carapace armor
-      addBox(liveryParts, 1.82, 0.18, 1.55, 0, 0.62, -3.65, 0.12, 0, 0); // prow livery plate
-      addBox(liveryParts, 0.98, 0.24, 3.2, -2.78, 1.24, 1.25); // boom top livery L
-      addBox(liveryParts, 0.98, 0.24, 3.2, 2.78, 1.24, 1.25); // boom top livery R
-      addBox(liveryParts, 5.1, 0.14, 0.85, 0, 1.32, 3.3); // rear bridge stripe
-      addBox(liveryParts, 0.18, 1.15, 1.45, -2.78, 1.62, 3.05, 0, 0, -0.14); // rear vertical stabilizer L
-      addBox(liveryParts, 0.18, 1.15, 1.45, 2.78, 1.62, 3.05, 0, 0, 0.14); // rear vertical stabilizer R
-
-      // Dark reflective armored bridge canopy
-      addBox(canopyParts, 1.92, 0.56, 1.85, 0, 0.86, -2.42);
-      addBox(canopyParts, 1.76, 0.38, 0.88, 0, 0.68, -3.48, 0.30, 0, 0);
-
-      addCyl(thrusterParts, 0.06, 0.36, 1.85, -2.78, 0.68, 4.55);
-      addCyl(thrusterParts, 0.06, 0.36, 1.85, 2.78, 0.68, 4.55);
-      addCyl(thrusterParts, 0.05, 0.26, 1.25, -1.15, -0.35, 3.95);
-      addCyl(thrusterParts, 0.05, 0.26, 1.25, 1.15, -0.35, 3.95);
-    }
-
-    const chassisGeo = mergeGeometries(chassisParts, false) ?? new THREE.BoxGeometry(2, 1, 4);
-    for (let i = 0; i < chassisParts.length; i++) chassisParts[i].dispose();
-    const liveryGeo = mergeGeometries(liveryParts, false) ?? new THREE.BoxGeometry(2, 0.2, 2);
-    for (let i = 0; i < liveryParts.length; i++) liveryParts[i].dispose();
-    const canopyGeo = mergeGeometries(canopyParts, false) ?? new THREE.BoxGeometry(1, 0.4, 1);
-    for (let i = 0; i < canopyParts.length; i++) canopyParts[i].dispose();
-    const thrusterGeo = mergeGeometries(thrusterParts, false) ?? new THREE.CylinderGeometry(0.25, 0.1, 1, 8);
-    for (let i = 0; i < thrusterParts.length; i++) thrusterParts[i].dispose();
-
-    const mechSteel = this.assets.sharedTextures.mechSteel;
-    const chassisMat = new THREE.MeshStandardMaterial({
-      color: chassisHex,
-      metalness: 0.82,
-      roughness: 0.38,
-      normalMap: mechSteel.normal ?? null,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      aoMap: mechSteel.orm ?? null,
-      aoMapIntensity: 0.9,
-      roughnessMap: mechSteel.orm ?? null,
-      metalnessMap: mechSteel.orm ?? null,
-    });
-    this.setupCsmForMaterial(chassisMat);
-    const chassisMesh = new THREE.Mesh(chassisGeo, chassisMat);
-    chassisMesh.castShadow = false;
-    chassisMesh.receiveShadow = true;
-    group.add(chassisMesh);
-
-    const liveryMat = new THREE.MeshStandardMaterial({
-      color: teamHex,
-      metalness: 0.62,
-      roughness: 0.42,
-      normalMap: mechSteel.normal ?? null,
-      normalScale: new THREE.Vector2(0.65, 0.65),
-      aoMap: mechSteel.orm ?? null,
-      aoMapIntensity: 0.85,
-      roughnessMap: mechSteel.orm ?? null,
-      metalnessMap: mechSteel.orm ?? null,
-    });
-    this.setupCsmForMaterial(liveryMat);
-    const liveryMesh = new THREE.Mesh(liveryGeo, liveryMat);
-    liveryMesh.castShadow = false;
-    liveryMesh.receiveShadow = true;
-    group.add(liveryMesh);
-
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x0d1b2c,
-      emissive: accentHex,
-      emissiveIntensity: 0.22,
-      metalness: 0.92,
-      roughness: 0.08,
-    });
-    this.setupCsmForMaterial(canopyMat);
-    const canopyMesh = new THREE.Mesh(canopyGeo, canopyMat);
-    canopyMesh.castShadow = false;
-    canopyMesh.receiveShadow = false;
-    group.add(canopyMesh);
-
+    const plumeRad = v.kind === 'scout' ? 0.21 : v.kind === 'lpc' ? 0.31 : 0.38;
+    const plumeLen = v.kind === 'scout' ? 1.45 : v.kind === 'lpc' ? 1.65 : 1.95;
+    const thrusterGeo = new THREE.ConeGeometry(plumeRad, plumeLen, 12, 1, true);
+    thrusterGeo.rotateX(Math.PI * 0.5);
+    thrusterGeo.translate(0, 0, plumeLen * 0.5);
     const thrusterMat = new THREE.MeshBasicMaterial({
       color: accentHex,
       transparent: true,
-      opacity: 0.80,
+      opacity: 0.82,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    const thrusterGroup = new THREE.Group();
-    thrusterGroup.add(new THREE.Mesh(thrusterGeo, thrusterMat));
-    group.add(thrusterGroup);
+
+    const thrusterMeshes: THREE.Mesh[] = [];
+    model.traverse((obj) => {
+      if (obj.name.startsWith('Thruster')) {
+        const cone = new THREE.Mesh(thrusterGeo, thrusterMat);
+        cone.name = `${obj.name}Plume`;
+        obj.add(cone);
+        thrusterMeshes.push(cone);
+      }
+    });
+    if (thrusterMeshes.length === 0) {
+      const cone = new THREE.Mesh(thrusterGeo, thrusterMat);
+      cone.position.set(0, 0, 2.8);
+      group.add(cone);
+      thrusterMeshes.push(cone);
+    }
+
+    const nacelleL = model.getObjectByName('NacelleL') ?? null;
+    const nacelleR = model.getObjectByName('NacelleR') ?? null;
+    const wingtipL = model.getObjectByName('WingtipL') ?? null;
+    const wingtipR = model.getObjectByName('WingtipR') ?? null;
 
     this.scene.add(group);
     return {
@@ -3578,26 +3654,19 @@ export class GameWorld {
       kind: v.kind,
       team: v.team,
       group,
-      chassisGeo,
-      chassisMat,
-      liveryGeo,
-      liveryMat,
-      canopyGeo,
-      canopyMat,
-      thrusterGroup,
+      thrusterMeshes,
       thrusterGeo,
       thrusterMat,
+      nacelleL,
+      nacelleR,
+      wingtipL,
+      wingtipR,
+      contrailAccum: 0,
     };
   }
 
   private disposeVehicleVisual(vis: VehicleVisual): void {
     this.scene.remove(vis.group);
-    vis.chassisGeo.dispose();
-    vis.chassisMat.dispose();
-    vis.liveryGeo.dispose();
-    vis.liveryMat.dispose();
-    vis.canopyGeo.dispose();
-    vis.canopyMat.dispose();
     vis.thrusterGeo.dispose();
     vis.thrusterMat.dispose();
   }
@@ -3611,7 +3680,7 @@ export class GameWorld {
 
   syncVehicles(vehicles: readonly VehicleState[], dt: number, hideVehicleId?: number | null): void {
     const activeIds = new Set<number>();
-    const pulse = 0.85 + 0.25 * Math.sin(performance.now() * 0.018);
+    const pulse = 0.86 + 0.22 * Math.sin(performance.now() * 0.02);
 
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
@@ -3634,10 +3703,38 @@ export class GameWorld {
       vis.group.rotation.set(v.pitch, v.yaw, v.roll);
 
       const spd = Math.hypot(v.vel.x, v.vel.y, v.vel.z);
-      const thrustScale = v.pilotId ? Math.min(2.2, 0.75 + spd / 32) * pulse : 0.35;
-      vis.thrusterGroup.visible = v.pilotId !== null || spd > 2.0;
-      vis.thrusterGroup.scale.set(1, 1, thrustScale);
-      vis.thrusterMat.opacity = v.pilotId ? 0.82 : 0.35;
+      const thrustScale = v.pilotId ? Math.min(2.2, 0.72 + spd / 30) * pulse : 0.30;
+      const showPlumes = v.pilotId !== null || spd > 2.0;
+      vis.thrusterMat.opacity = v.pilotId ? 0.84 : 0.34;
+      for (let t = 0; t < vis.thrusterMeshes.length; t++) {
+        const tm = vis.thrusterMeshes[t];
+        tm.visible = showPlumes;
+        tm.scale.set(1, 1, thrustScale);
+      }
+
+      // Valkyrie LPC tilting VTOL engine nacelles react smoothly to flight pitch & forward velocity
+      if (vis.nacelleL && vis.nacelleR) {
+        const hoverTilt = Math.max(-0.42, Math.min(0.45, (1.0 - Math.min(1.0, spd / 28)) * 0.35 - v.pitch * 0.45));
+        vis.nacelleL.rotation.x = hoverTilt;
+        vis.nacelleR.rotation.x = hoverTilt;
+      }
+
+      // High-speed aerodynamic wingtip contrails (> 25 m/s) reusing instanced VFX pool (0 extra DC!)
+      if (vis.group.visible && spd > 25 && (vis.wingtipL || vis.wingtipR)) {
+        vis.contrailAccum += dt;
+        if (vis.contrailAccum >= 0.055) {
+          vis.contrailAccum = 0;
+          vis.group.updateMatrixWorld(true);
+          if (vis.wingtipL) {
+            vis.wingtipL.getWorldPosition(this.tmpMuzzlePos);
+            this.vfx.spawnBarrelHeatWisp(this.tmpMuzzlePos);
+          }
+          if (vis.wingtipR) {
+            vis.wingtipR.getWorldPosition(this.tmpMuzzlePos);
+            this.vfx.spawnBarrelHeatWisp(this.tmpMuzzlePos);
+          }
+        }
+      }
     }
 
     for (const [id, vis] of this.vehicleVisuals) {
@@ -3646,7 +3743,6 @@ export class GameWorld {
         this.vehicleVisuals.delete(id);
       }
     }
-    void dt;
   }
 
   syncFlags(flags: Record<Team, FlagState>, dt = 1 / 60, mode: GameModeId = 'ctf'): void {
@@ -3931,13 +4027,52 @@ export class GameWorld {
     this.zoomLevel = zoom;
   }
 
+  addViewmodelLookSway(deltaYaw: number, deltaPitch: number): void {
+    this.vmSwayYaw = Math.max(-0.075, Math.min(0.075, this.vmSwayYaw + deltaYaw * 0.55));
+    this.vmSwayPitch = Math.max(-0.055, Math.min(0.055, this.vmSwayPitch + deltaPitch * 0.55));
+  }
+
+  triggerWeaponInspect(): void {
+    this.vmInspectTimer = this.vmInspectDuration;
+  }
+
+  cancelWeaponInspect(): void {
+    this.vmInspectTimer = 0;
+  }
+
+  isInspectingWeapon(): boolean {
+    return this.vmInspectTimer > 0.01;
+  }
+
+  updateLobbyOrbitCamera(timeSec: number): void {
+    if (this.showcaseCameraActive) return;
+    const m = this.currentMap;
+    // Smooth cinematic establishing orbit over the active map's hero vista (base fortress / Skybridge / mesas)
+    const isSky = Boolean(m.hasSkybridge);
+    const focusX = 0;
+    const focusZ = isSky ? 18 : m.baseZ - 14;
+    const focusY = isSky ? 28 : m.bases.crimson_talon.center.y + 9;
+    const radius = isSky ? 92 : 76;
+    const ang = timeSec * 0.14 + (isSky ? 0.55 : 0.42);
+    const camX = focusX + Math.sin(ang) * radius;
+    const camZ = focusZ - Math.cos(ang) * radius;
+    const groundY = m.getHeight(camX, camZ);
+    const camY = Math.max(groundY + 14, focusY + (isSky ? 20 : 18) + Math.sin(timeSec * 0.28) * 3.5);
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(focusX, focusY, focusZ);
+    this.viewmodelRoot.visible = false;
+    this.viewmodelRenderPass.enabled = false;
+    this.render();
+  }
+
   updateViewmodel(
     weapon: WeaponId,
     dt: number,
     speedMs: number,
     alive: boolean,
     chaingunSpin = 0,
-    hideViewmodel = false
+    hideViewmodel = false,
+    carveRight = 0
   ): void {
     if (weapon !== this.lastWeapon) {
       this.lastWeapon = weapon;
@@ -3971,17 +4106,49 @@ export class GameWorld {
       this.viewRig.ammoDrum.rotation.z = this.drumCurrentAngle;
     }
 
-    this.viewRecoil = Math.max(0, this.viewRecoil - dt * 0.68);
+    if (weapon !== this.lastWeapon || !alive || hideViewmodel) {
+      this.vmInspectTimer = 0;
+    }
+    this.viewRecoil = Math.max(0, this.viewRecoil - dt * 0.72);
+    const damp = Math.exp(-dt * 12.0);
+    this.vmSwayYaw *= damp;
+    this.vmSwayPitch *= damp;
+    this.vmCarveRoll += (carveRight * Math.min(1, speedMs / 36) * 0.09 - this.vmCarveRoll) * Math.min(1, dt * 8.0);
+
+    // Smooth [I] Weapon Inspect showcase animation (tilts sculpted weapon & gauntlets into hero light)
+    let inspWeight = 0;
+    let inspPhase = 0;
+    if (this.vmInspectTimer > 0) {
+      this.vmInspectTimer = Math.max(0, this.vmInspectTimer - dt);
+      const u = 1.0 - this.vmInspectTimer / this.vmInspectDuration;
+      inspPhase = u;
+      const easeIn = Math.min(1, u / 0.18);
+      const easeOut = Math.min(1, (1.0 - u) / 0.22);
+      const sm = (v: number) => v * v * (3 - 2 * v);
+      inspWeight = sm(easeIn) * sm(easeOut);
+    }
+
     const sway = Math.min(0.018, speedMs * 0.00028);
     const t = performance.now() * 0.006;
     const raiseDrop = this.weaponSwitchRaise * this.weaponSwitchRaise * 0.16;
 
+    const inspX = -0.10 * inspWeight;
+    const inspY = 0.045 * inspWeight;
+    const inspZ = 0.075 * inspWeight;
+    const inspRotY = (0.58 + Math.sin(inspPhase * Math.PI * 2.0) * 0.26) * inspWeight;
+    const inspRotZ = (0.28 + Math.cos(inspPhase * Math.PI * 2.0) * 0.10) * inspWeight;
+    const inspRotX = 0.12 * inspWeight;
+
     this.viewmodelRoot.position.set(
-      0.24 + Math.cos(t) * sway,
-      -0.22 + Math.sin(t * 2) * sway * 0.55 - raiseDrop,
-      -0.48 + this.viewRecoil
+      0.24 + Math.cos(t) * sway - this.vmSwayYaw * 0.35 + inspX,
+      -0.22 + Math.sin(t * 2) * sway * 0.55 - raiseDrop - this.vmSwayPitch * 0.25 + inspY,
+      -0.48 + this.viewRecoil + inspZ
     );
-    this.viewmodelRoot.rotation.set(this.viewRecoil * 0.65 - raiseDrop * 1.4, 0, 0);
+    this.viewmodelRoot.rotation.set(
+      this.viewRecoil * 0.72 - raiseDrop * 1.4 - this.vmSwayPitch * 0.65 + inspRotX,
+      -this.vmSwayYaw * 0.85 + inspRotY,
+      -this.vmCarveRoll - this.vmSwayYaw * 0.45 + inspRotZ
+    );
 
     // Decay dynamic muzzle PointLight illuminating the weapon receiver & barrel
     if (this.muzzleLightIntensity > 0.01) {
@@ -4313,10 +4480,19 @@ export class GameWorld {
     this.microDetailTex.dispose();
     this.glowSpriteTex.dispose();
 
-    if (this.envRT) {
-      this.envRT.dispose();
-      this.envRT = null;
+    const disposedRTs = new Set<THREE.WebGLRenderTarget>();
+    for (const biome of ['alpine', 'canyon', 'mesa'] as const) {
+      const rt = this.envRTByBiome[biome];
+      if (rt && !disposedRTs.has(rt)) {
+        disposedRTs.add(rt);
+        rt.dispose();
+      }
+      delete this.envRTByBiome[biome];
     }
+    if (this.envRT && !disposedRTs.has(this.envRT)) {
+      this.envRT.dispose();
+    }
+    this.envRT = null;
     this.pmremGenerator.dispose();
     this.n8aoPass.dispose();
     this.viewmodelRenderPass.dispose();

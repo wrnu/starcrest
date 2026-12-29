@@ -13,8 +13,8 @@ import {
 } from '../keybinds';
 
 describe('Keybind Remapping & Persistence (STARCREST-081)', () => {
-  it('defines all 27 keybind actions with default bindings and labels', () => {
-    expect(KEYBIND_ORDER.length).toBe(27);
+  it('defines all 28 keybind actions with default bindings and labels', () => {
+    expect(KEYBIND_ORDER.length).toBe(28);
     for (const action of KEYBIND_ORDER) {
       expect(typeof DEFAULT_KEYBINDS[action]).toBe('string');
       expect(DEFAULT_KEYBINDS[action].length).toBeGreaterThan(0);

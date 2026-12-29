@@ -448,50 +448,59 @@ kbd {
   font-weight: 700;
 }
 
-/* Crosshair */
+/* Per-Weapon Dynamic Tactical Crosshairs (v16 STARCREST-104) */
 .crosshair {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 28px;
-  height: 28px;
+  width: 80px;
+  height: 80px;
   transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: transform 0.07s ease-out;
 }
-
-.crosshair::before,
-.crosshair::after {
-  content: '';
-  position: absolute;
-  background: rgba(69, 255, 154, 0.9);
-  box-shadow: 0 0 6px rgba(69, 255, 154, 0.6);
+.crosshair.firing {
+  transform: translate(-50%, -50%) scale(1.16);
 }
-
-.crosshair::before {
-  left: 50%;
-  top: 2px;
-  width: 2px;
-  height: 24px;
-  transform: translateX(-50%);
+.crosshair-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 6px rgba(82, 238, 255, 0.45));
 }
-
-.crosshair::after {
-  top: 50%;
-  left: 2px;
-  height: 2px;
-  width: 24px;
-  transform: translateY(-50%);
+.ch-ret {
+  display: none;
+  fill: none;
+  stroke: rgba(110, 248, 255, 0.92);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-
-.crosshair-dot {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #ffffff;
-  transform: translate(-50%, -50%);
+.ch-ret .ch-dot {
+  fill: #ffffff;
+  stroke: none;
 }
+.ch-ret .ch-ring {
+  fill: none;
+}
+.crosshair[data-weapon="discus"] .ch-discus,
+.crosshair[data-weapon="chaingun"] .ch-chaingun,
+.crosshair[data-weapon="grenade"] .ch-grenade,
+.crosshair[data-weapon="laser"] .ch-laser,
+.crosshair[data-weapon="mortar"] .ch-mortar,
+.crosshair[data-weapon="plasma"] .ch-plasma,
+.crosshair[data-weapon="elf"] .ch-elf,
+.crosshair[data-weapon="blaster"] .ch-blaster,
+.crosshair[data-weapon="targeter"] .ch-targeter {
+  display: inline;
+}
+.crosshair[data-weapon="chaingun"] .ch-chaingun { stroke: rgba(255, 212, 118, 0.92); }
+.crosshair[data-weapon="grenade"] .ch-grenade { stroke: rgba(255, 168, 76, 0.92); }
+.crosshair[data-weapon="mortar"] .ch-mortar { stroke: rgba(84, 255, 148, 0.92); }
+.crosshair[data-weapon="plasma"] .ch-plasma { stroke: rgba(255, 186, 68, 0.92); }
+.crosshair[data-weapon="elf"] .ch-elf { stroke: rgba(178, 132, 255, 0.95); }
+.crosshair[data-weapon="blaster"] .ch-blaster { stroke: rgba(255, 86, 134, 0.95); }
+.crosshair[data-weapon="targeter"] .ch-targeter { stroke: rgba(74, 255, 146, 0.95); }
 
 .hitmarker {
   position: absolute;

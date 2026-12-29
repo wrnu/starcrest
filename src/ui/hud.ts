@@ -196,6 +196,31 @@ function formatStopwatch(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`;
 }
 
+export type CrosshairStyleId =
+  | 'discus'
+  | 'chaingun'
+  | 'grenade'
+  | 'laser'
+  | 'mortar'
+  | 'plasma'
+  | 'elf'
+  | 'blaster'
+  | 'targeter';
+
+export function getCrosshairPreset(weapon: WeaponId): { style: CrosshairStyleId; label: string } {
+  switch (weapon) {
+    case 'discus': return { style: 'discus', label: 'Arc Brackets' };
+    case 'chaingun': return { style: 'chaingun', label: 'Precision Cross' };
+    case 'grenade': return { style: 'grenade', label: 'Ballistic Ladder' };
+    case 'laser': return { style: 'laser', label: 'Rail Hairline' };
+    case 'mortar': return { style: 'mortar', label: 'Siege Arc Ladder' };
+    case 'plasma': return { style: 'plasma', label: 'Thermal Chevrons' };
+    case 'elf': return { style: 'elf', label: 'Tesla Arc Brackets' };
+    case 'blaster': return { style: 'blaster', label: 'Prism Diamond' };
+    case 'targeter': return { style: 'targeter', label: 'Rangefinder Frame' };
+  }
+}
+
 export class HudRenderer {
   private readonly root: HTMLElement;
   private readonly callbacks: HudCallbacks;
@@ -400,7 +425,54 @@ export class HudRenderer {
       <div class="damage-arc-wrap" id="hud-damage-arc">
         <div class="damage-arc-chevron"></div>
       </div>
-      <div class="crosshair" id="hud-crosshair"><div class="crosshair-dot"></div></div>
+      <div class="crosshair" id="hud-crosshair" data-weapon="discus">
+        <svg class="crosshair-svg" viewBox="-40 -40 80 80" aria-hidden="true">
+          <g class="ch-ret ch-discus">
+            <path d="M -18 -8 A 20 20 0 0 0 -18 8" /><path d="M 18 -8 A 20 20 0 0 1 18 8" />
+            <line x1="-25" y1="0" x2="-15" y2="0" /><line x1="15" y1="0" x2="25" y2="0" />
+            <circle cx="0" cy="0" r="2.1" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-chaingun">
+            <line x1="0" y1="-15" x2="0" y2="-6" /><line x1="0" y1="6" x2="0" y2="15" />
+            <line x1="-15" y1="0" x2="-6" y2="0" /><line x1="6" y1="0" x2="15" y2="0" />
+            <circle cx="0" cy="0" r="1.8" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-grenade">
+            <line x1="-14" y1="0" x2="-5" y2="0" /><line x1="5" y1="0" x2="14" y2="0" />
+            <line x1="0" y1="5" x2="0" y2="28" />
+            <line x1="-10" y1="11" x2="10" y2="11" /><line x1="-7" y1="19" x2="7" y2="19" /><line x1="-4" y1="26" x2="4" y2="26" />
+            <circle cx="0" cy="0" r="2.0" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-laser">
+            <line x1="-26" y1="0" x2="-4" y2="0" /><line x1="4" y1="0" x2="26" y2="0" />
+            <line x1="0" y1="-22" x2="0" y2="-4" /><line x1="0" y1="4" x2="0" y2="22" />
+            <circle cx="0" cy="0" r="1.5" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-mortar">
+            <path d="M -22 -12 A 24 24 0 0 0 -22 12" /><path d="M 22 -12 A 24 24 0 0 1 22 12" />
+            <line x1="0" y1="6" x2="0" y2="34" />
+            <line x1="-13" y1="12" x2="13" y2="12" /><line x1="-9" y1="21" x2="9" y2="21" /><line x1="-5" y1="30" x2="5" y2="30" />
+            <circle cx="0" cy="0" r="2.2" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-plasma">
+            <polyline points="-17,-8 -11,0 -17,8" /><polyline points="17,-8 11,0 17,8" />
+            <circle cx="0" cy="0" r="2.2" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-elf">
+            <polyline points="-18,-10 -12,-3 -16,3 -10,10" /><polyline points="18,-10 12,-3 16,3 10,10" />
+            <circle cx="0" cy="0" r="3.5" class="ch-ring" />
+          </g>
+          <g class="ch-ret ch-blaster">
+            <polygon points="0,-13 13,0 0,13 -13,0" class="ch-ring" />
+            <circle cx="0" cy="0" r="1.8" class="ch-dot" />
+          </g>
+          <g class="ch-ret ch-targeter">
+            <polyline points="-22,-12 -22,-20 -14,-20" /><polyline points="22,-12 22,-20 14,-20" />
+            <polyline points="-22,12 -22,20 -14,20" /><polyline points="22,12 22,20 14,20" />
+            <circle cx="0" cy="0" r="2.0" class="ch-dot" />
+          </g>
+        </svg>
+      </div>
       <div class="hitmarker" id="hud-hitmarker"></div>
 
       <div class="hud-feed" id="hud-feed"></div>
@@ -1610,6 +1682,11 @@ export class HudRenderer {
     // Spectator Banner & Crosshair hide
     const spectating = Boolean(snap.spectator?.active);
     this.crosshairEl.style.display = spectating ? 'none' : '';
+    const chPreset = getCrosshairPreset(snap.weapon);
+    if (this.crosshairEl.dataset.weapon !== chPreset.style) {
+      this.crosshairEl.dataset.weapon = chPreset.style;
+    }
+    this.crosshairEl.classList.toggle('firing', (snap.weaponCooldown ?? 0) > 0.04);
     if (spectating && snap.spectator) {
       this.spectatorBannerEl.className = 'spectator-banner visible';
       const title =

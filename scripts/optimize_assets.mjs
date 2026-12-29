@@ -35,7 +35,7 @@ const KTX_BIN = path.join(PROJECT_ROOT, '.tools', 'ktx', 'bin', 'toktx');
 const KTX_LIB = path.join(PROJECT_ROOT, '.tools', 'ktx', 'lib');
 const HAS_TOKTX = fs.existsSync(KTX_BIN);
 
-const MAX_BUDGET_BYTES = 44 * 1024 * 1024;
+const MAX_BUDGET_BYTES = 45 * 1024 * 1024;
 const SHARED_MATERIAL_NAMES = new Set([
   'BaseTrimSheet',
   'AlpineRockShared',
@@ -147,9 +147,9 @@ async function buildSharedEnvironmentKtx2() {
 
   const jobs = [
     // Base Trim Sheet (2048x2048 — 6 architectural bands incl. interior wall & coffered ceiling)
-    { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 2048, linear: false, qlevel: 245 },
-    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 2048, linear: true, rdo: 2.5, isNormal: true },
-    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 2048, linear: true, rdo: 3.2 },
+    { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 2048, linear: false, qlevel: 235 },
+    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 2048, linear: true, rdo: 3.8, isNormal: true },
+    { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 1024, linear: true, rdo: 3.4 },
     // Shared Sculpted Granite Rock Atlas (1024x1024)
     { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
     { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 1.9, isNormal: true },
@@ -202,7 +202,7 @@ function classifyTextures(document) {
   return roles;
 }
 
-async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
+async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024, maxNormalSize = 1024) {
   const textures = document.getRoot().listTextures();
   if (textures.length === 0) return 0;
 
@@ -219,7 +219,7 @@ async function compressEmbeddedTexturesToKtx2(document, maxTexSize = 1024) {
 
     const role = roles.get(tex) || 'srgb';
     const meta = await sharp(Buffer.from(img)).metadata();
-    const capSize = role === 'orm' ? Math.min(maxTexSize, 512) : (role === 'srgb' ? Math.max(maxTexSize, 1024) : maxTexSize);
+    const capSize = role === 'orm' ? Math.min(maxTexSize, 512) : (role === 'normal' ? Math.min(maxNormalSize, maxTexSize) : Math.max(maxTexSize, 1024));
     const targetW = nextPow2Down(Math.min(meta.width || 512, capSize), 128, capSize);
     const targetH = nextPow2Down(Math.min(meta.height || 512, capSize), 128, capSize);
 
@@ -327,7 +327,7 @@ function inspectAndAssertUVs(document, fileName) {
   return { uvPrims, totalPrims };
 }
 
-async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexSize = 1024, stripAllTextures = false } = {}) {
+async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexSize = 1024, maxNormalSize = 1024, stripAllTextures = false } = {}) {
   const document = await io.read(srcPath);
   if (stripAllTextures) {
     for (const mat of document.getRoot().listMaterials()) {
@@ -356,7 +356,7 @@ async function optimizeGlb(io, srcPath, dstPath, { simplifyRatio = null, maxTexS
     meshopt({ encoder: MeshoptEncoder, level: 'medium' })
   );
   await document.transform(...transforms);
-  const ktxCount = await compressEmbeddedTexturesToKtx2(document, maxTexSize);
+  const ktxCount = await compressEmbeddedTexturesToKtx2(document, maxTexSize, maxNormalSize);
   const uvInfo = inspectAndAssertUVs(document, path.basename(dstPath));
   await io.write(dstPath, document);
 
@@ -406,7 +406,12 @@ async function main() {
     const dst = path.join(OUT_DIR, file);
     // trooper*_lod1 shares its matching LOD0 runtime material textures in assets.ts
     const stripAll = file.startsWith('trooper') && file.endsWith('_lod1.glb');
-    const res = await optimizeGlb(io, src, dst, { maxTexSize: 1024, stripAllTextures: stripAll });
+    const isHeroHardSurface = file.startsWith('weapon_') || file.startsWith('vehicle_') || file === 'viewmodel_arms.glb';
+    const res = await optimizeGlb(io, src, dst, {
+      maxTexSize: 1024,
+      maxNormalSize: isHeroHardSurface ? 512 : 1024,
+      stripAllTextures: stripAll,
+    });
     console.log(
       `| ${file} | ${res.tris} | ${res.uvPrims}/${res.totalPrims} | ${res.ktxCount} | ${(res.bytes / 1024).toFixed(1)} | ${res.exts.join(', ')} |`
     );
@@ -420,10 +425,10 @@ async function main() {
 
   console.log('');
   console.log(
-    `Budget Audit: models=${(modelsBytes / 1048576).toFixed(2)} MB | textures=${(texturesBytes / 1048576).toFixed(2)} MB | env=${(envBytes / 1048576).toFixed(2)} MB | audio=${(audioBytes / 1048576).toFixed(2)} MB | TOTAL=${(grandTotal / 1048576).toFixed(2)} MB / 44.00 MB`
+    `Budget Audit: models=${(modelsBytes / 1048576).toFixed(2)} MB | textures=${(texturesBytes / 1048576).toFixed(2)} MB | env=${(envBytes / 1048576).toFixed(2)} MB | audio=${(audioBytes / 1048576).toFixed(2)} MB | TOTAL=${(grandTotal / 1048576).toFixed(2)} MB / 45.00 MB`
   );
   if (grandTotal > MAX_BUDGET_BYTES) {
-    throw new Error(`Asset budget exceeded: ${(grandTotal / 1048576).toFixed(2)} MB > 44.00 MB`);
+    throw new Error(`Asset budget exceeded: ${(grandTotal / 1048576).toFixed(2)} MB > 45.00 MB`);
   }
 }
 

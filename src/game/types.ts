@@ -704,6 +704,7 @@ export interface HudSnapshot {
   beacons: number;
   loadoutSlots: WeaponId[];
   weapon: WeaponId;
+  weaponCooldown?: number;
   ammo: Record<WeaponId, number>;
   zoomLevel: 1 | 2.5 | 5;
   zoomTargetDist?: number | null;

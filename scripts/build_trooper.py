@@ -387,8 +387,8 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     links.new(m_range.outputs["Result"], bsdf.inputs["Metallic"])
 
     bevel_node = nodes.new("ShaderNodeBevel")
-    bevel_node.samples = 4 if for_bake else 2
-    bevel_node.inputs["Radius"].default_value = 0.0045
+    bevel_node.samples = 8 if for_bake else 3
+    bevel_node.inputs["Radius"].default_value = 0.0062
 
     seam_inv = nodes.new("ShaderNodeMath")
     seam_inv.operation = "SUBTRACT"
@@ -408,7 +408,7 @@ def make_satin_composite_procedural_material(name, tint_rgb=(0.74, 0.76, 0.78), 
     links.new(seam_inv.outputs["Value"], bump_mix.inputs["B"])
 
     bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.38
+    bump.inputs["Strength"].default_value = 0.48
     bump.inputs["Distance"].default_value = 0.0026
     links.new(bump_mix.outputs["Result"], bump.inputs["Height"])
     links.new(bevel_node.outputs["Normal"], bump.inputs["Normal"])
@@ -1260,20 +1260,46 @@ def build_helmet(mats, parts):
         bevel=0.0022, bevel_segs=1, weighted_normal=True, uv_scale=4.5
     )
 
-    # 2D. Flush & Recessed Panoramic Glowing Visor Shield (sits cleanly INSIDE brow & cheek frame!)
+    # 2D. Faceted Polarized Ballistic Mirror Visor Shield (crisp central ridge + brow bevel + dark gasket rim!)
     def visor_fn(u, v):
         s_u = (u - 0.5) * 2.0
         az = s_u * 1.17
         el_bot, el_top = visor_mask_elevation_bounds(az)
-        margin = 0.022 * (1.0 - hermite(0.88, 1.16, abs(az)))
-        el = (el_bot - margin * 0.45) + v * ((el_top + margin * 0.85) - (el_bot - margin * 0.45))
-        swell = 0.0025 * math.sin(v * math.pi) * math.cos(s_u * 1.15)
-        return eval_helmet_dome_point(az, el, extra_r=-0.0016 + swell)
+        margin = 0.020 * (1.0 - hermite(0.88, 1.16, abs(az)))
+        el = (el_bot - margin * 0.40) + v * ((el_top + margin * 0.80) - (el_bot - margin * 0.40))
+        # Crisp Spartan/Tribes angular center nose-ridge facet + upper horizontal brow crease
+        nose_ridge = 0.0052 * max(0.0, 1.0 - abs(s_u) * 3.2) * (0.45 + 0.55 * (1.0 - v))
+        brow_facet = -0.0032 * hermite(0.68, 0.96, v)
+        cheek_tuck = -0.0028 * hermite(0.55, 1.0, abs(s_u))
+        return eval_helmet_dome_point(az, el, extra_r=-0.0010 + nose_ridge + brow_facet + cheek_tuck)
 
-    bm_vis = build_parametric_surface_bm(22, 9, visor_fn, close_u=False, flip=False)
+    bm_vis = build_parametric_surface_bm(16, 7, visor_fn, close_u=False, flip=False)
     finalize_mesh_obj(
         bm_vis, "HelmetVisor", visor_mat, parts, "Core", "rigid:HelmetVisor",
-        subsurf=0, solidify=0.0, weighted_normal=True, uv_scale=6.0
+        subsurf=0, solidify=0.0, weighted_normal=False, uv_scale=6.0
+    )
+
+    # Dark recessed ballistic visor gasket rim + sculpted angular faction brow overhang + cheek respirators
+    def brow_hood_fn(u, v):
+        s_u = (u - 0.5) * 2.0
+        az = s_u * 1.06
+        _, el_top = visor_mask_elevation_bounds(az)
+        el = el_top + 0.01 + v * 0.24
+        prow = 0.0115 * (1.0 - 0.55 * abs(s_u)) * (1.0 - v * 0.65)
+        return eval_helmet_dome_point(az, el, extra_r=0.006 + prow)
+    bm_brow = build_parametric_surface_bm(14, 4, brow_hood_fn, close_u=False, flip=False)
+    finalize_mesh_obj(
+        bm_brow, "HelmetBrowOverhang", faction, parts, "Core", "rigid:Head",
+        subsurf=0, solidify=0.008, solidify_offset=0.90, drop_inner_shell=True,
+        bevel=0.0018, bevel_segs=1, weighted_normal=True, uv_scale=5.5
+    )
+
+    bm_resp = bmesh.new()
+    _add_beveled_box_bm(bm_resp, (-0.048, 0.095, 1.692), (0.026, 0.024, 0.022), (0.18, 0.0, 0.36))
+    finalize_mesh_obj(
+        bm_resp, "HelmetCheekRespirator_L", titanium, parts, "Core", "rigid:Head",
+        bevel=0.002, bevel_segs=1, weighted_normal=True, uv_scale=8.0,
+        mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:Head"
     )
 
     # 2E. Sleek Flush Integrated Ear/Temple Fairings (tucked cleanly into side contour!)
@@ -2469,9 +2495,16 @@ def build_jetpack(mats, parts, cls="medium"):
             bm_cowl, "HeavyMortarRackCowl", faction, parts, "Core", "rigid:Jetpack",
             bevel=0.006, bevel_segs=1, weighted_normal=True, uv_scale=4.5
         )
+        # Quad-nozzle outboard stabilizing vectoring exhaust bells (unmistakable Heavy dreadnought pack!)
+        aux_prof = [(0.036, -0.155), (0.040, -0.185), (0.032, -0.225), (0.026, -0.225), (0.024, -0.185)]
+        bm_aux = make_lathe_bm(aux_prof, center=(-0.218, -0.185, 1.435), segs=12, axis="Z", rot_euler=(-0.10, -0.24, 0.0))
+        finalize_mesh_obj(
+            bm_aux, "HeavyAuxNozzle_L", titanium, parts, "Core", "rigid:NozzleL",
+            weighted_normal=True, uv_scale=6.0, mirror_x=True, mirror_region="Core", mirror_skin_mode="rigid:NozzleR"
+        )
         # Stubby armored stabilizer vanes on WingL/WingR
         bm_hfin = bmesh.new()
-        _add_beveled_box_bm(bm_hfin, (-0.215, -0.215, 1.475), (0.048, 0.082, 0.185), (0.0, -0.18, 0.25))
+        _add_beveled_box_bm(bm_hfin, (-0.228, -0.215, 1.495), (0.052, 0.090, 0.205), (0.0, -0.18, 0.25))
         finalize_mesh_obj(
             bm_hfin, "HeavyStabilizerFin_L", faction, parts, "Core", "rigid:WingL",
             bevel=0.004, bevel_segs=1, weighted_normal=True, uv_scale=5.0,
@@ -2768,13 +2801,13 @@ def bake_team_armor_2k(armor_objs, cls="medium"):
 
     links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
     nodes.remove(emis)
-    img_ao = run_bake_image("trooper_ao", "Non-Color", "AO", pass_samples=8)
+    img_ao = run_bake_image("trooper_ao", "Non-Color", "AO", pass_samples=12)
 
     scene.render.bake.normal_space = "TANGENT"
     scene.render.bake.normal_r = "POS_X"
     scene.render.bake.normal_g = "POS_Y"
     scene.render.bake.normal_b = "POS_Z"
-    img_nrm = run_bake_image("trooper_normal", "Non-Color", "NORMAL", pass_samples=4)
+    img_nrm = run_bake_image("trooper_normal", "Non-Color", "NORMAL", pass_samples=8)
     nrm_path = os.path.join(BAKE_DIR, f"trooper_{cls}_normal.png")
     img_nrm.filepath_raw = nrm_path
     img_nrm.file_format = "PNG"
