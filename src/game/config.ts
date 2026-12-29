@@ -199,7 +199,7 @@ export const BASES: Record<Team, BaseLayoutConfig> = createBaseLayoutForMap(
 /**
  * Appends exact physical AABB colliders for a permanent Inventory Station kiosk
  * matching scripts/build_base_props_aaa.py (build_inventory_terminal) and world.ts placement:
- * - Smooth step-up standing pad (maxY = floorY + 0.24 < 0.25m physics step-over margin)
+ * - Smooth step-up standing pad (maxY = floorY + 0.24 < 0.30m physics step-over margin)
  * - Solid armored back gantry + diagnostic console
  * - Solid left & right flared wing-pylons (leaving a 2.30m clear front entry bay)
  * - Solid overhead gantry canopy arch (3.31m interior headroom; standable on top)
@@ -256,7 +256,7 @@ export function createBaseCollidersForBases(
   midfieldStation: Vec3 = MIDFIELD_STATION,
   hasSkybridge = false
 ): WorldColliders {
-  const colliders: WorldColliders = { boxes: [], ramps: [] };
+  const colliders: WorldColliders = { boxes: [], ramps: [], cylinders: [] };
   const teams: Team[] = ['crimson_talon', 'azure_spire'];
   const {
     PLATFORM_WIDTH: platW,
@@ -391,6 +391,18 @@ export function createBaseCollidersForBases(
       maxY: baseY,
       minZ: cfg.vehiclePad.z - 6.0,
       maxZ: cfg.vehiclePad.z + 6.0,
+    });
+
+    // Solid Vehicle Pad Requisition Pedestal (matching world.ts visual BoxGeometry 1.1 x 1.35 x 0.75 at baseY + 0.08 + 0.75)
+    const pedX = cfg.vehiclePad.x + (team === 'crimson_talon' ? -5.1 : 5.1);
+    colliders.boxes.push({
+      id: `${team}_vehicle_pad_pedestal`,
+      minX: pedX - 0.55,
+      maxX: pedX + 0.55,
+      minY: baseY,
+      maxY: baseY + 1.50,
+      minZ: cfg.vehiclePad.z - 0.38,
+      maxZ: cfg.vehiclePad.z + 0.38,
     });
 
     // Solid Indoor Inventory Station kiosks (west faces +X, east faces -X)

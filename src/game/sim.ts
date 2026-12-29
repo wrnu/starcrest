@@ -742,6 +742,7 @@ export class MatchSimulation {
       skiPulseTimer: 0,
       skiChainTimer: 0,
       skiChain: 0,
+      groundContactTimer: PHYSICS.GROUND_TRACTION_RAMP_SEC,
       energy: maxEnergy,
       jetRechargeTimer: 0,
       health: cls.maxHealth,
@@ -1525,6 +1526,7 @@ export class MatchSimulation {
     actor.skiPulseTimer = 0;
     actor.skiChainTimer = 0;
     actor.skiChain = 0;
+    actor.groundContactTimer = PHYSICS.GROUND_TRACTION_RAMP_SEC;
     actor.maxHealth = cls.maxHealth;
     actor.health = cls.maxHealth;
     actor.maxEnergy = getActorMaxEnergy(cls.id, actor.pack);

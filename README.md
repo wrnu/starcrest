@@ -4,7 +4,7 @@
 
 ---
 
-## Core Features (v18.0)
+## Core Features (v18.1)
 
 - **Authentic 1998 *Starsiege: Tribes* (T1) Movement & Tap-to-Ski Physics:** Shared-pool WASD jetpack thrust vectoring (`sidePower` / `upForce` / `sideForce` scaled against class `jetForwardSpeed`, with `minJetEnergy` ignition hysteresis and pure-vertical liftoff), simultaneous **`Space + RMB` Jump-Jetting**, pure ballistic unpowered air flight, pure geometric slope projection & perpendicular ski-edge carving (strict **Tap-to-Ski** — tap `Space` repeatedly on slopes), progressive touchdown ground traction, steep-slope sliding, T1 linear-dominant air drag glide, biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
 - **4 Distinct Maps & Biomes:**
@@ -19,7 +19,7 @@
 - **Multiplayer Post-Match Map & Mode Voting + Upgraded Room Browser:**
   - Authoritative Node/WebSocket server (`Protocol v5`) with seamless in-room map/mode rotation after post-match voting, late-join sync, and live room cards in the Multiplayer Lobby.
 - **AAA Brutalist Architecture, 1K PBR Materials & Diegetic In-Game Armory Terminal:**
-  - Sculpted brutalist bases, PBR armor/weapon/vehicle liveries with `[I]` **Weapon Inspect**, and **solid physical colliders** across base Inventory Stations, Tokamak Generators, Watchtower/Indoor/Midfield Turrets, Bunker Radar, Midfield Outpost, and field Deployables.
+  - Sculpted brutalist bases, PBR armor/weapon/vehicle liveries with `[I]` **Weapon Inspect**, and **100% solid physical colliders** across all environmental props (granite boulders, basalt canyon spires, sandstone mesas, obsidian columns, alpine pine trunks & inner canopies, and crest boundary beacons) plus base Inventory Stations, Tokamak Generators, Vehicle Pad Pedestals, Skybridge Pier Footings/Cross-Ties, Turrets, Bunker Radar, Midfield Outpost, and field Deployables — accelerated by a deterministic 32m 2D spatial hash grid shared identically by client and server.
   - **Diegetic Exo-Suit Armory Terminal (`[E]`):** Chamfered holographic military HUD featuring live per-class SVG chassis schematics, segmented telemetry bars, 5 Quick-Rig presets, 8 Pack tiles with SVG glyphs, interactive Weapon Hardpoint Rack (`[1–5]`), clickable SVG Ordnance Matrix, and `[Enter]` instant equip.
 - **3 Exo-Trooper Armor Classes & 9 Sculpted Weapons:**
   - **Strider (Light)**, **Vanguard (Medium)**, and **Juggernaut (Heavy)** with distinct sculpted silhouettes, team-colored **1P Armored Gauntlets**, and 3/4/5-slot loadout customization.

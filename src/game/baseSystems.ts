@@ -10,7 +10,7 @@ import {
 } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, MODE_META, type CombatRulesContext } from './modes';
-import { isColliderSolidForTeam } from './physics';
+
 import type {
   ActiveForceFields,
   ActorState,
@@ -28,6 +28,7 @@ import type { VehicleState } from './vehicles';
 import {
   hasBlastLineOfSight,
   segmentSingleBoxHit,
+  segmentSolidHit,
   solveBallisticIntercept,
   type StructureDamageHooks,
   type StructureHitResult,
@@ -1034,6 +1035,9 @@ function hasLineOfSight(
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 1.0) return true;
 
+  if (segmentSolidHit(from, to, colliders, team, activeForceFields, ignoreStructureId) !== null) {
+    return false;
+  }
   const steps = Math.max(4, Math.min(18, Math.ceil(dist / 2.2)));
   for (let s = 1; s < steps; s++) {
     const t = s / steps;
@@ -1041,21 +1045,6 @@ function hasLineOfSight(
     const y = from.y + dy * t;
     const z = from.z + dz * t;
     if (y <= map.getHeight(x, z) + 0.25) return false;
-    for (let b = 0; b < colliders.boxes.length; b++) {
-      const box = colliders.boxes[b];
-      if (ignoreStructureId && box.structureId === ignoreStructureId) continue;
-      if (!isColliderSolidForTeam(box, team, activeForceFields)) continue;
-      if (
-        x >= box.minX &&
-        x <= box.maxX &&
-        y >= box.minY &&
-        y <= box.maxY &&
-        z >= box.minZ &&
-        z <= box.maxZ
-      ) {
-        return false;
-      }
-    }
   }
   return true;
 }

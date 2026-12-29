@@ -1,8 +1,9 @@
 import { ARMOR_CLASSES, getActorMaxEnergy, PACKS, PHYSICS } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { forEachNearbyCylinder } from './spatialGrid';
 import type { AABBCollider, ActiveForceFields, ActorState, MoveInput, Team, Vec3, WorldColliders } from './types';
 
-export const EMPTY_COLLIDERS: WorldColliders = { boxes: [], ramps: [] };
+export const EMPTY_COLLIDERS: WorldColliders = { boxes: [], ramps: [], cylinders: [] };
 
 export function clampDelta(rawDt: number): number {
   if (!Number.isFinite(rawDt) || rawDt <= 0) return 0;
@@ -166,6 +167,19 @@ export function sampleSupportSurface(
     }
   }
 
+  // Check cylinder tops (standable boulders, mesas, spires, beacons)
+  forEachNearbyCylinder(colliders, x, z, rad, (c) => {
+    const dx = x - c.x;
+    const dz = z - c.z;
+    const sumR = c.radius + rad;
+    if (dx * dx + dz * dz < sumR * sumR) {
+      if (c.maxY >= bestY && y >= c.maxY - 0.85) {
+        bestY = c.maxY;
+        bestNormal = { x: 0, y: 1, z: 0 };
+      }
+    }
+  });
+
   return { y: bestY, normal: bestNormal };
 }
 
@@ -207,6 +221,89 @@ function resolveBoxCeilingCollisions(
         }
       }
     }
+  }
+}
+
+function resolveCylinderCeilingCollisions(
+  actor: ActorState,
+  prevY: number,
+  colliders: WorldColliders,
+  outResult?: PhysicsStepResult
+): void {
+  const rad = PHYSICS.PLAYER_RADIUS;
+  const h = PHYSICS.PLAYER_HEIGHT;
+  forEachNearbyCylinder(colliders, actor.pos.x, actor.pos.z, rad, (c) => {
+    const dx = actor.pos.x - c.x;
+    const dz = actor.pos.z - c.z;
+    const sumR = c.radius + rad;
+    if (dx * dx + dz * dz >= sumR * sumR) return;
+    if (prevY + h <= c.minY + 0.22 && actor.pos.y + h > c.minY) {
+      actor.pos.y = c.minY - h;
+      if (actor.vel.y > 0) {
+        const ceilingImpact = actor.vel.y;
+        actor.vel.y = 0;
+        if (
+          outResult &&
+          ceilingImpact > PHYSICS.CRATER_WALL_THRESHOLD &&
+          ceilingImpact > outResult.impactSpeed
+        ) {
+          outResult.impactSpeed = ceilingImpact;
+          outResult.impactKind = 'wall';
+          outResult.impactX = actor.pos.x;
+          outResult.impactY = c.minY;
+          outResult.impactZ = actor.pos.z;
+        }
+      }
+    }
+  });
+}
+
+function resolveCylinderSideCollisions(
+  actor: ActorState,
+  colliders: WorldColliders,
+  outResult?: PhysicsStepResult
+): void {
+  if (!colliders.cylinders || colliders.cylinders.length === 0) return;
+  const rad = PHYSICS.PLAYER_RADIUS;
+  const h = PHYSICS.PLAYER_HEIGHT;
+
+  // 2 passes prevent wedging when skiing into tight rock clusters or rock+tree pairs
+  for (let pass = 0; pass < 2; pass++) {
+    let pushed = false;
+    forEachNearbyCylinder(colliders, actor.pos.x, actor.pos.z, rad, (c) => {
+      if (actor.pos.y >= c.maxY - 0.30 || actor.pos.y + h <= c.minY + 0.02) {
+        return;
+      }
+      const dx = actor.pos.x - c.x;
+      const dz = actor.pos.z - c.z;
+      const minDist = c.radius + rad;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist) {
+        const dist = Math.sqrt(distSq);
+        const nx = dist > 1e-5 ? dx / dist : 1;
+        const nz = dist > 1e-5 ? dz / dist : 0;
+        // +1e-4 clearance prevents 1-ulp inward rounding from triggering side-wall top-snap in sampleSupportSurface
+        const pushDist = minDist + 1e-4;
+        actor.pos.x = c.x + nx * pushDist;
+        actor.pos.z = c.z + nz * pushDist;
+        pushed = true;
+
+        // Smooth radial glancing: remove inward normal velocity component, preserve tangential glide
+        const vn = -(actor.vel.x * nx + actor.vel.z * nz);
+        if (vn > 0) {
+          actor.vel.x += vn * nx;
+          actor.vel.z += vn * nz;
+          if (outResult && vn > PHYSICS.CRATER_WALL_THRESHOLD && vn > outResult.impactSpeed) {
+            outResult.impactSpeed = vn;
+            outResult.impactKind = 'wall';
+            outResult.impactX = actor.pos.x;
+            outResult.impactY = actor.pos.y;
+            outResult.impactZ = actor.pos.z;
+          }
+        }
+      }
+    });
+    if (!pushed) break;
   }
 }
 
@@ -854,9 +951,11 @@ export function stepActorPhysics(
     if (actor.vel.z < 0) actor.vel.z *= -0.35;
   }
 
-  // Resolve indoor ceiling head-bumps before lateral walls, then solid box & ramp flank walls
+  // Resolve ceiling head-bumps before lateral walls, then solid box, cylinder & ramp flank walls
   resolveBoxCeilingCollisions(actor, prevY, colliders, activeForceFields, outResult);
+  resolveCylinderCeilingCollisions(actor, prevY, colliders, outResult);
   resolveBoxSideCollisions(actor, colliders, activeForceFields, outResult);
+  resolveCylinderSideCollisions(actor, colliders, outResult);
   resolveRampSideCollisions(actor, colliders, outResult);
 
   // Post-integration ground / slope collision & touchdown catch
@@ -988,6 +1087,17 @@ export function getAltitudeAboveSupport(
       }
     }
   }
+
+  forEachNearbyCylinder(colliders, pos.x, pos.z, rad, (c) => {
+    const dx = pos.x - c.x;
+    const dz = pos.z - c.z;
+    const sumR = c.radius + rad;
+    if (dx * dx + dz * dz < sumR * sumR) {
+      if (c.maxY <= pos.y + 0.5 && c.maxY > supportY) {
+        supportY = c.maxY;
+      }
+    }
+  });
 
   return Math.max(0, pos.y - supportY);
 }

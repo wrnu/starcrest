@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { sampleSupportSurface } from './physics';
+import { forEachNearbyCylinder } from './spatialGrid';
 import { getSurfaceType } from './surface';
 import type { Vec3, WorldColliders } from './types';
 
@@ -401,6 +402,39 @@ export function stepDeathTumble(
           }
         }
       }
+
+      // Solid cylinder pushout for tumbling ragdoll against rocks, tree trunks & beacons
+      forEachNearbyCylinder(colliders, state.deathPos.x, state.deathPos.z, r, (c) => {
+        if (state.deathPos.y + 0.9 <= c.minY || state.deathPos.y >= c.maxY) return;
+        const dx = state.deathPos.x - c.x;
+        const dz = state.deathPos.z - c.z;
+        const sumR = c.radius + r;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= sumR * sumR) return;
+        if (state.deathPos.y >= c.maxY - 0.35 && state.deathVel.y <= 0) {
+          state.deathPos.y = c.maxY + 0.05;
+          if (state.deathVel.y < -2.2) {
+            impactSpeed = Math.max(impactSpeed, -state.deathVel.y);
+            state.deathVel.y = -state.deathVel.y * 0.42;
+            bounced = true;
+          } else {
+            state.deathVel.y = 0;
+          }
+        } else {
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 1e-5 ? dx / dist : 1;
+          const nz = dist > 1e-5 ? dz / dist : 0;
+          state.deathPos.x = c.x + nx * (sumR + 0.02);
+          state.deathPos.z = c.z + nz * (sumR + 0.02);
+          const vn = -(state.deathVel.x * nx + state.deathVel.z * nz);
+          if (vn > 0) {
+            impactSpeed = Math.max(impactSpeed, vn);
+            state.deathVel.x += 1.45 * vn * nx;
+            state.deathVel.z += 1.45 * vn * nz;
+            bounced = true;
+          }
+        }
+      });
     }
 
     // Hard map boundary clamp

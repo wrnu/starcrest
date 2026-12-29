@@ -68,6 +68,7 @@ import {
 } from './ctf';
 import { clampDelta, estimateAerodynamicDragDecel, getAerodynamicPostureMult, getLookDirection, isColliderSolidForTeam } from './physics';
 import { MatchSimulation, QUICK_COMMS, type SimEvent } from './sim';
+import { forEachNearbyCylinder } from './spatialGrid';
 import { getSurfaceType } from './surface';
 import { DEFAULT_MAP, getMapDefinition, type MapDefinition } from './maps';
 import {
@@ -143,8 +144,7 @@ import {
   isActorInScopeReticle,
   raycastTerrain,
   resolveScopeZoomForState,
-  segmentBoxHit,
-  segmentRampHit,
+  segmentSolidHit,
   solveBallisticIntercept,
   type WeaponEvent,
   detectMissileLockWarning,
@@ -5138,9 +5138,9 @@ export class GameEngine {
       let camY = eyeY - look.y * backDist + 0.55;
       let camZ = eyeZ - look.z * backDist + rightZ * shoulderOffset;
 
-      // Swept raycast from eye -> desired 3P camera so thin bunker blast walls never occlude trooper
+      // Swept raycast from eye -> desired 3P camera so walls, rocks, and trees never occlude trooper
       const activeFF = getActiveForceFields(this.baseSystems);
-      const camWallHit = segmentBoxHit(
+      const camWallHit = segmentSolidHit(
         { x: eyeX, y: eyeY, z: eyeZ },
         { x: camX, y: camY, z: camZ },
         this.world.colliders,
@@ -5153,6 +5153,7 @@ export class GameEngine {
         camY = eyeY + (camY - eyeY) * safeT;
         camZ = eyeZ + (camZ - eyeZ) * safeT;
       } else {
+        let insideSolid = false;
         for (let i = 0; i < this.world.colliders.boxes.length; i++) {
           const b = this.world.colliders.boxes[i];
           if (!isColliderSolidForTeam(b, this.player.team, activeFF)) continue;
@@ -5164,11 +5165,26 @@ export class GameEngine {
             camZ >= b.minZ - 0.35 &&
             camZ <= b.maxZ + 0.35
           ) {
-            camX = eyeX - look.x * 1.4;
-            camY = eyeY + 0.35;
-            camZ = eyeZ - look.z * 1.4;
+            insideSolid = true;
             break;
           }
+        }
+        if (!insideSolid) {
+          forEachNearbyCylinder(this.world.colliders, camX, camZ, 0.35, (c) => {
+            if (insideSolid) return;
+            if (camY < c.minY - 0.35 || camY > c.maxY + 0.35) return;
+            const dx = camX - c.x;
+            const dz = camZ - c.z;
+            const lim = c.radius + 0.35;
+            if (dx * dx + dz * dz < lim * lim) {
+              insideSolid = true;
+            }
+          });
+        }
+        if (insideSolid) {
+          camX = eyeX - look.x * 1.4;
+          camY = eyeY + 0.35;
+          camZ = eyeZ - look.z * 1.4;
         }
       }
       const minCamY = this.activeMap.getHeight(camX, camZ) + 0.45;
@@ -5339,26 +5355,17 @@ export class GameEngine {
     let targetSpeed: number | null = null;
     let targetHealthPct: number | null = null;
 
-    // Layer 1: Static colliders & terrain establish occlusion ceiling
-    const boxHit = segmentBoxHit(eye, end, this.world.colliders);
-    if (boxHit) {
-      const d = boxHit.t * MAX_RANGE;
+    // Layer 1: Static colliders (boxes, ramps, rocks/trees/beacons) & terrain establish occlusion ceiling
+    const solidHit = segmentSolidHit(eye, end, this.world.colliders);
+    if (solidHit) {
+      const d = solidHit.t * MAX_RANGE;
       if (d < maxDist) {
         maxDist = d;
-        hitY = boxHit.point.y;
+        hitY = solidHit.point.y;
         targetKind = 'terrain';
       }
     }
-    const rampHit = segmentRampHit(eye, end, this.world.colliders);
-    if (rampHit) {
-      const d = rampHit.t * MAX_RANGE;
-      if (d < maxDist) {
-        maxDist = d;
-        hitY = rampHit.point.y;
-        targetKind = 'terrain';
-      }
-    }
-    const terHit = raycastTerrain(eye, look, maxDist);
+    const terHit = raycastTerrain(eye, look, maxDist, this.activeMap);
     if (terHit && terHit.dist < maxDist) {
       maxDist = terHit.dist;
       hitY = terHit.point.y;

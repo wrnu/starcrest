@@ -3,6 +3,7 @@ import {
   createBaseLayoutForMap,
   MAP,
 } from './config';
+import { appendMapSceneryColliders } from './scenery';
 import type {
   BaseLayoutConfig,
   MapBiome,
@@ -324,7 +325,11 @@ const MISTFALL_VALLEY: MapDefinition = {
     rockDensity: 1.0,
     propsSeed: 9137,
   },
-  createColliders: () => createBaseCollidersForBases(mistfallBases, MISTFALL_VALLEY.midfieldStation),
+  createColliders: () =>
+    appendMapSceneryColliders(
+      createBaseCollidersForBases(mistfallBases, MISTFALL_VALLEY.midfieldStation),
+      MISTFALL_VALLEY
+    ),
 };
 
 // =============================================================================
@@ -468,6 +473,35 @@ function createSkybridgeColliders(): WorldColliders {
       minZ: pz - 1.5,
       maxZ: pz + 1.5,
     });
+    // Flared outer pier footings (flares outward only so |x| < 5.0 central underpass stays 100% open)
+    colliders.boxes.push({
+      id: `skybridge_footing_w_${i}`,
+      minX: -8.6,
+      maxX: -5.0,
+      minY: 0.0,
+      maxY: 4.2,
+      minZ: pz - 2.2,
+      maxZ: pz + 2.2,
+    });
+    colliders.boxes.push({
+      id: `skybridge_footing_e_${i}`,
+      minX: 5.0,
+      maxX: 8.6,
+      minY: 0.0,
+      maxY: 4.2,
+      minZ: pz - 2.2,
+      maxZ: pz + 2.2,
+    });
+    // Upper overhead under-deck cross-tie beams (well above ground ski traffic)
+    colliders.boxes.push({
+      id: `skybridge_crosstie_${i}`,
+      minX: -5.0,
+      maxX: 5.0,
+      minY: 22.4,
+      maxY: 23.8,
+      minZ: pz - 0.9,
+      maxZ: pz + 0.9,
+    });
   }
 
   // Low outer deck parapet rails (with central 20m open drop-off around z in [-10, 10])
@@ -496,7 +530,7 @@ function createSkybridgeColliders(): WorldColliders {
     });
   }
 
-  return colliders;
+  return appendMapSceneryColliders(colliders, SKYBRIDGE_CANYON);
 }
 
 const SKYBRIDGE_CANYON: MapDefinition = {
@@ -728,7 +762,11 @@ const SUNSCORCH_BASIN: MapDefinition = {
     rockDensity: 1.45,
     propsSeed: 7741,
   },
-  createColliders: () => createBaseCollidersForBases(sunscorchBases, SUNSCORCH_BASIN.midfieldStation),
+  createColliders: () =>
+    appendMapSceneryColliders(
+      createBaseCollidersForBases(sunscorchBases, SUNSCORCH_BASIN.midfieldStation),
+      SUNSCORCH_BASIN
+    ),
 };
 
 // =============================================================================
@@ -902,7 +940,11 @@ const STARFALL_CALDERA: MapDefinition = {
     rockDensity: 1.55,
     propsSeed: 9103,
   },
-  createColliders: () => createBaseCollidersForBases(starfallBases, STARFALL_CALDERA.midfieldStation),
+  createColliders: () =>
+    appendMapSceneryColliders(
+      createBaseCollidersForBases(starfallBases, STARFALL_CALDERA.midfieldStation),
+      STARFALL_CALDERA
+    ),
 };
 
 export const MAP_ORDER: readonly MapId[] = [

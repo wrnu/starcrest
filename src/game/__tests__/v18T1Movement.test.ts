@@ -659,7 +659,7 @@ describe('STARCREST-124 & STARCREST-125: T1 Bot Climbing, MP Protocol v5 Predict
 
   it('documents v18.0 T1 movement physics in README.md and preserves Tap-to-Ski canon', () => {
     const readme = readFileSync(resolve(process.cwd(), 'README.md'), 'utf8');
-    expect(readme).toContain('Core Features (v18.0)');
+    expect(readme).toMatch(/Core Features \(v18\.\d+\)/);
     expect(readme).toContain('Jump-Jet');
     expect(readme).toContain('Tap-to-Ski');
     expect(getNormal(0, MAP.BASE_Z).y).toBeCloseTo(1, 3);

@@ -30,8 +30,7 @@ import {
   computeInheritedVelocity,
   hasBlastLineOfSight,
   raycastTerrain,
-  segmentBoxHit,
-  segmentRampHit,
+  segmentSolidHit,
   segmentSphereHit,
   type StructureDamageHooks,
   type WeaponEvent,
@@ -123,8 +122,7 @@ function hasDeployableLos(
   const dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 1.0) return true;
-  if (segmentBoxHit(from, to, colliders, team, activeForceFields, ignoreStructureId)) return false;
-  if (segmentRampHit(from, to, colliders)) return false;
+  if (segmentSolidHit(from, to, colliders, team, activeForceFields, ignoreStructureId)) return false;
   const steps = Math.max(3, Math.min(12, Math.ceil(dist / 8)));
   for (let s = 1; s < steps; s++) {
     const t = s / steps;
@@ -547,9 +545,7 @@ export function stepMines(
         m.vel.z *= -0.3;
       }
 
-      const bHit = segmentBoxHit(prev, m.pos, colliders, m.team, activeForceFields);
-      const rHit = segmentRampHit(prev, m.pos, colliders);
-      const hit = bHit && (!rHit || bHit.t <= rHit.t) ? bHit : rHit;
+      const hit = segmentSolidHit(prev, m.pos, colliders, m.team, activeForceFields);
       if (hit) {
         m.pos.x = hit.point.x + hit.normal.x * 0.08;
         m.pos.y = hit.point.y + hit.normal.y * 0.08;
@@ -664,7 +660,7 @@ export function checkMineShotDetonation(
     if (!m.active) continue;
     const hit = segmentSphereHit(from, to, m.pos, MINE.shotHitRadius);
     if (hit.hit && hit.t < bestT) {
-      if (segmentBoxHit(from, m.pos, colliders, shooterTeam, activeForceFields)) continue;
+      if (segmentSolidHit(from, m.pos, colliders, shooterTeam, activeForceFields)) continue;
       bestT = hit.t;
       bestMine = m;
       bestPoint = hit.point;
@@ -712,19 +708,13 @@ export function tryPlaceBeacon(
   let hitPos: Vec3 | null = null;
   let hitNormal: Vec3 = { x: 0, y: 1, z: 0 };
 
-  const bHit = segmentBoxHit(eye, end, colliders);
-  if (bHit && bHit.t < bestT) {
-    bestT = bHit.t;
-    hitPos = bHit.point;
-    hitNormal = bHit.normal;
+  const sHit = segmentSolidHit(eye, end, colliders);
+  if (sHit && sHit.t < bestT) {
+    bestT = sHit.t;
+    hitPos = sHit.point;
+    hitNormal = sHit.normal;
   }
-  const rHit = segmentRampHit(eye, end, colliders);
-  if (rHit && rHit.t < bestT) {
-    bestT = rHit.t;
-    hitPos = rHit.point;
-    hitNormal = rHit.normal;
-  }
-  const tHit = raycastTerrain(eye, dir, BEACON.placeRange * Math.min(1, bestT));
+  const tHit = raycastTerrain(eye, dir, BEACON.placeRange * Math.min(1, bestT), map);
   if (tHit && tHit.dist / BEACON.placeRange < bestT) {
     bestT = tHit.dist / BEACON.placeRange;
     hitPos = tHit.point;
@@ -848,17 +838,11 @@ export function findDeploySurface(
   let hitPos: Vec3 | null = null;
   let hitNormal: Vec3 = { x: 0, y: 1, z: 0 };
 
-  const bHit = segmentBoxHit(eye, end, colliders);
-  if (bHit && bHit.t < bestT) {
-    bestT = bHit.t;
-    hitPos = bHit.point;
-    hitNormal = bHit.normal;
-  }
-  const rHit = segmentRampHit(eye, end, colliders);
-  if (rHit && rHit.t < bestT) {
-    bestT = rHit.t;
-    hitPos = rHit.point;
-    hitNormal = rHit.normal;
+  const sHit = segmentSolidHit(eye, end, colliders);
+  if (sHit && sHit.t < bestT) {
+    bestT = sHit.t;
+    hitPos = sHit.point;
+    hitNormal = sHit.normal;
   }
   const tHit = raycastTerrain(eye, dir, maxRange * Math.min(1, bestT), map);
   if (tHit && tHit.dist / maxRange < bestT) {

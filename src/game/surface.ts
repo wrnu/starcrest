@@ -1,4 +1,5 @@
 import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { forEachNearbyCylinder } from './spatialGrid';
 import type { SurfaceType, Vec3, WorldColliders } from './types';
 
 const STRUCTURE_MARGIN_XZ = 0.45;
@@ -24,7 +25,7 @@ export function getSurfaceType(
       pos.y >= b.minY - STRUCTURE_MARGIN_Y &&
       pos.y <= b.maxY + STRUCTURE_MARGIN_Y
     ) {
-      return 'metal';
+      return b.surface ?? 'metal';
     }
   }
 
@@ -46,6 +47,20 @@ export function getSurfaceType(
       }
     }
   }
+
+  // Solid cylinders (rocks, boulders, mesas, tree trunks -> rock; boundary beacons -> metal)
+  let cylSurface: SurfaceType | null = null;
+  forEachNearbyCylinder(colliders, pos.x, pos.z, STRUCTURE_MARGIN_XZ, (c) => {
+    if (cylSurface !== null) return;
+    if (pos.y < c.minY - STRUCTURE_MARGIN_Y || pos.y > c.maxY + STRUCTURE_MARGIN_Y) return;
+    const dx = pos.x - c.x;
+    const dz = pos.z - c.z;
+    const maxR = c.radius + STRUCTURE_MARGIN_XZ;
+    if (dx * dx + dz * dz <= maxR * maxR) {
+      cylSurface = c.surface ?? 'rock';
+    }
+  });
+  if (cylSurface !== null) return cylSurface;
 
   // Indoor Command & Generator Bunker concrete/metal floor apron for either base on active map
   const absZ = Math.abs(pos.z);

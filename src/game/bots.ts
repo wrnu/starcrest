@@ -33,8 +33,7 @@ import type {
 } from './types';
 import {
   hasLineOfSightSegment,
-  segmentBoxHit,
-  segmentRampHit,
+  segmentSolidHit,
 } from './weapons';
 
 export interface BotRosterEntry {
@@ -1183,12 +1182,8 @@ export function computeBotInput(
       const waist: Vec3 = { x: bot.pos.x, y: bot.pos.y + 1.05, z: bot.pos.z };
       const testWhisker = (wx: number, wz: number): number => {
         const endPt: Vec3 = { x: waist.x + wx * feelDist, y: waist.y, z: waist.z + wz * feelDist };
-        const bHit = segmentBoxHit(waist, endPt, colliders, bot.team, activeFF);
-        const rHit = segmentRampHit(waist, endPt, colliders);
-        let bestT = 1.0;
-        if (bHit && bHit.t < bestT) bestT = bHit.t;
-        if (rHit && rHit.t < bestT) bestT = rHit.t;
-        return bestT;
+        const hit = segmentSolidHit(waist, endPt, colliders, bot.team, activeFF);
+        return hit ? hit.t : 1.0;
       };
       const centerT = testWhisker(steerX, steerZ);
       if (centerT < 0.98) {
@@ -1402,7 +1397,7 @@ export function computeBotInput(
 
   const checkOverheadClear = (): boolean =>
     !botInsideBunker &&
-    segmentBoxHit(
+    segmentSolidHit(
       botEye,
       { x: botEye.x, y: botEye.y + 3.5, z: botEye.z },
       colliders,

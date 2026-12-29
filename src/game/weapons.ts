@@ -1,5 +1,6 @@
 import { ARMOR_CLASSES, BELT_GRENADES, CTF, getActorMaxEnergy, isEnergyOnlyWeapon, PACKS, PHYSICS, WEAPONS } from './config';
 import { applyRadialImpulse, getAltitudeAboveSupport, isColliderSolidForTeam } from './physics';
+import { forEachSegmentCylinder } from './spatialGrid';
 import { getSurfaceType } from './surface';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, canDamageActor, type CombatRulesContext } from './modes';
@@ -9,6 +10,7 @@ import type {
   ActorState,
   BeaconState,
   BeltGrenadeKind,
+  CylinderCollider,
   DeployableKind,
   PackId,
   PaintedTargetState,
@@ -1026,6 +1028,186 @@ export function segmentRampHit(
   };
 }
 
+/**
+ * Analytical swept segment vs finite vertical cylinder intersection.
+ * Handles origin-inside (t = 0), curved radial side wall, and flat top/bottom caps
+ * with zero NaNs for vertical, horizontal, or tangent segments.
+ */
+export function segmentSingleCylinderHit(
+  a: Vec3,
+  b: Vec3,
+  cyl: CylinderCollider
+): WorldHit | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const ox = a.x - cyl.x;
+  const oz = a.z - cyl.z;
+  const r = cyl.radius;
+  if (r <= 0) return null;
+  const rSq = r * r;
+
+  // Origin starts inside finite cylinder: immediately report hit at t = 0 so shots never tunnel through
+  const origDistSq = ox * ox + oz * oz;
+  if (origDistSq <= rSq && a.y >= cyl.minY && a.y <= cyl.maxY) {
+    const dTop = cyl.maxY - a.y;
+    const dBot = a.y - cyl.minY;
+    const origDist = Math.sqrt(origDistSq);
+    const dSide = r - origDist;
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    if (dTop <= dBot && dTop <= dSide) {
+      ny = 1;
+    } else if (dBot <= dSide) {
+      ny = -1;
+    } else if (origDist > 1e-6) {
+      nx = ox / origDist;
+      nz = oz / origDist;
+    } else {
+      const hLen = Math.hypot(dx, dz);
+      if (hLen > 1e-6) {
+        nx = -dx / hLen;
+        nz = -dz / hLen;
+      } else {
+        nx = 1;
+      }
+    }
+    return {
+      t: 0,
+      point: { x: a.x, y: a.y, z: a.z },
+      normal: { x: nx, y: ny, z: nz },
+    };
+  }
+
+  let bestT = Infinity;
+  let bestNx = 0;
+  let bestNy = 1;
+  let bestNz = 0;
+
+  // 1. Curved side wall: (ox + t*dx)^2 + (oz + t*dz)^2 = r^2
+  const qa = dx * dx + dz * dz;
+  if (qa > 1e-10) {
+    const qb = 2 * (ox * dx + oz * dz);
+    const qc = origDistSq - rSq;
+    const disc = qb * qb - 4 * qa * qc;
+    if (disc >= 0) {
+      const tSide = (-qb - Math.sqrt(disc)) / (2 * qa);
+      if (tSide >= 0 && tSide <= 1 && tSide < bestT) {
+        const hy = a.y + dy * tSide;
+        if (hy >= cyl.minY && hy <= cyl.maxY) {
+          const px = a.x + dx * tSide;
+          const pz = a.z + dz * tSide;
+          const rx = px - cyl.x;
+          const rz = pz - cyl.z;
+          const invR = 1 / Math.max(1e-6, Math.hypot(rx, rz));
+          bestT = tSide;
+          bestNx = rx * invR;
+          bestNy = 0;
+          bestNz = rz * invR;
+        }
+      }
+    }
+  }
+
+  // 2. Top cap (y = cyl.maxY, downward entry)
+  if (dy < -1e-7) {
+    const tTop = (cyl.maxY - a.y) / dy;
+    if (tTop >= 0 && tTop <= 1 && tTop < bestT) {
+      const px = a.x + dx * tTop;
+      const pz = a.z + dz * tTop;
+      const rx = px - cyl.x;
+      const rz = pz - cyl.z;
+      if (rx * rx + rz * rz <= rSq) {
+        bestT = tTop;
+        bestNx = 0;
+        bestNy = 1;
+        bestNz = 0;
+      }
+    }
+  }
+
+  // 3. Bottom cap (y = cyl.minY, upward entry)
+  if (dy > 1e-7) {
+    const tBot = (cyl.minY - a.y) / dy;
+    if (tBot >= 0 && tBot <= 1 && tBot < bestT) {
+      const px = a.x + dx * tBot;
+      const pz = a.z + dz * tBot;
+      const rx = px - cyl.x;
+      const rz = pz - cyl.z;
+      if (rx * rx + rz * rz <= rSq) {
+        bestT = tBot;
+        bestNx = 0;
+        bestNy = -1;
+        bestNz = 0;
+      }
+    }
+  }
+
+  if (bestT > 1) return null;
+  return {
+    t: bestT,
+    point: {
+      x: a.x + dx * bestT,
+      y: a.y + dy * bestT,
+      z: a.z + dz * bestT,
+    },
+    normal: { x: bestNx, y: bestNy, z: bestNz },
+  };
+}
+
+/**
+ * Spatial-grid-accelerated segment vs all world CylinderColliders (rocks, trees, beacons).
+ */
+export function segmentCylinderHit(
+  a: Vec3,
+  b: Vec3,
+  colliders: WorldColliders
+): WorldHit | null {
+  if (!colliders.cylinders || colliders.cylinders.length === 0) return null;
+  const segMinY = a.y < b.y ? a.y : b.y;
+  const segMaxY = a.y > b.y ? a.y : b.y;
+  let bestHit: WorldHit | null = null;
+  forEachSegmentCylinder(colliders, a.x, a.z, b.x, b.z, (c) => {
+    if (segMaxY < c.minY || segMinY > c.maxY) return;
+    const hit = segmentSingleCylinderHit(a, b, c);
+    if (hit && (!bestHit || hit.t < bestHit.t)) {
+      bestHit = hit;
+    }
+  });
+  return bestHit;
+}
+
+/**
+ * Unified solid world obstacle intersection across AABB boxes, ramps, and cylinders.
+ */
+export function segmentSolidHit(
+  a: Vec3,
+  b: Vec3,
+  colliders: WorldColliders,
+  actorTeam?: Team | null,
+  activeForceFields?: ActiveForceFields,
+  ignoreStructureId?: string
+): WorldHit | null {
+  let best: WorldHit | null = segmentBoxHit(
+    a,
+    b,
+    colliders,
+    actorTeam,
+    activeForceFields,
+    ignoreStructureId
+  );
+  const rampHit = segmentRampHit(a, b, colliders);
+  if (rampHit && (!best || rampHit.t < best.t)) {
+    best = rampHit;
+  }
+  const cylHit = segmentCylinderHit(a, b, colliders);
+  if (cylHit && (!best || cylHit.t < best.t)) {
+    best = cylHit;
+  }
+  return best;
+}
+
 export function updateWeaponCooldowns(
   actor: ActorState,
   firing: boolean,
@@ -1225,8 +1407,7 @@ export function hasLineOfSightSegment(
   activeForceFields?: ActiveForceFields,
   ignoreStructureId?: string
 ): boolean {
-  if (segmentBoxHit(from, to, colliders, team, activeForceFields, ignoreStructureId) !== null) return false;
-  if (segmentRampHit(from, to, colliders) !== null) return false;
+  if (segmentSolidHit(from, to, colliders, team, activeForceFields, ignoreStructureId) !== null) return false;
   const dx = to.x - from.x;
   const dy = to.y - from.y;
   const dz = to.z - from.z;
@@ -1297,8 +1478,7 @@ function hasBeamLineOfSight(
   const dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist < 0.5) return true;
-  if (colliders && segmentBoxHit(from, to, colliders, actorTeam, activeForceFields)) return false;
-  if (colliders && segmentRampHit(from, to, colliders)) return false;
+  if (colliders && segmentSolidHit(from, to, colliders, actorTeam, activeForceFields)) return false;
   const steps = Math.max(2, Math.min(10, Math.ceil(dist / 4)));
   for (let s = 1; s < steps; s++) {
     const t = s / steps;
@@ -1445,10 +1625,8 @@ export function stepElfBeam(
   };
   let bestObsT = 1.0;
   if (colliders) {
-    const bHit = segmentBoxHit(muzzlePos, rawEndPos, colliders, actor.team, activeForceFields);
-    if (bHit && bHit.t < bestObsT) bestObsT = bHit.t;
-    const rHit = segmentRampHit(muzzlePos, rawEndPos, colliders);
-    if (rHit && rHit.t < bestObsT) bestObsT = rHit.t;
+    const sObs = segmentSolidHit(muzzlePos, rawEndPos, colliders, actor.team, activeForceFields);
+    if (sObs && sObs.t < bestObsT) bestObsT = sObs.t;
   }
   const tHit = raycastTerrain(muzzlePos, { x: lx, y: ly, z: lz }, maxRange * bestObsT, map);
   if (tHit && tHit.dist / maxRange < bestObsT) {
@@ -1522,15 +1700,10 @@ export function stepTargeterBeam(
   let bestT = 1.0;
   let bestHitPos: Vec3 | null = null;
   if (colliders) {
-    const bHit = segmentBoxHit(muzzlePos, endPos, colliders, actor.team, activeForceFields);
-    if (bHit && bHit.t < bestT) {
-      bestT = bHit.t;
-      bestHitPos = bHit.point;
-    }
-    const rHit = segmentRampHit(muzzlePos, endPos, colliders);
-    if (rHit && rHit.t < bestT) {
-      bestT = rHit.t;
-      bestHitPos = rHit.point;
+    const sObs = segmentSolidHit(muzzlePos, endPos, colliders, actor.team, activeForceFields);
+    if (sObs && sObs.t < bestT) {
+      bestT = sObs.t;
+      bestHitPos = sObs.point;
     }
   }
   const tHit = raycastTerrain(muzzlePos, dir, maxRange * bestT, map);
@@ -1661,19 +1834,14 @@ export function tryFireWeapon(
       shooterPos: { ...actor.pos },
     });
 
-    // World obstruction check (boxes, ramps, terrain)
+    // World obstruction check (boxes, ramps, cylinders, terrain)
     let bestT = 1.0;
     let bestHitPos: Vec3 | null = null;
     if (colliders) {
-      const boxHit = segmentBoxHit(muzzlePos, endPos, colliders, actor.team, activeForceFields);
-      if (boxHit && boxHit.t < bestT) {
-        bestT = boxHit.t;
-        bestHitPos = boxHit.point;
-      }
-      const rampHit = segmentRampHit(muzzlePos, endPos, colliders);
-      if (rampHit && rampHit.t < bestT) {
-        bestT = rampHit.t;
-        bestHitPos = rampHit.point;
+      const solidHit = segmentSolidHit(muzzlePos, endPos, colliders, actor.team, activeForceFields);
+      if (solidHit && solidHit.t < bestT) {
+        bestT = solidHit.t;
+        bestHitPos = solidHit.point;
       }
     }
     const terHit = raycastTerrain(muzzlePos, dir, maxRange * bestT, map);
@@ -2067,7 +2235,7 @@ function detonateProjectile(
         }
       : baseCfg;
   const concussEnemyFlag = beltCfg ? beltCfg.concussEnemyFlag : false;
-  const surface = getSurfaceType(impactPos, colliders);
+  const surface = getSurfaceType(impactPos, colliders, map);
 
   events.push({
     type: 'explode',
@@ -2333,8 +2501,8 @@ export function stepProjectiles(
     p.pos.z += p.vel.z * dt;
     p.age += dt;
 
-    // 1. Find earliest world impact across solid boxes, base ramps, and terrain
-    let bestWorldHit: WorldHit | null = segmentBoxHit(
+    // 1. Find earliest world impact across solid boxes, ramps, cylinders, and terrain
+    let bestWorldHit: WorldHit | null = segmentSolidHit(
       p.prevPos,
       p.pos,
       colliders,
@@ -2342,11 +2510,6 @@ export function stepProjectiles(
       activeForceFields,
       p.age < 0.25 ? p.sourceStructureId : undefined
     );
-
-    const rampHit = segmentRampHit(p.prevPos, p.pos, colliders);
-    if (rampHit && (!bestWorldHit || rampHit.t < bestWorldHit.t)) {
-      bestWorldHit = rampHit;
-    }
 
     let bestStructureHit: StructureHitResult | null = null;
     if (structureHooks?.querySegmentHit && !p.fromTurret) {

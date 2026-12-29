@@ -21,6 +21,7 @@ import {
 } from './assets';
 import { ARMOR_CLASSES, BASE_GEOMETRY } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { getMapScenery } from './scenery';
 import { MODE_META } from './modes';
 import type { GhostSample } from './timeTrialGhost';
 import type { BaseSystemsState } from './baseSystems';
@@ -151,17 +152,6 @@ declare global {
   interface Window {
     __STARCREST_DEBUG__?: StarcrestDebugApi;
   }
-}
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function createSeamlessAlpineVista(material: THREE.Material, map: MapDefinition): THREE.Mesh {
@@ -1721,24 +1711,6 @@ export class GameWorld {
     return this.showcaseCameraActive;
   }
 
-  private isExcludedForScenery(x: number, z: number): boolean {
-    const m = this.currentMap;
-    const dSouth = Math.hypot(x, z - m.baseZ);
-    const dNorth = Math.hypot(x, z + m.baseZ);
-    if (Math.min(dSouth, dNorth) < m.baseBlendRadius + 10) return true;
-
-    if (Math.hypot(x, z) < m.midfieldFlatRadius + 18) return true;
-
-    const ax = Math.abs(x);
-    const az = Math.abs(z);
-    if (m.hasSkybridge && ax < 38 && az < 115) return true;
-    if (ax >= 175 && ax <= 305 && az < 340) return true;
-    if (ax < 36 && az < m.baseZ - 10) return true;
-    if (ax > m.softBoundary - 12 || az > m.softBoundary - 12) return true;
-
-    return false;
-  }
-
   private createInstancedProp(
     source: THREE.Group,
     transforms: THREE.Matrix4[],
@@ -1876,55 +1848,22 @@ export class GameWorld {
 
   private scatterAlpineScenery(): void {
     const m = this.currentMap;
-    const rng = mulberry32(m.theme.propsSeed);
+    const layout = getMapScenery(m);
 
     const pineLod0Transforms: THREE.Matrix4[] = [];
     const pineLod1Transforms: THREE.Matrix4[] = [];
-    const pinePositions: Array<{ x: number; z: number }> = [];
-    const targetPines = Math.round(180 * m.theme.treeDensity);
-
-    for (
-      let attempt = 0;
-      attempt < 2600 && pinePositions.length < targetPines;
-      attempt++
-    ) {
-      const x = (rng() * 2 - 1) * (m.softBoundary - 18);
-      const z = (rng() * 2 - 1) * (m.softBoundary - 18);
-      if (this.isExcludedForScenery(x, z)) continue;
-
-      const y = m.getHeight(x, z);
-      const n = m.getNormal(x, z);
-      if (y > 27 || n.y < 0.78) continue;
-
-      let tooClose = false;
-      for (let j = 0; j < pinePositions.length; j++) {
-        const dx = pinePositions[j].x - x;
-        const dz = pinePositions[j].z - z;
-        if (dx * dx + dz * dz < 68) {
-          tooClose = true;
-          break;
-        }
-      }
-      if (tooClose) continue;
-
-      pinePositions.push({ x, z });
-      const s = 0.78 + rng() * 0.56;
-      const rotY = rng() * Math.PI * 2;
-      const tiltX = (rng() - 0.5) * 0.08;
-      const tiltZ = (rng() - 0.5) * 0.08;
-
-      this.tmpPos.set(x, y - 0.28, z);
-      this.tmpEuler.set(tiltX, rotY, tiltZ);
+    for (let i = 0; i < layout.pines.length; i++) {
+      const p = layout.pines[i];
+      this.tmpPos.set(p.x, p.y - 0.28, p.z);
+      this.tmpEuler.set(p.tiltX, p.rotY, p.tiltZ);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(s, s * (0.92 + rng() * 0.2), s);
+      this.tmpScale.set(p.scaleXZ, p.scaleY, p.scaleXZ);
       const mat = new THREE.Matrix4().compose(
         this.tmpPos,
         this.tmpQuat,
         this.tmpScale
       );
-
-      // Use LOD0 in central valley & base approaches, LOD1 on far perimeter ridges
-      if (Math.hypot(x, z) < 340) {
+      if (p.lod === 0) {
         pineLod0Transforms.push(mat);
       } else {
         pineLod1Transforms.push(mat);
@@ -1932,56 +1871,18 @@ export class GameWorld {
     }
 
     const rockTransforms: Array<{ matrix: THREE.Matrix4; variant: number }> = [];
-    const targetRocks = Math.round(220 * m.theme.rockDensity);
-
-    for (
-      let attempt = 0;
-      attempt < 4200 && rockTransforms.length < targetRocks;
-      attempt++
-    ) {
-      const x = (rng() * 2 - 1) * (m.softBoundary - 16);
-      const z = (rng() * 2 - 1) * (m.softBoundary - 16);
-      if (this.isExcludedForScenery(x, z)) continue;
-
-      const y = m.getHeight(x, z);
-      const variant = Math.floor(rng() * 3);
-      const distEdge = Math.max(Math.abs(x), Math.abs(z));
-      const isRimMonolith = distEdge > 250 || y > 22;
-      const s = 0.72 + rng() * 1.25;
-      const rotY = rng() * Math.PI * 2;
-      const rotX = (rng() - 0.5) * (m.theme.biome === 'alpine' ? 0.22 : 0.10);
-      const rotZ = (rng() - 0.5) * (m.theme.biome === 'alpine' ? 0.22 : 0.10);
-
-      let sx = s * (0.90 + rng() * 0.38);
-      let sy = s * (0.78 + rng() * 0.44);
-      let sz = s * (0.90 + rng() * 0.38);
-      if (m.theme.biome === 'canyon' && isRimMonolith) {
-        // Towering dark basalt canyon spires & fractured columns framing Skybridge gorge
-        sx *= 1.18;
-        sy *= variant === 0 ? (2.1 + rng() * 1.1) : (1.55 + rng() * 0.75);
-        sz *= 1.18;
-      } else if (m.theme.biome === 'mesa' && isRimMonolith) {
-        // Monumental layered red-rock sandstone mesas & hoodoo outcrops framing Sunscorch crater ridges!
-        sx *= variant === 1 ? (2.0 + rng() * 0.95) : (1.35 + rng() * 0.55);
-        sy *= variant === 0 ? (1.9 + rng() * 0.90) : (1.45 + rng() * 0.65);
-        sz *= variant === 1 ? (1.9 + rng() * 0.90) : (1.35 + rng() * 0.55);
-      } else if (m.theme.biome === 'caldera' && isRimMonolith) {
-        // Tall angular obsidian basalt columns ringing Starfall Caldera outer rim
-        sx *= 1.14;
-        sy *= variant === 0 ? (2.25 + rng() * 1.15) : (1.65 + rng() * 0.80);
-        sz *= 1.14;
-      }
-
-      this.tmpPos.set(x, y - 0.38 * sy, z);
-      this.tmpEuler.set(rotX, rotY, rotZ);
+    for (let i = 0; i < layout.rocks.length; i++) {
+      const r = layout.rocks[i];
+      this.tmpPos.set(r.x, r.y - 0.38 * r.sy, r.z);
+      this.tmpEuler.set(r.rotX, r.rotY, r.rotZ);
       this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(sx, sy, sz);
+      this.tmpScale.set(r.sx, r.sy, r.sz);
       const mat = new THREE.Matrix4().compose(
         this.tmpPos,
         this.tmpQuat,
         this.tmpScale
       );
-      rockTransforms.push({ matrix: mat, variant });
+      rockTransforms.push({ matrix: mat, variant: r.variant });
     }
 
     this.createInstancedProp(this.assets.models.alpine_pine, pineLod0Transforms, true, true);
@@ -1995,12 +1896,7 @@ export class GameWorld {
       rockTransforms
     );
 
-    // Subtle glowing Ski-Run Crest Boundary Beacons (2 instanced DC total, placed on non-blocking ridge landmarks)
-    const beaconCoords: Array<[number, number]> = [
-      [-155, -240], [155, -240], [-155, 240], [155, 240],
-      [-325, -120], [325, -120], [-325, 120], [325, 120],
-      [-135, 0], [135, 0],
-    ];
+    // Subtle glowing Ski-Run Crest Boundary Beacons (2 instanced DC total, synchronized with physics cylinders)
     const pylonGeo = new THREE.CylinderGeometry(0.14, 0.28, 5.2, 6);
     pylonGeo.translate(0, 2.6, 0);
     const capGeo = new THREE.OctahedronGeometry(0.36, 0);
@@ -2016,15 +1912,14 @@ export class GameWorld {
             : 0x52f2ff;
     const capMat = new THREE.MeshBasicMaterial({ color: capHex });
     this.setupCsmForMaterial(pylonMat);
-    const pylonInst = new THREE.InstancedMesh(pylonGeo, pylonMat, beaconCoords.length);
-    const capInst = new THREE.InstancedMesh(capGeo, capMat, beaconCoords.length);
+    const pylonInst = new THREE.InstancedMesh(pylonGeo, pylonMat, layout.beacons.length);
+    const capInst = new THREE.InstancedMesh(capGeo, capMat, layout.beacons.length);
     pylonInst.castShadow = false;
     pylonInst.receiveShadow = true;
     const bMat = new THREE.Matrix4();
-    for (let i = 0; i < beaconCoords.length; i++) {
-      const [bx, bz] = beaconCoords[i];
-      const by = m.getHeight(bx, bz);
-      bMat.makeTranslation(bx, by - 0.25, bz);
+    for (let i = 0; i < layout.beacons.length; i++) {
+      const b = layout.beacons[i];
+      bMat.makeTranslation(b.x, b.y - 0.25, b.z);
       pylonInst.setMatrixAt(i, bMat);
       capInst.setMatrixAt(i, bMat);
     }

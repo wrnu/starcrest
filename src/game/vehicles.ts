@@ -2,6 +2,7 @@ import { ARMOR_CLASSES } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, MODE_META, type CombatRulesContext } from './modes';
 import { applyRadialImpulse, isColliderSolidForTeam, sampleSupportSurface } from './physics';
+import { forEachNearbyCylinder } from './spatialGrid';
 import type {
   ActiveForceFields,
   ActorState,
@@ -783,6 +784,48 @@ export function stepVehiclePhysics(
           if (v.vel.z < 0) v.vel.z *= -0.35;
         }
         impacted = true;
+      }
+    }
+
+    // Solid cylinder pushout (rocks, boulders, spires, mesas, pine trunks/canopies, beacons)
+    if (colliders.cylinders && colliders.cylinders.length > 0) {
+      for (let pass = 0; pass < 2; pass++) {
+        let cylPushed = false;
+        forEachNearbyCylinder(colliders, v.pos.x, v.pos.z, r, (c) => {
+          if (v.pos.y + hh <= c.minY || v.pos.y - hh >= c.maxY) return;
+          const dx = v.pos.x - c.x;
+          const dz = v.pos.z - c.z;
+          const sumR = c.radius + r;
+          const distSq = dx * dx + dz * dz;
+          if (distSq >= sumR * sumR) return;
+
+          if (v.pos.y - hh >= c.maxY - 0.65 && v.vel.y <= 0) {
+            const vn = -v.vel.y;
+            if (vn > impactSpeed) impactSpeed = vn;
+            v.pos.y = c.maxY + hh + 0.05;
+            v.vel.y = Math.abs(v.vel.y) > 12 ? -v.vel.y * 0.25 : 0;
+          } else if (v.pos.y + hh <= c.minY + 0.65 && v.vel.y >= 0) {
+            const vn = v.vel.y;
+            if (vn > impactSpeed) impactSpeed = vn;
+            v.pos.y = c.minY - hh - 0.05;
+            v.vel.y *= -0.3;
+          } else {
+            const dist = Math.sqrt(distSq);
+            const nx = dist > 1e-5 ? dx / dist : 1;
+            const nz = dist > 1e-5 ? dz / dist : 0;
+            v.pos.x = c.x + nx * (sumR + 0.05);
+            v.pos.z = c.z + nz * (sumR + 0.05);
+            const vn = -(v.vel.x * nx + v.vel.z * nz);
+            if (vn > 0) {
+              if (vn > impactSpeed) impactSpeed = vn;
+              v.vel.x += 1.35 * vn * nx;
+              v.vel.z += 1.35 * vn * nz;
+            }
+          }
+          impacted = true;
+          cylPushed = true;
+        });
+        if (!cylPushed) break;
       }
     }
   }

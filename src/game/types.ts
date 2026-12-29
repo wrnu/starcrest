@@ -268,6 +268,21 @@ export interface AABBCollider {
   structureId?: string;
   /** True for runtime-managed deployable colliders so syncDeployableInvColliders never strips static/custom boxes. */
   dynamicDeployable?: boolean;
+  /** Optional audio/VFX surface material override (defaults to 'metal' for boxes). */
+  surface?: SurfaceType;
+}
+
+export interface CylinderCollider {
+  id: string;
+  x: number;
+  z: number;
+  radius: number;
+  minY: number;
+  maxY: number;
+  /** Audio/VFX surface material (defaults to 'rock' for organic props). */
+  surface?: SurfaceType;
+  /** Prop category tag for telemetry & regression testing. */
+  kind?: 'rock' | 'tree_trunk' | 'tree_canopy' | 'beacon' | 'structure';
 }
 
 export interface ActiveForceFields {
@@ -291,6 +306,8 @@ export interface RampCollider {
 export interface WorldColliders {
   boxes: AABBCollider[];
   ramps: RampCollider[];
+  /** Vertical solid cylinders for rocks, boulders, mesas, tree trunks/crowns, and beacons. */
+  cylinders?: CylinderCollider[];
   /** Monotonic revision bumped when dynamic colliders (e.g. deployable Remote Inv) mutate. */
   version?: number;
 }

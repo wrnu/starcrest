@@ -1,6 +1,7 @@
 import { ARMOR_CLASSES, createDefaultAmmo, CTF, OVERTIME_MAX_SEC, PHYSICS, WEAPON_ORDER } from './config';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { EMPTY_COLLIDERS, isColliderSolidForTeam } from './physics';
+import { forEachNearbyCylinder } from './spatialGrid';
 import type { ActiveForceFields, ActorState, FlagState, Team, Vec3, WorldColliders } from './types';
 
 export type CtfEvent =
@@ -125,6 +126,17 @@ function sampleFlagSupportHeight(
     }
   }
 
+  forEachNearbyCylinder(colliders, x, z, FLAG_RADIUS, (c) => {
+    const dx = x - c.x;
+    const dz = z - c.z;
+    const sumR = c.radius + FLAG_RADIUS;
+    if (dx * dx + dz * dz < sumR * sumR) {
+      if (prevY >= c.maxY - 0.85 && c.maxY > bestY) {
+        bestY = c.maxY;
+      }
+    }
+  });
+
   return bestY;
 }
 
@@ -213,6 +225,43 @@ function resolveFlagBoxSides(
       }
     }
   }
+
+  // Solid cylinder collision (rocks, trees, beacons) for dropped/tossed flags
+  forEachNearbyCylinder(colliders, flag.pos.x, flag.pos.z, FLAG_RADIUS, (c) => {
+    const dx = flag.pos.x - c.x;
+    const dz = flag.pos.z - c.z;
+    const sumR = c.radius + FLAG_RADIUS;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= sumR * sumR) return;
+
+    if (
+      flag.vel.y > 0 &&
+      prevY <= c.minY - 0.05 &&
+      flag.pos.y > c.minY - 0.1
+    ) {
+      flag.pos.y = c.minY - 0.1;
+      flag.vel.y = -flag.vel.y * 0.25;
+      return;
+    }
+    if (
+      prevY >= c.maxY - 0.25 ||
+      flag.pos.y >= c.maxY - 0.25 ||
+      (flag.pos.y <= c.minY - 0.15 && prevY <= c.minY - 0.15)
+    ) {
+      return;
+    }
+
+    const dist = Math.sqrt(distSq);
+    const nx = dist > 1e-5 ? dx / dist : 1;
+    const nz = dist > 1e-5 ? dz / dist : 0;
+    flag.pos.x = c.x + nx * sumR;
+    flag.pos.z = c.z + nz * sumR;
+    const vn = -(flag.vel.x * nx + flag.vel.z * nz);
+    if (vn > 0) {
+      flag.vel.x += 1.3 * vn * nx;
+      flag.vel.z += 1.3 * vn * nz;
+    }
+  });
 
   // Solid ramp side-wall collision for dropped flags
   for (let i = 0; i < colliders.ramps.length; i++) {
