@@ -336,6 +336,7 @@ export class GameWorld {
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
   colliders: WorldColliders;
+  staticColliderBoxCount = 0;
   currentMap: MapDefinition = DEFAULT_MAP;
   readonly vfx: VfxSystem;
 
@@ -574,6 +575,7 @@ export class GameWorld {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0xc4d8ea, 0.00055);
     this.colliders = this.currentMap.createColliders();
+    this.staticColliderBoxCount = this.colliders.boxes.length;
     this.mapRoot.name = 'MapRoot';
     this.scene.add(this.mapRoot);
 
@@ -1095,6 +1097,7 @@ export class GameWorld {
   private buildMapContent(map: MapDefinition): void {
     this.currentMap = map;
     this.colliders = map.createColliders();
+    this.staticColliderBoxCount = this.colliders.boxes.length;
     this.applyMapTheme(map);
 
     const terrainMesh = createTerrainMesh(this.terrainMaterialBundle.material, map);

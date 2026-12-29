@@ -158,8 +158,8 @@ describe('STARCREST-064 Mines, Mine-Discing, Beacons & 4 Deployable Packs', () =
     expect(inv.powered).toBe(true);
     expect(findActorTerminal(sim.baseSystems, eng, sim.deployables)?.powered).toBe(true);
 
-    // 3. Pulse Sensor spots enemy within 140m even when Base Radar is offline
-    eng.pos = { x: 0, y: getHeight(0, 0), z: 0 };
+    // 3. Pulse Sensor spots enemy within 140m even when Base Radar is offline (placed clear of Midfield Inv Station)
+    eng.pos = { x: 8, y: getHeight(8, 0), z: 0 };
     applyArmorClassToActor(eng, 'medium', 'deploy_sensor');
     inputs.set(eng.id, cmd(110, 110, { deployPack: true, pitch: -0.5 }));
     sim.step(PHYSICS.FIXED_DT, inputs);

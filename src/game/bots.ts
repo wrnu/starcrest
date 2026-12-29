@@ -256,9 +256,16 @@ export function routeNavigationTarget(
         return { wp: rawDest, inside: true, insideBunker: true };
       }
       // Crossing between gen_room and armory_west/armory_east via partition doorway (z_local = 32)
+      // Stay in the clear x = ±11.2 aisle in front of the solid Armory Inventory Station (x = ±13.2).
       if (Math.abs(botLocalZ - 32.0) > 2.6) {
+        const aisleX =
+          botBunker.zone === 'armory_west'
+            ? -11.2
+            : botBunker.zone === 'armory_east'
+              ? 11.2
+              : bot.pos.x;
         return {
-          wp: { x: bot.pos.x, y: plateauY, z: baseZ + tSign * 32.0 },
+          wp: { x: aisleX, y: plateauY, z: baseZ + tSign * 32.0 },
           inside: false,
           insideBunker: true,
         };
@@ -272,9 +279,9 @@ export function routeNavigationTarget(
       }
       const targetX =
         destBunker.zone === 'armory_west'
-          ? -13.0
+          ? -11.2
           : destBunker.zone === 'armory_east'
-            ? 13.0
+            ? 11.2
             : botBunker.zone === 'armory_west'
               ? -5.8
               : 5.8;
@@ -288,11 +295,11 @@ export function routeNavigationTarget(
     // Exiting bunker toward an exterior destination
     if (botBunker.zone === 'armory_west' || botBunker.zone === 'armory_east') {
       const sideSign = botBunker.zone === 'armory_west' ? -1 : 1;
-      // Friendly outer Force-Field portal (x = ±17.4, z_local = 32) if heading out to that side
-      if (botBunker.team === ownTeam && rawDest.x * sideSign > 8) {
+      // Friendly outer Force-Field portal (x = ±17.4, z_local = 32) if already in outer vestibule
+      if (botBunker.team === ownTeam && rawDest.x * sideSign > 8 && bot.pos.x * sideSign > 15.2) {
         if (Math.abs(botLocalZ - 32.0) > 1.8) {
           return {
-            wp: { x: sideSign * 13.5, y: plateauY, z: baseZ + tSign * 32.0 },
+            wp: { x: sideSign * 15.9, y: plateauY, z: baseZ + tSign * 32.0 },
             inside: false,
             insideBunker: true,
           };
@@ -303,10 +310,10 @@ export function routeNavigationTarget(
           insideBunker: true,
         };
       }
-      // Step through interior partition doorway into gen_room first
+      // Step into clear interior aisle (x = ±11.2, clear of Inventory Station wings) then through partition doorway
       if (Math.abs(botLocalZ - 32.0) > 2.6) {
         return {
-          wp: { x: sideSign * 13.0, y: plateauY, z: baseZ + tSign * 32.0 },
+          wp: { x: sideSign * 11.2, y: plateauY, z: baseZ + tSign * 32.0 },
           inside: false,
           insideBunker: true,
         };
@@ -373,7 +380,7 @@ export function routeNavigationTarget(
           return { wp: portalOuter, inside: false, insideBunker: false };
         }
         return {
-          wp: { x: sideSign * 13.5, y: plateauY, z: baseZ + tSign * 32.0 },
+          wp: { x: sideSign * 15.9, y: plateauY, z: baseZ + tSign * 28.6 },
           inside: false,
           insideBunker: false,
         };
@@ -660,7 +667,13 @@ export function computeBotInput(
   const enemySys = baseSystems?.teams[enemyTeam];
 
   // Check if home inventory terminal is powered and nearby when wounded or low ammo
-  const homeTerminal = map.bases[ownTeam].inventoryStations[0];
+  // Target the open front standing bay (+1.0m toward room interior) so bots step cleanly onto the pad.
+  const homeTerminalRaw = map.bases[ownTeam].inventoryStations[0];
+  const homeTerminal: Vec3 = {
+    x: homeTerminalRaw.x + (homeTerminalRaw.x < 0 ? 1.0 : -1.0),
+    y: homeTerminalRaw.y,
+    z: homeTerminalRaw.z,
+  };
   const distToHomePad = Math.hypot(homeTerminal.x - bot.pos.x, homeTerminal.z - bot.pos.z);
   const homePowered = ownSys ? ownSys.generator.online : true;
   const lowAmmo = !isEnergyOnlyWeapon(bot.loadoutSlots[0]) && bot.ammo[bot.loadoutSlots[0]] <= 2;

@@ -329,7 +329,7 @@ const MISTFALL_VALLEY: MapDefinition = {
     rockDensity: 1.0,
     propsSeed: 9137,
   },
-  createColliders: () => createBaseCollidersForBases(mistfallBases),
+  createColliders: () => createBaseCollidersForBases(mistfallBases, MISTFALL_VALLEY.midfieldStation),
 };
 
 // =============================================================================
@@ -416,7 +416,7 @@ const getSkybridgeNormal = makeNormalFn(getSkybridgeHeight);
 const skybridgeBases = createBaseLayoutForMap(SKYBRIDGE_BASE_Z, SKYBRIDGE_BASE_Y);
 
 function createSkybridgeColliders(): WorldColliders {
-  const colliders = createBaseCollidersForBases(skybridgeBases);
+  const colliders = createBaseCollidersForBases(skybridgeBases, { x: 0, y: SKYBRIDGE_DECK_Y, z: 0 });
 
   // Main elevated Skybridge deck (top y = 26.0, solid underpass ceiling y = 24.4)
   colliders.boxes.push({
@@ -733,7 +733,7 @@ const SUNSCORCH_BASIN: MapDefinition = {
     rockDensity: 1.45,
     propsSeed: 7741,
   },
-  createColliders: () => createBaseCollidersForBases(sunscorchBases),
+  createColliders: () => createBaseCollidersForBases(sunscorchBases, SUNSCORCH_BASIN.midfieldStation),
 };
 
 // =============================================================================
@@ -907,7 +907,7 @@ const STARFALL_CALDERA: MapDefinition = {
     rockDensity: 1.55,
     propsSeed: 9103,
   },
-  createColliders: () => createBaseCollidersForBases(starfallBases),
+  createColliders: () => createBaseCollidersForBases(starfallBases, STARFALL_CALDERA.midfieldStation),
 };
 
 export const MAP_ORDER: readonly MapId[] = [

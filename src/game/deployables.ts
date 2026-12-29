@@ -135,6 +135,129 @@ function hasDeployableLos(
   return true;
 }
 
+const DEPLOY_INV_BOXES_PER_UNIT = 4;
+const DEPLOY_INV_PAD_HEIGHT = 0.18;
+
+/**
+ * Synchronizes dynamic physical AABB colliders for active deployed Remote Inventory
+ * Stations (`kind === "inv"`) matching TacticalObjectsRenderer geometry:
+ * - Smooth step-up standing pad (maxY = d.pos.y + DEPLOY_INV_PAD_HEIGHT < 0.25m step-over margin)
+ * - Solid armored back gantry + capacitor ribs (+Z local)
+ * - Solid left & right armored side pylons (open front bay on -Z local)
+ * Only mutates `colliders.boxes` and increments `colliders.version` when active
+ * Remote Inv deployables actually change (zero allocations on steady-state ticks).
+ */
+export function syncDeployableInvColliders(
+  colliders: WorldColliders,
+  staticBoxCount: number,
+  deployables: readonly DeployableState[]
+): boolean {
+  const boxes = colliders.boxes;
+  const scanStart = Math.max(0, Math.min(staticBoxCount, boxes.length));
+  let existingDynCount = 0;
+  let firstDynIdx = -1;
+  for (let i = scanStart; i < boxes.length; i++) {
+    if (boxes[i].dynamicDeployable) {
+      if (firstDynIdx === -1) firstDynIdx = i;
+      existingDynCount++;
+    }
+  }
+
+  let activeCount = 0;
+  let unchanged = true;
+  for (let i = 0; i < deployables.length; i++) {
+    const d = deployables[i];
+    if (!d.active || d.health <= 0 || d.kind !== 'inv') continue;
+    if (unchanged) {
+      const baseIdx = firstDynIdx >= 0 ? firstDynIdx + activeCount * DEPLOY_INV_BOXES_PER_UNIT : -1;
+      const padBox = baseIdx >= 0 ? boxes[baseIdx] : undefined;
+      if (
+        !padBox ||
+        !padBox.dynamicDeployable ||
+        padBox.structureId !== d.id ||
+        Math.abs((padBox.minX + padBox.maxX) * 0.5 - d.pos.x) > 1e-4 ||
+        Math.abs(padBox.maxY - (d.pos.y + DEPLOY_INV_PAD_HEIGHT)) > 1e-4 ||
+        Math.abs((padBox.minZ + padBox.maxZ) * 0.5 - d.pos.z) > 1e-4
+      ) {
+        unchanged = false;
+      }
+    }
+    activeCount++;
+  }
+
+  if (unchanged && existingDynCount === activeCount * DEPLOY_INV_BOXES_PER_UNIT) {
+    return false;
+  }
+
+  // Strip ONLY previously generated dynamic deployable boxes, preserving any static/custom boxes.
+  if (existingDynCount > 0) {
+    let write = scanStart;
+    for (let i = scanStart; i < boxes.length; i++) {
+      if (!boxes[i].dynamicDeployable) {
+        boxes[write++] = boxes[i];
+      }
+    }
+    boxes.length = write;
+  }
+
+  for (let i = 0; i < deployables.length; i++) {
+    const d = deployables[i];
+    if (!d.active || d.health <= 0 || d.kind !== 'inv') continue;
+    const cos = Math.cos(d.yaw);
+    const sin = Math.sin(d.yaw);
+    const pushRotated = (
+      suffix: string,
+      lx0: number,
+      lx1: number,
+      y0: number,
+      y1: number,
+      lz0: number,
+      lz1: number
+    ): void => {
+      const x00 = d.pos.x + lx0 * cos + lz0 * sin;
+      const z00 = d.pos.z - lx0 * sin + lz0 * cos;
+      const x10 = d.pos.x + lx1 * cos + lz0 * sin;
+      const z10 = d.pos.z - lx1 * sin + lz0 * cos;
+      const x01 = d.pos.x + lx0 * cos + lz1 * sin;
+      const z01 = d.pos.z - lx0 * sin + lz1 * cos;
+      const x11 = d.pos.x + lx1 * cos + lz1 * sin;
+      const z11 = d.pos.z - lx1 * sin + lz1 * cos;
+      boxes.push({
+        id: `${d.id}_${suffix}`,
+        minX: Math.min(x00, x10, x01, x11),
+        maxX: Math.max(x00, x10, x01, x11),
+        minY: d.pos.y + y0,
+        maxY: d.pos.y + y1,
+        minZ: Math.min(z00, z10, z01, z11),
+        maxZ: Math.max(z00, z10, z01, z11),
+        structureId: d.id,
+        dynamicDeployable: true,
+      });
+    };
+
+    // Rotationally-symmetric octagonal standing pad (step-up 0.18m)
+    boxes.push({
+      id: `${d.id}_pad`,
+      minX: d.pos.x - 1.45,
+      maxX: d.pos.x + 1.45,
+      minY: d.pos.y - 0.10,
+      maxY: d.pos.y + DEPLOY_INV_PAD_HEIGHT,
+      minZ: d.pos.z - 1.45,
+      maxZ: d.pos.z + 1.45,
+      structureId: d.id,
+      dynamicDeployable: true,
+    });
+    // Solid armored back gantry + capacitor ribs (+Z local in tacticalVisuals.ts)
+    pushRotated('back', -0.82, 0.82, -0.10, 2.40, 0.55, 1.02);
+    // Solid armored left & right side pylons (open front bay on -Z local)
+    pushRotated('wing_l', -1.20, -0.84, -0.10, 2.38, 0.02, 0.62);
+    pushRotated('wing_r', 0.84, 1.20, -0.10, 2.38, 0.02, 0.62);
+  }
+
+  colliders.version = (colliders.version ?? 0) + 1;
+  return true;
+}
+
 export function packToDeployableKind(pack: PackId): DeployableKind | null {
   if (pack === 'deploy_turret') return 'turret';
   if (pack === 'deploy_inv') return 'inv';

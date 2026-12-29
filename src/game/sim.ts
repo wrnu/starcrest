@@ -73,6 +73,7 @@ import {
   stepBeacons,
   stepDeployables,
   stepMines,
+  syncDeployableInvColliders,
   tryDeployPack,
   tryPlaceBeacon,
   tryThrowMine,
@@ -272,6 +273,7 @@ export class MatchSimulation {
   map: MapDefinition;
   settings: MatchSettings;
   colliders: WorldColliders;
+  private staticColliderBoxCount = 0;
   readonly config: {
     seed: number;
     teamSize: number;
@@ -337,6 +339,7 @@ export class MatchSimulation {
     });
     this.map = getMapDefinition(this.settings.mapId);
     this.colliders = this.map.createColliders();
+    this.staticColliderBoxCount = this.colliders.boxes.length;
     const allowBots = MODE_META[this.settings.mode].allowsBots;
     this.config = {
       seed: config.seed ?? 1337,
@@ -406,6 +409,7 @@ export class MatchSimulation {
     this.mines = [];
     this.beacons = [];
     this.deployables = [];
+    syncDeployableInvColliders(this.colliders, this.staticColliderBoxCount, this.deployables);
     this.paintedTargets = {
       crimson_talon: createEmptyPaintedTarget('crimson_talon'),
       azure_spire: createEmptyPaintedTarget('azure_spire'),
@@ -580,6 +584,7 @@ export class MatchSimulation {
       this.config.friendlyFire = merged.friendlyFire;
       this.map = getMapDefinition(merged.mapId);
       this.colliders = this.map.createColliders();
+      this.staticColliderBoxCount = this.colliders.boxes.length;
     }
 
     this.reset(seed);
@@ -2061,16 +2066,20 @@ export class MatchSimulation {
           const lookDir = getLookDirection(actor.yaw, actor.pitch);
           const isDeployPack = packToDeployableKind(actor.pack) !== null;
           if (isDeployPack && (rawInput.deployPack || rawInput.packToggle)) {
-            tryDeployPack(
-              actor,
-              lookDir,
-              this.deployables,
-              this.colliders,
-              this.baseSystems,
-              this.nextDeployId,
-              fireEvents,
-              this.map
-            );
+            if (
+              tryDeployPack(
+                actor,
+                lookDir,
+                this.deployables,
+                this.colliders,
+                this.baseSystems,
+                this.nextDeployId,
+                fireEvents,
+                this.map
+              )
+            ) {
+              syncDeployableInvColliders(this.colliders, this.staticColliderBoxCount, this.deployables);
+            }
           } else {
             stepActorPack(
               actor,
@@ -2394,6 +2403,7 @@ export class MatchSimulation {
       this.beacons,
       flagCarrierIds
     );
+    syncDeployableInvColliders(this.colliders, this.staticColliderBoxCount, this.deployables);
     const postBaseFF = getActiveForceFields(this.baseSystems, this.settings.mode);
     stepMines(this.mines, this.actors, this.colliders, dt, structureHooks, fireEvents, postBaseFF, this.map, combatRules);
     stepBeacons(this.beacons, dt);
@@ -2409,6 +2419,7 @@ export class MatchSimulation {
       this.map,
       combatRules
     );
+    syncDeployableInvColliders(this.colliders, this.staticColliderBoxCount, this.deployables);
 
     const allWeaponEvents: WeaponEvent[] = [...fireEvents, ...leadEvents, ...projEvents];
     const killDropEvents: CtfEvent[] = [...actionCtfEvents];

@@ -139,10 +139,12 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     const sky = MAPS.skybridge_canyon;
     const col = sky.createColliders();
 
-    // 1. Deck top support at center (0, 26, 0)
-    const deckHit = sampleSupportSurface(0, 26.1, 0, col, 'crimson_talon', undefined, sky);
+    // 1. Open deck top support (z=12) is y=26.0, and Midfield Inventory Station pad at (0,26,0) steps smoothly to 26.24
+    const deckHit = sampleSupportSurface(0, 26.1, 12, col, 'crimson_talon', undefined, sky);
     expect(deckHit.y).toBeCloseTo(26.0, 2);
     expect(deckHit.normal.y).toBeGreaterThan(0.99);
+    const padHit = sampleSupportSurface(0, 26.1, 0, col, 'crimson_talon', undefined, sky);
+    expect(padHit.y).toBeCloseTo(26.24, 2);
 
     // 2. North & South ski ramps smoothly ascend toward the deck (y=26)
     const rampMidN = sampleSupportSurface(0, 20, -74, col, 'crimson_talon', undefined, sky);

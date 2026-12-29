@@ -817,7 +817,8 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
         ffOnline
       );
     }
-    expect(friendly.pos.x).toBeLessThan(15.5);
+    // Passes cleanly through Force Field (x=17.0..17.8) into Armory vestibule (stops at solid East Inv back x=15.05+0.65=15.70)
+    expect(friendly.pos.x).toBeLessThan(16.0);
 
     // 3. When Crimson Talon generator goes offline, enemy walks straight through the deactivated portal!
     const enemyAfterDown = makeActor(19.0, ctBase.center.z + 32.0);
@@ -834,11 +835,11 @@ describe('Starcrest weapons, 50% velocity inheritance, and Skyshot airshot detec
         ffOffline
       );
     }
-    expect(enemyAfterDown.pos.x).toBeLessThan(15.5);
+    expect(enemyAfterDown.pos.x).toBeLessThan(16.0);
 
-    // 4. Projectile LOS: enemy shot blocked by active Force Field, friendly shot passes, enemy passes when offline
+    // 4. Projectile LOS: enemy shot blocked by active Force Field, friendly shot passes into Armory vestibule, enemy passes when offline
     const segA = { x: 19.5, y: 19.5, z: ctBase.center.z + 32.0 };
-    const segB = { x: 15.0, y: 19.5, z: ctBase.center.z + 32.0 };
+    const segB = { x: 15.5, y: 19.5, z: ctBase.center.z + 32.0 };
     expect(segmentBoxHit(segA, segB, colliders, 'azure_spire', ffOnline)).not.toBeNull();
     expect(segmentBoxHit(segA, segB, colliders, 'crimson_talon', ffOnline)).toBeNull();
     expect(segmentBoxHit(segA, segB, colliders, 'azure_spire', ffOffline)).toBeNull();

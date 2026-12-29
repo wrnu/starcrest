@@ -46,12 +46,12 @@ describe('STARCREST-092 Smart Bot AI Wall/LOS Awareness & Bidirectional Pathfind
       expect(input.fire).toBe(false);
     }
 
-    // Move both into open valley with clear sightline -> bot acquires & fires cleanly
-    const gy = map.getHeight(0, 0);
-    bot.pos = { x: 0, y: gy, z: 18 };
+    // Move both into open valley (clear of Midfield Inventory Station at x=0,z=0) -> bot acquires & fires cleanly
+    const gy = map.getHeight(12, 0);
+    bot.pos = { x: 12, y: map.getHeight(12, 18), z: 18 };
     bot.yaw = 0;
     bot.pitch = 0;
-    enemyBehindWall.pos = { x: 0, y: gy, z: -12 };
+    enemyBehindWall.pos = { x: 12, y: gy, z: -12 };
 
     let firedWithClearLos = false;
     for (let i = 0; i < 40; i++) {

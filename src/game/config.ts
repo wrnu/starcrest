@@ -1,4 +1,4 @@
-import type { ActorState, ArmorClassId, BaseLayoutConfig, BeltGrenadeKind, PackId, Team, Vec3, WeaponId, WorldColliders } from './types';
+import type { AABBCollider, ActorState, ArmorClassId, BaseLayoutConfig, BeltGrenadeKind, PackId, Team, Vec3, WeaponId, WorldColliders } from './types';
 
 export const PHYSICS = {
   FIXED_DT: 1 / 60,
@@ -190,8 +190,64 @@ export const BASES: Record<Team, BaseLayoutConfig> = createBaseLayoutForMap(
   MAP.BASE_PLATEAU_HEIGHT
 );
 
+/**
+ * Appends exact physical AABB colliders for a permanent Inventory Station kiosk
+ * matching scripts/build_base_props_aaa.py (build_inventory_terminal) and world.ts placement:
+ * - Smooth step-up standing pad (maxY = floorY + 0.24 < 0.25m physics step-over margin)
+ * - Solid armored back gantry + diagnostic console
+ * - Solid left & right flared wing-pylons (leaving a 2.30m clear front entry bay)
+ * - Solid overhead gantry canopy arch (3.31m interior headroom; standable on top)
+ * All boxes share `structureId` so enemy splash/direct-hit checks never self-occlude.
+ */
+export function appendInventoryStationColliders(
+  boxes: AABBCollider[],
+  pos: Vec3,
+  rotY: number,
+  idPrefix: string,
+  structureId: string,
+  floorY: number = pos.y
+): void {
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const pushLocal = (
+    suffix: string,
+    lx0: number,
+    lx1: number,
+    y0: number,
+    y1: number,
+    lz0: number,
+    lz1: number
+  ): void => {
+    const x00 = pos.x + lx0 * cos + lz0 * sin;
+    const z00 = pos.z - lx0 * sin + lz0 * cos;
+    const x10 = pos.x + lx1 * cos + lz0 * sin;
+    const z10 = pos.z - lx1 * sin + lz0 * cos;
+    const x01 = pos.x + lx0 * cos + lz1 * sin;
+    const z01 = pos.z - lx0 * sin + lz1 * cos;
+    const x11 = pos.x + lx1 * cos + lz1 * sin;
+    const z11 = pos.z - lx1 * sin + lz1 * cos;
+    boxes.push({
+      id: `${idPrefix}_${suffix}`,
+      minX: Math.min(x00, x10, x01, x11),
+      maxX: Math.max(x00, x10, x01, x11),
+      minY: floorY + y0,
+      maxY: floorY + y1,
+      minZ: Math.min(z00, z10, z01, z11),
+      maxZ: Math.max(z00, z10, z01, z11),
+      structureId,
+    });
+  };
+
+  pushLocal('pad', -1.85, 1.85, 0, 0.24, -1.85, 1.85);
+  pushLocal('back', -1.40, 1.40, 0, 3.85, -1.85, -0.75);
+  pushLocal('wing_l', -2.15, -1.15, 0, 3.65, -1.60, 0.15);
+  pushLocal('wing_r', 1.15, 2.15, 0, 3.65, -1.60, 0.15);
+  pushLocal('canopy', -1.82, 1.82, 3.55, 4.35, -1.67, 0.11);
+}
+
 export function createBaseCollidersForBases(
-  bases: Record<Team, BaseLayoutConfig>
+  bases: Record<Team, BaseLayoutConfig>,
+  midfieldStation: Vec3 = MIDFIELD_STATION
 ): WorldColliders {
   const colliders: WorldColliders = { boxes: [], ramps: [] };
   const teams: Team[] = ['crimson_talon', 'azure_spire'];
@@ -329,7 +385,31 @@ export function createBaseCollidersForBases(
       minZ: cfg.vehiclePad.z - 6.0,
       maxZ: cfg.vehiclePad.z + 6.0,
     });
+
+    // Solid Indoor Inventory Station kiosks (west faces +X, east faces -X)
+    for (let idx = 0; idx < cfg.inventoryStations.length; idx++) {
+      const st = cfg.inventoryStations[idx];
+      const rotY = st.x < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      appendInventoryStationColliders(
+        colliders.boxes,
+        st,
+        rotY,
+        `${team}_inv_${idx}`,
+        `${team}_terminal_${idx}`,
+        baseY
+      );
+    }
   }
+
+  // Solid Midfield Outpost Inventory Station kiosk (open front bay faces +Z)
+  appendInventoryStationColliders(
+    colliders.boxes,
+    midfieldStation,
+    0,
+    'midfield_inv',
+    'midfield_terminal',
+    midfieldStation.y
+  );
 
   return colliders;
 }

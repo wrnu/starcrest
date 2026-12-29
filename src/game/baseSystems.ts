@@ -27,6 +27,7 @@ import type {
 import type { VehicleState } from './vehicles';
 import {
   hasBlastLineOfSight,
+  segmentSingleBoxHit,
   solveBallisticIntercept,
   type StructureDamageHooks,
   type StructureHitResult,
@@ -1085,7 +1086,12 @@ export function createStructureDamageHooks(
       const colliders = extra?.colliders;
       const blastMap = extra?.map ?? DEFAULT_MAP;
       const activeFF = colliders ? getActiveForceFields(state, extra?.mode) : undefined;
-      const hasClearBlastLos = (targetX: number, targetY: number, targetZ: number): boolean => {
+      const hasClearBlastLos = (
+        targetX: number,
+        targetY: number,
+        targetZ: number,
+        ignoreStructureId?: string
+      ): boolean => {
         if (!colliders) return true;
         return hasBlastLineOfSight(
           pos,
@@ -1094,7 +1100,8 @@ export function createStructureDamageHooks(
           colliders,
           blastMap,
           activeFF,
-          attackerTeam
+          attackerTeam,
+          ignoreStructureId
         );
       };
 
@@ -1150,7 +1157,7 @@ export function createStructureDamageHooks(
             pos.y - (term.pos.y + 1.1),
             pos.z - term.pos.z
           );
-          if (termDist < radius + 1.6 && hasClearBlastLos(term.pos.x, term.pos.y + 1.1, term.pos.z)) {
+          if (termDist < radius + 1.6 && hasClearBlastLos(term.pos.x, term.pos.y + 1.1, term.pos.z, term.id)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, termDist - 1.6) / Math.max(1, radius));
             damageTerminal(state, term, baseDamage * structureMult * falloff, attackerId, baseEvents);
           }
@@ -1190,7 +1197,7 @@ export function createStructureDamageHooks(
           const dep = extra.deployables[i];
           if (!dep.active || dep.health <= 0 || dep.team === attackerTeam) continue;
           const dDist = Math.hypot(pos.x - dep.pos.x, pos.y - (dep.pos.y + 0.9), pos.z - dep.pos.z);
-          if (dDist < radius + 1.4 && hasClearBlastLos(dep.pos.x, dep.pos.y + 0.9, dep.pos.z)) {
+          if (dDist < radius + 1.4 && hasClearBlastLos(dep.pos.x, dep.pos.y + 0.9, dep.pos.z, dep.id)) {
             const falloff = Math.max(0.25, 1 - Math.max(0, dDist - 1.4) / Math.max(1, radius));
             dep.health = Math.max(0, dep.health - baseDamage * structureMult * falloff);
             if (dep.health <= 0) {
@@ -1265,6 +1272,23 @@ export function createStructureDamageHooks(
         return { t, point: { x: px, y: py, z: pz }, normal };
       };
 
+      const hitStructureBoxes = (
+        structureId: string
+      ): { t: number; point: Vec3; normal: Vec3 } | null => {
+        const boxes = extra?.colliders?.boxes;
+        if (!boxes) return null;
+        let bestBoxHit: { t: number; point: Vec3; normal: Vec3 } | null = null;
+        for (let bi = 0; bi < boxes.length; bi++) {
+          const bx = boxes[bi];
+          if (bx.structureId !== structureId) continue;
+          const h = segmentSingleBoxHit(from, to, bx);
+          if (h && (!bestBoxHit || h.t < bestBoxHit.t)) {
+            bestBoxHit = h;
+          }
+        }
+        return bestBoxHit;
+      };
+
       let best: StructureHitResult | null = null;
       const teamIds: Team[] = usesBase ? ['crimson_talon', 'azure_spire'] : [];
       for (let t = 0; t < teamIds.length; t++) {
@@ -1296,7 +1320,9 @@ export function createStructureDamageHooks(
         for (let i = 0; i < sys.terminals.length; i++) {
           const term = sys.terminals[i];
           if (term.health <= 0) continue;
-          const termHit = hitSphere(term.pos.x, term.pos.y + 1.1, term.pos.z, 1.5);
+          const sHit = hitSphere(term.pos.x, term.pos.y + 1.1, term.pos.z, 1.5);
+          const bHit = hitStructureBoxes(term.id);
+          const termHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (termHit && (!best || termHit.t < best.t)) {
             best = { ...termHit, targetKind: 'terminal', team, terminalIndex: i };
           }
@@ -1323,7 +1349,9 @@ export function createStructureDamageHooks(
         for (let i = 0; i < extra.deployables.length; i++) {
           const dep = extra.deployables[i];
           if (!dep.active || dep.health <= 0 || dep.team === attackerTeam) continue;
-          const dHit = hitSphere(dep.pos.x, dep.pos.y + 0.9, dep.pos.z, 1.25);
+          const sHit = hitSphere(dep.pos.x, dep.pos.y + 0.9, dep.pos.z, 1.25);
+          const bHit = dep.kind === 'inv' ? hitStructureBoxes(dep.id) : null;
+          const dHit = sHit && bHit ? (bHit.t < sHit.t ? bHit : sHit) : (bHit ?? sHit);
           if (dHit && (!best || dHit.t < best.t)) {
             best = { ...dHit, targetKind: 'deployable', team: dep.team, deployableId: dep.id };
           }

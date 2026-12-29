@@ -59,7 +59,7 @@ import {
   WEAPON_ORDER,
   WEAPONS,
 } from './config';
-import { DEPLOYABLES, packToDeployableKind } from './deployables';
+import { DEPLOYABLES, packToDeployableKind, syncDeployableInvColliders } from './deployables';
 import {
   createCtfState,
   getEnemyTeam,
@@ -1234,6 +1234,8 @@ export class GameEngine {
     this.terminalMenuOpen = false;
     this.pendingMpLoadout = null;
     this.lastSyncedTacticalRefs = {};
+    this.deployables = [];
+    syncDeployableInvColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
     this.speedDemonAwarded = false;
     this.baseAttackCheckAccum = 0;
     this.accumulator = 0;
@@ -2126,6 +2128,7 @@ export class GameEngine {
         targetId: null,
         active: d.health > 0,
       }));
+      syncDeployableInvColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
     }
     if (snap.droppedPacks && snap.droppedPacks !== this.lastSyncedTacticalRefs.droppedPacks) {
       this.lastSyncedTacticalRefs.droppedPacks = snap.droppedPacks;
@@ -4481,6 +4484,7 @@ export class GameEngine {
       this.mines = this.sim.mines;
       this.beacons = this.sim.beacons;
       this.deployables = this.sim.deployables;
+      syncDeployableInvColliders(this.world.colliders, this.world.staticColliderBoxCount, this.deployables);
       this.droppedPacks = this.sim.droppedPacks;
       this.paintedTargets = this.sim.paintedTargets;
       this.teamOrders = this.sim.teamOrders;

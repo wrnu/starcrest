@@ -4,6 +4,7 @@ import { getSurfaceType } from './surface';
 import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { areActorsHostile, canDamageActor, type CombatRulesContext } from './modes';
 import type {
+  AABBCollider,
   ActiveForceFields,
   ActorState,
   BeaconState,
@@ -594,12 +595,16 @@ interface BoxCluster {
   boxes: WorldColliders['boxes'];
 }
 
-const boxClusterCache = new WeakMap<WorldColliders, { len: number; clusters: BoxCluster[] }>();
+const boxClusterCache = new WeakMap<
+  WorldColliders,
+  { len: number; version: number; clusters: BoxCluster[] }
+>();
 
 function getBoxClusters(colliders: WorldColliders): BoxCluster[] {
   const len = colliders.boxes.length;
+  const version = colliders.version ?? 0;
   const cached = boxClusterCache.get(colliders);
-  if (cached && cached.len === len) return cached.clusters;
+  if (cached && cached.len === len && cached.version === version) return cached.clusters;
   const north: WorldColliders['boxes'] = [];
   const mid: WorldColliders['boxes'] = [];
   const south: WorldColliders['boxes'] = [];
@@ -625,8 +630,103 @@ function getBoxClusters(colliders: WorldColliders): BoxCluster[] {
     }
     clusters.push({ minX, maxX, minY, maxY, minZ, maxZ, boxes: list });
   }
-  boxClusterCache.set(colliders, { len, clusters });
+  boxClusterCache.set(colliders, { len, version, clusters });
   return clusters;
+}
+
+export function segmentSingleBoxHit(
+  a: Vec3,
+  b: Vec3,
+  box: AABBCollider
+): WorldHit | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  let tmin = 0;
+  let tmax = 1;
+  let nx = 0;
+  let ny = 1;
+  let nz = 0;
+
+  if (Math.abs(dx) < 1e-7) {
+    if (a.x < box.minX || a.x > box.maxX) return null;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (box.minX - a.x) * inv;
+    let t2 = (box.maxX - a.x) * inv;
+    let enx = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      enx = 1;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      nx = enx;
+      ny = 0;
+      nz = 0;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  if (Math.abs(dy) < 1e-7) {
+    if (a.y < box.minY || a.y > box.maxY) return null;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (box.minY - a.y) * inv;
+    let t2 = (box.maxY - a.y) * inv;
+    let eny = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      eny = 1;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      nx = 0;
+      ny = eny;
+      nz = 0;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  if (Math.abs(dz) < 1e-7) {
+    if (a.z < box.minZ || a.z > box.maxZ) return null;
+  } else {
+    const inv = 1 / dz;
+    let t1 = (box.minZ - a.z) * inv;
+    let t2 = (box.maxZ - a.z) * inv;
+    let enz = -1;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+      enz = 1;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      nx = 0;
+      ny = 0;
+      nz = enz;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  if (tmin < 0 || tmin > 1) return null;
+  return {
+    t: tmin,
+    point: {
+      x: a.x + dx * tmin,
+      y: a.y + dy * tmin,
+      z: a.z + dz * tmin,
+    },
+    normal: { x: nx, y: ny, z: nz },
+  };
 }
 
 export function segmentBoxHit(
@@ -634,7 +734,8 @@ export function segmentBoxHit(
   b: Vec3,
   colliders: WorldColliders,
   actorTeam?: Team | null,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  ignoreStructureId?: string
 ): WorldHit | null {
   const boxesLen = colliders.boxes.length;
   if (boxesLen === 0) return null;
@@ -679,6 +780,7 @@ export function segmentBoxHit(
       ) {
         continue;
       }
+      if (ignoreStructureId && box.structureId === ignoreStructureId) continue;
       if (!isColliderSolidForTeam(box, actorTeam, activeForceFields)) continue;
     let tmin = 0;
     let tmax = 1;
@@ -1120,9 +1222,10 @@ export function hasLineOfSightSegment(
   colliders: WorldColliders,
   map: MapDefinition = DEFAULT_MAP,
   team?: Team | null,
-  activeForceFields?: ActiveForceFields
+  activeForceFields?: ActiveForceFields,
+  ignoreStructureId?: string
 ): boolean {
-  if (segmentBoxHit(from, to, colliders, team, activeForceFields) !== null) return false;
+  if (segmentBoxHit(from, to, colliders, team, activeForceFields, ignoreStructureId) !== null) return false;
   if (segmentRampHit(from, to, colliders) !== null) return false;
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -1149,7 +1252,8 @@ export function hasBlastLineOfSight(
   colliders: WorldColliders,
   map: MapDefinition = DEFAULT_MAP,
   activeForceFields?: ActiveForceFields,
-  blastTeam?: Team | null
+  blastTeam?: Team | null,
+  ignoreStructureId?: string
 ): boolean {
   let nx = impactNormal?.x ?? 0;
   let ny = impactNormal?.y ?? 1;
@@ -1173,7 +1277,7 @@ export function hasBlastLineOfSight(
     const pt = targetPoints[i];
     const dist = Math.hypot(pt.x - origin.x, pt.y - origin.y, pt.z - origin.z);
     if (dist < 0.35) return true;
-    if (hasLineOfSightSegment(origin, pt, colliders, map, blastTeam, activeForceFields)) {
+    if (hasLineOfSightSegment(origin, pt, colliders, map, blastTeam, activeForceFields, ignoreStructureId)) {
       return true;
     }
   }
@@ -1350,17 +1454,9 @@ export function stepElfBeam(
   if (tHit && tHit.dist / maxRange < bestObsT) {
     bestObsT = tHit.dist / maxRange;
   }
-  const endPos: Vec3 =
-    bestObsT < 1.0
-      ? {
-          x: muzzlePos.x + (rawEndPos.x - muzzlePos.x) * bestObsT,
-          y: muzzlePos.y + (rawEndPos.y - muzzlePos.y) * bestObsT,
-          z: muzzlePos.z + (rawEndPos.z - muzzlePos.z) * bestObsT,
-        }
-      : rawEndPos;
   if (structureHooks?.querySegmentHit && structureHooks.applyStructureHit) {
-    const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
-    if (sHit) {
+    const sHit = structureHooks.querySegmentHit(muzzlePos, rawEndPos, actor.team);
+    if (sHit && sHit.t <= bestObsT + 1e-4) {
       structureHooks.applyStructureHit(sHit, cfg.directDamage * (cfg.structureDamageMult ?? 0.35) * dt, actor.id);
       if (actor.weaponCooldown <= 0) {
         actor.weaponCooldown = cfg.cooldown;
@@ -1447,7 +1543,7 @@ export function stepTargeterBeam(
   }
   if (structureHooks?.querySegmentHit) {
     const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
-    if (sHit && sHit.t < bestT) {
+    if (sHit && sHit.t <= bestT + 1e-4) {
       bestT = sHit.t;
       bestHitPos = sHit.point;
     }
@@ -1593,7 +1689,7 @@ export function tryFireWeapon(
     let hitStructure: StructureHitResult | null = null;
     if (structureHooks?.querySegmentHit) {
       const sHit = structureHooks.querySegmentHit(muzzlePos, endPos, actor.team);
-      if (sHit && sHit.t < bestT) {
+      if (sHit && sHit.t <= bestT + 1e-4) {
         bestT = sHit.t;
         bestHitPos = sHit.point;
         hitStructure = sHit;
@@ -2254,7 +2350,7 @@ export function stepProjectiles(
     let bestStructureHit: StructureHitResult | null = null;
     if (structureHooks?.querySegmentHit && !p.fromTurret) {
       const sHit = structureHooks.querySegmentHit(p.prevPos, p.pos, p.team);
-      if (sHit && (!bestWorldHit || sHit.t < bestWorldHit.t)) {
+      if (sHit && (!bestWorldHit || sHit.t <= bestWorldHit.t + 1e-4)) {
         bestWorldHit = { t: sHit.t, point: sHit.point, normal: sHit.normal };
         bestStructureHit = sHit;
       }

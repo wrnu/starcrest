@@ -264,6 +264,10 @@ export interface AABBCollider {
   maxZ: number;
   /** When set, acts as an energy force field that blocks enemy actors/projectiles ONLY while that team's generator is online. */
   teamGate?: Team;
+  /** Optional owning structure/deployable ID so blast LOS & direct-hit raycasts do not self-occlude damage. */
+  structureId?: string;
+  /** True for runtime-managed deployable colliders so syncDeployableInvColliders never strips static/custom boxes. */
+  dynamicDeployable?: boolean;
 }
 
 export interface ActiveForceFields {
@@ -287,6 +291,8 @@ export interface RampCollider {
 export interface WorldColliders {
   boxes: AABBCollider[];
   ramps: RampCollider[];
+  /** Monotonic revision bumped when dynamic colliders (e.g. deployable Remote Inv) mutate. */
+  version?: number;
 }
 
 export interface MoveInput {

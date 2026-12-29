@@ -238,6 +238,7 @@ kbd {
 /* HUD Elements */
 .hud-panel {
   position: absolute;
+  z-index: 12;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
   border-radius: 5px;
@@ -249,6 +250,7 @@ kbd {
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 14;
   display: flex;
   align-items: center;
   gap: 18px;
@@ -298,6 +300,7 @@ kbd {
   position: absolute;
   bottom: 18px;
   left: 18px;
+  z-index: 12;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -456,6 +459,7 @@ kbd {
   width: 80px;
   height: 80px;
   transform: translate(-50%, -50%);
+  z-index: 10;
   pointer-events: none;
   transition: transform 0.07s ease-out;
 }
@@ -509,6 +513,7 @@ kbd {
   width: 22px;
   height: 22px;
   transform: translate(-50%, -50%) rotate(45deg);
+  z-index: 10;
   opacity: 0;
   transition: opacity 0.08s ease;
 }
@@ -551,6 +556,7 @@ kbd {
   top: 74px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 16;
   padding: 6px 14px;
   background: rgba(255, 77, 94, 0.2);
   border: 1px solid var(--hud-red);
@@ -570,6 +576,7 @@ kbd {
   top: 24%;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 16;
   font-size: 22px;
   font-weight: 800;
   letter-spacing: 0.14em;
@@ -589,6 +596,7 @@ kbd {
   top: 68px;
   right: 18px;
   width: 310px;
+  z-index: 12;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -649,6 +657,7 @@ kbd {
 .iff-layer {
   position: absolute;
   inset: 0;
+  z-index: 6;
   overflow: hidden;
 }
 
@@ -756,6 +765,7 @@ kbd {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
+  z-index: 16;
   padding: 14px 24px;
   background: rgba(25, 8, 12, 0.85);
   border: 1px solid var(--hud-red);
@@ -775,6 +785,7 @@ kbd {
 .hud-low-health {
   position: fixed;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
   opacity: 0;
   background: radial-gradient(
@@ -789,6 +800,7 @@ kbd {
 .hud-speed-lines {
   position: fixed;
   inset: 0;
+  z-index: 2;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.08s linear;
@@ -807,6 +819,7 @@ kbd {
   width: 144px;
   height: 144px;
   transform: translate(-50%, -50%) rotate(0deg);
+  z-index: 10;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.06s linear;
@@ -1245,6 +1258,7 @@ kbd {
 .hud-net-pill {
   top: 14px;
   right: 18px;
+  z-index: 14;
   display: none;
   align-items: center;
   gap: 8px;
@@ -1287,6 +1301,7 @@ kbd {
   top: 106px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 16;
   padding: 6px 14px;
   border-radius: 4px;
   font-size: 11px;
@@ -1344,6 +1359,7 @@ kbd {
   position: absolute;
   top: 64px;
   left: 16px;
+  z-index: 12;
   padding: 6px 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
@@ -1401,6 +1417,7 @@ kbd {
 .hud-shield-border {
   position: absolute;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.18s ease;
@@ -1413,6 +1430,7 @@ kbd {
 .hud-scope-overlay {
   position: absolute;
   inset: 0;
+  z-index: 8;
   pointer-events: none;
   display: none;
   background: radial-gradient(circle at center, transparent 34%, rgba(3, 9, 14, 0.68) 62%, rgba(2, 5, 9, 0.90) 100%);
@@ -1520,6 +1538,7 @@ kbd {
   top: calc(24% + 34px);
   left: 50%;
   transform: translateX(-50%) scale(0.95);
+  z-index: 16;
   pointer-events: none;
   display: flex;
   flex-direction: column;
@@ -1589,6 +1608,7 @@ kbd {
   left: 0;
   width: 16px;
   height: 16px;
+  z-index: 10;
   display: none;
   pointer-events: none;
   border: 1.5px solid rgba(96, 232, 255, 0.78);
@@ -1600,6 +1620,7 @@ kbd {
   top: 0;
   left: 0;
   height: 1px;
+  z-index: 10;
   display: none;
   pointer-events: none;
   transform-origin: 0 50%;
@@ -1701,6 +1722,7 @@ kbd {
   bottom: 24%;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 16;
   padding: 8px 16px;
   border-radius: 6px;
   font-size: 12px;
@@ -3037,7 +3059,7 @@ body.touch-controls-active .terminal-prompt {
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 5;
+  z-index: 3;
   opacity: 0;
 }
 
@@ -3053,7 +3075,7 @@ body.touch-controls-active .terminal-prompt {
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  z-index: 12;
+  z-index: 14;
   white-space: nowrap;
 }
 .hud-mode-bar.visible {
@@ -3387,7 +3409,7 @@ body.touch-controls-active .terminal-prompt {
   border-radius: 999px;
   display: none;
   pointer-events: none;
-  z-index: 12;
+  z-index: 14;
 }
 .hud-outpost-pill.visible {
   display: inline-flex;
@@ -3590,7 +3612,7 @@ body.touch-controls-active .terminal-prompt {
   box-shadow: 0 0 18px rgba(255, 62, 74, 0.65);
   display: none;
   pointer-events: none;
-  z-index: 15;
+  z-index: 14;
 }
 
 .hud-missile-lock.visible {
@@ -3641,7 +3663,7 @@ body.touch-controls-active .terminal-prompt {
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-  z-index: 26;
+  z-index: 16;
   backdrop-filter: blur(8px);
 }
 .hud-tt-split.visible {
@@ -3824,7 +3846,7 @@ body.touch-controls-active .terminal-prompt {
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.2, 0.85, 0.25, 1);
-  z-index: 27;
+  z-index: 16;
   backdrop-filter: blur(8px);
 }
 .hud-streak-banner.visible {
