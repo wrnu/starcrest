@@ -1195,6 +1195,7 @@ export function stepDeployables(
           id: nextProjId.value++,
           weapon: 'plasma',
           fromTurret: true,
+          sourceStructureId: d.id,
           turretDamage: DEPLOYABLES.turret.boltDamage,
           ownerId: d.ownerId,
           team: d.team,

@@ -382,6 +382,7 @@ export class HudRenderer {
   private readonly transformCache = new WeakMap<HTMLElement, string>();
   private readonly leftCache = new WeakMap<HTMLElement, string>();
   private readonly topCache = new WeakMap<HTMLElement, string>();
+  private readonly colorCache = new WeakMap<HTMLElement, string>();
 
   constructor(root: HTMLElement, callbacks: HudCallbacks = {}) {
     this.root = root;
@@ -1198,7 +1199,6 @@ export class HudRenderer {
         this.selectedMenuWeapons = [...saved.weapons];
         this.selectedMenuHardpoint = 0;
         this.callbacks.onTerminalUiTick?.();
-        this.refreshTerminalMenuDom();
         this.applyTerminalLoadout();
       });
 
@@ -1529,9 +1529,9 @@ export class HudRenderer {
       const wpTxt = cmd.activeOrder.waypoint
         ? ` (${Math.round(cmd.activeOrder.waypoint.x)}, ${Math.round(cmd.activeOrder.waypoint.z)})`
         : '';
-      this.cmdOrderStatusEl.textContent = `${cmd.activeOrder.kind.replace('_', ' ').toUpperCase()}${wpTxt}`;
+      this.setText(this.cmdOrderStatusEl, `${cmd.activeOrder.kind.replace('_', ' ').toUpperCase()}${wpTxt}`);
     } else {
-      this.cmdOrderStatusEl.textContent = 'NONE (AUTONOMOUS)';
+      this.setText(this.cmdOrderStatusEl, 'NONE (AUTONOMOUS)');
     }
 
     // Rebuild turret list only when signature changes
@@ -1684,10 +1684,11 @@ export class HudRenderer {
     ctx.closePath();
     ctx.fill();
 
-    this.minimapLabelEl.textContent = mm.radarOnline
-      ? `RADAR ${mm.radarRange}m`
-      : `RADAR OFFLINE (${mm.radarRange}m)`;
-    this.minimapLabelEl.style.color = mm.radarOnline ? '#8ef5c8' : '#ff7b85';
+    this.setText(
+      this.minimapLabelEl,
+      mm.radarOnline ? `RADAR ${mm.radarRange}m` : `RADAR OFFLINE (${mm.radarRange}m)`
+    );
+    this.setColor(this.minimapLabelEl, mm.radarOnline ? '#8ef5c8' : '#ff7b85');
   }
 
   private renderScoreboardTeam(
@@ -1848,6 +1849,14 @@ export class HudRenderer {
       this.opacityCache.set(el, value);
     }
     el.style.opacity = value;
+  }
+
+  private setColor(el: HTMLElement, value: string): void {
+    if (this.colorCache) {
+      if (this.colorCache.get(el) === value) return;
+      this.colorCache.set(el, value);
+    }
+    el.style.color = value;
   }
 
   private setTransform(el: HTMLElement, value: string): void {

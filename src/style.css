@@ -2424,6 +2424,8 @@ kbd {
   gap: 12px;
 }
 .term-staged-summary {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.09em;
@@ -2434,6 +2436,7 @@ kbd {
 }
 .term-apply-btn {
   flex: 0 0 auto;
+  width: auto;
   border-radius: 0;
   padding: 8px 18px;
   font-size: 11px;
@@ -3543,6 +3546,10 @@ body.touch-controls-active .terminal-prompt {
   .term-actions {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .term-apply-btn {
+    width: 100%;
   }
 
   .hud-command-circuit {

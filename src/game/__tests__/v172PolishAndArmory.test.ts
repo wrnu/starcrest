@@ -5,6 +5,7 @@ import { selectRemoteMovementSoundKey, SoundEngine } from '../audio';
 import {
   createBaseSystemsState,
   createStructureDamageHooks,
+  fireTurretProjectile,
   isActorNearMidfieldSwitch,
   stepBaseSystems,
 } from '../baseSystems';
@@ -27,7 +28,7 @@ import type {
   ProjectileState,
   WeaponId,
 } from '../types';
-import { stepProjectiles, tryFireWeapon, type WeaponEvent } from '../weapons';
+import { segmentBoxHit, stepProjectiles, tryFireWeapon, type WeaponEvent } from '../weapons';
 import { HudRenderer } from '../../ui/hud';
 
 function makeTestActor(id: string, team: 'crimson_talon' | 'azure_spire', x: number, y: number, z: number): ActorState {
@@ -562,6 +563,119 @@ describe('STARCREST-117: Solid Physical Colliders for Hero Base, Outpost & Deplo
       stepProjectiles(discProjs, [discusShooter], colliders, PHYSICS.FIXED_DT, hooks, undefined, map);
     }
     expect(depSen.health).toBeLessThan(120);
+  });
+
+  it('watchtower and indoor ceiling turret projectiles clear their own collider boxes at steep diagonal angles', () => {
+    const map = ALL_MAPS[0]; // Mistfall Valley
+    const colliders = map.createColliders();
+    const baseSys = createBaseSystemsState(map);
+    const hooks = createStructureDamageHooks(baseSys, [], { colliders, map });
+    const watchtower = baseSys.teams.azure_spire.turrets[0];
+    const indoorCeiling = baseSys.teams.azure_spire.turrets[2];
+    expect(Boolean(watchtower.indoor)).toBe(false);
+    expect(indoorCeiling.indoor).toBe(true);
+
+    const wtBox = colliders.boxes.find((b) => b.structureId === watchtower.id)!;
+    const inBox = colliders.boxes.find((b) => b.structureId === indoorCeiling.id)!;
+    expect(wtBox).toBeDefined();
+    expect(inBox).toBeDefined();
+    const turretOnlyColliders = { boxes: [wtBox, inBox], ramps: [] };
+
+    const projs: ProjectileState[] = [];
+    const nextId = { value: 100 };
+    const fireEvents: WeaponEvent[] = [];
+
+    // Watchtower aiming steeply downward at diagonal azimuth (pitch = -0.68, yaw = PI/4)
+    const wtYaw = Math.PI / 4;
+    const wtPitch = -0.68;
+    const wtDir = {
+      x: -Math.sin(wtYaw) * Math.cos(wtPitch),
+      y: Math.sin(wtPitch),
+      z: -Math.cos(wtYaw) * Math.cos(wtPitch),
+    };
+    const wtProj = fireTurretProjectile({
+      turret: watchtower,
+      muzzleOrigin: { x: watchtower.pos.x, y: watchtower.pos.y + 1.35, z: watchtower.pos.z },
+      aimDir: wtDir,
+      ownerId: watchtower.id,
+      team: watchtower.team,
+      projectiles: projs,
+      nextProjId: nextId,
+      weaponEvents: fireEvents,
+    });
+    expect(wtProj.sourceStructureId).toBe(watchtower.id);
+
+    // Indoor ceiling turret aiming steeply upward at diagonal azimuth (pitch = +0.45, yaw = PI/4)
+    const inYaw = Math.PI / 4;
+    const inPitch = 0.45;
+    const inDir = {
+      x: -Math.sin(inYaw) * Math.cos(inPitch),
+      y: Math.sin(inPitch),
+      z: -Math.cos(inYaw) * Math.cos(inPitch),
+    };
+    const inProj = fireTurretProjectile({
+      turret: indoorCeiling,
+      muzzleOrigin: { x: indoorCeiling.pos.x, y: indoorCeiling.pos.y - 0.45, z: indoorCeiling.pos.z },
+      aimDir: inDir,
+      ownerId: indoorCeiling.id,
+      team: indoorCeiling.team,
+      projectiles: projs,
+      nextProjId: nextId,
+      weaponEvents: fireEvents,
+    });
+    expect(inProj.sourceStructureId).toBe(indoorCeiling.id);
+
+    // Confirm both spawn points genuinely overlap their own turret AABBs without ignoreStructureId
+    const wtNext = {
+      x: wtProj.pos.x + wtProj.vel.x * PHYSICS.FIXED_DT,
+      y: wtProj.pos.y + wtProj.vel.y * PHYSICS.FIXED_DT,
+      z: wtProj.pos.z + wtProj.vel.z * PHYSICS.FIXED_DT,
+    };
+    const inNext = {
+      x: inProj.pos.x + inProj.vel.x * PHYSICS.FIXED_DT,
+      y: inProj.pos.y + inProj.vel.y * PHYSICS.FIXED_DT,
+      z: inProj.pos.z + inProj.vel.z * PHYSICS.FIXED_DT,
+    };
+    expect(segmentBoxHit(wtProj.pos, wtNext, turretOnlyColliders, watchtower.team)).not.toBeNull();
+    expect(segmentBoxHit(inProj.pos, inNext, turretOnlyColliders, indoorCeiling.team)).not.toBeNull();
+
+    const wtStart = { ...wtProj.pos };
+    const inStart = { ...inProj.pos };
+    const wtVelInit = { ...wtProj.vel };
+    const inVelInit = { ...inProj.vel };
+
+    // Step 4 physics ticks against the turret colliders: neither shot self-detonates or self-ricochets
+    for (let i = 0; i < 4; i++) {
+      const evs = stepProjectiles(projs, [], turretOnlyColliders, PHYSICS.FIXED_DT, hooks, undefined, map);
+      const selfHits = evs.filter((e) => e.type === 'explode' || e.type === 'bounce');
+      expect(selfHits).toHaveLength(0);
+    }
+
+    expect(wtProj.active).toBe(true);
+    expect(inProj.active).toBe(true);
+    expect(Math.hypot(wtProj.pos.x - wtStart.x, wtProj.pos.y - wtStart.y, wtProj.pos.z - wtStart.z)).toBeGreaterThan(2.0);
+    expect(Math.hypot(inProj.pos.x - inStart.x, inProj.pos.y - inStart.y, inProj.pos.z - inStart.z)).toBeGreaterThan(2.0);
+    // Horizontal velocities unchanged (no self-ricochet)
+    expect(wtProj.vel.x).toBeCloseTo(wtVelInit.x, 3);
+    expect(wtProj.vel.z).toBeCloseTo(wtVelInit.z, 3);
+    expect(inProj.vel.x).toBeCloseTo(inVelInit.x, 3);
+    expect(inProj.vel.z).toBeCloseTo(inVelInit.z, 3);
+
+    // Also verify indoor turret clears tick 1 against full map colliders without clipping its own box
+    const fullInProjs: ProjectileState[] = [];
+    const fullInProj = fireTurretProjectile({
+      turret: indoorCeiling,
+      muzzleOrigin: { x: indoorCeiling.pos.x, y: indoorCeiling.pos.y - 0.45, z: indoorCeiling.pos.z },
+      aimDir: inDir,
+      ownerId: indoorCeiling.id,
+      team: indoorCeiling.team,
+      projectiles: fullInProjs,
+      nextProjId: nextId,
+      weaponEvents: fireEvents,
+    });
+    const tick1Evs = stepProjectiles(fullInProjs, [], colliders, PHYSICS.FIXED_DT, hooks, undefined, map);
+    expect(tick1Evs.filter((e) => e.type === 'explode' || e.type === 'bounce')).toHaveLength(0);
+    expect(fullInProj.active).toBe(true);
   });
 
   it('findDeploySurface raycasts against the active map heightfield (not hardcoded Mistfall)', () => {

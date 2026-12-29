@@ -1987,6 +1987,7 @@ export class MatchSimulation {
                     id: this.nextProjId.value++,
                     weapon: 'plasma',
                     fromTurret: true,
+                    sourceStructureId: tur.id,
                     turretKind: 'plasma',
                     turretDamage: tur.boltDamage,
                     ownerId: actor.id,

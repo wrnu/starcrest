@@ -2339,7 +2339,8 @@ export function stepProjectiles(
       p.pos,
       colliders,
       p.team,
-      activeForceFields
+      activeForceFields,
+      p.age < 0.25 ? p.sourceStructureId : undefined
     );
 
     const rampHit = segmentRampHit(p.prevPos, p.pos, colliders);

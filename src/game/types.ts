@@ -399,6 +399,7 @@ export interface ProjectileState {
   active: boolean;
   beltKind?: BeltGrenadeKind;
   fromTurret?: boolean;
+  sourceStructureId?: string;
   turretKind?: TurretKind;
   turretDamage?: number;
   turretSplashMin?: number;

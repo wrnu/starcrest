@@ -985,6 +985,7 @@ export function fireTurretProjectile(opts: {
     id: nextProjId.value++,
     weapon: spec.visualWeapon,
     fromTurret: true,
+    sourceStructureId: turret.id,
     turretKind: spec.kind,
     turretDamage: spec.directDamage,
     turretSplashMin: spec.splashDamageMin,
