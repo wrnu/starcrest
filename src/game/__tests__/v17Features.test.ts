@@ -83,6 +83,11 @@ describe('Starcrest v17 Combat Streaks, Ski Carve Tracks & P2-QA-V16-1 Polish (S
     expect(bp?.accent).toBe('gold');
     expect(tracker.getActive()?.label).toBe('BLUE PLATE SPECIAL!');
 
+    // Same-tick fatal midair discus kill preserves distance/speed subtext instead of clobbering (P2-REV-V17-1)
+    const bpKill = tracker.recordKill(18.0, { isBluePlate: true });
+    expect(bpKill?.label).toBe('BLUE PLATE SPECIAL!');
+    expect(bpKill?.subtext).toBe('88m • 54 m/s');
+
     // Death resets life streak cleanly
     tracker.onDeath();
     expect(tracker.recordKill(25.0)).toBeNull();

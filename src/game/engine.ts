@@ -10,9 +10,9 @@ export { evaluateCombatStreak, CombatStreakTracker };
 import {
   buildParGhostForMap,
   computeSplitDelta,
+  finalizeTimeTrialGhostRun,
   loadStoredGhost,
   sampleGhostRun,
-  saveStoredGhostIfFaster,
   TimeTrialGhostRecorder,
   type SplitDeltaFeedback,
   type TimeTrialGhostRun,
@@ -3564,22 +3564,19 @@ export class GameEngine {
               : `GATE ${mev.gateIndex + 1} / ${mev.totalGates} • ${mev.elapsedSec.toFixed(2)}s`;
           this.bannerTimer = 1.3;
         } else if (mev.type === 'time_trial_finish') {
+          const prevGhostRef = this.activeGhostRun;
           const best = this.saveTimeTrialBest(this.activeMap.id, mev.elapsedSec);
           const finishedGhost = this.ghostRecorder.finalize(
             this.activeMap.id,
             mev.elapsedSec,
             this.modeState.timeTrial.splitTimes
           );
-          const savedNewGhost = saveStoredGhostIfFaster(finishedGhost);
-          if (savedNewGhost) {
-            this.activeGhostRun = finishedGhost;
-          }
-          const finalFb = computeSplitDelta(
-            Math.max(1, this.modeState.timeTrial.totalGates - 1),
-            this.modeState.timeTrial.totalGates,
-            mev.elapsedSec,
-            this.activeGhostRun
+          const { savedNewGhost, nextActiveGhost, finalSplit: finalFb } = finalizeTimeTrialGhostRun(
+            prevGhostRef,
+            finishedGhost,
+            this.modeState.timeTrial.totalGates
           );
+          this.activeGhostRun = nextActiveGhost;
           this.lastSplitFeedback = finalFb;
           this.splitFeedbackTimer = 3.0;
           this.lastSplitDeltaSec = finalFb.deltaSec;
@@ -4040,12 +4037,13 @@ export class GameEngine {
           );
           const isFlagSavior = wasEnemyCarrier && distToEnemyBase <= FLAG_SAVIOR_RADIUS_M;
           if (isAttackerLocal) {
+            const isBluePlateKill = Boolean(ev.airshot && ev.weapon === 'discus');
             const streak = this.combatStreaks.recordKill(this.matchClockSec, {
               isFlagSavior,
-              isBluePlate: Boolean(ev.airshot && ev.weapon === 'discus'),
+              isBluePlate: isBluePlateKill,
               subtext: isFlagSavior ? `${Math.round(distToEnemyBase)}m FROM ENEMY STAND` : undefined,
             });
-            if (streak) {
+            if (streak && !(isBluePlateKill && streak.label === 'BLUE PLATE SPECIAL!')) {
               this.sound.playAirshotChime(streak.accent === 'gold');
             }
           }

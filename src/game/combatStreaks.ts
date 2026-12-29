@@ -161,9 +161,17 @@ export class CombatStreakTracker {
       subtext: opts?.subtext,
     });
     if (callout && (!this.active || this.timer <= 0 || callout.priority >= this.active.priority)) {
-      this.active = callout;
+      const resolvedCallout =
+        !opts?.subtext &&
+        this.active &&
+        this.timer > 0 &&
+        this.active.label === callout.label &&
+        this.active.subtext
+          ? { ...callout, subtext: this.active.subtext }
+          : callout;
+      this.active = resolvedCallout;
       this.timer = STREAK_BANNER_DURATION_SEC;
-      return callout;
+      return resolvedCallout;
     }
     return null;
   }

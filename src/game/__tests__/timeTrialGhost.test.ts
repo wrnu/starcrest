@@ -3,6 +3,7 @@ import { MAP_ORDER, MAPS } from '../maps';
 import {
   buildParGhostForMap,
   computeSplitDelta,
+  finalizeTimeTrialGhostRun,
   GHOST_STORAGE_PREFIX,
   loadStoredGhost,
   sampleGhostRun,
@@ -152,5 +153,35 @@ describe('Ski Time-Trial PB Ghost Runner & Split Deltas (STARCREST-111)', () => 
     const runFaster = { ...basePar, source: 'pb' as const, elapsedSec: 42.1 };
     expect(saveStoredGhostIfFaster(runFaster, storage)).toBe(true);
     expect(loadStoredGhost(map.id, storage)?.elapsedSec).toBe(42.1);
+  });
+
+  it('computes final split delta against the pre-finish ghost BEFORE promoting a new PB (P1-REV-V17-2)', () => {
+    const storage = createMemoryStorage();
+    const map = MAPS.starfall_caldera;
+    const goldPar = buildParGhostForMap(map); // e.g., 42.0s
+
+    // First run beats Gold-Par by 2.34s -> finalSplit must report -2.34s vs gold_par (NOT 0.00s vs self!)
+    const firstFinishSec = goldPar.elapsedSec - 2.34;
+    const firstSplits = goldPar.splitTimes.map((t, i) => (i === 9 ? firstFinishSec : t));
+    const firstRun = { ...goldPar, source: 'pb' as const, elapsedSec: firstFinishSec, splitTimes: firstSplits };
+
+    const res1 = finalizeTimeTrialGhostRun(goldPar, firstRun, 10, storage);
+    expect(res1.savedNewGhost).toBe(true);
+    expect(res1.nextActiveGhost?.elapsedSec).toBeCloseTo(firstFinishSec, 2);
+    expect(res1.finalSplit.source).toBe('gold_par');
+    expect(res1.finalSplit.deltaSec).toBeCloseTo(-2.34, 2);
+    expect(res1.finalSplit.formatted).toBe('-2.34s');
+
+    // Second run beats previous PB by 1.12s -> finalSplit must report -1.12s vs pb (NOT 0.00s!)
+    const secondFinishSec = firstFinishSec - 1.12;
+    const secondSplits = firstSplits.map((t, i) => (i === 9 ? secondFinishSec : t));
+    const secondRun = { ...firstRun, elapsedSec: secondFinishSec, splitTimes: secondSplits };
+
+    const res2 = finalizeTimeTrialGhostRun(res1.nextActiveGhost, secondRun, 10, storage);
+    expect(res2.savedNewGhost).toBe(true);
+    expect(res2.nextActiveGhost?.elapsedSec).toBeCloseTo(secondFinishSec, 2);
+    expect(res2.finalSplit.source).toBe('pb');
+    expect(res2.finalSplit.deltaSec).toBeCloseTo(-1.12, 2);
+    expect(res2.finalSplit.formatted).toBe('-1.12s');
   });
 });

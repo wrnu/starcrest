@@ -917,18 +917,26 @@ export function createPhotorealisticTerrainMaterial(
           float calderaRad = length(tXZ);
           float calderaFloor = smoothstep(10.5, 4.2, tY) * smoothstep(235.0, 95.0, calderaRad) * smoothstep(14.0, 26.0, calderaRad);
           if (calderaFloor > 0.002) {
-            vec2 warp = vec2(
-              sin(tXZ.y * 0.045 + cos(tXZ.x * 0.032) * 1.4),
-              cos(tXZ.x * 0.042 - sin(tXZ.y * 0.036) * 1.4)
-            ) * 6.5;
-            vec2 mP = (tXZ + warp) * 0.095;
-            float ridgeA = 1.0 - abs(sin(mP.x) * cos(mP.y));
-            float ridgeB = 1.0 - abs(sin(mP.x * 1.65 - mP.y * 0.85 + 1.2) * cos(mP.y * 1.45 + mP.x * 0.65));
-            float crackA = pow(max(0.0001, ridgeA), 14.0);
-            float crackB = pow(max(0.0001, ridgeB), 16.0);
-            float crack = clamp(crackA + crackB * 0.78, 0.0, 1.5);
-            float emberHalo = pow(max(0.0001, max(ridgeA, ridgeB)), 4.5) * 0.24;
-            vec3 magmaCol = vec3(2.4, 0.62, 0.08) * crack + vec3(1.15, 0.22, 0.03) * emberHalo;
+            // 2-octave non-orthogonal domain warp eliminates panoramic periodicity for organic lava veins
+            vec2 w1 = vec2(
+              sin(tXZ.y * 0.038 + cos(tXZ.x * 0.027 + 0.7) * 1.9),
+              cos(tXZ.x * 0.034 - sin(tXZ.y * 0.029 - 0.5) * 1.9)
+            ) * 11.5;
+            vec2 p1 = tXZ + w1;
+            vec2 w2 = vec2(
+              sin(p1.y * 0.092 - p1.x * 0.041 + 1.4),
+              cos(p1.x * 0.087 + p1.y * 0.047 - 0.9)
+            ) * 4.2;
+            vec2 mP = (p1 + w2) * 0.072;
+            vec2 mQ = vec2(mP.x * 0.82 - mP.y * 0.57, mP.x * 0.57 + mP.y * 0.82) * 1.38 + vec2(2.3, -1.7);
+            float veinA = 1.0 - abs(sin(mP.x + sin(mP.y * 0.9) * 0.65));
+            float veinB = 1.0 - abs(sin(mQ.x + cos(mQ.y * 1.1) * 0.60));
+            float crustMask = smoothstep(0.18, 0.78, 0.5 + 0.5 * sin(p1.x * 0.024 + cos(p1.y * 0.021) * 1.6));
+            float crackA = pow(max(0.0001, veinA), 14.0);
+            float crackB = pow(max(0.0001, veinB), 18.0) * (0.45 + 0.55 * crustMask);
+            float crack = clamp(crackA * 1.05 + crackB * 0.85, 0.0, 1.65);
+            float emberHalo = pow(max(0.0001, max(veinA, veinB)), 5.0) * (0.18 + 0.14 * crustMask);
+            vec3 magmaCol = vec3(2.55, 0.66, 0.09) * crack + vec3(1.18, 0.24, 0.03) * emberHalo;
             totalEmissiveRadiance += magmaCol * calderaFloor * uBiomeCalderaGlow;
           }
         }`
@@ -941,7 +949,7 @@ export function createPhotorealisticTerrainMaterial(
 
   material.onBeforeCompile = applyTerrainShader;
   material.customProgramCacheKey = () =>
-    atmoUniforms ? 'starcrest-alpine-terrain-v7-atmo' : 'starcrest-alpine-terrain-v7';
+    atmoUniforms ? 'starcrest-alpine-terrain-v8-atmo' : 'starcrest-alpine-terrain-v8';
 
   return {
     material,

@@ -114,6 +114,9 @@ export class NetClient {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
 
+  private pendingMatchSummary: MatchSummaryPayload | null = null;
+  private pendingMapVoteState: MapVoteState | null = null;
+
   constructor(
     callbacks: NetClientCallbacks = {},
     overrideUrl?: string,
@@ -127,6 +130,16 @@ export class NetClient {
 
   setCallbacks(callbacks: NetClientCallbacks): void {
     this.callbacks = callbacks;
+    if (this.pendingMatchSummary && this.callbacks.onMatchSummary) {
+      const summary = this.pendingMatchSummary;
+      this.pendingMatchSummary = null;
+      this.callbacks.onMatchSummary(summary);
+    }
+    if (this.pendingMapVoteState && this.callbacks.onMapVoteState) {
+      const vote = this.pendingMapVoteState;
+      this.pendingMapVoteState = null;
+      this.callbacks.onMapVoteState(vote);
+    }
   }
 
   getState(): NetConnectionState {
@@ -299,6 +312,8 @@ export class NetClient {
       case 'room_joined': {
         this.activeRoomCode = msg.room.code;
         this.lastSnapshotTimeMs = performance.now();
+        this.pendingMatchSummary = null;
+        this.pendingMapVoteState = null;
         const payload: RoomJoinedPayload = {
           room: msg.room,
           localActorId: msg.localActorId,
@@ -332,11 +347,19 @@ export class NetClient {
         break;
       }
       case 'match_summary': {
-        this.callbacks.onMatchSummary?.(msg.summary);
+        if (this.callbacks.onMatchSummary) {
+          this.callbacks.onMatchSummary(msg.summary);
+        } else {
+          this.pendingMatchSummary = msg.summary;
+        }
         break;
       }
       case 'map_vote_state': {
-        this.callbacks.onMapVoteState?.(msg.vote);
+        if (this.callbacks.onMapVoteState) {
+          this.callbacks.onMapVoteState(msg.vote);
+        } else {
+          this.pendingMapVoteState = msg.vote;
+        }
         break;
       }
       case 'pong': {
@@ -495,6 +518,8 @@ export class NetClient {
 
   leaveRoom(): void {
     this.activeRoomCode = '';
+    this.pendingMatchSummary = null;
+    this.pendingMapVoteState = null;
     this.sendControl({ type: 'room_leave' });
   }
 
@@ -567,6 +592,8 @@ export class NetClient {
     this.manualDisconnect = true;
     this.activeRoomCode = '';
     this.clientId = '';
+    this.pendingMatchSummary = null;
+    this.pendingMapVoteState = null;
     this.clearReconnectTimer();
     this.closeTransportOnly();
     this.setState('disconnected');

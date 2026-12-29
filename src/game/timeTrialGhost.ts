@@ -460,3 +460,31 @@ export function computeSplitDelta(
     formatted,
   };
 }
+
+/**
+ * Computes the final split delta against the pre-finish ghost reference BEFORE
+ * persisting and promoting a faster PB ghost so new PBs report their true margin beaten.
+ */
+export function finalizeTimeTrialGhostRun(
+  prevGhostRef: TimeTrialGhostRun | null | undefined,
+  finishedGhost: TimeTrialGhostRun,
+  totalGates: number,
+  storage?: Storage | null
+): {
+  savedNewGhost: boolean;
+  nextActiveGhost: TimeTrialGhostRun | null;
+  finalSplit: SplitDeltaFeedback;
+} {
+  const savedNewGhost = saveStoredGhostIfFaster(finishedGhost, storage);
+  const finalSplit = computeSplitDelta(
+    Math.max(1, totalGates - 1),
+    totalGates,
+    finishedGhost.elapsedSec,
+    prevGhostRef
+  );
+  return {
+    savedNewGhost,
+    nextActiveGhost: savedNewGhost ? finishedGhost : (prevGhostRef ?? null),
+    finalSplit,
+  };
+}

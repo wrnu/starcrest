@@ -86,6 +86,7 @@ export function computeMapVoteTallies(
 const RATE_LIMIT_TOKENS_PER_SEC = 75;
 const TEAM_ORDER_COOLDOWN_MS = 500;
 const TURRET_CONTROL_COOLDOWN_MS = 250;
+const MAP_VOTE_COOLDOWN_MS = 250;
 const RATE_LIMIT_MAX_BURST = 24;
 const MAX_COMMANDS_PER_TICK = 2;
 const CATCHUP_QUEUE_THRESHOLD = 3;
@@ -115,6 +116,7 @@ interface ConnectedPlayer {
   lastTurretControlMs: number;
   lastVehicleInteractMs: number;
   lastVehicleSpawnMs: number;
+  lastMapVoteMs: number;
   chatTokens: number;
   lastChatRefillMs: number;
 }
@@ -239,10 +241,7 @@ export class MatchRoom {
         seed: this.sim.config.seed,
       });
       this.sendSnapshotToClient(player);
-      const vState = this.getMapVoteState(clientId);
-      if (vState) {
-        player.socket.sendJson({ type: 'map_vote_state', vote: vState });
-      }
+      this.sendLateJoinMatchState(player.socket, clientId);
       return true;
     }
     const spec = this.spectators.get(clientId);
@@ -259,10 +258,7 @@ export class MatchRoom {
         seed: this.sim.config.seed,
       });
       this.sendSnapshotToSpectator(spec);
-      const vState = this.getMapVoteState(clientId);
-      if (vState) {
-        spec.socket.sendJson({ type: 'map_vote_state', vote: vState });
-      }
+      this.sendLateJoinMatchState(spec.socket, clientId);
       return true;
     }
     return false;
@@ -373,6 +369,7 @@ export class MatchRoom {
     });
     this.broadcastRoster(socket.clientId);
     this.sendSnapshotToSpectator(spec);
+    this.sendLateJoinMatchState(socket, socket.clientId);
     return { ok: true };
   }
 
@@ -419,6 +416,7 @@ export class MatchRoom {
       lastTurretControlMs: 0,
       lastVehicleInteractMs: 0,
       lastVehicleSpawnMs: 0,
+      lastMapVoteMs: 0,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
     });
@@ -442,6 +440,7 @@ export class MatchRoom {
     this.broadcastRoster(socket.clientId);
     this.flushImmediateEvents(this.sim.drainPendingEvents());
     this.sendSnapshotToClient(this.clients.get(socket.clientId)!);
+    this.sendLateJoinMatchState(socket, socket.clientId);
 
     return { ok: true, actorId: actor.id, slotId };
   }
@@ -491,10 +490,14 @@ export class MatchRoom {
       }
       const sock = player.socket;
       this.clients.delete(clientId);
+      const removedVote = this.mapVotes.delete(clientId);
       this.sim.removeHumanPlayer(player.actorId);
       this.syncSlotAssignments();
       this.flushImmediateEvents(this.sim.drainPendingEvents());
       this.addSpectator(sock);
+      if (removedVote && this.mapVoteCandidates.length > 0) {
+        this.broadcastMapVoteState();
+      }
       this.broadcastSnapshots();
     } else {
       const spec = this.spectators.get(clientId);
@@ -895,12 +898,33 @@ export class MatchRoom {
     }
   }
 
-  castMapVote(clientId: string, candidateIndex: number): boolean {
-    if (!this.clients.has(clientId)) return false;
+  private sendLateJoinMatchState(socket: RoomClientSocket, clientId: string): void {
+    if (this.sim.ctf.winner !== null) {
+      socket.sendJson({
+        type: 'match_summary',
+        summary: this.sim.getMatchSummary(),
+      });
+    }
+    const vState = this.getMapVoteState(clientId);
+    if (vState) {
+      socket.sendJson({ type: 'map_vote_state', vote: vState });
+    }
+  }
+
+  castMapVote(clientId: string, candidateIndex: number, nowMs = Date.now()): boolean {
+    const player = this.clients.get(clientId);
+    if (!player) return false;
     if (this.sim.ctf.winner === null || this.mapVoteCandidates.length === 0) return false;
     if (!Number.isInteger(candidateIndex) || candidateIndex < 0 || candidateIndex >= this.mapVoteCandidates.length) {
       return false;
     }
+    if (this.mapVotes.get(clientId) === candidateIndex) {
+      return true;
+    }
+    if (nowMs - player.lastMapVoteMs < MAP_VOTE_COOLDOWN_MS) {
+      return false;
+    }
+    player.lastMapVoteMs = nowMs;
     this.mapVotes.set(clientId, candidateIndex);
     this.broadcastMapVoteState();
     return true;

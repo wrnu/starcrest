@@ -1413,9 +1413,15 @@ export class GameWorld {
 
   private buildTimeTrialHelpers(): void {
     // 1. Single-DC Translucent 3D Holographic Ghost Trooper (visible ONLY in time_trial)
+    const toNonIndexed = (geo: THREE.BufferGeometry): THREE.BufferGeometry => {
+      if (!geo.index) return geo;
+      const nonIdx = geo.toNonIndexed();
+      geo.dispose();
+      return nonIdx;
+    };
     const ghostParts: THREE.BufferGeometry[] = [];
     const addPart = (geo: THREE.BufferGeometry, x: number, y: number, z: number): void => {
-      const g = geo.index ? geo.toNonIndexed() : geo;
+      const g = toNonIndexed(geo);
       g.translate(x, y, z);
       ghostParts.push(g);
     };
@@ -1451,22 +1457,18 @@ export class GameWorld {
 
     // 2. Single-DC Pulsing 3D Next-Gate Chevron Beacon (visible ONLY in time_trial)
     const chevParts: THREE.BufferGeometry[] = [];
-    const diamond = new THREE.OctahedronGeometry(1.15, 0);
-    const dNonIdx = diamond.index ? diamond.toNonIndexed() : diamond;
+    const dNonIdx = toNonIndexed(new THREE.OctahedronGeometry(1.15, 0));
     dNonIdx.scale(0.85, 1.45, 0.85);
     chevParts.push(dNonIdx);
-    const wingL = new THREE.BoxGeometry(2.1, 0.34, 0.34);
-    const wl = wingL.index ? wingL.toNonIndexed() : wingL;
+    const wl = toNonIndexed(new THREE.BoxGeometry(2.1, 0.34, 0.34));
     wl.rotateZ(-0.55);
     wl.translate(-0.78, 1.65, 0);
     chevParts.push(wl);
-    const wingR = new THREE.BoxGeometry(2.1, 0.34, 0.34);
-    const wr = wingR.index ? wingR.toNonIndexed() : wingR;
+    const wr = toNonIndexed(new THREE.BoxGeometry(2.1, 0.34, 0.34));
     wr.rotateZ(0.55);
     wr.translate(0.78, 1.65, 0);
     chevParts.push(wr);
-    const ptr = new THREE.ConeGeometry(0.65, 1.9, 4);
-    const pNonIdx = ptr.index ? ptr.toNonIndexed() : ptr;
+    const pNonIdx = toNonIndexed(new THREE.ConeGeometry(0.65, 1.9, 4));
     pNonIdx.rotateX(-Math.PI / 2);
     pNonIdx.translate(0, 0, -1.65);
     chevParts.push(pNonIdx);
