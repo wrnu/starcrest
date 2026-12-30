@@ -35,6 +35,8 @@ export type ModelKey =
   | 'base_tower'
   | 'base_bunker'
   | 'midfield_outpost'
+  | 'outpost_switch'
+  | 'vehicle_pad'
   | 'repair_pad'
   | 'flag_pole'
   | 'alpine_pine'
@@ -58,6 +60,7 @@ export interface PbrKtx2Set {
 export interface SharedEnvTextures {
   baseTrim: PbrKtx2Set;
   baseConcrete: PbrKtx2Set;
+  baseDeck: PbrKtx2Set;
   rockShared: PbrKtx2Set;
   pineBough: PbrKtx2Set;
   pineBark: PbrKtx2Set;
@@ -105,6 +108,8 @@ const MODEL_KEYS: ModelKey[] = [
   'base_tower',
   'base_bunker',
   'midfield_outpost',
+  'outpost_switch',
+  'vehicle_pad',
   'repair_pad',
   'flag_pole',
   'alpine_pine',
@@ -251,7 +256,7 @@ function getOrCreateLod1AtlasMaps(team: Team): {
   return bundle;
 }
 
-function createFallbackModel(key: ModelKey): THREE.Group {
+export function createFallbackModel(key: ModelKey): THREE.Group {
   const group = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({
     color: 0x6f7c8a,
@@ -272,6 +277,42 @@ function createFallbackModel(key: ModelKey): THREE.Group {
     const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.5, 1), mat);
     rock.name = 'AlpineRock';
     group.add(rock);
+  } else if (key === 'vehicle_pad') {
+    const deck = new THREE.Mesh(new THREE.CylinderGeometry(5.65, 5.95, 0.16, 8), mat);
+    deck.name = 'VehiclePadDeck';
+    deck.position.y = 0.08;
+    const glowMat = new THREE.MeshStandardMaterial({
+      name: 'VehiclePadGlow',
+      color: 0xff5a6e,
+      emissive: 0xff5a6e,
+      emissiveIntensity: 2.2,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.24, 6, 8), glowMat);
+    ring.name = 'VehiclePadGlowMesh';
+    ring.rotation.x = Math.PI * 0.5;
+    ring.position.y = 0.18;
+    const kiosk = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.35, 0.68), mat);
+    kiosk.name = 'VehiclePadKiosk';
+    kiosk.position.set(-5.1, 0.81, 0);
+    group.add(deck, ring, kiosk);
+  } else if (key === 'outpost_switch') {
+    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.62, 1.48, 8), mat);
+    pylon.name = 'OutpostSwitchPylon';
+    pylon.position.y = 0.74;
+    const glowMat = new THREE.MeshStandardMaterial({
+      name: 'SwitchGlow',
+      color: 0x98f5ff,
+      emissive: 0x98f5ff,
+      emissiveIntensity: 2.6,
+      roughness: 0.15,
+      metalness: 0.18,
+    });
+    const crystal = new THREE.Mesh(new THREE.IcosahedronGeometry(0.4, 1), glowMat);
+    crystal.name = 'SwitchCrystal';
+    crystal.position.y = 1.84;
+    group.add(pylon, crystal);
   } else if (key.startsWith('vehicle_')) {
     const hull = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.0, 4.8), mat);
     hull.name = 'VehicleFallbackHull';
@@ -367,6 +408,13 @@ function bindSharedEnvironmentMaterials(
       } else if (name.includes('baseconcrete')) {
         applySharedPbrMaps(m, shared.baseConcrete, {
           normalScale: 1.05,
+          roughness: 1.0,
+          metalness: 1.0,
+          aoIntensity: 0.95,
+        });
+      } else if (name.includes('basedeck')) {
+        applySharedPbrMaps(m, shared.baseDeck, {
+          normalScale: 1.0,
           roughness: 1.0,
           metalness: 1.0,
           aoIntensity: 0.95,
@@ -656,6 +704,9 @@ export async function loadGameAssets(
     ['baseConcrete', 'albedo', 'textures/base_concrete_albedo.ktx2', true],
     ['baseConcrete', 'normal', 'textures/base_concrete_normal.ktx2', false],
     ['baseConcrete', 'orm', 'textures/base_concrete_orm.ktx2', false],
+    ['baseDeck', 'albedo', 'textures/base_deck_albedo.ktx2', true],
+    ['baseDeck', 'normal', 'textures/base_deck_normal.ktx2', false],
+    ['baseDeck', 'orm', 'textures/base_deck_orm.ktx2', false],
     ['rockShared', 'albedo', 'textures/rock_shared_albedo.ktx2', true],
     ['rockShared', 'normal', 'textures/rock_shared_normal.ktx2', false],
     ['rockShared', 'orm', 'textures/rock_shared_orm.ktx2', false],
@@ -703,6 +754,7 @@ export async function loadGameAssets(
   const sharedTextures: SharedEnvTextures = {
     baseTrim: { albedo: null, normal: null, orm: null },
     baseConcrete: { albedo: null, normal: null, orm: null },
+    baseDeck: { albedo: null, normal: null, orm: null },
     rockShared: { albedo: null, normal: null, orm: null },
     pineBough: { albedo: null, normal: null, orm: null },
     pineBark: { albedo: null, normal: null, orm: null },

@@ -39,6 +39,7 @@ const MAX_BUDGET_BYTES = 45 * 1024 * 1024;
 const SHARED_MATERIAL_NAMES = new Set([
   'BaseTrimSheet',
   'BaseConcrete',
+  'BaseDeck',
   'DarkStructuralSteel',
   'TeamArmor',
   'AlpineRockShared',
@@ -153,9 +154,13 @@ async function buildSharedEnvironmentKtx2() {
     { src: path.join(RAW_DIR, 'concrete', 'base_concrete_albedo.png'), dst: path.join(TEX_DIR, 'base_concrete_albedo.ktx2'), size: 1024, linear: false, qlevel: 235 },
     { src: path.join(RAW_DIR, 'concrete', 'base_concrete_normal.png'), dst: path.join(TEX_DIR, 'base_concrete_normal.ktx2'), size: 1024, linear: true, rdo: 3.6, isNormal: true },
     { src: path.join(RAW_DIR, 'concrete', 'base_concrete_orm.png'),    dst: path.join(TEX_DIR, 'base_concrete_orm.ktx2'),    size: 1024, linear: true, rdo: 4.0 },
+    // Base Seamless Aerospace Deck Plating (1024x1024 — 1:1 world-tiled floors, roofs, ramps & pads)
+    { src: path.join(RAW_DIR, 'deck', 'base_deck_albedo.png'), dst: path.join(TEX_DIR, 'base_deck_albedo.ktx2'), size: 1024, linear: false, qlevel: 230 },
+    { src: path.join(RAW_DIR, 'deck', 'base_deck_normal.png'), dst: path.join(TEX_DIR, 'base_deck_normal.ktx2'), size: 1024, linear: true, rdo: 5.2, isNormal: true },
+    { src: path.join(RAW_DIR, 'deck', 'base_deck_orm.png'),    dst: path.join(TEX_DIR, 'base_deck_orm.ktx2'),    size: 512,  linear: true, rdo: 4.5 },
     // Base Trim Sheet (2048x2048 — 6 matte-satin military sci-fi architectural bands)
     { src: path.join(RAW_DIR, 'trim', 'trim_albedo.png'), dst: path.join(TEX_DIR, 'base_trim_albedo.ktx2'), size: 2048, linear: false, qlevel: 225 },
-    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 2048, linear: true, rdo: 8.5, isNormal: true },
+    { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 1024, linear: true, rdo: 4.8, isNormal: true },
     { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 1024, linear: true, rdo: 7.5 },
     // Shared Sculpted Granite Rock Atlas (1024x1024)
     { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
@@ -415,19 +420,20 @@ async function main() {
     const dst = path.join(OUT_DIR, file);
     // trooper*_lod1 shares its matching LOD0 runtime material textures in assets.ts
     const stripAll = file.startsWith('trooper') && file.endsWith('_lod1.glb');
-    const isVehicle = file.startsWith('vehicle_');
+    const isVehicle = file.startsWith('vehicle_') && file !== 'vehicle_pad.glb';
     const isWeapon = file.startsWith('weapon_') || file === 'viewmodel_arms.glb';
     const isHeroBaseProp = ['base_generator.glb', 'base_turret.glb', 'inventory_terminal.glb', 'repair_pad.glb', 'flag_pole.glb'].includes(file);
+    const isBaseHeroArch = ['base_bunker.glb', 'base_tower.glb', 'vehicle_pad.glb', 'outpost_switch.glb'].includes(file);
     const isMeshyTrooper = file.startsWith('trooper_') && !stripAll;
     const isMeshyWeapon = file.startsWith('weapon_');
     const res = await optimizeGlb(io, src, dst, {
       simplifyRatio: isVehicle ? 0.72 : (file === 'base_generator.glb' ? 0.56 : (isHeroBaseProp ? 0.68 : (isMeshyWeapon ? 0.78 : null))),
-      maxTexSize: isHeroBaseProp ? 512 : 1024,
+      maxTexSize: (isHeroBaseProp || isBaseHeroArch) ? 512 : 1024,
       maxNormalSize: 512,
-      maxOrmSize: (isMeshyWeapon || isHeroBaseProp) ? 256 : 512,
-      normalRdo: file === 'base_generator.glb' ? 18.0 : (isHeroBaseProp ? 13.5 : (isMeshyWeapon ? 14.5 : ((isVehicle || isMeshyTrooper) ? 11.5 : (isWeapon ? 8.2 : 6.5)))),
-      ormRdo: (isHeroBaseProp || isMeshyWeapon || isVehicle || isMeshyTrooper) ? 9.0 : (isWeapon ? 10.0 : 8.5),
-      qlevel: isMeshyTrooper ? 215 : (isHeroBaseProp ? 145 : (isMeshyWeapon ? 120 : (isVehicle ? 145 : (isWeapon ? 140 : 195)))),
+      maxOrmSize: (isMeshyWeapon || isHeroBaseProp || isBaseHeroArch) ? 256 : 512,
+      normalRdo: file === 'base_generator.glb' ? 18.0 : ((isHeroBaseProp || isBaseHeroArch) ? 13.5 : (isMeshyWeapon ? 14.5 : ((isVehicle || isMeshyTrooper) ? 11.5 : (isWeapon ? 8.2 : 6.5)))),
+      ormRdo: (isHeroBaseProp || isBaseHeroArch || isMeshyWeapon || isVehicle || isMeshyTrooper) ? 9.0 : (isWeapon ? 10.0 : 8.5),
+      qlevel: isMeshyTrooper ? 215 : (isBaseHeroArch ? 155 : (isHeroBaseProp ? 145 : (isMeshyWeapon ? 120 : (isVehicle ? 145 : (isWeapon ? 140 : 195))))),
       stripAllTextures: stripAll,
     });
     console.log(

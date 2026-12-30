@@ -405,6 +405,35 @@ export function createBaseCollidersForBases(
       maxZ: cfg.vehiclePad.z + 0.38,
     });
 
+    // Solid Generator-Powered Nanite Repair Pad (STARCREST-154 / v19.3):
+    // Flush step-up deck (maxY = baseY + 0.24 < 0.30m step-up) + 4 solid corner emitter pylons (±2.55m X / ±1.85m Z, 1.10 x 3.45 x 0.96m)
+    const rep = cfg.repairPad;
+    colliders.boxes.push({
+      id: `${team}_repair_pad_deck`,
+      minX: rep.x - 3.8,
+      maxX: rep.x + 3.8,
+      minY: baseY - 0.25,
+      maxY: baseY + 0.24,
+      minZ: rep.z - 3.8,
+      maxZ: rep.z + 3.8,
+    });
+    let repPylonIdx = 0;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const px = rep.x + sx * 2.55;
+        const pz = rep.z + sz * 1.85;
+        colliders.boxes.push({
+          id: `${team}_repair_pad_pylon_${repPylonIdx++}`,
+          minX: px - 0.55,
+          maxX: px + 0.55,
+          minY: baseY,
+          maxY: baseY + 3.45,
+          minZ: pz - 0.48,
+          maxZ: pz + 0.48,
+        });
+      }
+    }
+
     // Solid Indoor Inventory Station kiosks (west faces +X, east faces -X)
     for (let idx = 0; idx < cfg.inventoryStations.length; idx++) {
       const st = cfg.inventoryStations[idx];

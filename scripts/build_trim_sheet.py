@@ -33,9 +33,11 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 CC0_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "cc0")
 TRIM_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "trim")
 CONCRETE_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "concrete")
+DECK_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "deck")
 SUB_TEX_DIR = os.path.join(PROJECT_ROOT, "assets_raw", "hero_bakes", "submesh_pbr")
 os.makedirs(TRIM_DIR, exist_ok=True)
 os.makedirs(CONCRETE_DIR, exist_ok=True)
+os.makedirs(DECK_DIR, exist_ok=True)
 os.makedirs(SUB_TEX_DIR, exist_ok=True)
 
 
@@ -542,22 +544,20 @@ def build_base_concrete():
     bm_box(bm_back, 4.20, 4.20, 0.05, 0.0, 0.0, -0.025)
     high_objs.append(create_obj_from_bm("Conc_Backing", bm_back, mat_seam, smooth=False))
 
-    # 2x2 architectural poured-concrete formwork panels with chamfered shadow reveal joints
+    # 2x4 architectural poured-concrete formwork lift panels with crisp beveled expansion seams
     bm_slabs = bmesh.new()
     for ix in (-1.0, 1.0):
-        for iy in (-1.0, 1.0):
-            bm_box(bm_slabs, 1.955, 1.955, 0.09, ix, iy, 0.045, bevel_w=0.022)
-    # Subtle horizontal formwork lift reveal seams across each slab
+        for iy in (-1.5, -0.5, 0.5, 1.5):
+            bm_box(bm_slabs, 1.945, 0.962, 0.096, ix, iy, 0.048, bevel_w=0.024)
     high_objs.append(create_obj_from_bm("Conc_Slabs", bm_slabs, mat_conc, smooth=True))
 
-    # Recessed form-tie pocket collars (classic brutalist Tadao Ando / Halo UNSC cast concrete rhythm)
+    # Recessed dark chamfered form-tie collars + recessed expansion joint channels
     bm_ties = bmesh.new()
     for ix in (-1.0, 1.0):
-        for iy in (-1.0, 1.0):
-            for ox in (-0.62, 0.62):
-                for oy in (-0.56, 0.56):
-                    # Dark recessed socket plug sitting flush below slab surface
-                    bm_cyl(bm_ties, 0.042, 0.068, ix + ox, iy + oy, 0.036, segs=12, r2=0.032)
+        for iy in (-1.5, -0.5, 0.5, 1.5):
+            for ox in (-0.62, 0.0, 0.62):
+                bm_cyl(bm_ties, 0.046, 0.072, ix + ox, iy, 0.038, segs=12, r2=0.034)
+                bm_cyl(bm_ties, 0.024, 0.098, ix + ox, iy, 0.049, segs=8, r2=0.020)
     high_objs.append(create_obj_from_bm("Conc_Ties", bm_ties, mat_tie, smooth=True))
 
     alb, ao, rough, metal = bake_planar_atlas(high_objs, CONCRETE_DIR, "base_concrete", res=1024, ao_samples=12, ao_floor=0.40)
@@ -567,6 +567,172 @@ def build_base_concrete():
     assert m_avg <= 0.05, f"base_concrete metallic {m_avg:.3f} > 0.05!"
     assert r_avg >= 0.76, f"base_concrete roughness {r_avg:.3f} < 0.76!"
     print(f"Base concrete finished in {time.time() - t0:.1f}s")
+
+
+# =============================================================================
+# 1B. Seamless 2D-Tileable Aerospace Deck Plating (`base_deck_{albedo,normal,orm}`)
+# =============================================================================
+
+def build_base_deck():
+    t0 = time.time()
+    print("=" * 80)
+    print("1B/4 Building 1K Seamless 2D-Tileable Aerospace Deck Plating -> assets_raw/deck/")
+    print("=" * 80)
+    reset_scene()
+
+    # Dark-slate military aerospace deck plating (#363E48, metallic 0.25-0.42, rough 0.56-0.74)
+    mat_deck_plate = make_cc0_architectural_material(
+        "DeckPlateSlate",
+        base_hex="#3A434E",
+        dark_hex="#2B323B",
+        metallic=0.32,
+        rough_min=0.58,
+        rough_max=0.74,
+        cc0_id="metal_plate_02",
+        cc0_tile=(1.6, 1.6, 1.6),
+        cc0_diff_strength=0.68,
+        cc0_normal_strength=0.62,
+        cc0_rough_strength=0.68,
+        edge_wear_rgb=(0.56, 0.61, 0.68),
+        edge_wear_strength=0.34,
+        edge_wear_metallic=0.68,
+        rain_streak_strength=0.05,
+        bump_strength=0.14,
+        noise_scale=8.0,
+    )
+    mat_tread = make_cc0_architectural_material(
+        "DeckAntiSlipTread",
+        base_hex="#323A44",
+        dark_hex="#252B33",
+        metallic=0.26,
+        rough_min=0.62,
+        rough_max=0.78,
+        cc0_id="rubber_tiles",
+        cc0_tile=(3.4, 3.4, 3.4),
+        cc0_diff_strength=0.62,
+        cc0_normal_strength=0.72,
+        cc0_rough_strength=0.72,
+        edge_wear_rgb=(0.50, 0.55, 0.62),
+        edge_wear_strength=0.24,
+        edge_wear_metallic=0.52,
+        rain_streak_strength=0.03,
+        bump_strength=0.16,
+        noise_scale=11.0,
+    )
+    mat_channel = make_cc0_architectural_material(
+        "DeckDrainChannel",
+        base_hex="#1D2229",
+        dark_hex="#12161B",
+        metallic=0.40,
+        rough_min=0.60,
+        rough_max=0.76,
+        cc0_id="blue_metal_plate",
+        cc0_tile=(2.0, 2.0, 2.0),
+        cc0_diff_strength=0.55,
+        cc0_normal_strength=0.50,
+        edge_wear_rgb=(0.48, 0.53, 0.58),
+        edge_wear_strength=0.22,
+        edge_wear_metallic=0.64,
+        rain_streak_strength=0.0,
+    )
+    mat_hatch_frame = make_cc0_architectural_material(
+        "DeckHatchSteel",
+        base_hex="#46505C",
+        dark_hex="#313943",
+        metallic=0.44,
+        rough_min=0.50,
+        rough_max=0.66,
+        cc0_id="metal_plate_02",
+        cc0_tile=(2.2, 2.2, 2.2),
+        cc0_diff_strength=0.65,
+        cc0_normal_strength=0.58,
+        edge_wear_rgb=(0.64, 0.69, 0.76),
+        edge_wear_strength=0.38,
+        edge_wear_metallic=0.76,
+        rain_streak_strength=0.04,
+    )
+
+    high_objs = []
+
+    # Dark recessed perimeter drainage trough backing (tiles seamlessly across -2..+2)
+    bm_back = bmesh.new()
+    bm_box(bm_back, 4.24, 4.24, 0.05, 0.0, 0.0, -0.025)
+    high_objs.append(create_obj_from_bm("Deck_DrainBacking", bm_back, mat_channel, smooth=False))
+
+    # 2x2 modular beveled aerospace steel deck plates (with crisp expansion & drainage channels)
+    bm_plates = bmesh.new()
+    for ix in (-1.0, 1.0):
+        for iy in (-1.0, 1.0):
+            bm_box(bm_plates, 1.88, 1.88, 0.088, ix, iy, 0.044, bevel_w=0.020)
+            # Secondary chamfered inset deck sub-plate (thick enough for clean bevel, zero normal flip)
+            bm_box(bm_plates, 1.56, 1.56, 0.024, ix, iy, 0.086, bevel_w=0.005)
+    bmesh.ops.recalc_face_normals(bm_plates, faces=bm_plates.faces)
+    high_objs.append(create_obj_from_bm("Deck_MainPlates", bm_plates, mat_deck_plate, smooth=True))
+
+    # Anti-slip diamond / hex tread islands & diagonal grip ribs on every plate
+    bm_tread = bmesh.new()
+    for ix in (-1.0, 1.0):
+        for iy in (-1.0, 1.0):
+            is_hatch = (ix * iy > 0)
+            if is_hatch:
+                # Perimeter anti-slip strips framing the central bolted access hatch
+                for side in (-0.60, 0.60):
+                    bm_box(bm_tread, 1.38, 0.20, 0.016, ix, iy + side, 0.102, bevel_w=0.003)
+                    bm_box(bm_tread, 0.20, 0.96, 0.016, ix + side, iy, 0.102, bevel_w=0.003)
+            else:
+                # Full recessed anti-slip tread bed with diamond chevron tread lugs
+                bm_box(bm_tread, 1.36, 1.36, 0.016, ix, iy, 0.102, bevel_w=0.003)
+                for gx in range(-3, 4):
+                    for gy in range(-3, 4):
+                        ang = math.radians(45 if (gx + gy) % 2 == 0 else -45)
+                        bm_box(
+                            bm_tread,
+                            0.125,
+                            0.028,
+                            0.014,
+                            ix + gx * 0.185,
+                            iy + gy * 0.185,
+                            0.112,
+                            bevel_w=0.003,
+                            rot=(0.0, 0.0, ang),
+                        )
+    bmesh.ops.recalc_face_normals(bm_tread, faces=bm_tread.faces)
+    high_objs.append(create_obj_from_bm("Deck_AntiSlipTreads", bm_tread, mat_tread, smooth=True))
+
+    # Bolted maintenance access hatches (2 opposing quadrants) + drainage grate cross-bars + corner fasteners
+    bm_hatch = bmesh.new()
+    for ix in (-1.0, 1.0):
+        for iy in (-1.0, 1.0):
+            # Corner hex bolts on every main plate
+            for bx in (-0.82, 0.82):
+                for by in (-0.82, 0.82):
+                    bm_cyl(bm_hatch, 0.028, 0.102, ix + bx, iy + by, 0.051, segs=6)
+            if ix * iy > 0:
+                # Recessed bolted hatch lid with twin recessed lift-bar brackets
+                bm_box(bm_hatch, 0.90, 0.90, 0.024, ix, iy, 0.102, bevel_w=0.010)
+                for hy in (-0.30, 0.30):
+                    bm_box(bm_hatch, 0.44, 0.055, 0.014, ix, iy + hy, 0.115, bevel_w=0.004)
+                for bx in (-0.36, 0.36):
+                    for by in (-0.36, 0.36):
+                        bm_cyl(bm_hatch, 0.022, 0.120, ix + bx, iy + by, 0.060, segs=6)
+    # Periodic drainage grate slats along the cross-seams (x=0, y=0, x=±2, y=±2) — seamless wrap!
+    for k in range(-16, 17):
+        pos = k * 0.25
+        bm_box(bm_hatch, 0.088, 0.048, 0.068, 0.0, pos, 0.034, bevel_w=0.005)
+        bm_box(bm_hatch, 0.048, 0.088, 0.068, pos, 0.0, 0.034, bevel_w=0.005)
+        bm_box(bm_hatch, 0.088, 0.048, 0.068, -2.0, pos, 0.034, bevel_w=0.005)
+        bm_box(bm_hatch, 0.088, 0.048, 0.068,  2.0, pos, 0.034, bevel_w=0.005)
+        bm_box(bm_hatch, 0.048, 0.088, 0.068, pos, -2.0, 0.034, bevel_w=0.005)
+        bm_box(bm_hatch, 0.048, 0.088, 0.068, pos,  2.0, 0.034, bevel_w=0.005)
+    high_objs.append(create_obj_from_bm("Deck_HatchesAndGrates", bm_hatch, mat_hatch_frame, smooth=True))
+
+    alb, ao, rough, metal = bake_planar_atlas(high_objs, DECK_DIR, "base_deck", res=1024, ao_samples=12, ao_floor=0.38)
+    m_avg = float(metal.mean())
+    r_avg = float(rough.mean())
+    print(f"  [Audit:base_deck] avg_alb={alb.mean():.3f} | avg_ao={ao.mean():.3f} | avg_rough={r_avg:.3f} | avg_metal={m_avg:.3f}")
+    assert 0.20 <= m_avg <= 0.45, f"base_deck metallic {m_avg:.3f} outside [0.20, 0.45]!"
+    assert 0.54 <= r_avg <= 0.78, f"base_deck roughness {r_avg:.3f} outside [0.54, 0.78]!"
+    print(f"Base deck finished in {time.time() - t0:.1f}s")
 
 
 # =============================================================================
@@ -922,13 +1088,18 @@ def build_trim_sheet():
     bm_b4_mullions = bmesh.new()
     for i in range(4):
         cx = -1.5 + i * 1.0
-        # Dark matte charcoal kickplate & header rails + crisp vertical mullions
-        bm_box(bm_b4_mullions, 0.96, 0.14, 0.092, cx, 0.80, 0.046, bevel_w=0.010)
-        bm_box(bm_b4_mullions, 0.96, 0.07, 0.094, cx, 1.355, 0.047, bevel_w=0.008)
-        bm_box(bm_b4_mullions, 0.085, 0.66, 0.104, cx - 0.455, 1.06, 0.052, bevel_w=0.010)
-        bm_box(bm_b4_mullions, 0.085, 0.66, 0.104, cx + 0.455, 1.06, 0.052, bevel_w=0.010)
-    # Recessed conduit pipe in lower tray
-    bm_cyl(bm_b4_mullions, 0.020, 4.04, 0.0, 0.90, 0.068, segs=10, rot=(0.0, math.pi / 2, 0.0))
+        # Heavy riveted dado kickplate, upper structural fascia rail & deep vertical bulkhead ribs
+        bm_box(bm_b4_mullions, 0.96, 0.15, 0.098, cx, 0.80, 0.049, bevel_w=0.012)
+        bm_box(bm_b4_mullions, 0.96, 0.08, 0.100, cx, 1.355, 0.050, bevel_w=0.010)
+        bm_box(bm_b4_mullions, 0.095, 0.66, 0.112, cx - 0.455, 1.06, 0.056, bevel_w=0.012)
+        bm_box(bm_b4_mullions, 0.095, 0.66, 0.112, cx + 0.455, 1.06, 0.056, bevel_w=0.012)
+        # Riveted dado bolts & recessed pipe clamp brackets
+        for rx in (-0.34, 0.0, 0.34):
+            bm_cyl(bm_b4_mullions, 0.015, 0.106, cx + rx, 0.82, 0.053, segs=6)
+            bm_box(bm_b4_mullions, 0.036, 0.055, 0.082, cx + rx, 0.905, 0.041, bevel_w=0.004)
+    # Twin recessed power conduit pipes running along lower dado channel
+    bm_cyl(bm_b4_mullions, 0.022, 4.04, 0.0, 0.905, 0.072, segs=10, rot=(0.0, math.pi / 2, 0.0))
+    bm_cyl(bm_b4_mullions, 0.014, 4.04, 0.0, 0.945, 0.068, segs=8, rot=(0.0, math.pi / 2, 0.0))
     high_objs.append(create_obj_from_bm("HP_Band4_Mullions", bm_b4_mullions, mat_b4_mullion))
 
     bm_b4_panels = bmesh.new()
@@ -1125,13 +1296,15 @@ def main():
     only = None
     if "--only" in sys.argv:
         only = sys.argv[sys.argv.index("--only") + 1]
-    if only in (None, "concrete"):
+    if only in (None, "bases", "concrete"):
         build_base_concrete()
-    if only in (None, "trim"):
+    if only in (None, "bases", "deck"):
+        build_base_deck()
+    if only in (None, "bases", "trim"):
         build_trim_sheet()
     if only in (None, "submesh"):
         build_submesh_pbr_sets()
-    print("=== build_trim_sheet.py (v16.1 STARCREST-106) COMPLETE ===")
+    print("=== build_trim_sheet.py (v19.3 STARCREST-155) COMPLETE ===")
 
 
 if __name__ == "__main__":

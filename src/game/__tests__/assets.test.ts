@@ -7,7 +7,7 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { MeshoptDecoder } from 'meshoptimizer';
 import { read as readKtx } from 'ktx-parse';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { applySharedPbrMaps, isDecorativeNoShadow } from '../assets';
+import { applySharedPbrMaps, createFallbackModel, isDecorativeNoShadow } from '../assets';
 import { normalizeGeometryForMerge } from '../world';
 
 const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
@@ -15,6 +15,7 @@ const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
 const SHARED_UV_MATERIALS = new Set([
   'BaseTrimSheet',
   'BaseConcrete',
+  'BaseDeck',
   'DarkStructuralSteel',
   'AlpineRockShared',
   'PineBark',
@@ -36,6 +37,7 @@ const ENV_MODELS = [
   'base_tower.glb',
   'base_bunker.glb',
   'midfield_outpost.glb',
+  'vehicle_pad.glb',
 ];
 
 const TROOPER_CLASSES = ['light', 'medium', 'heavy'] as const;
@@ -55,6 +57,8 @@ const HERO_MODELS = [
   'inventory_terminal.glb',
   'base_generator.glb',
   'base_turret.glb',
+  'vehicle_pad.glb',
+  'outpost_switch.glb',
 ];
 
 const V16_SHARED_ARM_MODELS = [
@@ -142,6 +146,8 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
 
     // Structural meshes MUST cast shadows (isDecorativeNoShadow === false)
     expect(isDecorativeNoShadow(mk('BaseTrimSheet'))).toBe(false);
+    expect(isDecorativeNoShadow(mk('BaseDeck'))).toBe(false);
+    expect(isDecorativeNoShadow(mk('BaseHero_CommandCrown'))).toBe(false);
     expect(isDecorativeNoShadow(mk('TeamArmor'))).toBe(false);
     expect(isDecorativeNoShadow(mk('AlpineRockShared'))).toBe(false);
     expect(isDecorativeNoShadow(mk('PineBark'))).toBe(false);
@@ -153,6 +159,8 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(isDecorativeNoShadow(mk('VisorGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('TeamAccent'))).toBe(true);
     expect(isDecorativeNoShadow(mk('InteriorLight'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('VehiclePadGlow'))).toBe(true);
+    expect(isDecorativeNoShadow(mk('SwitchGlow'))).toBe(true);
     expect(isDecorativeNoShadow(mk('ElfViolet'))).toBe(true);
     expect(isDecorativeNoShadow(mk('BlasterRuby'))).toBe(true);
     expect(isDecorativeNoShadow(mk('TargeterEmerald'))).toBe(true);
@@ -505,7 +513,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     // Verify new v12B bunker & midfield outpost architecture GLBs
     const bunkerDoc = await io.read(path.join(MODELS_DIR, 'base_bunker.glb'));
     expect(countTris(bunkerDoc)).toBeGreaterThanOrEqual(2500);
-    expect(countTris(bunkerDoc)).toBeLessThanOrEqual(12000);
+    expect(countTris(bunkerDoc)).toBeLessThanOrEqual(25000);
     const outpostDoc = await io.read(path.join(MODELS_DIR, 'midfield_outpost.glb'));
     expect(countTris(outpostDoc)).toBeGreaterThanOrEqual(250);
     expect(countTris(outpostDoc)).toBeLessThanOrEqual(3000);
@@ -612,5 +620,171 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     expect(Math.abs(outNoNorm!.getAttribute('normal').getY(0))).toBeCloseTo(1, 3);
     expect(outNoNorm!.getAttribute('uv').array).toBeInstanceOf(Float32Array);
     outNoNorm!.dispose();
+  });
+
+  it('ships v19.3 Perfect Bases (BaseDeck KTX2, vehicle_pad, outpost_switch, Meshy bunker crown & elevated tower radar with 0 doorway/turret obstruction)', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    const texDir = path.resolve(process.cwd(), 'public', 'textures');
+    for (const ktx of ['base_deck_albedo.ktx2', 'base_deck_normal.ktx2', 'base_deck_orm.ktx2']) {
+      expect(fs.existsSync(path.join(texDir, ktx)), `missing ${ktx}`).toBe(true);
+    }
+    const deckKtx = readKtx(new Uint8Array(fs.readFileSync(path.join(texDir, 'base_deck_albedo.ktx2'))));
+    expect(deckKtx.pixelWidth).toBe(1024);
+    expect(deckKtx.pixelHeight).toBe(1024);
+
+    // Helper: compute world-space vertex positions (accounting for node TRS + KHR_mesh_quantization)
+    const collectWorldVerts = (doc: Awaited<ReturnType<typeof io.read>>) => {
+      const pts: Array<[number, number, number]> = [];
+      const visit = (node: ReturnType<ReturnType<typeof doc.getRoot>['listNodes']>[number], parentMat: THREE.Matrix4) => {
+        const t = node.getTranslation();
+        const r = node.getRotation();
+        const s = node.getScale();
+        const localM = new THREE.Matrix4().compose(
+          new THREE.Vector3(t[0], t[1], t[2]),
+          new THREE.Quaternion(r[0], r[1], r[2], r[3]),
+          new THREE.Vector3(s[0], s[1], s[2])
+        );
+        const worldM = new THREE.Matrix4().multiplyMatrices(parentMat, localM);
+        const mesh = node.getMesh();
+        if (mesh) {
+          const v = new THREE.Vector3();
+          for (const prim of mesh.listPrimitives()) {
+            const pos = prim.getAttribute('POSITION');
+            if (!pos) continue;
+            const elem = [0, 0, 0];
+            for (let i = 0; i < pos.getCount(); i++) {
+              pos.getElement(i, elem);
+              v.set(elem[0], elem[1], elem[2]).applyMatrix4(worldM);
+              pts.push([v.x, v.y, v.z]);
+            }
+          }
+        }
+        for (const ch of node.listChildren()) visit(ch, worldM);
+      };
+      const id = new THREE.Matrix4();
+      for (const sc of doc.getRoot().listScenes()) {
+        for (const ch of sc.listChildren()) visit(ch, id);
+      }
+      return pts;
+    };
+
+    // 1. base_bunker.glb: Meshy Command Crown, BaseDeck, KTX2, size cap & ZERO doorway/skylight obstruction!
+    const bunkerPath = path.join(MODELS_DIR, 'base_bunker.glb');
+    expect(fs.statSync(bunkerPath).size).toBeLessThanOrEqual(1.2 * 1024 * 1024);
+    const bunkerDoc = await io.read(bunkerPath);
+    const bunkerMats = new Set(bunkerDoc.getRoot().listMaterials().map((m) => m.getName()));
+    expect(bunkerMats.has('BaseHero_CommandCrown')).toBe(true);
+    expect(bunkerMats.has('BaseDeck')).toBe(true);
+    expect(bunkerMats.has('BaseConcrete')).toBe(true);
+    expect(bunkerMats.has('BaseTrimSheet')).toBe(true);
+    expect(bunkerDoc.getRoot().listTextures().length).toBeGreaterThan(0);
+    for (const tx of bunkerDoc.getRoot().listTextures()) expect(tx.getMimeType()).toBe('image/ktx2');
+
+    const bunkerVerts = collectWorldVerts(bunkerDoc);
+    const clearZones: Array<[string, number, number, number, number, number, number]> = [
+      ['FrontLeftDoor', -8.4, -3.6, 0.1, 4.1, 21.05, 22.15],
+      ['FrontRightDoor', 3.6, 8.4, 0.1, 4.1, 21.05, 22.15],
+      ['RearDoor', -2.4, 2.4, 0.1, 3.9, 41.85, 42.95],
+      ['WestForceGate', -17.95, -16.85, 0.1, 3.9, 29.9, 34.1],
+      ['EastForceGate', 16.85, 17.95, 0.1, 3.9, 29.9, 34.1],
+      ['WestArchway', -9.55, -8.65, 0.1, 4.1, 27.7, 36.3],
+      ['EastArchway', 8.65, 9.55, 0.1, 4.1, 27.7, 36.3],
+      ['RoofSkylight', -2.3, 2.3, 5.65, 6.75, 27.7, 32.3],
+    ];
+    for (const [gx, gy, gz] of bunkerVerts) {
+      const zl = gz + 32.0;
+      for (const [zname, x0, x1, y0, y1, zl0, zl1] of clearZones) {
+        const inside = gx > x0 && gx < x1 && gy > y0 && gy < y1 && zl > zl0 && zl < zl1;
+        expect(inside, `base_bunker vertex (${gx.toFixed(2)},${gy.toFixed(2)},zl=${zl.toFixed(2)}) obstructs ${zname}`).toBe(false);
+      }
+    }
+
+    // 2. base_tower.glb: Meshy RadarDish raised >= 16.70m (zero watchtower turret clip!), RadarTip & ExhaustVentL/R
+    const towerPath = path.join(MODELS_DIR, 'base_tower.glb');
+    expect(fs.statSync(towerPath).size).toBeLessThanOrEqual(1.0 * 1024 * 1024);
+    const towerDoc = await io.read(towerPath);
+    const towerMats = new Set(towerDoc.getRoot().listMaterials().map((m) => m.getName()));
+    expect(towerMats.has('BaseHero_Radar')).toBe(true);
+    expect(towerMats.has('BaseDeck')).toBe(true);
+    const radarNode = towerDoc.getRoot().listNodes().find((n) => n.getName() === 'RadarDish');
+    expect(radarNode).toBeDefined();
+    expect(radarNode!.getTranslation()[1]).toBeGreaterThanOrEqual(16.7);
+    const radarChildNames = radarNode!.listChildren().map((c) => c.getName().toLowerCase());
+    expect(radarChildNames.some((n) => n.includes('tip'))).toBe(true);
+    expect(radarChildNames.some((n) => !n.includes('tip'))).toBe(true);
+
+    // 3. vehicle_pad.glb: Octagonal BaseDeck apron + VehiclePadGlow + Meshy BaseHero_VehicleKiosk
+    const vpadPath = path.join(MODELS_DIR, 'vehicle_pad.glb');
+    expect(fs.statSync(vpadPath).size).toBeLessThanOrEqual(800 * 1024);
+    const vpadDoc = await io.read(vpadPath);
+    const vpadMats = new Set(vpadDoc.getRoot().listMaterials().map((m) => m.getName()));
+    expect(vpadMats.has('BaseDeck')).toBe(true);
+    expect(vpadMats.has('BaseHero_VehicleKiosk')).toBe(true);
+    expect(vpadMats.has('VehiclePadGlow')).toBe(true);
+
+    // 4. outpost_switch.glb: Meshy BaseHero_OutpostSwitch + bold r>=0.40m SwitchCrystal orb + SwitchGlow within ±0.68 x 2.25 x ±0.68
+    const swPath = path.join(MODELS_DIR, 'outpost_switch.glb');
+    expect(fs.statSync(swPath).size).toBeLessThanOrEqual(700 * 1024);
+    const swDoc = await io.read(swPath);
+    const swCrystalNode = swDoc.getRoot().listNodes().find((n) => n.getName() === 'SwitchCrystal');
+    expect(swCrystalNode).toBeDefined();
+    expect(swCrystalNode!.getTranslation()[1]).toBeGreaterThanOrEqual(1.80);
+    const swMats = new Set(swDoc.getRoot().listMaterials().map((m) => m.getName()));
+    expect(swMats.has('BaseHero_OutpostSwitch')).toBe(true);
+    expect(swMats.has('SwitchGlow')).toBe(true);
+    const swVerts = collectWorldVerts(swDoc);
+    let swMaxAbsX = 0, swMaxAbsZ = 0, swMaxY = -Infinity;
+    for (const [x, y, z] of swVerts) {
+      if (Math.abs(x) > swMaxAbsX) swMaxAbsX = Math.abs(x);
+      if (Math.abs(z) > swMaxAbsZ) swMaxAbsZ = Math.abs(z);
+      if (y > swMaxY) swMaxY = y;
+    }
+    expect(swMaxAbsX).toBeLessThanOrEqual(0.70);
+    expect(swMaxAbsZ).toBeLessThanOrEqual(0.70);
+    expect(swMaxY).toBeLessThanOrEqual(2.26);
+
+    // Assert SwitchCrystal itself has bold >= 0.78m diameter orb + halo ring (unmistakable at 150m+)
+    const cryPos = swCrystalNode!.getMesh()!.listPrimitives()[0]!.getAttribute('POSITION')!;
+    let cMinX = Infinity, cMaxX = -Infinity, cMinY = Infinity, cMaxY = -Infinity;
+    const ce = [0, 0, 0];
+    for (let i = 0; i < cryPos.getCount(); i++) {
+      cryPos.getElement(i, ce);
+      if (ce[0] < cMinX) cMinX = ce[0];
+      if (ce[0] > cMaxX) cMaxX = ce[0];
+      if (ce[1] < cMinY) cMinY = ce[1];
+      if (ce[1] > cMaxY) cMaxY = ce[1];
+    }
+    expect(cMaxX - cMinX).toBeGreaterThanOrEqual(0.92);
+    expect(cMaxY - cMinY).toBeGreaterThanOrEqual(0.78);
+  });
+
+  it('hardens createFallbackModel for vehicle_pad and outpost_switch without breaking vehicle_* fallbacks', () => {
+    const vpadFb = createFallbackModel('vehicle_pad');
+    expect(vpadFb.getObjectByName('VehicleFallbackHull')).toBeUndefined();
+    expect(vpadFb.getObjectByName('VehiclePadDeck')).toBeDefined();
+    let hasPadGlow = false;
+    vpadFb.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+        if (o.material.name.toLowerCase().includes('vehiclepadglow')) hasPadGlow = true;
+      }
+    });
+    expect(hasPadGlow).toBe(true);
+
+    const swFb = createFallbackModel('outpost_switch');
+    expect(swFb.getObjectByName('SwitchCrystal')).toBeDefined();
+    let hasSwGlow = false;
+    swFb.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+        if (o.material.name.toLowerCase().includes('switchglow')) hasSwGlow = true;
+      }
+    });
+    expect(hasSwGlow).toBe(true);
+
+    const scoutFb = createFallbackModel('vehicle_shrike');
+    expect(scoutFb.getObjectByName('VehicleFallbackHull')).toBeDefined();
   });
 });

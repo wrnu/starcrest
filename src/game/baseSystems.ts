@@ -1812,6 +1812,46 @@ export function stepBaseSystems(
     }
   }
 
+  // 3b. Step Generator-Powered Outdoor Nanite Repair Pads (STARCREST-154 / v19.3)
+  // Repairs friendly troopers & parked/hovering vehicles ONLY while the team's Base Generator is online!
+  if (MODE_META[mode].usesBaseSystems) {
+    for (let t = 0; t < teamIds.length; t++) {
+      const team = teamIds[t];
+      if (!state.teams[team].generator.online) continue;
+      const pad = map.bases[team].repairPad;
+      for (let i = 0; i < actors.length; i++) {
+        const actor = actors[i];
+        if (!actor.alive || actor.team !== team || actor.vehicleId != null) continue;
+        const dx = actor.pos.x - pad.x;
+        const dz = actor.pos.z - pad.z;
+        if (dx * dx + dz * dz <= CTF.REPAIR_PAD_RADIUS * CTF.REPAIR_PAD_RADIUS && Math.abs(actor.pos.y - pad.y) <= 3.0) {
+          if (actor.health < actor.maxHealth) {
+            actor.health = Math.min(actor.maxHealth, actor.health + CTF.REPAIR_HP_PER_SEC * dt);
+          }
+          const maxEn =
+            actor.maxEnergy > 0
+              ? actor.maxEnergy
+              : getActorMaxEnergy(actor.armorClass ?? 'medium', actor.pack ?? 'shield');
+          if (actor.energy < maxEn) {
+            actor.energy = Math.min(maxEn, actor.energy + 24 * dt);
+          }
+        }
+      }
+      if (vehicles) {
+        const vehRadiusSq = 5.5 * 5.5;
+        for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
+          const v = vehicles[vIdx];
+          if (!v.active || v.health <= 0 || v.health >= v.maxHealth || v.team !== team) continue;
+          const dx = v.pos.x - pad.x;
+          const dz = v.pos.z - pad.z;
+          if (dx * dx + dz * dz <= vehRadiusSq && Math.abs(v.pos.y - pad.y) <= 4.5) {
+            v.health = Math.min(v.maxHealth, v.health + 32 * dt);
+          }
+        }
+      }
+    }
+  }
+
   // 4. Step Base Auto-Defense Turrets + Midfield Outpost Heavy Mortar Turret
   if (rules?.mode && !MODE_META[rules.mode].usesBaseSystems) {
     return baseEvents;

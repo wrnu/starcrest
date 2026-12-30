@@ -1,0 +1,89 @@
+{
+  "version": "19.3",
+  "milestone": "v19.3 perfect-bases",
+  "meshyOptions": {
+    "aiModel": "latest",
+    "textureModel": "meshy-7",
+    "shouldTexture": true,
+    "enablePbr": true,
+    "removeLighting": true,
+    "shouldRemesh": true,
+    "topology": "triangle",
+    "targetPolycount": 10000,
+    "textureResolution": "2k",
+    "targetFormats": [
+      "glb"
+    ]
+  },
+  "sharedSuffix": ", hard-surface sci-fi military aerospace design, weathered neutral gunmetal and matte light-titanium armor plating with crisp beveled panel seams, bolted structural ribs and recessed mechanical vents, clean watertight solid geometry, no ground slab, no floating disconnected fragments, no text, no logos, game asset",
+  "assets": [
+    {
+      "key": "bunker_command_crown",
+      "assetKey": "bunker_command_crown",
+      "category": "base_hero",
+      "name": "Bunker Command Bridge Crown",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 14.8,
+        "y": 4.9,
+        "z": 3.8,
+        "minY": 6.75
+      },
+      "meshyOptions": {
+        "targetPolycount": 12000
+      },
+      "prompt": "Monumental armored sci-fi fortress command bridge superstructure and tactical communications citadel crown, wide sloped hexagonal armored bunker observation deck with recessed panoramic dark-glass command bridge visor slit facing straight forward, heavy beveled titanium blast-hood brow, flanking armored sensor sponsons, stepped radiator louvers, and twin swept rear communication antenna fins, strict left-to-right bilateral symmetry, flat flush bottom base"
+    },
+    {
+      "key": "tower_radar_array",
+      "assetKey": "tower_radar_array",
+      "category": "base_hero",
+      "name": "Phased-Array Watchtower Radar",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 2.9,
+        "y": 2.1,
+        "z": 2.1,
+        "minY": 0.0
+      },
+      "meshyOptions": {
+        "targetPolycount": 8000
+      },
+      "prompt": "Sculpted military sci-fi phased-array surveillance radar dish and armored rotary sensor housing assembly, wide curved faceted hexagonal radar emitter reflector dish angled slightly upward with crisp dipole grid ribs, heavy cylindrical armored rotary turret pedestal base, twin flanking armored sensor pods, compact forward feed-horn emitter boom, strict left-to-right bilateral symmetry, standalone radar turret"
+    },
+    {
+      "key": "vehicle_pad_kiosk",
+      "assetKey": "vehicle_pad_kiosk",
+      "category": "base_hero",
+      "name": "Vehicle Requisition Kiosk",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 0.72,
+        "y": 1.46,
+        "z": 1.04,
+        "minY": 0.0
+      },
+      "meshyOptions": {
+        "targetPolycount": 8000
+      },
+      "prompt": "Futuristic sci-fi military armored vehicle requisition terminal kiosk pedestal, compact heavy beveled titanium stand with angled armored protective side cowls and hooded sun-visor canopy, recessed slanted holographic control display screen and tactile armored keypad console facing straight forward, armored base flange with hydraulic cable conduits, strict left-to-right bilateral symmetry, flat flush bottom"
+    },
+    {
+      "key": "outpost_switch",
+      "assetKey": "outpost_switch",
+      "category": "base_hero",
+      "name": "Outpost Control Switch Pylon",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 1.32,
+        "y": 1.65,
+        "z": 1.32,
+        "minY": 0.0
+      },
+      "meshyOptions": {
+        "targetPolycount": 10000
+      },
+      "prompt": "Sculpted sci-fi military tactical control relay switch pylon monument, heavy chamfered octagonal armored titanium base plinth with four bolted buttress stabilizers rising into a ribbed armored waist column, crowned by four curved upward-pointing armored emitter prongs forming an open hollow energy-core cradle at the top with a central recessed emitter lens, strict four-way rotational symmetry, flat flush bottom"
+    }
+  ]
+}

@@ -125,6 +125,7 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
       sharedTextures: {
         baseTrim: { albedo: null, normal: null, orm: null },
         baseConcrete: { albedo: null, normal: null, orm: null },
+        baseDeck: { albedo: null, normal: null, orm: null },
         rockShared: { albedo: null, normal: null, orm: null },
         pineBough: { albedo: null, normal: null, orm: null },
         pineBark: { albedo: null, normal: null, orm: null },

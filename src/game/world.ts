@@ -405,8 +405,11 @@ export class GameWorld {
   // Actor, flag, base animated parts
   private readonly actorVisuals = new Map<string, ActorVisual>();
   private readonly vehicleVisuals = new Map<number, VehicleVisual>();
-  private readonly vehiclePadGlows: Partial<Record<Team, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>> = {};
-  private outpostSwitchVisual: { group: THREE.Group; crystal: THREE.Mesh; mat: THREE.MeshStandardMaterial } | null = null;
+  private readonly vehiclePadGlows: Partial<Record<Team, { mesh: THREE.Object3D; mat: THREE.MeshStandardMaterial }>> = {};
+  private readonly repairPadVisuals: Partial<
+    Record<Team, { root: THREE.Object3D; emitterRing: THREE.Object3D | null; glowMats: THREE.MeshStandardMaterial[] }>
+  > = {};
+  private outpostSwitchVisual: { group: THREE.Group; crystal: THREE.Object3D; mat: THREE.MeshStandardMaterial } | null = null;
   private outpostTurretVisual: {
     id: string;
     root: THREE.Object3D;
@@ -416,7 +419,6 @@ export class GameWorld {
     teamAccentMats: THREE.MeshStandardMaterial[];
   } | null = null;
   private readonly flagVisuals: Record<Team, FlagVisual>;
-  private readonly repairEmitters: THREE.Object3D[] = [];
   private radarDishInst: THREE.InstancedMesh | null = null;
   private readonly radarTipInstByTeam: Partial<Record<Team, THREE.InstancedMesh>> = {};
   private readonly radarDishSlots: Array<{
@@ -1056,7 +1058,6 @@ export class GameWorld {
       this.mapOwnedDisposables[i].dispose();
     }
     this.mapOwnedDisposables.length = 0;
-    this.repairEmitters.length = 0;
     this.radarDishSlots.length = 0;
     this.radarDishInst = null;
     this.radarTipInstByTeam.crimson_talon = undefined;
@@ -1072,6 +1073,8 @@ export class GameWorld {
     this.turretVisuals.azure_spire = undefined;
     this.vehiclePadGlows.crimson_talon = undefined;
     this.vehiclePadGlows.azure_spire = undefined;
+    this.repairPadVisuals.crimson_talon = undefined;
+    this.repairPadVisuals.azure_spire = undefined;
     this.outpostSwitchVisual = null;
     this.outpostTurretVisual = null;
     this.clearVehicles();
@@ -1971,6 +1974,8 @@ export class GameWorld {
           const matName = (mat.name || mat.uuid).toLowerCase();
           const isPrimaryTrim = matName.includes('basetrimsheet');
           const isConcrete = matName.includes('baseconcrete');
+          const isBaseDeck = matName.includes('basedeck');
+          const isBaseHero = matName.includes('basehero');
           const isDarkSteel = matName.includes('darkstructuralsteel');
           const isTeamArmor = matName.includes('teamarmor');
           const isBeacon = matName.includes('teambeacon');
@@ -1984,26 +1989,30 @@ export class GameWorld {
             ? 'basetrimsheet'
             : isConcrete
               ? 'baseconcrete'
-              : isDarkSteel
-                ? 'darkstructuralsteel'
-                : isTeamArmor
-                  ? 'teamarmor'
-                  : isBeacon
-                    ? 'teambeacon'
-                    : isWarmLight
-                      ? 'warmfloodlight'
-                      : isIntLight
-                        ? 'interiorlight'
-                        : isWindow
-                          ? 'windowglass'
-                          : isCmdGlow
-                            ? 'commandglow'
-                            : mat.uuid;
+              : isBaseDeck
+                ? 'basedeck'
+                : isBaseHero
+                  ? matName
+                  : isDarkSteel
+                    ? 'darkstructuralsteel'
+                    : isTeamArmor
+                      ? 'teamarmor'
+                      : isBeacon
+                        ? 'teambeacon'
+                        : isWarmLight
+                          ? 'warmfloodlight'
+                          : isIntLight
+                            ? 'interiorlight'
+                            : isWindow
+                              ? 'windowglass'
+                              : isCmdGlow
+                                ? 'commandglow'
+                                : mat.uuid;
           let bucket = staticBuckets.get(key);
           if (!bucket) {
             bucket = {
               mat: isPrimaryTrim && primaryTrimMat ? primaryTrimMat : mat,
-              castShadow: isPrimaryTrim || isConcrete || isDarkSteel,
+              castShadow: isPrimaryTrim || isConcrete || isBaseDeck || isBaseHero || isDarkSteel,
               geos: [],
             };
             staticBuckets.set(key, bucket);
@@ -2248,38 +2257,63 @@ export class GameWorld {
         });
       }
 
-      // 5c. Base Vehicle Pad Apron + Glowing Octagonal Landing Ring (STARCREST-085)
+      // 5c. Armored VTOL Vehicle Pad + Meshy Requisition Kiosk (`vehicle_pad.glb`, STARCREST-155)
       const vPad = cfg.vehiclePad;
-      const padDeckGeo = new THREE.CylinderGeometry(5.6, 6.2, 0.28, 8);
-      const padPedGeo = new THREE.BoxGeometry(1.1, 1.35, 0.75);
-      padPedGeo.translate(team === 'crimson_talon' ? -5.1 : 5.1, 0.75, 0);
-      const padMat = new THREE.MeshStandardMaterial({ color: 0x3b4450, metalness: 0.62, roughness: 0.42 });
-      this.setupCsmForMaterial(padMat);
-      const mergedPadGeo = mergeGeometries([padDeckGeo, padPedGeo], false);
-      padDeckGeo.dispose();
-      padPedGeo.dispose();
-      if (mergedPadGeo) {
-        const padMesh = new THREE.Mesh(mergedPadGeo, padMat);
-        padMesh.position.set(vPad.x, baseY + 0.08, vPad.z);
-        padMesh.receiveShadow = true;
-        this.mapRoot.add(padMesh);
-        this.mapOwnedDisposables.push(mergedPadGeo, padMat);
-      } else {
-        padMat.dispose();
-      }
-      const padRingGeo = new THREE.RingGeometry(4.1, 4.9, 8);
-      padRingGeo.rotateX(-Math.PI * 0.5);
-      const padRingMat = new THREE.MeshBasicMaterial({
-        color: team === 'crimson_talon' ? 0xff5a6e : 0x4ad4ff,
-        transparent: true,
-        opacity: 0.72,
-        side: THREE.DoubleSide,
+      const vPadModel = cloneTeamModel(this.assets.models.vehicle_pad, team, false, true);
+      vPadModel.position.set(vPad.x, baseY, vPad.z);
+      vPadModel.rotation.y = team === 'crimson_talon' ? 0 : Math.PI;
+      let vPadGlowMesh: THREE.Object3D | null = null;
+      let vPadGlowMat: THREE.MeshStandardMaterial | null = null;
+      vPadModel.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        obj.receiveShadow = true;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+          const m = mats[mIdx];
+          if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('vehiclepadglow')) {
+            const cm = m.clone();
+            this.mapOwnedDisposables.push(cm);
+            if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+            else obj.material = cm;
+            vPadGlowMesh = obj;
+            vPadGlowMat = cm;
+          }
+        }
       });
-      const padRingMesh = new THREE.Mesh(padRingGeo, padRingMat);
-      padRingMesh.position.set(vPad.x, baseY + 0.26, vPad.z);
-      this.mapRoot.add(padRingMesh);
-      this.mapOwnedDisposables.push(padRingGeo, padRingMat);
-      this.vehiclePadGlows[team] = { mesh: padRingMesh, mat: padRingMat };
+      this.setupCsmForObject(vPadModel);
+      this.mapRoot.add(vPadModel);
+      if (vPadGlowMesh && vPadGlowMat) {
+        this.vehiclePadGlows[team] = { mesh: vPadGlowMesh, mat: vPadGlowMat };
+      }
+
+      // 5c-bis. Generator-Powered Outdoor Nanite Repair Bay (`repair_pad.glb`, STARCREST-154 / v19.3)
+      const repPad = cfg.repairPad;
+      const repModel = cloneTeamModel(this.assets.models.repair_pad, team, false, true);
+      repModel.position.set(repPad.x, baseY, repPad.z);
+      repModel.rotation.y = team === 'crimson_talon' ? 0 : Math.PI;
+      const repGlowMats: THREE.MeshStandardMaterial[] = [];
+      repModel.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        obj.receiveShadow = true;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+          const m = mats[mIdx];
+          if (m instanceof THREE.MeshStandardMaterial) {
+            const mn = (m.name || '').toLowerCase();
+            if (mn.includes('repairemerald') || mn.includes('repairpadglow')) {
+              const cm = m.clone();
+              this.mapOwnedDisposables.push(cm);
+              if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+              else obj.material = cm;
+              repGlowMats.push(cm);
+            }
+          }
+        }
+      });
+      this.setupCsmForObject(repModel);
+      this.mapRoot.add(repModel);
+      const repEmitter = repModel.getObjectByName('EmitterRing') ?? null;
+      this.repairPadVisuals[team] = { root: repModel, emitterRing: repEmitter, glowMats: repGlowMats };
 
       // 5c. Bunker Rooftop Radar Sensor Array (reuses existing instanced RadarDish = 0 extra draw calls!)
       const roofRadar = cfg.radarSensor;
@@ -2471,7 +2505,8 @@ export class GameWorld {
 
   private attachTurretArchetypeBarrel(barrelNode: THREE.Object3D | null, kind: TurretKind, team: Team): void {
     if (!barrelNode) return;
-    const teamHex = team === 'crimson_talon' ? 0xd93848 : 0x2b8ae6;
+    // Sleek, low-profile PBR archetype muzzle collars & accelerator rails hugging Meshy base_turret.glb (STARCREST-155)
+    const shroudHex = team === 'crimson_talon' ? 0x454c56 : 0x525e6c;
     const accentHex =
       kind === 'rocket'
         ? 0xffaa28
@@ -2481,6 +2516,7 @@ export class GameWorld {
             ? 0x48f0ff
             : 0x3cff7a;
     const metalParts: THREE.BufferGeometry[] = [];
+    const glowParts: THREE.BufferGeometry[] = [];
     const addBox = (sx: number, sy: number, sz: number, x: number, y: number, z: number) => {
       const g = new THREE.BoxGeometry(sx, sy, sz);
       g.translate(x, y, z);
@@ -2492,35 +2528,37 @@ export class GameWorld {
       g.translate(x, y, z);
       metalParts.push(g);
     };
+    const addGlowRing = (r: number, tube: number, x: number, y: number, z: number) => {
+      const g = new THREE.TorusGeometry(r, tube, 8, 14);
+      g.translate(x, y, z);
+      glowParts.push(g);
+    };
 
-    let glowGeo: THREE.BufferGeometry;
     if (kind === 'rocket') {
-      // Quad missile launcher pod
-      addBox(0.92, 0.56, 1.35, 0, 0.08, -1.25);
-      addBox(0.14, 0.62, 1.4, -0.46, 0.08, -1.22);
-      addBox(0.14, 0.62, 1.4, 0.46, 0.08, -1.22);
-      glowGeo = new THREE.TorusGeometry(0.28, 0.05, 6, 14);
-      glowGeo.translate(0, 0.08, -1.94);
+      // Sleek twin flanking micro-pod missile guide fins + amber target muzzle ring
+      addBox(0.08, 0.24, 0.54, -0.26, 0.02, -0.26);
+      addBox(0.08, 0.24, 0.54,  0.26, 0.02, -0.26);
+      addBox(0.56, 0.05, 0.34,  0.00, 0.14, -0.22);
+      addGlowRing(0.16, 0.026, 0, 0.02, -0.54);
     } else if (kind === 'plasma') {
-      // Flared orange-amber thermal plasma shroud coils
-      addCyl(0.22, 0.28, 1.55, -0.22, 0.04, -1.35);
-      addCyl(0.22, 0.28, 1.55, 0.22, 0.04, -1.35);
-      addBox(0.68, 0.22, 0.85, 0, 0.04, -1.1);
-      glowGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.9, 8);
-      glowGeo.rotateX(Math.PI * 0.5);
-      glowGeo.translate(0, 0.04, -1.75);
+      // Sleek thermal heat-sink fin collar + twin glowing plasma containment coils
+      addCyl(0.155, 0.175, 0.38, 0, 0.02, -0.26);
+      addBox(0.04, 0.26, 0.36, -0.17, 0.02, -0.26);
+      addBox(0.04, 0.26, 0.36,  0.17, 0.02, -0.26);
+      addGlowRing(0.165, 0.022, 0, 0.02, -0.22);
+      addGlowRing(0.150, 0.022, 0, 0.02, -0.44);
     } else if (kind === 'blaster') {
-      // Twin sleek ricochet blaster rails
-      addBox(0.12, 0.14, 1.45, -0.18, 0.0, -1.15);
-      addBox(0.12, 0.14, 1.45, 0.18, 0.0, -1.15);
-      glowGeo = new THREE.BoxGeometry(0.22, 0.08, 1.25);
-      glowGeo.translate(0, 0.0, -1.25);
+      // Low-profile twin magnetic ricochet rail blades + cyan accelerator strip
+      addBox(0.045, 0.065, 0.56, -0.135, 0.02, -0.32);
+      addBox(0.045, 0.065, 0.56,  0.135, 0.02, -0.32);
+      const railGlow = new THREE.BoxGeometry(0.055, 0.032, 0.46);
+      railGlow.translate(0, 0.02, -0.34);
+      glowParts.push(railGlow);
     } else {
-      // Wide short heavy mortar barrel + glowing emerald muzzle ring
-      addCyl(0.42, 0.48, 1.35, 0, 0.12, -1.15);
-      addBox(0.92, 0.42, 0.65, 0, 0.05, -0.65);
-      glowGeo = new THREE.TorusGeometry(0.38, 0.065, 8, 16);
-      glowGeo.translate(0, 0.12, -1.84);
+      // Heavy reinforced octagonal mortar muzzle brake collar + emerald ring
+      addCyl(0.22, 0.25, 0.38, 0, 0.03, -0.30);
+      addBox(0.52, 0.09, 0.22, 0, 0.03, -0.24);
+      addGlowRing(0.225, 0.030, 0, 0.03, -0.52);
     }
 
     const mergedMetal = mergeGeometries(metalParts, false);
@@ -2528,9 +2566,9 @@ export class GameWorld {
     if (mergedMetal) {
       const mech = this.assets.sharedTextures.mechSteel;
       const mat = new THREE.MeshStandardMaterial({
-        color: teamHex,
-        metalness: 0.76,
-        roughness: 0.32,
+        color: shroudHex,
+        metalness: 0.78,
+        roughness: 0.36,
         normalMap: mech.normal ?? null,
         normalScale: new THREE.Vector2(0.85, 0.85),
         aoMap: mech.orm ?? null,
@@ -2543,14 +2581,20 @@ export class GameWorld {
       barrelNode.add(mesh);
       this.mapOwnedDisposables.push(mergedMetal, mat);
     }
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: accentHex,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
-    barrelNode.add(glowMesh);
-    this.mapOwnedDisposables.push(glowGeo, glowMat);
+    const mergedGlow = glowParts.length === 1 ? glowParts[0] : mergeGeometries(glowParts, false);
+    if (glowParts.length > 1) {
+      for (let i = 0; i < glowParts.length; i++) glowParts[i].dispose();
+    }
+    if (mergedGlow) {
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.92,
+      });
+      const glowMesh = new THREE.Mesh(mergedGlow, glowMat);
+      barrelNode.add(glowMesh);
+      this.mapOwnedDisposables.push(mergedGlow, glowMat);
+    }
   }
 
   private buildMidfieldStation(): void {
@@ -2561,29 +2605,31 @@ export class GameWorld {
     this.setupCsmForObject(outpost);
     this.mapRoot.add(outpost);
 
-    // Capturable Midfield Outpost Control Switch Pylon (STARCREST-086)
-    const swGroup = new THREE.Group();
+    // Capturable Midfield Outpost Control Switch Pylon (`outpost_switch.glb`, STARCREST-086 / v19.3)
+    const swGroup = cloneAssetScene(this.assets.models.outpost_switch, false, true);
     swGroup.position.set(midPos.x, midY, midPos.z + 3.4);
-    const swBaseGeo = new THREE.CylinderGeometry(0.55, 0.75, 1.15, 8);
-    swBaseGeo.translate(0, 0.575, 0);
-    const swBaseMat = new THREE.MeshStandardMaterial({ color: 0x3d4654, metalness: 0.65, roughness: 0.38 });
-    this.setupCsmForMaterial(swBaseMat);
-    const swBaseMesh = new THREE.Mesh(swBaseGeo, swBaseMat);
-    swGroup.add(swBaseMesh);
-    const swCrystalGeo = new THREE.OctahedronGeometry(0.48, 0);
-    const swCrystalMat = new THREE.MeshStandardMaterial({
-      color: 0x98f5ff,
-      emissive: 0x52e5ff,
-      emissiveIntensity: 2.2,
-      metalness: 0.2,
-      roughness: 0.15,
+    const swCrystal = swGroup.getObjectByName('SwitchCrystal') ?? null;
+    let swCrystalMat: THREE.MeshStandardMaterial | null = null;
+    swGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.receiveShadow = true;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (let mIdx = 0; mIdx < mats.length; mIdx++) {
+        const m = mats[mIdx];
+        if (m instanceof THREE.MeshStandardMaterial && (m.name || '').toLowerCase().includes('switchglow')) {
+          const cm = m.clone();
+          this.mapOwnedDisposables.push(cm);
+          if (Array.isArray(obj.material)) obj.material[mIdx] = cm;
+          else obj.material = cm;
+          swCrystalMat = cm;
+        }
+      }
     });
-    const swCrystal = new THREE.Mesh(swCrystalGeo, swCrystalMat);
-    swCrystal.position.set(0, 1.85, 0);
-    swGroup.add(swCrystal);
+    this.setupCsmForObject(swGroup);
     this.mapRoot.add(swGroup);
-    this.mapOwnedDisposables.push(swBaseGeo, swBaseMat, swCrystalGeo, swCrystalMat);
-    this.outpostSwitchVisual = { group: swGroup, crystal: swCrystal, mat: swCrystalMat };
+    if (swCrystal && swCrystalMat) {
+      this.outpostSwitchVisual = { group: swGroup, crystal: swCrystal, mat: swCrystalMat };
+    }
 
     // Midfield Outpost Heavy Mortar Defense Turret (STARCREST-086 + STARCREST-088)
     const outTurPos: Vec3 = this.currentMap.hasSkybridge
@@ -3921,10 +3967,7 @@ export class GameWorld {
       vis.cloth.geometry.computeVertexNormals();
     }
 
-    // Radar dish rotation is driven in syncBaseSystems() so offline radars pause cleanly
-    for (let i = 0; i < this.repairEmitters.length; i++) {
-      this.repairEmitters[i].rotation.y += dt * 1.15;
-    }
+    // Radar dish and repair pad emitter rotation are driven in syncBaseSystems() so offline units pause cleanly
   }
 
   syncBaseSystems(
@@ -4046,21 +4089,47 @@ export class GameWorld {
         }
       }
     }
-    // Sync Base Vehicle Pad glow rings
+    // Sync Base Vehicle Pad glow rings & Generator-Powered Nanite Repair Pads
     for (let ti = 0; ti < teams.length; ti++) {
       const team = teams[ti];
+      const sys = state.teams[team];
       const padVis = this.vehiclePadGlows[team];
-      if (!padVis) continue;
-      padVis.mesh.visible = usesBase;
-      if (!usesBase) continue;
-      const pad = state.teams[team].vehiclePad;
-      if (pad.online) {
-        const baseHex = team === 'crimson_talon' ? 0xff5a6e : 0x4ad4ff;
-        padVis.mat.color.setHex(pad.spawnCooldown > 0 ? 0xffc048 : baseHex);
-        padVis.mat.opacity = 0.55 + 0.25 * Math.sin(t * 1.4);
-      } else {
-        padVis.mat.color.setHex(0x661a1e);
-        padVis.mat.opacity = 0.30 + 0.15 * Math.sin(t * 3.0);
+      if (padVis) {
+        padVis.mesh.visible = usesBase;
+        if (usesBase) {
+          const pad = sys.vehiclePad;
+          if (pad.online) {
+            const colHex = pad.spawnCooldown > 0 ? 0xffc048 : (team === 'crimson_talon' ? 0xff5a6e : 0x4ad4ff);
+            padVis.mat.color.setHex(colHex);
+            padVis.mat.emissive.setHex(colHex);
+            padVis.mat.emissiveIntensity = 1.9 + 0.7 * Math.sin(t * 1.4);
+          } else {
+            padVis.mat.color.setHex(0x4a161a);
+            padVis.mat.emissive.setHex(0x781418);
+            padVis.mat.emissiveIntensity = 0.28 + 0.22 * Math.sin(t * 3.0);
+          }
+        }
+      }
+
+      const repVis = this.repairPadVisuals[team];
+      if (repVis) {
+        repVis.root.visible = true;
+        const powered = usesBase && sys.generator.online;
+        if (powered && repVis.emitterRing) {
+          repVis.emitterRing.rotation.y += dt * 1.25;
+        }
+        for (let m = 0; m < repVis.glowMats.length; m++) {
+          const gm = repVis.glowMats[m];
+          if (powered) {
+            gm.color.setHex(0x28f294);
+            gm.emissive.setHex(0x22e88a);
+            gm.emissiveIntensity = 2.0 + 0.55 * Math.sin(t * 1.6);
+          } else {
+            gm.color.setHex(0x262c30);
+            gm.emissive.setHex(0x681418);
+            gm.emissiveIntensity = usesBase ? 0.18 + 0.18 * Math.sin(t * 3.5) : 0.0;
+          }
+        }
       }
     }
 
@@ -4070,16 +4139,16 @@ export class GameWorld {
       if (usesBase) {
         const owner = state.midfieldOutpost.owner;
         this.outpostSwitchVisual.crystal.rotation.y += dt * 1.6;
-        this.outpostSwitchVisual.crystal.position.y = 1.85 + Math.sin(t * 1.1) * 0.14;
+        this.outpostSwitchVisual.crystal.position.y = 1.84 + Math.sin(t * 1.1) * 0.08;
         const colHex =
           owner === 'crimson_talon'
-            ? 0xff4d5e
+            ? 0xff384c
             : owner === 'azure_spire'
-              ? 0x4aa8ff
-              : 0x98f5ff;
+              ? 0x329eff
+              : 0x7cf4ff;
         this.outpostSwitchVisual.mat.color.setHex(colHex);
         this.outpostSwitchVisual.mat.emissive.setHex(colHex);
-        this.outpostSwitchVisual.mat.emissiveIntensity = 1.9 + 0.5 * Math.sin(t * 1.8);
+        this.outpostSwitchVisual.mat.emissiveIntensity = 2.6 + 0.65 * Math.sin(t * 1.8);
       }
     }
 

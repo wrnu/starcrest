@@ -479,4 +479,66 @@ describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
     );
     expect(ctSys.terminals[1].health).toBeLessThan(term1StartHp);
   });
+
+  it('enforces solid Repair Pad deck + 4 corner pylon colliders and gates trooper/vehicle repair on Base Generator power (STARCREST-154 / v19.3)', () => {
+    const colliders = createBaseColliders();
+    for (const team of ['crimson_talon', 'azure_spire'] as const) {
+      const deck = colliders.boxes.find((b) => b.id === `${team}_repair_pad_deck`);
+      expect(deck, `missing ${team}_repair_pad_deck`).toBeDefined();
+      expect(deck!.maxY - BASES[team].center.y).toBeCloseTo(0.24, 2);
+      for (let i = 0; i < 4; i++) {
+        const pylon = colliders.boxes.find((b) => b.id === `${team}_repair_pad_pylon_${i}`);
+        expect(pylon, `missing ${team}_repair_pad_pylon_${i}`).toBeDefined();
+        expect(pylon!.maxY - BASES[team].center.y).toBeCloseTo(3.45, 2);
+        const cx = 0.5 * (pylon!.minX + pylon!.maxX);
+        const cz = 0.5 * (pylon!.minZ + pylon!.maxZ);
+        expect(Math.abs(cx - BASES[team].repairPad.x)).toBeCloseTo(2.55, 2);
+        expect(Math.abs(cz - BASES[team].repairPad.z)).toBeCloseTo(1.85, 2);
+        expect(pylon!.maxX - pylon!.minX).toBeCloseTo(1.1, 2);
+        expect(pylon!.maxZ - pylon!.minZ).toBeCloseTo(0.96, 2);
+      }
+    }
+
+    const sim = new MatchSimulation();
+    const state = createBaseSystemsState();
+    const pad = BASES.crimson_talon.repairPad;
+    const trooper = sim.actors[0];
+    trooper.team = 'crimson_talon';
+    trooper.pos = { x: pad.x, y: pad.y, z: pad.z };
+    trooper.health = 50;
+    const veh = {
+      id: 1,
+      kind: 'scout' as const,
+      team: 'crimson_talon' as const,
+      active: true,
+      pos: { x: pad.x + 1.0, y: pad.y + 0.5, z: pad.z },
+      vel: { x: 0, y: 0, z: 0 },
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      health: 100,
+      maxHealth: 280,
+      energy: 100,
+      maxEnergy: 100,
+      weaponCooldown: 0,
+      pilotId: null,
+      passengerIds: [] as (string | null)[],
+      abandonTimer: 0,
+    };
+
+    const nextProjId = { value: 1 };
+    // Generator online -> repairs both friendly trooper & parked vehicle
+    stepBaseSystems(state, [trooper], [], nextProjId, colliders, 1.0, [], [], undefined, undefined, undefined, [], [veh]);
+    expect(trooper.health).toBeGreaterThan(50);
+    expect(veh.health).toBeGreaterThan(100);
+
+    // Generator destroyed -> Repair Pad powers down, zero trooper or vehicle repair
+    const hpAfterOnline = trooper.health;
+    const vehHpAfterOnline = veh.health;
+    state.teams.crimson_talon.generator.health = 0;
+    state.teams.crimson_talon.generator.online = false;
+    stepBaseSystems(state, [trooper], [], nextProjId, colliders, 1.0, [], [], undefined, undefined, undefined, [], [veh]);
+    expect(trooper.health).toBe(hpAfterOnline);
+    expect(veh.health).toBe(vehHpAfterOnline);
+  });
 });

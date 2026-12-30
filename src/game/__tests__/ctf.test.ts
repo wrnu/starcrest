@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeBotInput, createTeamBots } from '../bots';
 import { BASES, createBaseColliders, CTF, MAP, PHYSICS, WEAPONS } from '../config';
+import { DEFAULT_MAP } from '../maps';
 import { createCtfState, dropFlagForActor, stepCtf, type CtfEvent } from '../ctf';
 import { getLookDirection, stepActorPhysics } from '../physics';
 import { getHeight } from '../terrain';
@@ -200,7 +201,7 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
   it('AI capper bots ski at high speed, grab enemy flags, and score captures', () => {
     const ctf = createCtfState();
     const bots = createTeamBots();
-    const colliders = createBaseColliders();
+    const colliders = DEFAULT_MAP.createColliders();
     const projectiles: ProjectileState[] = [];
     const nextId = { value: 1 };
 
