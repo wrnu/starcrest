@@ -157,10 +157,8 @@ def main():
         cam.data.lens = 56.0
         cam.location = Vector(cam_loc)
         cam.rotation_euler = (Vector(cam_tgt) - cam.location).to_track_quat("-Z", "Y").to_euler()
-        tile_path = os.path.join(OUT_DIR, f"tile_{idx}_{key}.png")
-        if not os.path.exists(tile_path):
-            scene.render.filepath = tile_path
-            bpy.ops.render.render(write_still=True)
+        scene.render.filepath = tile_path
+        bpy.ops.render.render(write_still=True)
         tiles.append({"path": tile_path, "label": st["label"]})
 
     # Panel 9: Side-by-side Light vs Heavy landing squat weight comparison

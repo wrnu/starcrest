@@ -781,7 +781,7 @@ export class VoiceCommsEngine {
   }
 
   /**
-   * Auditions either the persona's `"Scrap!"` VGS callout or a matching death scream
+   * Auditions either the persona's `"I have the flag—cover me!"` VGS callout or a matching death scream
    * cleanly from the Lobby or Pause screen (even while gameplay is paused).
    */
   async previewPersona(
@@ -845,8 +845,23 @@ export class VoiceCommsEngine {
       durationSec: playback.duration,
     };
 
+    const playIfCurrent = (buffer: AudioBuffer): void => {
+      if (this.director.getActivePlayback() !== playback) return;
+      const ctx =
+        typeof this.sound.getAudioContext === 'function' ? this.sound.getAudioContext() : null;
+      if (ctx && ctx.state === 'suspended' && typeof this.sound.unlockAsync === 'function') {
+        void this.sound.unlockAsync().then((running) => {
+          if (running && this.director.getActivePlayback() === playback) {
+            this.sound.playVoiceBuffer(buffer, playOpts);
+          }
+        });
+        return;
+      }
+      this.sound.playVoiceBuffer(buffer, playOpts);
+    };
+
     if (buf) {
-      this.sound.playVoiceBuffer(buf, playOpts);
+      playIfCurrent(buf);
     } else {
       this.loadAndDecodeEntry(playback.entry).then(
         (decoded) => {
@@ -856,9 +871,7 @@ export class VoiceCommsEngine {
             }
             return;
           }
-          if (this.director.getActivePlayback() === playback) {
-            this.sound.playVoiceBuffer(decoded, playOpts);
-          }
+          playIfCurrent(decoded);
         },
         () => {
           if (this.director.getActivePlayback() === playback) {

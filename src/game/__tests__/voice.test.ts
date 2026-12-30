@@ -899,4 +899,130 @@ describe('STARCREST-160 Unified Character Voices & Unique Map-Start Voice Lines 
     expect(vanguardDrop!.entry.persona).toBe('recon_f');
     expect(VOICE_PERSONA_META[vanguardDrop!.entry.persona].gender).toBe('female');
   });
+
+  it('plays cached deploy buffers cleanly after setPaused(false) and awaits unlockAsync on suspended AudioContext', async () => {
+    const fakeBuf = { duration: 2.8 } as unknown as AudioBuffer;
+    let paused = true;
+    const ctxState: { state: AudioContextState } = { state: 'suspended' };
+    let resolveUnlock!: (ok: boolean) => void;
+    const played: AudioBuffer[] = [];
+
+    const mockSound = {
+      setPaused(next: boolean) {
+        paused = next;
+      },
+      getAudioContext: () => ctxState as unknown as AudioContext,
+      unlockAsync: vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveUnlock = (ok) => {
+              if (ok) ctxState.state = 'running';
+              resolve(ok);
+            };
+          })
+      ),
+      decodeVoiceArrayBuffer: vi.fn(async () => fakeBuf),
+      playVoiceBuffer: vi.fn((buf: AudioBuffer) => {
+        if (paused || ctxState.state !== 'running') return;
+        played.push(buf);
+      }),
+      playFlagCue: vi.fn(),
+      stopActiveVoice: vi.fn(),
+      stopAllDeathScreams: vi.fn(),
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(16),
+    })) as unknown as typeof fetch;
+
+    try {
+      const voice = new VoiceCommsEngine(mockSound as never);
+      voice.setLocalTeam('crimson_talon');
+      voice.setActiveMap('skybridge_canyon', 'Skybridge Canyon');
+
+      // Warm cache via first trigger (unpaused + running)
+      ctxState.state = 'running';
+      mockSound.setPaused(false);
+      voice.trigger(
+        {
+          actorId: 'ally_1',
+          actorName: 'Kestrel',
+          team: 'crimson_talon',
+          role: 'capper',
+          category: 'deploy',
+          voicePersona: 'recon_f',
+          pos: { x: 0, y: 0, z: 0 },
+        },
+        { x: 0, y: 0, z: 0 }
+      );
+      await vi.waitFor(() => expect(played.length).toBe(1));
+
+      // Simulate returning to lobby (paused=true, reset) then cold MP join / map switch
+      mockSound.setPaused(true);
+      voice.reset();
+      ctxState.state = 'suspended';
+      mockSound.setPaused(false);
+
+      // Cached buffer is hit synchronously, detects suspended ctx, and awaits unlockAsync
+      voice.trigger(
+        {
+          actorId: 'ally_1',
+          actorName: 'Kestrel',
+          team: 'crimson_talon',
+          role: 'capper',
+          category: 'deploy',
+          voicePersona: 'recon_f',
+          pos: { x: 0, y: 0, z: 0 },
+        },
+        { x: 0, y: 0, z: 0 }
+      );
+      expect(mockSound.unlockAsync).toHaveBeenCalledTimes(1);
+      expect(played.length).toBe(1);
+
+      resolveUnlock(true);
+      await vi.waitFor(() => expect(played.length).toBe(2));
+
+      // If reset occurs before unlockAsync resolves, stale deploy clip must NOT play
+      voice.reset();
+      ctxState.state = 'suspended';
+      voice.trigger(
+        {
+          actorId: 'ally_1',
+          actorName: 'Kestrel',
+          team: 'crimson_talon',
+          role: 'capper',
+          category: 'deploy',
+          voicePersona: 'recon_f',
+          pos: { x: 0, y: 0, z: 0 },
+        },
+        { x: 0, y: 0, z: 0 }
+      );
+      voice.reset();
+      resolveUnlock(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(played.length).toBe(2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('calls sound.setPaused(false) before triggerVoice(deploy) in GameEngine.start()', () => {
+    const engineSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'game', 'engine.ts'),
+      'utf8'
+    );
+    const startIdx = engineSrc.indexOf('  start(): void {');
+    const pauseIdx = engineSrc.indexOf('  pause(): void {', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(pauseIdx).toBeGreaterThan(startIdx);
+    const startBody = engineSrc.slice(startIdx, pauseIdx);
+    const setPausedFalseIdx = startBody.indexOf('this.sound.setPaused(false);');
+    const triggerDeployIdx = startBody.indexOf("category: 'deploy'");
+    expect(setPausedFalseIdx).toBeGreaterThan(-1);
+    expect(triggerDeployIdx).toBeGreaterThan(-1);
+    expect(setPausedFalseIdx).toBeLessThan(triggerDeployIdx);
+  });
 });

@@ -1537,6 +1537,7 @@ export class GameEngine {
     this.chatOpen = false;
     this.lastServerTick = 0;
 
+    this.voice.reset();
     this.predictor.reset();
     this.interpolator.reset();
     this.actorPool.clear();
@@ -3473,6 +3474,7 @@ export class GameEngine {
     this.commsOpen = false;
     this.scoreboardVisible = false;
     this.sound.unlock();
+    this.sound.setPaused(false);
     this.voice.setActiveMap(this.activeMap.id, this.activeMap.name);
     this.voice.ensureLoaded();
     const mapDeployPersonas = this.voice.director.getDeployPersonasForMap(this.activeMap.id);
@@ -3484,6 +3486,7 @@ export class GameEngine {
       aliveAllies[0] ??
       (this.player.alive ? this.player : undefined);
     if (lead) {
+      const isLocal = lead.id === this.localPlayerId;
       this.triggerVoice({
         actorId: lead.id,
         actorName: lead.name,
@@ -3491,10 +3494,10 @@ export class GameEngine {
         role: lead.controller === 'human' ? 'player' : lead.role,
         category: 'deploy',
         pos: lead.pos,
-        voicePersona: resolveActorVoicePersona(lead),
+        isPlayer: isLocal,
+        voicePersona: isLocal ? this.localVoicePersona : resolveActorVoicePersona(lead),
       });
     }
-    this.sound.setPaused(false);
     this.sound.setMusicState(this.ctf.overtime ? 'overtime' : 'gameplay');
     this.refreshTouchControlsMode();
     this.requestPointerLockSafe();

@@ -3645,7 +3645,7 @@ export class GameWorld {
           const crouchDrop = Math.max(-0.22, Math.min(0.08, vis.anim.hipsY - vis.rig.hipsRestY));
           this.tmpPos.set(actor.pos.x, actor.pos.y + crouchDrop, actor.pos.z);
           this.tmpQuat.setFromAxisAngle(this.tmpUp, actor.yaw);
-          this.tmpPitchQuat.setFromAxisAngle(this.tmpXAxis, vis.anim.pitchLean * 0.45);
+          this.tmpPitchQuat.setFromAxisAngle(this.tmpXAxis, -vis.anim.pitchLean * 0.45);
           this.tmpBankQuat.setFromAxisAngle(this.tmpZAxis, vis.anim.bankAngle);
           this.tmpQuat.multiply(this.tmpPitchQuat).multiply(this.tmpBankQuat);
           this.tmpScale.set(clsScale[0], clsScale[1], clsScale[2]);

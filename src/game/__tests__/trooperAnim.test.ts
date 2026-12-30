@@ -530,4 +530,30 @@ describe('STARCREST-159 Trooper Movement Animations Overhaul & 72m Animated LOD0
       }
     }
   });
+
+  it('tilts distant LOD1 troopers forward (+Y toward -Z) when pitchLean is positive', () => {
+    const root = buildMockTrooperRoot();
+    const rig = bindTrooperRig(root);
+    const state = createTrooperAnimState(0, rig.hipsRestY);
+    for (let i = 0; i < 30; i++) {
+      updateTrooperAnimation(rig, state, {
+        alive: true,
+        grounded: true,
+        skiing: false,
+        jetting: false,
+        pos: { x: 0, y: 0, z: -i * 0.35 },
+        vel: { x: 0, y: 0, z: -22 },
+        yaw: 0,
+        pitch: 0,
+        armorClass: 'light',
+      }, 1 / 60);
+    }
+    expect(state.pitchLean).toBeGreaterThan(0.15);
+
+    const xAxis = new THREE.Vector3(1, 0, 0);
+    const lod1PitchQuat = new THREE.Quaternion().setFromAxisAngle(xAxis, -state.pitchLean * 0.45);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(lod1PitchQuat);
+    // In Three.js (-Z forward), forward lean tilts +Y toward -Z
+    expect(up.z).toBeLessThan(-0.05);
+  });
 });
