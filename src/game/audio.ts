@@ -399,6 +399,8 @@ export class SoundEngine {
   private paused = true;
   private hidden = false;
   private lowEnergyTimer = 0;
+  private lastJumpAt = -Infinity;
+  private lastSkiCatchAt = -Infinity;
 
   // Tracked local loops + neural SFX hot-swap state (STARCREST-040)
   private readonly baseUrl: string;
@@ -913,7 +915,7 @@ export class SoundEngine {
     // Surface-crossfaded ski loops
     this.skiFilter = ctx.createBiquadFilter();
     this.skiFilter.type = 'lowpass';
-    this.skiFilter.frequency.value = 1800;
+    this.skiFilter.frequency.value = 1200;
     this.skiFilter.connect(this.sfxBus);
 
     this.skiSnowGain = ctx.createGain();
@@ -1672,9 +1674,9 @@ export class SoundEngine {
     const speedNorm = clamp(params.speedMs / 65, 0, 1);
     const carveBoost = clamp(Math.abs(params.carveRate) * 0.35, 0, 0.35);
 
-    // 1. Surface-crossfaded ski carve loops
+    // 1. Surface-crossfaded ski carve loops (STARCREST-148: rebalanced ~-11.5 dB under weapons/comms)
     const skiBase =
-      params.skiing && params.grounded ? (0.07 + speedNorm * 0.32) * (1 + carveBoost) : 0;
+      params.skiing && params.grounded ? (0.02 + speedNorm * 0.1) * (1 + carveBoost * 0.45) : 0;
     const isMetal = params.surface === 'metal';
     const isRock = params.surface === 'rock';
     const isSnowOrGrass = !isMetal && !isRock;
@@ -1699,7 +1701,7 @@ export class SoundEngine {
     );
     setAudioParamSmooth(
       this.skiFilter.frequency,
-      900 + speedNorm * 3400 + carveBoost * 1800,
+      650 + speedNorm * 1900 + carveBoost * 600,
       now,
       0.05
     );
@@ -1749,7 +1751,7 @@ export class SoundEngine {
     }
 
     // 3. Jetpack turbine roar + low-energy cockpit warning pulse (< 18%)
-    const jetLevel = params.jetting ? 0.32 * this.getSfxGainScale('jet_loop') : 0;
+    const jetLevel = params.jetting ? 0.18 * this.getSfxGainScale('jet_loop') : 0;
     setAudioParamSmooth(this.jetGain?.gain, jetLevel, now, 0.04);
     setAudioParamSmooth(this.jetFilter?.frequency, params.jetting ? 1350 + speedNorm * 750 : 600, now, 0.05);
 
@@ -2343,19 +2345,29 @@ export class SoundEngine {
   }
 
   playJump(): void {
-    this.playLocalBuffer('jump_push', 0.30, 1.0, 'sfx', 0.05);
+    if (!this.ctx || !this.bank || this.muted || this.paused || this.hidden) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastJumpAt < 0.14) return;
+    this.lastJumpAt = now;
+    this.playLocalBuffer('jump_push', 0.12, 1.0, 'sfx', 0.05);
   }
 
   playSkiCatch(speedMs: number): void {
+    if (!this.ctx || !this.bank || this.muted || this.paused || this.hidden) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastSkiCatchAt < 0.26) return;
+    this.lastSkiCatchAt = now;
     const pitch = clamp(0.92 + (speedMs / 65) * 0.28, 0.9, 1.25);
-    this.playLocalBuffer('ski_catch_bite', 0.38, pitch, 'sfx', 0.04);
+    this.playLocalBuffer('ski_catch_bite', 0.13, pitch, 'sfx', 0.04);
   }
 
-  playLanding(impactSpeed: number, surface: SurfaceType): void {
+  playLanding(impactSpeed: number, surface: SurfaceType, skiing = false): void {
     const norm = clamp((impactSpeed - 3) / 22, 0.15, 1.0);
     const key: SoundKey =
       surface === 'metal' ? 'land_metal' : surface === 'rock' ? 'land_rock' : 'land_snow';
-    this.playLocalBuffer(key, 0.25 + norm * 0.52, 1.05 - norm * 0.16, 'sfx', 0.04);
+    const baseGain = 0.14 + norm * 0.26;
+    const gain = skiing ? baseGain * 0.4 : baseGain;
+    this.playLocalBuffer(key, gain, 1.05 - norm * 0.16, 'sfx', 0.04);
   }
 
   playFootstep(surface: SurfaceType): void {
@@ -2365,11 +2377,11 @@ export class SoundEngine {
   }
 
   playJetIgnite(): void {
-    this.playLocalBuffer('jet_ignite', 0.34, 1.0, 'sfx', 0.04);
+    this.playLocalBuffer('jet_ignite', 0.18, 1.0, 'sfx', 0.04);
   }
 
   playJetStop(): void {
-    this.playLocalBuffer('jet_stop', 0.22, 1.0, 'sfx', 0.04);
+    this.playLocalBuffer('jet_stop', 0.13, 1.0, 'sfx', 0.04);
   }
 
   playDamageTaken(damage: number): void {
@@ -2805,6 +2817,8 @@ export class SoundEngine {
 
   dispose(): void {
     this.loadGen++;
+    this.lastJumpAt = -Infinity;
+    this.lastSkiCatchAt = -Infinity;
     this.stopActiveVoice();
     this.stopAllDeathScreams();
     this.stopPreviewVoice();

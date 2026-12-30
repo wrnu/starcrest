@@ -1261,3 +1261,279 @@ describe('STARCREST-144 Polyphonic 1P & 3D Spatial Death Scream Audio Path', () 
     }
   });
 });
+
+describe("STARCREST-148 Jump, Ski, Landing & Jetpack Audio Mix Rebalance (v18.7)", () => {
+  function createMovementMockCtx(initialTime = 0) {
+    const makeParam = (init = 0) => ({
+      value: init,
+      setValueAtTime(v: number) {
+        this.value = v;
+      },
+      setTargetAtTime(v: number) {
+        this.value = v;
+      },
+      linearRampToValueAtTime(v: number) {
+        this.value = v;
+      },
+      cancelScheduledValues() {
+        return this;
+      },
+    });
+    const makeNode = () => ({
+      connect(dest: unknown) {
+        return dest;
+      },
+      disconnect() {},
+    });
+    const createBuffer = (ch: number, len: number, sr: number) => {
+      const channels = Array.from({ length: ch }, () => new Float32Array(len));
+      return {
+        numberOfChannels: ch,
+        length: len,
+        sampleRate: sr,
+        duration: len / sr,
+        getChannelData: (i: number) => channels[i],
+      };
+    };
+    const ctx = {
+      sampleRate: 44100,
+      currentTime: initialTime,
+      state: "running",
+      destination: makeNode(),
+      listener: {
+        positionX: makeParam(),
+        positionY: makeParam(),
+        positionZ: makeParam(),
+        forwardX: makeParam(),
+        forwardY: makeParam(),
+        forwardZ: makeParam(-1),
+        upX: makeParam(),
+        upY: makeParam(1),
+        upZ: makeParam(),
+      },
+      resume: vi.fn(async () => {
+        ctx.state = "running";
+      }),
+      close: vi.fn(async () => {
+        ctx.state = "closed";
+      }),
+      createBuffer,
+      createGain() {
+        return { ...makeNode(), gain: makeParam(1) };
+      },
+      createBiquadFilter() {
+        return { ...makeNode(), type: "lowpass", frequency: makeParam(1000), Q: makeParam(1) };
+      },
+      createConvolver() {
+        return { ...makeNode(), buffer: null, normalize: true };
+      },
+      createDynamicsCompressor() {
+        return {
+          ...makeNode(),
+          threshold: makeParam(-12),
+          knee: makeParam(12),
+          ratio: makeParam(4),
+          attack: makeParam(0.01),
+          release: makeParam(0.1),
+        };
+      },
+      createPanner() {
+        return {
+          ...makeNode(),
+          panningModel: "HRTF",
+          distanceModel: "inverse",
+          refDistance: 8,
+          maxDistance: 220,
+          rolloffFactor: 1,
+          positionX: makeParam(),
+          positionY: makeParam(),
+          positionZ: makeParam(),
+        };
+      },
+      createBufferSource() {
+        return {
+          ...makeNode(),
+          buffer: null as AudioBuffer | null,
+          loop: false,
+          playbackRate: makeParam(1),
+          onended: null as (() => void) | null,
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      },
+    };
+    return ctx;
+  }
+
+  it("rebalances jump/ski-catch/landing/jet one-shots and enforces tap-ski cooldowns", async () => {
+    const ctx = createMovementMockCtx(0);
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+
+    try {
+      const engine = new SoundEngine();
+      await engine.unlock();
+      engine.setPaused(false);
+
+      const played: Array<{ key: string; gain: number }> = [];
+      const intern = engine as unknown as {
+        playLocalBuffer: (
+          key: string,
+          gain: number,
+          rate?: number,
+          bus?: string,
+          jitter?: number,
+          wet?: number
+        ) => void;
+      };
+      const origPlayLocal = intern.playLocalBuffer.bind(engine);
+      intern.playLocalBuffer = (key, gain, rate, bus, jitter, wet) => {
+        played.push({ key, gain });
+        origPlayLocal(key, gain, rate, bus, jitter, wet);
+      };
+
+      // 1. playJump fires at t=0 with gain 0.12 and enforces 140ms cooldown
+      engine.playJump();
+      ctx.currentTime = 0.08;
+      engine.playJump(); // suppressed
+      ctx.currentTime = 0.139;
+      engine.playJump(); // still suppressed
+      ctx.currentTime = 0.145;
+      engine.playJump(); // allowed
+      const jumpCalls = played.filter((p) => p.key === "jump_push");
+      expect(jumpCalls).toHaveLength(2);
+      expect(jumpCalls[0].gain).toBeCloseTo(0.12, 4);
+      expect(jumpCalls[1].gain).toBeCloseTo(0.12, 4);
+
+      // Paused call does not consume cooldown
+      engine.setPaused(true);
+      ctx.currentTime = 0.5;
+      engine.playJump();
+      engine.setPaused(false);
+      ctx.currentTime = 0.52;
+      engine.playJump();
+      expect(played.filter((p) => p.key === "jump_push")).toHaveLength(3);
+
+      // 2. playSkiCatch fires at gain 0.13 and enforces 260ms cooldown
+      ctx.currentTime = 1.0;
+      engine.playSkiCatch(45);
+      ctx.currentTime = 1.15;
+      engine.playSkiCatch(50); // suppressed
+      ctx.currentTime = 1.259;
+      engine.playSkiCatch(55); // still suppressed
+      ctx.currentTime = 1.265;
+      engine.playSkiCatch(60); // allowed
+      const catchCalls = played.filter((p) => p.key === "ski_catch_bite");
+      expect(catchCalls).toHaveLength(2);
+      expect(catchCalls[0].gain).toBeCloseTo(0.13, 4);
+      expect(catchCalls[1].gain).toBeCloseTo(0.13, 4);
+
+      // 3. playLanding uses 0.14 + 0.26*norm normally and 0.40x attenuation when skiing downhill
+      engine.playLanding(25, "snow"); // norm = 1.0 -> 0.40
+      engine.playLanding(25, "snow", true); // skiing -> 0.40 * 0.40 = 0.16
+      engine.playLanding(14, "rock", false); // norm = 0.5 -> 0.27
+      engine.playLanding(14, "rock", true); // skiing -> 0.27 * 0.40 = 0.108
+      const landSnow = played.filter((p) => p.key === "land_snow");
+      const landRock = played.filter((p) => p.key === "land_rock");
+      expect(landSnow).toHaveLength(2);
+      expect(landSnow[0].gain).toBeCloseTo(0.4, 4);
+      expect(landSnow[1].gain).toBeCloseTo(0.16, 4);
+      expect(landRock).toHaveLength(2);
+      expect(landRock[0].gain).toBeCloseTo(0.27, 4);
+      expect(landRock[1].gain).toBeCloseTo(0.108, 4);
+
+      // 4. playJetIgnite (0.18) and playJetStop (0.13)
+      engine.playJetIgnite();
+      engine.playJetStop();
+      expect(played.find((p) => p.key === "jet_ignite")?.gain).toBeCloseTo(0.18, 4);
+      expect(played.find((p) => p.key === "jet_stop")?.gain).toBeCloseTo(0.13, 4);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+
+  it("rebalances continuous skiBase gain, warm 650..2760 Hz skiFilter cutoff, and 0.18 jet_loop gain", async () => {
+    const ctx = createMovementMockCtx(1.0);
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+
+    try {
+      const engine = new SoundEngine();
+      await engine.unlock();
+      engine.setPaused(false);
+
+      const intern = engine as unknown as {
+        skiSnowGain: { gain: { value: number } };
+        skiRockGain: { gain: { value: number } };
+        skiMetalGain: { gain: { value: number } };
+        skiFilter: { frequency: { value: number } };
+        jetGain: { gain: { value: number } };
+      };
+
+      const baseParams = {
+        skiing: true,
+        grounded: true,
+        jetting: false,
+        energy: 100,
+        maxEnergy: 100,
+        speedMs: 0,
+        altitudeY: 16,
+        carveRate: 0,
+        surface: "snow" as const,
+        chaingunSpinNorm: 0,
+        healing: false,
+        paused: false,
+        dt: 1 / 60,
+      };
+
+      // Low-speed snow ski: skiBase = 0.02, skiFilter = 650 Hz, jetGain = 0
+      engine.updateLocalLoops(baseParams);
+      expect(intern.skiSnowGain.gain.value).toBeCloseTo(0.02, 4);
+      expect(intern.skiFilter.frequency.value).toBeCloseTo(650, 2);
+      expect(intern.jetGain.gain.value).toBe(0);
+
+      // High-speed carving snow ski + active jetpack:
+      // skiBase = (0.02 + 0.10) * (1 + 0.35 * 0.45) = 0.1389
+      // skiFilter = 650 + 1900 + 0.35 * 600 = 2760 Hz
+      // jetGain = 0.18
+      engine.updateLocalLoops({
+        ...baseParams,
+        speedMs: 65,
+        carveRate: 2.0,
+        jetting: true,
+      });
+      expect(intern.skiSnowGain.gain.value).toBeCloseTo(0.1389, 4);
+      expect(intern.skiFilter.frequency.value).toBeCloseTo(2760, 2);
+      expect(intern.jetGain.gain.value).toBeCloseTo(0.18, 4);
+
+      // Rock surface crossfade preserves 0.92x multiplier on rebalanced skiBase
+      engine.updateLocalLoops({
+        ...baseParams,
+        speedMs: 65,
+        carveRate: 2.0,
+        surface: "rock",
+      });
+      expect(intern.skiSnowGain.gain.value).toBe(0);
+      expect(intern.skiRockGain.gain.value).toBeCloseTo(0.1389 * 0.92, 4);
+
+      // Airborne / non-skiing silences ski loops cleanly
+      engine.updateLocalLoops({
+        ...baseParams,
+        skiing: false,
+        grounded: false,
+        speedMs: 50,
+      });
+      expect(intern.skiSnowGain.gain.value).toBe(0);
+      expect(intern.skiRockGain.gain.value).toBe(0);
+      expect(intern.skiMetalGain.gain.value).toBe(0);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+});

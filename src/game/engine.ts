@@ -4624,7 +4624,7 @@ export class GameEngine {
       }
       if (!playerWasGrounded && this.player.grounded && playerPrevVy < -3.5) {
         const impact = -playerPrevVy;
-        this.sound.playLanding(impact, surface);
+        this.sound.playLanding(impact, surface, this.player.skiing);
         this.world.triggerLandingDip(impact);
       }
       if (!playerWasJetting && this.player.jetting) {
@@ -4728,8 +4728,9 @@ export class GameEngine {
       const packBlocked = Boolean(wCfg.requiresPack && this.player.pack !== wCfg.requiresPack);
       const energyOnly = isEnergyOnlyWeapon(this.player.weapon);
       const minEn = wCfg.minEnergy ?? wCfg.energyCost ?? 0;
-      const lowEnergy = energyOnly && !wCfg.isTargeter && this.player.energy < minEn;
-      const outOfAmmo = !energyOnly && this.player.ammo[this.player.weapon] <= 0;
+      const readyToFire = this.player.weaponCooldown <= 0;
+      const lowEnergy = readyToFire && energyOnly && !wCfg.isTargeter && this.player.energy < minEn;
+      const outOfAmmo = readyToFire && !energyOnly && this.player.ammo[this.player.weapon] <= 0;
       if (packBlocked || lowEnergy || outOfAmmo) {
         this.dryFireTimer = 0.35;
         this.sound.playDryFire();
