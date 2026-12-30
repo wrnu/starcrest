@@ -5,8 +5,14 @@ import { QUICK_COMM_KEYS, QUICK_COMMS } from '../sim';
 import {
   ACTOR_VOICE_COOLDOWN_SEC,
   computeVoiceEnvelope,
+  DEATH_SCREAM_DEDUPE_SEC,
   GLOBAL_VOICE_COOLDOWN_SEC,
+  isVoicePersona,
+  resolveActorVoicePersona,
   resolveVoicePersona,
+  sanitizeVoicePersona,
+  VOICE_PERSONA_META,
+  VOICE_PERSONA_ORDER,
   VoiceCommsEngine,
   VoiceDirector,
   type VoiceManifest,
@@ -15,14 +21,14 @@ import {
 const VOICES_DIR = path.resolve(process.cwd(), 'public', 'audio', 'voices');
 
 describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Contextual Pack', () => {
-  it('ships a v3 contextual voice manifest with all MP3s present, zero spam clips, and <= 0.90 MiB budget', () => {
+  it('ships a v4 contextual voice & death scream manifest with all 74 MP3s present, zero spam clips, and <= 1.45 MiB budget', () => {
     const manifestPath = path.join(VOICES_DIR, 'manifest.json');
     expect(fs.existsSync(manifestPath), 'missing public/audio/voices/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as VoiceManifest;
-    expect(manifest.version).toBeGreaterThanOrEqual(3);
+    expect(manifest.version).toBeGreaterThanOrEqual(4);
     expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-voicedesign');
-    expect(manifest.count).toBeGreaterThanOrEqual(35);
+    expect(manifest.count).toBe(74);
     expect(manifest.lines.length).toBe(manifest.count);
 
     let totalBytes = 0;
@@ -49,7 +55,8 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
     expect(categories.has('base_attack')).toBe(true);
     expect(categories.has('carrier_down')).toBe(true);
     expect(categories.has('repair_gen')).toBe(true);
-    expect(totalBytes).toBeLessThanOrEqual(0.90 * 1024 * 1024);
+    expect(categories.has('death_scream')).toBe(true);
+    expect(totalBytes).toBeLessThanOrEqual(1.45 * 1024 * 1024);
   });
 
   it('maps squad callsigns consistently across the 4 voice personas', () => {
@@ -211,7 +218,7 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
     const byId = new Map(manifest.lines.map((l) => [l.id, l]));
 
     expect(QUICK_COMM_KEYS.length).toBe(10);
-    expect(manifest.count).toBe(38);
+    expect(manifest.count).toBe(74);
     const original8 = new Set(['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H']);
 
     for (const key of QUICK_COMM_KEYS) {
@@ -287,7 +294,8 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
       expect(playFlagCue).not.toHaveBeenCalled();
 
       const stats = engine.getLoadedStats();
-      expect(stats.quickCommsTotal).toBe(8);
+      expect(stats.quickCommsTotal).toBe(32);
+      expect(stats.deathScreamsTotal).toBe(12);
       expect(stats.quickCommsDecoded).toBeGreaterThanOrEqual(1);
       expect(stats.decodedCount).toBeGreaterThanOrEqual(1);
     } finally {
@@ -383,6 +391,359 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
       const mp3Fetches = [...fetchCounts.entries()].filter(([u]) => u.endsWith(quickLine.file));
       expect(mp3Fetches.length).toBe(1);
       expect(mp3Fetches[0][1]).toBe(1);
+    } finally {
+      vi.stubGlobal('fetch', origFetch);
+    }
+  });
+});
+
+
+describe('STARCREST-144 Trooper Voice Personas, Per-Persona Quick-Comms & Death Screams', () => {
+  it('verifies v4 manifest integrity: all 4 personas have >=3 death screams (0.38s..1.50s) and 8 quick_comms', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+    expect(manifest.version).toBe(4);
+    expect(manifest.count).toBe(74);
+    expect(manifest.lines.length).toBe(74);
+
+    for (const persona of VOICE_PERSONA_ORDER) {
+      expect(VOICE_PERSONA_META[persona].label.length).toBeGreaterThan(0);
+
+      const screams = manifest.lines.filter(
+        (l) => l.category === 'death_scream' && l.persona === persona
+      );
+      expect(screams.length, `${persona} death_scream count`).toBeGreaterThanOrEqual(3);
+      for (const s of screams) {
+        expect(s.durationSec, `${s.id} durationSec >= 0.38s`).toBeGreaterThanOrEqual(0.38);
+        expect(s.durationSec, `${s.id} durationSec <= 1.50s`).toBeLessThanOrEqual(1.5);
+        const mp3Path = path.resolve(process.cwd(), 'public', s.file);
+        expect(fs.existsSync(mp3Path), `missing ${s.file}`).toBe(true);
+        expect(fs.statSync(mp3Path).size, `tiny ${s.file}`).toBeGreaterThan(2000);
+      }
+
+      const quickComms = manifest.lines.filter(
+        (l) => l.category === 'quick_comms' && l.persona === persona
+      );
+      expect(quickComms.length, `${persona} quick_comms count`).toBe(8);
+      for (let i = 1; i <= 8; i++) {
+        const num = String(i).padStart(2, '0');
+        const expectedId =
+          persona === 'vanguard_f' ? `quick_comms_${num}` : `quick_comms_${persona}_${num}`;
+        const entry = quickComms.find((l) => l.id === expectedId);
+        expect(entry, `missing ${expectedId}`).toBeDefined();
+        const mp3Path = path.resolve(process.cwd(), 'public', entry!.file);
+        expect(fs.existsSync(mp3Path), `missing ${entry!.file}`).toBe(true);
+        expect(fs.statSync(mp3Path).size, `tiny ${entry!.file}`).toBeGreaterThan(1500);
+      }
+    }
+  });
+
+  it('enforces persona validation & resolveActorVoicePersona priority (explicit > callsign > armorClass > vanguard_f)', () => {
+    expect(VOICE_PERSONA_ORDER).toEqual(['vanguard_f', 'recon_f', 'command_m', 'heavy_m']);
+    expect(isVoicePersona('heavy_m')).toBe(true);
+    expect(isVoicePersona('invalid')).toBe(false);
+    expect(isVoicePersona(null)).toBe(false);
+    expect(sanitizeVoicePersona('recon_f')).toBe('recon_f');
+    expect(sanitizeVoicePersona('<script>alert(1)</script>', 'command_m')).toBe('command_m');
+    expect(sanitizeVoicePersona(undefined)).toBe('vanguard_f');
+
+    // 1. Explicit voicePersona always wins even over known bot callsign & armorClass
+    expect(
+      resolveActorVoicePersona({
+        name: 'Warden',
+        voicePersona: 'recon_f',
+        armorClass: 'heavy',
+      })
+    ).toBe('recon_f');
+
+    // 2. Known bot callsign lookup when voicePersona is omitted
+    expect(resolveActorVoicePersona({ name: 'Warden', armorClass: 'light' })).toBe('heavy_m');
+    expect(resolveActorVoicePersona({ name: 'Kestrel', armorClass: 'heavy' })).toBe('recon_f');
+    expect(resolveActorVoicePersona({ name: 'Corsair', armorClass: 'medium' })).toBe('command_m');
+    expect(resolveActorVoicePersona({ name: 'Valkyrie', armorClass: 'heavy' })).toBe('vanguard_f');
+
+    // 3. Unknown callsign falls back by armorClass
+    expect(resolveActorVoicePersona({ name: 'PilotX', armorClass: 'heavy' })).toBe('heavy_m');
+    expect(resolveActorVoicePersona({ name: 'PilotX', armorClass: 'light' })).toBe('recon_f');
+    expect(resolveActorVoicePersona({ name: 'PilotX', armorClass: 'medium' })).toBe('vanguard_f');
+
+    // 4. Null/empty defaults to vanguard_f
+    expect(resolveActorVoicePersona(null)).toBe('vanguard_f');
+    expect(resolveActorVoicePersona({})).toBe('vanguard_f');
+  });
+
+  it('resolves per-persona quick_comms lines in VoiceDirector and falls back cleanly on legacy manifests', () => {
+    const dir = new VoiceDirector();
+    dir.setLocalTeam('crimson_talon');
+
+    const heavyQc = dir.request({
+      actorId: 'player',
+      actorName: 'You',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_01',
+      voicePersona: 'heavy_m',
+      pos: { x: 0, y: 0, z: 0 },
+      isPlayer: true,
+    });
+    expect(heavyQc?.entry.id).toBe('quick_comms_heavy_m_01');
+    expect(heavyQc?.entry.persona).toBe('heavy_m');
+
+    const reconQc = dir.request({
+      actorId: 'player',
+      actorName: 'You',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_05',
+      voicePersona: 'recon_f',
+      pos: { x: 0, y: 0, z: 0 },
+      isPlayer: true,
+    });
+    expect(reconQc?.entry.id).toBe('quick_comms_recon_f_05');
+    expect(reconQc?.entry.persona).toBe('recon_f');
+
+    const cmdQc = dir.request({
+      actorId: 'player',
+      actorName: 'You',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_03',
+      voicePersona: 'command_m',
+      pos: { x: 0, y: 0, z: 0 },
+      isPlayer: true,
+    });
+    expect(cmdQc?.entry.id).toBe('quick_comms_command_m_03');
+
+    const vanguardQc = dir.request({
+      actorId: 'player',
+      actorName: 'You',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_01',
+      voicePersona: 'vanguard_f',
+      pos: { x: 0, y: 0, z: 0 },
+      isPlayer: true,
+    });
+    expect(vanguardQc?.entry.id).toBe('quick_comms_01');
+
+    // Legacy v3 manifest containing only vanguard_f quick_comms_01 falls back cleanly to quick_comms_01
+    const legacyDir = new VoiceDirector([
+      {
+        id: 'quick_comms_01',
+        persona: 'vanguard_f',
+        category: 'quick_comms',
+        text: 'Scrap!',
+        file: 'audio/voices/quick_comms_01.mp3',
+        durationSec: 0.9,
+      },
+    ]);
+    legacyDir.setLocalTeam('crimson_talon');
+    const legacyFallback = legacyDir.request({
+      actorId: 'player',
+      actorName: 'You',
+      team: 'crimson_talon',
+      role: 'player',
+      category: 'quick_comms',
+      preferredLineId: 'quick_comms_01',
+      voicePersona: 'heavy_m',
+      pos: { x: 0, y: 0, z: 0 },
+      isPlayer: true,
+    });
+    expect(legacyFallback?.entry.id).toBe('quick_comms_01');
+  });
+
+  it('cycles death screams round-robin, enforces 0.25s per-actor dedupe, 115m distance cull, and bypasses radio cooldowns/enemy filters', () => {
+    const playDeathScreamBuffer = vi.fn(() => true);
+    const playDeathScreamFallback = vi.fn(() => true);
+    const playVoiceBuffer = vi.fn(() => true);
+    const fakeBuf = { duration: 0.72 } as unknown as AudioBuffer;
+
+    const fakeSound = {
+      decodeVoiceArrayBuffer: vi.fn(async () => fakeBuf),
+      playVoiceBuffer,
+      playFlagCue: vi.fn(),
+      playDeathScreamBuffer,
+      playDeathScreamFallback,
+      stopActiveVoice: vi.fn(),
+      stopAllDeathScreams: vi.fn(),
+      stopPreviewVoice: vi.fn(),
+      unlock: vi.fn(),
+      unlockAsync: vi.fn(async () => true),
+      playVoicePreviewBuffer: vi.fn(() => true),
+    } as unknown as import('../audio').SoundEngine;
+
+    const engine = new VoiceCommsEngine(fakeSound);
+    engine.setLocalTeam('crimson_talon');
+
+    // Pre-populate decoded death scream buffers so playback is synchronous
+    const bufs = (engine as unknown as { buffers: Map<string, AudioBuffer> }).buffers;
+    for (const p of VOICE_PERSONA_ORDER) {
+      for (const n of ['01', '02', '03']) {
+        bufs.set(`death_scream_${p}_${n}`, fakeBuf);
+      }
+    }
+    bufs.set('flag_capture_01', fakeBuf);
+
+    // Start an active friendly radio callout (engaging global 9s cooldown)
+    const comm = engine.trigger(
+      {
+        actorId: 'ally_1',
+        actorName: 'Valkyrie',
+        team: 'crimson_talon',
+        role: 'capper',
+        category: 'flag_capture',
+        preferredLineId: 'flag_capture_01',
+        pos: { x: 0, y: 0, z: 0 },
+      },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(comm).not.toBeNull();
+
+    // Enemy death within 115m STILL screams immediately & does NOT interrupt active friendly radio
+    const s1 = engine.triggerDeathScream(
+      {
+        actorId: 'enemy_warden',
+        persona: 'heavy_m',
+        pos: { x: 40, y: 0, z: 0 },
+        vel: { x: 0, y: 0, z: 12 },
+        isLocal: false,
+      },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(s1?.id).toBe('death_scream_heavy_m_01');
+    expect(playDeathScreamBuffer).toHaveBeenCalledTimes(1);
+    expect(engine.director.getActiveCommState()?.speakerName).toBe('Valkyrie');
+
+    // Same actor within 0.25s dedupe window is suppressed
+    engine.step(DEATH_SCREAM_DEDUPE_SEC * 0.5);
+    const dup = engine.triggerDeathScream(
+      {
+        actorId: 'enemy_warden',
+        persona: 'heavy_m',
+        pos: { x: 40, y: 0, z: 0 },
+        isLocal: false,
+      },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(dup).toBeNull();
+    expect(playDeathScreamBuffer).toHaveBeenCalledTimes(1);
+
+    // Advance past 0.25s dedupe window -> round-robin advances to _02, then _03, then wraps to _01
+    engine.step(DEATH_SCREAM_DEDUPE_SEC);
+    const s2 = engine.triggerDeathScream(
+      { actorId: 'enemy_warden', persona: 'heavy_m', pos: { x: 114, y: 0, z: 0 }, isLocal: false },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(s2?.id).toBe('death_scream_heavy_m_02');
+
+    const s3 = engine.triggerDeathScream(
+      { actorId: 'other_heavy', persona: 'heavy_m', pos: { x: 10, y: 0, z: 0 }, isLocal: false },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(s3?.id).toBe('death_scream_heavy_m_03');
+
+    const s4 = engine.triggerDeathScream(
+      { actorId: 'third_heavy', persona: 'heavy_m', pos: { x: 10, y: 0, z: 0 }, isLocal: false },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(s4?.id).toBe('death_scream_heavy_m_01');
+
+    // Remote death beyond 115m is culled cleanly
+    const culled = engine.triggerDeathScream(
+      { actorId: 'far_enemy', persona: 'recon_f', pos: { x: 116, y: 0, z: 0 }, isLocal: false },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(culled).toBeNull();
+
+    // Local death always plays regardless of distance & updates stats
+    const localScream = engine.triggerDeathScream(
+      { actorId: 'player', persona: 'command_m', pos: { x: 500, y: 0, z: 0 }, isLocal: true },
+      { x: 0, y: 0, z: 0 }
+    );
+    expect(localScream?.id).toBe('death_scream_command_m_01');
+
+    const stats = engine.getLoadedStats();
+    expect(stats.deathScreamsDecoded).toBe(12);
+    expect(stats.deathScreamsTotal).toBe(12);
+    expect(stats.lastDeathScreamId).toBe('death_scream_command_m_01');
+    expect(stats.lastDeathScreamPersona).toBe('command_m');
+    expect(stats.deathScreamCount).toBe(5);
+
+    // reset() clears dedupe & scream counters
+    engine.reset();
+    expect(engine.getLoadedStats().deathScreamCount).toBe(0);
+    expect(engine.getLoadedStats().lastDeathScreamId).toBeNull();
+  });
+
+  it('discards stale late death scream decodes (> 250ms) and supports Lobby/Pause previewPersona()', async () => {
+    const playDeathScreamBuffer = vi.fn(() => true);
+    const playVoicePreviewBuffer = vi.fn(() => true);
+    const unlockAsync = vi.fn(async () => true);
+    const fakeBuf = { duration: 0.85 } as unknown as AudioBuffer;
+
+    let resolveLate!: (b: AudioBuffer | null) => void;
+    const latePromise = new Promise<AudioBuffer | null>((res) => {
+      resolveLate = res;
+    });
+
+    const fakeSound = {
+      decodeVoiceArrayBuffer: vi.fn(() => latePromise),
+      playVoiceBuffer: vi.fn(() => true),
+      playFlagCue: vi.fn(),
+      playDeathScreamBuffer,
+      playDeathScreamFallback: vi.fn(() => true),
+      playVoicePreviewBuffer,
+      stopActiveVoice: vi.fn(),
+      stopAllDeathScreams: vi.fn(),
+      stopPreviewVoice: vi.fn(),
+      unlock: vi.fn(),
+      unlockAsync,
+    } as unknown as import('../audio').SoundEngine;
+
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).endsWith('manifest.json')) {
+          return { ok: false, json: async () => null };
+        }
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(32) };
+      })
+    );
+
+    try {
+      const engine = new VoiceCommsEngine(fakeSound);
+      // Mock Date.now advancing 300ms before decode settles
+      const nowSpy = vi.spyOn(Date, 'now');
+      nowSpy.mockReturnValueOnce(1000).mockReturnValueOnce(1350);
+
+      const triggered = engine.triggerDeathScream(
+        { actorId: 'player', persona: 'recon_f', pos: { x: 0, y: 0, z: 0 }, isLocal: true },
+        { x: 0, y: 0, z: 0 }
+      );
+      expect(triggered?.id).toBe('death_scream_recon_f_01');
+      resolveLate(fakeBuf);
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      // Stale decode > 250ms must NOT play late ghost scream
+      expect(playDeathScreamBuffer).not.toHaveBeenCalled();
+      nowSpy.mockRestore();
+
+      // Pre-load buffers and verify previewPersona for callout & scream awaits unlockAsync()
+      const bufs = (engine as unknown as { buffers: Map<string, AudioBuffer> }).buffers;
+      bufs.set('quick_comms_heavy_m_01', fakeBuf);
+      bufs.set('death_scream_heavy_m_01', fakeBuf);
+
+      const okCallout = await engine.previewPersona('heavy_m', 'callout');
+      const okScream = await engine.previewPersona('heavy_m', 'scream');
+      expect(okCallout).toBe(true);
+      expect(okScream).toBe(true);
+      expect(unlockAsync).toHaveBeenCalledTimes(2);
+      expect(playVoicePreviewBuffer).toHaveBeenCalledTimes(2);
     } finally {
       vi.stubGlobal('fetch', origFetch);
     }

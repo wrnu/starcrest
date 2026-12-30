@@ -3,6 +3,7 @@ import { getMapDefinition, MAP_ORDER } from '../../src/game/maps';
 import { getModeDefaults, MODE_META } from '../../src/game/modes';
 import type { TelemetryStore } from './telemetryStore';
 import { HITSCAN_INTERP_BUFFER_SEC, MAX_HITSCAN_REWIND_SEC, MatchSimulation, type SimEvent } from '../../src/game/sim';
+import { sanitizeVoicePersona } from '../../src/game/types';
 import type {
   ArmorClassId,
   BotDifficulty,
@@ -22,6 +23,7 @@ import type {
   VehicleKind,
   VoiceChannelMode,
   VoicePeerInfo,
+  VoicePersona,
   VoiceSignalPayload,
   WeaponId,
 } from '../../src/game/types';
@@ -117,6 +119,7 @@ interface ClientVoiceState {
 export interface RoomClientSocket {
   readonly clientId: string;
   callsign: string;
+  voicePersona?: VoicePersona;
   pingMs: number;
   sendBinary(data: Uint8Array): void;
   sendJson(msg: ServerControlMessage): void;
@@ -351,6 +354,7 @@ export class MatchRoom {
       team: a.team,
       controller: a.controller,
       role: a.role,
+      ...(a.voicePersona ? { voicePersona: a.voicePersona } : {}),
       armorClass: a.armorClass,
       pack: a.pack,
       loadoutSlots: [...a.loadoutSlots],
@@ -424,6 +428,9 @@ export class MatchRoom {
       actor = this.sim.addHumanPlayer(actorId, socket.callsign, preferredTeam);
     } catch {
       return { ok: false, code: 'ROOM_FULL', message: 'Room is full.' };
+    }
+    if (socket.voicePersona) {
+      actor.voicePersona = sanitizeVoicePersona(socket.voicePersona);
     }
 
     this.syncSlotAssignments();
@@ -505,6 +512,25 @@ export class MatchRoom {
       this.broadcastVoicePeers();
     }
     return true;
+  }
+
+  setClientVoicePersona(clientId: string, persona: VoicePersona): boolean {
+    const clean = sanitizeVoicePersona(persona);
+    const player = this.clients.get(clientId);
+    if (player) {
+      player.socket.voicePersona = clean;
+      const changed = this.sim.setActorVoicePersona(player.actorId, clean);
+      if (changed) {
+        this.broadcastRoster();
+      }
+      return changed;
+    }
+    const spec = this.spectators.get(clientId);
+    if (spec) {
+      spec.socket.voicePersona = clean;
+      return true;
+    }
+    return false;
   }
 
   handleSpectateToggle(clientId: string, spectate: boolean): void {
@@ -1171,7 +1197,10 @@ export class MatchRoom {
           this.genOnlineTicks = 0;
           this.genTotalTicks = 0;
           this.syncSlotAssignments();
-          for (const cid of this.clients.keys()) {
+          for (const [cid, p] of this.clients.entries()) {
+            if (p.socket.voicePersona) {
+              this.sim.setActorVoicePersona(p.actorId, p.socket.voicePersona);
+            }
             this.resendRoomJoined(cid);
           }
           for (const sid of this.spectators.keys()) {

@@ -177,6 +177,28 @@ export type WeaponId =
   | 'blaster'
   | 'targeter';
 
+export type VoicePersona = 'vanguard_f' | 'recon_f' | 'command_m' | 'heavy_m';
+
+export const VOICE_PERSONA_ORDER: readonly VoicePersona[] = [
+  'vanguard_f',
+  'recon_f',
+  'command_m',
+  'heavy_m',
+];
+
+const VALID_VOICE_PERSONA_SET = new Set<string>(VOICE_PERSONA_ORDER);
+
+export function isVoicePersona(v: unknown): v is VoicePersona {
+  return typeof v === 'string' && VALID_VOICE_PERSONA_SET.has(v);
+}
+
+export function sanitizeVoicePersona(
+  v: unknown,
+  fallback: VoicePersona = 'vanguard_f'
+): VoicePersona {
+  return isVoicePersona(v) ? v : fallback;
+}
+
 export type ArmorClassId = 'light' | 'medium' | 'heavy';
 
 export type PackId =
@@ -345,6 +367,7 @@ export interface ActorState {
   controller: ActorController;
   isPlayer: boolean;
   role: BotRole;
+  voicePersona?: VoicePersona;
   armorClass: ArmorClassId;
   pack: PackId;
   packActive: boolean;
@@ -581,6 +604,7 @@ export interface RosterEntry {
   team: Team;
   controller: ActorController;
   role: BotRole;
+  voicePersona?: VoicePersona;
   armorClass?: ArmorClassId;
   pack?: PackId;
   loadoutSlots?: WeaponId[];

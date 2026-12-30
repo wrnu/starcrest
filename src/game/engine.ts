@@ -141,7 +141,13 @@ import {
   TelemetryCollector,
   type TelemetrySessionReport,
 } from './telemetry';
-import { resolveVoicePersona, VoiceCommsEngine, type VoiceRequest } from './voice';
+import {
+  resolveActorVoicePersona,
+  sanitizeVoicePersona,
+  VoiceCommsEngine,
+  type VoicePersona,
+  type VoiceRequest,
+} from './voice';
 import {
   classifyMidairAccolade,
   computeMortarBallisticAim,
@@ -371,6 +377,7 @@ export class GameEngine {
   private mode: 'offline' | 'multiplayer' = 'offline';
   private sim: MatchSimulation;
   private localPlayerId = 'player';
+  private localVoicePersona: VoicePersona = 'vanguard_f';
   private localSlotId = -1;
   private player!: ActorState;
   private actors: ActorState[] = [];
@@ -675,6 +682,7 @@ export class GameEngine {
       this.localPlayerId = 'player';
       this.player = this.sim.addHumanPlayer('player', 'You', this.offlineSpectatorSavedTeam);
       this.player.isPlayer = true;
+      this.player.voicePersona = this.localVoicePersona;
       this.actors = this.sim.actors;
       this.voice.setLocalTeam(this.player.team);
       this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
@@ -1025,6 +1033,7 @@ export class GameEngine {
           category: 'flag_grab',
           pos: speaker.pos,
           isPlayer: isLocal,
+          voicePersona: isLocal ? this.localVoicePersona : resolveActorVoicePersona(speaker),
         });
     } else if (kind === 'chaingun_fire') {
       this.player.weapon = 'chaingun';
@@ -1054,6 +1063,42 @@ export class GameEngine {
     this.world.updateVfx(1 / 60);
     this.world.render();
     this.hud.render(this.buildHudSnapshot());
+  }
+
+  setVoicePersona(persona: VoicePersona): void {
+    const clean = sanitizeVoicePersona(persona);
+    this.localVoicePersona = clean;
+    if (this.player && this.player.id === this.localPlayerId) {
+      this.player.voicePersona = clean;
+    }
+    if (this.mode === 'offline') {
+      this.sim.setActorVoicePersona(this.localPlayerId, clean);
+    } else if (this.netClient) {
+      this.netClient.setVoicePersona(clean);
+    }
+  }
+
+  getVoicePersona(): VoicePersona {
+    return this.localVoicePersona;
+  }
+
+  previewVoicePersona(persona: VoicePersona, kind: 'callout' | 'scream' = 'callout'): Promise<boolean> {
+    return this.voice.previewPersona(persona, kind);
+  }
+
+  private triggerActorDeathScream(victim: ActorState | undefined, pos: Vec3, isLocal: boolean): void {
+    const persona = isLocal ? this.localVoicePersona : resolveActorVoicePersona(victim);
+    const actorId = victim?.id ?? (isLocal ? this.localPlayerId : 'unknown');
+    this.voice.triggerDeathScream(
+      {
+        actorId,
+        persona,
+        pos,
+        vel: victim?.vel,
+        isLocal,
+      },
+      this.player.pos
+    );
   }
 
   private triggerVoice(req: VoiceRequest): boolean {
@@ -1193,6 +1238,7 @@ export class GameEngine {
           pos: this.player.pos,
           isPlayer: true,
           preferredLineId: entry.lineId,
+          voicePersona: this.localVoicePersona,
         });
       }
     }
@@ -1306,6 +1352,7 @@ export class GameEngine {
     });
     this.player = this.sim.addHumanPlayer('player', 'You', 'crimson_talon');
     this.player.isPlayer = true;
+    this.player.voicePersona = this.localVoicePersona;
     this.sim.drainPendingEvents();
 
     this.world.clearVehicles();
@@ -1347,6 +1394,7 @@ export class GameEngine {
       controller: entry.controller,
       isPlayer: entry.actorId === this.localPlayerId,
       role: entry.role,
+      voicePersona: entry.voicePersona,
       pos: { x: sp.x, y: Math.max(sp.y, gy), z: sp.z },
       vel: { x: 0, y: 0, z: 0 },
       yaw: entry.team === 'crimson_talon' ? 0 : Math.PI,
@@ -1413,6 +1461,7 @@ export class GameEngine {
         existing.team = r.team;
         existing.controller = r.controller;
         existing.role = r.role;
+        existing.voicePersona = r.voicePersona;
         existing.isPlayer = r.actorId === this.localPlayerId;
         if (r.score !== undefined) existing.score = r.score;
         if (r.flagCaps !== undefined) existing.flagCaps = r.flagCaps;
@@ -1435,6 +1484,7 @@ export class GameEngine {
 
     const local = this.actorPool.get(this.localPlayerId);
     if (local) {
+      if (!local.voicePersona) local.voicePersona = this.localVoicePersona;
       this.player = local;
       this.voice.setLocalTeam(this.player.team);
       this.world?.setViewmodelTeamAndClass(this.player.team, this.player.armorClass);
@@ -2267,6 +2317,9 @@ export class GameEngine {
   ): void {
     if (meta) {
       actor.name = meta.name;
+      if (meta.voicePersona) {
+        actor.voicePersona = meta.voicePersona;
+      }
     }
     actor.team = sa.team;
     actor.controller = sa.controller;
@@ -3426,6 +3479,7 @@ export class GameEngine {
           role: lead.controller === 'human' ? 'player' : lead.role,
           category: 'deploy',
           pos: lead.pos,
+          voicePersona: resolveActorVoicePersona(lead),
         });
     }
     this.sound.setPaused(false);
@@ -3759,6 +3813,7 @@ export class GameEngine {
         }
       } else if (ev.kind === 'comms') {
         const isLocal = ev.actorId === this.localPlayerId;
+        const speakerActor = this.findActorById(ev.actorId);
         this.pushFeed(`[COMMS] ${ev.actorName}: "${ev.text}"`, 'comms');
         this.triggerVoice({
             actorId: ev.actorId,
@@ -3769,6 +3824,9 @@ export class GameEngine {
             pos: ev.pos,
             isPlayer: isLocal,
             preferredLineId: ev.lineId,
+            voicePersona: isLocal
+              ? this.localVoicePersona
+              : resolveActorVoicePersona(speakerActor ?? { name: ev.actorName }),
           });
       } else if (ev.kind === 'team_order') {
         this.teamOrders[ev.team] = ev.order;
@@ -3856,6 +3914,7 @@ export class GameEngine {
             category: 'gen_down',
             preferredLineId: isOwn ? 'gen_down_01' : 'gen_down_02',
             pos: speaker.pos,
+            voicePersona: resolveActorVoicePersona(speaker),
           });
         }
       } else if (ev.type === 'generator_up') {
@@ -3879,6 +3938,7 @@ export class GameEngine {
               role: speaker.controller === 'human' ? 'player' : speaker.role,
               category: 'gen_up',
               pos: speaker.pos,
+              voicePersona: resolveActorVoicePersona(speaker),
             });
           }
         }
@@ -3980,6 +4040,7 @@ export class GameEngine {
               role: repairer.role,
               category: 'repair_gen',
               pos: repairer.pos,
+              voicePersona: resolveActorVoicePersona(repairer),
             });
           }
         }
@@ -4018,6 +4079,19 @@ export class GameEngine {
         }
         if (ev.lethal) {
           const victim = this.findActorById(ev.victimId);
+          this.triggerActorDeathScream(victim, ev.pos, isLocal);
+          if (isLocal) {
+            this.combatStreaks.onDeath();
+            this.telemetry.recordDeath(ev.pos.x, ev.pos.z);
+            this.sound.playDeath(0.22);
+            this.damageIndicatorTimer = 0;
+            if (!this.localSpectating) {
+              this.killcamTimer = 2.5;
+              this.killcamKillerId = null;
+              this.killcamWeapon = this.player.weapon;
+              this.killcamDistM = 0;
+            }
+          }
           this.pushFeed(`${victim?.name ?? 'Trooper'} cratered!`, 'alert');
         }
       } else if (ev.type === 'repair_kit_use') {
@@ -4188,6 +4262,8 @@ export class GameEngine {
       } else if (ev.type === 'kill') {
         const attacker = this.findActorById(ev.attackerId);
         const victim = this.findActorById(ev.victimId);
+        const isVictimLocal = victim ? victim.id === this.localPlayerId : ev.victimId === this.localPlayerId;
+        this.triggerActorDeathScream(victim, ev.victimPos ?? victim?.pos ?? this.player.pos, isVictimLocal);
         if (attacker && victim && attacker.id !== victim.id) {
           const isAttackerLocal = attacker.id === this.localPlayerId;
           if (isAttackerLocal) {
@@ -4231,13 +4307,14 @@ export class GameEngine {
               category: ev.airshot ? 'skyshot' : 'carrier_down',
               pos: attacker.pos,
               isPlayer: isAttackerLocal,
+              voicePersona: isAttackerLocal ? this.localVoicePersona : resolveActorVoicePersona(attacker),
             });
           }
         }
         if (victim && victim.id === this.localPlayerId) {
           this.combatStreaks.onDeath();
           this.telemetry.recordDeath(victim.pos.x, victim.pos.z);
-          this.sound.playDeath();
+          this.sound.playDeath(0.22);
           this.damageIndicatorTimer = 0;
           if (!this.localSpectating) {
             this.killcamTimer = 2.5;
@@ -4295,7 +4372,7 @@ export class GameEngine {
             ) ??
             this.actors.find((a) => a.id !== this.localPlayerId && a.team === this.player.team);
           if (ally) {
-            const persona = resolveVoicePersona(ally.name);
+            const persona = resolveActorVoicePersona(ally);
             this.triggerVoice({
                 actorId: ally.id,
                 actorName: ally.name,
@@ -4304,11 +4381,12 @@ export class GameEngine {
                 category: 'flag_grab',
                 preferredLineId: persona === 'heavy_m' ? 'flag_grab_04' : 'flag_grab_03',
                 pos: ally.pos,
+                voicePersona: persona,
               });
           }
         } else if (grabber) {
           const isLocal = grabber.id === this.localPlayerId;
-          const persona = resolveVoicePersona(grabber.name);
+          const persona = isLocal ? this.localVoicePersona : resolveActorVoicePersona(grabber);
           this.triggerVoice({
               actorId: grabber.id,
               actorName: grabber.name,
@@ -4318,6 +4396,7 @@ export class GameEngine {
               preferredLineId: persona === 'recon_f' ? 'flag_grab_02' : 'flag_grab_01',
               pos: grabber.pos,
               isPlayer: isLocal,
+              voicePersona: persona,
             });
         }
         if (ev.actorId === this.localPlayerId) {
@@ -4350,6 +4429,7 @@ export class GameEngine {
               category: 'flag_drop',
               preferredLineId: ev.team === this.player.team ? 'flag_drop_02' : 'flag_drop_01',
               pos: speaker.pos,
+              voicePersona: resolveActorVoicePersona(speaker),
             });
           }
         }
@@ -4372,6 +4452,7 @@ export class GameEngine {
               role: speaker.controller === 'human' ? 'player' : speaker.role,
               category: 'flag_return',
               pos: speaker.pos,
+              voicePersona: resolveActorVoicePersona(speaker),
             });
           }
         }
@@ -4398,6 +4479,7 @@ export class GameEngine {
               category: 'flag_capture',
               pos: capper.pos,
               isPlayer: isLocal,
+              voicePersona: isLocal ? this.localVoicePersona : resolveActorVoicePersona(capper),
             });
         }
       } else if (ev.type === 'match_end' && !fromNetwork) {
@@ -4984,6 +5066,7 @@ export class GameEngine {
               role: defender.role,
               category: 'base_attack',
               pos: defender.pos,
+              voicePersona: resolveActorVoicePersona(defender),
             });
           }
         }

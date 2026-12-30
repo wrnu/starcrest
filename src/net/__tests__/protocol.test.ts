@@ -763,4 +763,52 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
       type: 'outpost_interact',
     });
   });
+
+  it('STARCREST-144 keeps Protocol v5 binary schema unchanged while parsing additive hello.voicePersona & set_voice_persona', () => {
+    expect(PROTOCOL_VERSION).toBe(5);
+
+    // Valid hello with voicePersona
+    const helloHeavy = parseClientControlMessage(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: 5,
+        callsign: 'Juggernaut',
+        voicePersona: 'heavy_m',
+      })
+    );
+    expect(helloHeavy).toEqual({
+      type: 'hello',
+      protocolVersion: 5,
+      callsign: 'Juggernaut',
+      voicePersona: 'heavy_m',
+    });
+
+    // Backward-compatible hello without voicePersona or with hostile/invalid voicePersona omits field safely
+    const helloInvalid = parseClientControlMessage(
+      JSON.stringify({
+        type: 'hello',
+        protocolVersion: 5,
+        callsign: 'Pilot',
+        voicePersona: '<img src=x onerror=alert(1)>',
+      })
+    );
+    expect(helloInvalid).toEqual({
+      type: 'hello',
+      protocolVersion: 5,
+      callsign: 'Pilot',
+    });
+
+    // set_voice_persona accepts all 4 canonical personas and rejects invalid values
+    for (const p of ['vanguard_f', 'recon_f', 'command_m', 'heavy_m'] as const) {
+      expect(
+        parseClientControlMessage(JSON.stringify({ type: 'set_voice_persona', voicePersona: p }))
+      ).toEqual({ type: 'set_voice_persona', voicePersona: p });
+    }
+    expect(
+      parseClientControlMessage(JSON.stringify({ type: 'set_voice_persona', voicePersona: 'evil_bot' }))
+    ).toBeNull();
+    expect(
+      parseClientControlMessage(JSON.stringify({ type: 'set_voice_persona', voicePersona: 42 }))
+    ).toBeNull();
+  });
 });

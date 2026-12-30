@@ -1,4 +1,5 @@
 import type { SimEvent } from '../game/sim';
+import { sanitizeVoicePersona } from '../game/types';
 import type {
   ArmorClassId,
   BotDifficulty,
@@ -21,6 +22,7 @@ import type {
   VoiceChannelMode,
   VoiceIceServerConfig,
   VoicePeerInfo,
+  VoicePersona,
   VoiceSignalPayload,
   WeaponId,
 } from '../game/types';
@@ -92,6 +94,7 @@ export class NetClient {
   private state: NetConnectionState = 'disconnected';
   private clientId = '';
   private callsign = 'Pilot';
+  private voicePersona: VoicePersona = 'vanguard_f';
   private activeRoomCode = '';
   private manualDisconnect = false;
   private reconnectAttempt = 0;
@@ -211,6 +214,7 @@ export class NetClient {
         type: 'hello',
         protocolVersion: PROTOCOL_VERSION,
         callsign: this.callsign,
+        voicePersona: this.voicePersona,
       });
       return;
     }
@@ -235,6 +239,7 @@ export class NetClient {
             type: 'hello',
             protocolVersion: PROTOCOL_VERSION,
             callsign: this.callsign,
+            voicePersona: this.voicePersona,
           } satisfies ClientControlMessage);
         });
       } catch (err) {
@@ -617,6 +622,19 @@ export class NetClient {
 
   sendSpectateToggle(spectate: boolean): void {
     this.sendControl({ type: 'spectate_toggle', spectate });
+  }
+
+  setVoicePersona(persona: VoicePersona): void {
+    const clean = sanitizeVoicePersona(persona);
+    const changed = this.voicePersona !== clean;
+    this.voicePersona = clean;
+    if (changed && this.transport && this.transport.readyState === 'open' && this.clientId) {
+      this.sendControl({ type: 'set_voice_persona', voicePersona: clean });
+    }
+  }
+
+  getVoicePersona(): VoicePersona {
+    return this.voicePersona;
   }
 
   sendVoiceState(state: {

@@ -73,6 +73,7 @@ interface ClientSession extends RoomClientSocket {
   isAlive: boolean;
   lastPingSentMs: number;
   lastRoomCreateMs: number;
+  lastVoicePersonaMs: number;
   room: MatchRoom | null;
 }
 
@@ -610,6 +611,8 @@ export function createStarcrestServer(
       clientId,
       clientIp,
       callsign: 'Pilot',
+      voicePersona: undefined,
+      lastVoicePersonaMs: 0,
       pingMs: 0,
       isAlive: true,
       lastPingSentMs: 0,
@@ -702,6 +705,12 @@ export function createStarcrestServer(
             return;
           }
           session.callsign = sanitizeCallsign(msg.callsign);
+          if (msg.voicePersona) {
+            session.voicePersona = msg.voicePersona;
+            if (session.room) {
+              session.room.setClientVoicePersona(session.clientId, msg.voicePersona);
+            }
+          }
           session.sendJson({
             type: 'welcome',
             protocolVersion: PROTOCOL_VERSION,
@@ -889,6 +898,18 @@ export function createStarcrestServer(
         case 'map_vote': {
           if (!session.room) return;
           session.room.castMapVote(session.clientId, msg.candidateIndex);
+          break;
+        }
+        case 'set_voice_persona': {
+          const nowMs = Date.now();
+          if (session.lastVoicePersonaMs > 0 && nowMs - session.lastVoicePersonaMs < 500) {
+            break;
+          }
+          session.lastVoicePersonaMs = nowMs;
+          session.voicePersona = msg.voicePersona;
+          if (session.room) {
+            session.room.setClientVoicePersona(session.clientId, msg.voicePersona);
+          }
           break;
         }
         case 'voice_state': {

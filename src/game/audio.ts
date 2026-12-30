@@ -10,12 +10,16 @@ import type {
   Team,
   Vec3,
   VehicleKind,
+  VoicePersona,
   WeaponId,
 } from './types';
 
 export const SPEED_OF_SOUND = 343.3;
 export const ONE_SHOT_POOL_SIZE = 24;
 export const HRTF_DISTANCE_THRESHOLD = 110;
+export const DEATH_SCREAM_MAX_DIST_M = 115;
+export const MAX_CONCURRENT_DEATH_SCREAMS = 4;
+const ZERO_VEC: Vec3 = { x: 0, y: 0, z: 0 };
 
 export type MusicState = 'menu' | 'gameplay' | 'overtime' | 'none';
 
@@ -345,6 +349,9 @@ export class SoundEngine {
   private readonly voicePeerChains = new Set<{ panner: PannerNode; dispose(): void }>();
   private activeVoiceSource: AudioBufferSourceNode | null = null;
   private activeVoiceNodes: AudioNode[] = [];
+  private readonly activeDeathScreams: Array<{ source: AudioBufferSourceNode; nodes: AudioNode[]; startedAt: number }> = [];
+  private activePreviewSource: AudioBufferSourceNode | null = null;
+  private activePreviewNodes: AudioNode[] = [];
   private reverbSend: GainNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturn: GainNode | null = null;
@@ -715,6 +722,20 @@ export class SoundEngine {
     }
   }
 
+  async unlockAsync(): Promise<boolean> {
+    this.unlock();
+    if (!this.ctx) return false;
+    if (this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        // ignore browser autoplay rejection
+      }
+      this.applyBusVolumes();
+    }
+    return this.ctx.state === 'running';
+  }
+
   private initGraph(ctx: AudioContext): void {
     this.bank = buildSoundBank(ctx);
 
@@ -969,8 +990,9 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     const musicAudibleWhilePaused = this.musicState === 'menu' || this.musicStingActive;
     const voiceAudibleWhilePaused = this.voiceChatActive && !this.voiceDeafened;
+    const previewAudibleWhilePaused = this.activePreviewSource !== null;
     const masterSilenced =
-      this.muted || this.hidden || (this.paused && !musicAudibleWhilePaused && !voiceAudibleWhilePaused);
+      this.muted || this.hidden || (this.paused && !musicAudibleWhilePaused && !voiceAudibleWhilePaused && !previewAudibleWhilePaused);
     const masterTarget = masterSilenced ? 0 : clamp(this.settings.masterVolume, 0, 1) * 0.85;
     const gameplayMul = this.paused ? 0 : 1;
     const duckSfx = this.liveVoiceDuckActive ? 0.84 : 1.0;
@@ -1249,7 +1271,8 @@ export class SoundEngine {
     this.applyBusVolumes();
     if (paused) {
       this.stopActiveVoice();
-    this.silenceAllContinuousLoops();
+      this.stopAllDeathScreams();
+      this.silenceAllContinuousLoops();
     }
   }
 
@@ -1258,7 +1281,9 @@ export class SoundEngine {
     this.applyBusVolumes();
     if (hidden) {
       this.stopActiveVoice();
-    this.silenceAllContinuousLoops();
+      this.stopAllDeathScreams();
+      this.stopPreviewVoice();
+      this.silenceAllContinuousLoops();
     }
   }
 
@@ -1482,7 +1507,8 @@ export class SoundEngine {
     playbackRate = 1.0,
     bus: 'ui' | 'sfx' = 'ui',
     jitter = 0.03,
-    reverbSendGain = 0
+    reverbSendGain = 0,
+    delaySec = 0
   ): void {
     if (!this.ctx || !this.bank || this.muted || this.paused || this.hidden) return;
     const buf = this.pickBuffer(key);
@@ -1509,12 +1535,13 @@ export class SoundEngine {
       gWet.connect(this.reverbSend);
     }
 
+    const startAt = now + Math.max(0, delaySec);
     src.onended = () => {
       src.disconnect();
       g.disconnect();
       if (gWet) gWet.disconnect();
     };
-    src.start(now);
+    src.start(startAt);
   }
 
   /** Plays a pooled 3D HRTF spatial one-shot with air absorption, reverb send, and optional speed-of-sound delay. */
@@ -2350,8 +2377,10 @@ export class SoundEngine {
     this.playLocalBuffer('damage_hit', gain, 1.0, 'sfx', 0.05);
   }
 
-  playDeath(): void {
-    this.playLocalBuffer('death_flatline', 0.55, 1.0, 'ui', 0.01);
+  playDeath(delaySec = 0): void {
+    const safeDelay = Number.isFinite(delaySec) && delaySec > 0 ? delaySec : 0;
+    const gain = safeDelay > 0 ? 0.44 : 0.55;
+    this.playLocalBuffer('death_flatline', gain, 1.0, 'ui', 0.01, 0, safeDelay);
   }
 
   playRespawn(): void {
@@ -2537,9 +2566,248 @@ export class SoundEngine {
     src.start(now);
   }
 
+  stopAllDeathScreams(): void {
+    for (let i = 0; i < this.activeDeathScreams.length; i++) {
+      const entry = this.activeDeathScreams[i];
+      try {
+        entry.source.onended = null;
+        entry.source.stop();
+        entry.source.disconnect();
+      } catch {
+        // ignore already-stopped source
+      }
+      this.disconnectVoiceNodes(entry.nodes);
+    }
+    this.activeDeathScreams.length = 0;
+  }
+
+  stopPreviewVoice(): void {
+    const hadPreview = this.activePreviewSource !== null;
+    if (this.activePreviewSource) {
+      try {
+        this.activePreviewSource.onended = null;
+        this.activePreviewSource.stop();
+        this.activePreviewSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activePreviewSource = null;
+    }
+    if (this.activePreviewNodes.length > 0) {
+      this.disconnectVoiceNodes(this.activePreviewNodes);
+      this.activePreviewNodes = [];
+    }
+    if (hadPreview) {
+      this.applyBusVolumes();
+    }
+  }
+
+  getActiveDeathScreamCount(): number {
+    return this.activeDeathScreams.length;
+  }
+
+  playVoicePreviewBuffer(buffer: AudioBuffer, gainScale = 0.9): boolean {
+    if (!this.ctx || !this.masterBus || this.muted || this.hidden) return false;
+    if (this.ctx.state !== 'running') return false;
+    const voiceVol = clamp(this.settings.voiceVolume ?? 0.9, 0, 1);
+    if (voiceVol <= 0.001) return false;
+
+    this.stopPreviewVoice();
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const gainNode = ctx.createGain();
+    gainNode.gain.setValueAtTime(clamp(gainScale, 0.1, 1.2) * voiceVol, now);
+    src.connect(gainNode);
+    gainNode.connect(this.masterBus);
+
+    const nodes: AudioNode[] = [gainNode];
+    this.activePreviewSource = src;
+    this.activePreviewNodes = nodes;
+    this.applyBusVolumes();
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+      this.disconnectVoiceNodes(nodes);
+      if (this.activePreviewSource === src) {
+        this.activePreviewSource = null;
+        this.activePreviewNodes = [];
+        this.applyBusVolumes();
+      }
+    };
+
+    src.start(now);
+    return true;
+  }
+
+  playDeathScreamBuffer(
+    buffer: AudioBuffer,
+    opts: { pos: Vec3; vel?: Vec3; isLocal: boolean; playbackRate?: number }
+  ): boolean {
+    if (!this.ctx || !this.masterBus || !this.sfxBus || this.muted || this.paused || this.hidden) {
+      return false;
+    }
+    if (this.ctx.state !== 'running') return false;
+    const voiceVol = clamp(this.settings.voiceVolume ?? 0.9, 0, 1);
+    if (voiceVol <= 0.001) return false;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    let dist = 0;
+    if (!opts.isLocal) {
+      if (!isFiniteVec3(opts.pos)) return false;
+      dist = Math.hypot(
+        opts.pos.x - this.listenerPos.x,
+        opts.pos.y - this.listenerPos.y,
+        opts.pos.z - this.listenerPos.z
+      );
+      if (!Number.isFinite(dist) || dist > DEATH_SCREAM_MAX_DIST_M) return false;
+    }
+
+    // Enforce polyphony cap by evicting oldest active scream
+    while (this.activeDeathScreams.length >= MAX_CONCURRENT_DEATH_SCREAMS) {
+      const oldest = this.activeDeathScreams.shift();
+      if (oldest) {
+        try {
+          oldest.source.onended = null;
+          oldest.source.stop();
+          oldest.source.disconnect();
+        } catch {
+          // ignore
+        }
+        this.disconnectVoiceNodes(oldest.nodes);
+      }
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const transientNodes: AudioNode[] = [];
+
+    if (opts.isLocal) {
+      const baseRate = opts.playbackRate ?? 1.0;
+      const jitter = 1 + (Math.random() * 2 - 1) * 0.025;
+      src.playbackRate.setValueAtTime(clamp(baseRate * jitter, 0.75, 1.3), now);
+      const gainNode = ctx.createGain();
+      gainNode.gain.setValueAtTime(0.9 * voiceVol, now);
+      src.connect(gainNode);
+      gainNode.connect(this.masterBus);
+      transientNodes.push(gainNode);
+    } else {
+      const vel = opts.vel && isFiniteVec3(opts.vel) ? opts.vel : ZERO_VEC;
+      const doppler = clamp(
+        computeDopplerRate(opts.pos, vel, this.listenerPos, this.listenerVel, 0.75),
+        0.86,
+        1.18
+      );
+      const jitter = 1 + (Math.random() * 2 - 1) * 0.03;
+      const baseRate = opts.playbackRate ?? 1.0;
+      src.playbackRate.setValueAtTime(clamp(baseRate * doppler * jitter, 0.8, 1.25), now);
+
+      const lpf = ctx.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.setValueAtTime(computeAirAbsorptionHz(dist), now);
+
+      const panner = this.createPanner(ctx, 12, DEATH_SCREAM_MAX_DIST_M, 1.05);
+      panner.panningModel =
+        this.settings.spatialMode === 'hrtf' && dist < HRTF_DISTANCE_THRESHOLD
+          ? 'HRTF'
+          : 'equalpower';
+      this.setPannerPosition(panner, opts.pos, now, true);
+
+      const dryGainVal = clamp(1 - (dist / DEATH_SCREAM_MAX_DIST_M) * 0.78, 0.14, 1.0) * 0.92 * voiceVol;
+      const dryGain = ctx.createGain();
+      dryGain.gain.setValueAtTime(dryGainVal, now);
+
+      src.connect(lpf);
+      lpf.connect(panner);
+      panner.connect(dryGain);
+      dryGain.connect(this.sfxBus);
+      transientNodes.push(lpf, panner, dryGain);
+
+      if (this.reverbSend) {
+        const wetAmt = computeReverbSend(dist, false) * 0.65;
+        if (wetAmt > 0.005) {
+          const wetGain = ctx.createGain();
+          wetGain.gain.setValueAtTime(dryGainVal * wetAmt, now);
+          lpf.connect(wetGain);
+          wetGain.connect(this.reverbSend);
+          transientNodes.push(wetGain);
+        }
+      }
+    }
+
+    const record = { source: src, nodes: transientNodes, startedAt: now };
+    this.activeDeathScreams.push(record);
+
+    src.onended = () => {
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+      this.disconnectVoiceNodes(transientNodes);
+      const idx = this.activeDeathScreams.indexOf(record);
+      if (idx >= 0) {
+        this.activeDeathScreams.splice(idx, 1);
+      }
+    };
+
+    src.start(now);
+    return true;
+  }
+
+  /** Procedural formant fallback ONLY if neural death scream MP3 fails to load. */
+  playDeathScreamFallback(
+    persona: VoicePersona,
+    pos: Vec3,
+    isLocal: boolean,
+    allowWhilePaused = false
+  ): boolean {
+    if (!this.ctx || !this.masterBus || !this.sfxBus || this.muted || this.hidden) return false;
+    if (this.paused && !allowWhilePaused) return false;
+    if (this.ctx.state !== 'running') return false;
+    const voiceVol = clamp(this.settings.voiceVolume ?? 0.9, 0, 1);
+    if (voiceVol <= 0.001) return false;
+
+    const ctx = this.ctx;
+    const dur = 0.55;
+    const sr = ctx.sampleRate || 24000;
+    const len = Math.max(1, Math.floor(sr * dur));
+    const buf = ctx.createBuffer(1, len, sr);
+    const ch = buf.getChannelData(0);
+    const baseFreq =
+      persona === 'heavy_m'
+        ? 145
+        : persona === 'command_m'
+          ? 185
+          : persona === 'recon_f'
+            ? 340
+            : 295;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const u = t / dur;
+      const f = baseFreq * (1.18 - 0.42 * u);
+      const env = Math.min(1, t / 0.025) * Math.pow(Math.max(0, 1 - u), 1.35);
+      const grit = (Math.sin(2 * Math.PI * f * t) + 0.45 * Math.sin(2 * Math.PI * f * 2.02 * t) + 0.25 * Math.sin(2 * Math.PI * f * 3.01 * t)) * 0.42;
+      ch[i] = grit * env;
+    }
+    if (allowWhilePaused) {
+      return this.playVoicePreviewBuffer(buf, 0.72);
+    }
+    return this.playDeathScreamBuffer(buf, { pos, isLocal });
+  }
+
   dispose(): void {
     this.loadGen++;
     this.stopActiveVoice();
+    this.stopAllDeathScreams();
+    this.stopPreviewVoice();
     this.silenceAllContinuousLoops();
 
     for (const entry of this.localLoopEntries.values()) {

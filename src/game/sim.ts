@@ -126,7 +126,9 @@ import type {
   VehicleKind,
   WeaponId,
   WorldColliders,
+  VoicePersona,
 } from './types';
+import { sanitizeVoicePersona } from './types';
 import {
   stepActorPack,
   stepElfBeam,
@@ -561,6 +563,7 @@ export class MatchSimulation {
         name: a.name,
         team: a.team,
         isPlayer: a.isPlayer,
+        voicePersona: a.voicePersona,
         armorClass: a.armorClass,
         pack: a.pack,
         loadoutSlots: [...a.loadoutSlots],
@@ -591,6 +594,7 @@ export class MatchSimulation {
     for (const h of humans) {
       const created = this.addHumanPlayer(h.id, h.name, h.team);
       created.isPlayer = h.isPlayer;
+      if (h.voicePersona) created.voicePersona = h.voicePersona;
       applyArmorClassToActor(created, h.armorClass, h.pack, h.loadoutSlots);
     }
     this.pendingEvents = [];
@@ -872,6 +876,13 @@ export class MatchSimulation {
     const bot = createSingleBot(team, slotIndex, existingIds, 0, this.map);
     this.actors.push(bot);
     return bot;
+  }
+
+  setActorVoicePersona(actorId: string, persona: VoicePersona): boolean {
+    const actor = this.actors.find((a) => a.id === actorId);
+    if (!actor) return false;
+    actor.voicePersona = sanitizeVoicePersona(persona);
+    return true;
   }
 
   addHumanPlayer(id: string, name: string, preferredTeam?: Team): ActorState {

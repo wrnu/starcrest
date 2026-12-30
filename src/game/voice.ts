@@ -1,7 +1,18 @@
-import type { SoundEngine } from './audio';
-import type { ActiveCommState, BotRole, MapId, Team, Vec3 } from './types';
+import { DEATH_SCREAM_MAX_DIST_M, type SoundEngine } from './audio';
+import {
+  VOICE_PERSONA_ORDER,
+  isVoicePersona,
+  sanitizeVoicePersona,
+  type ActiveCommState,
+  type ArmorClassId,
+  type BotRole,
+  type MapId,
+  type Team,
+  type Vec3,
+  type VoicePersona,
+} from './types';
 
-export type VoicePersona = 'vanguard_f' | 'command_m' | 'recon_f' | 'heavy_m';
+export { VOICE_PERSONA_ORDER, isVoicePersona, sanitizeVoicePersona, type VoicePersona } from './types';
 
 export type VoiceCategory =
   | 'deploy'
@@ -15,7 +26,18 @@ export type VoiceCategory =
   | 'carrier_down'
   | 'skyshot'
   | 'repair_gen'
-  | 'quick_comms';
+  | 'quick_comms'
+  | 'death_scream';
+
+export const VOICE_PERSONA_META: Record<
+  VoicePersona,
+  { label: string; shortLabel: string; gender: 'female' | 'male' }
+> = {
+  vanguard_f: { label: 'Vanguard (Female 1)', shortLabel: 'VANGUARD F', gender: 'female' },
+  recon_f: { label: 'Recon (Female 2)', shortLabel: 'RECON F', gender: 'female' },
+  command_m: { label: 'Command (Male 1)', shortLabel: 'COMMAND M', gender: 'male' },
+  heavy_m: { label: 'Heavy (Male 2)', shortLabel: 'HEAVY M', gender: 'male' },
+};
 
 export interface VoiceManifestEntry {
   id: string;
@@ -43,6 +65,15 @@ export interface VoiceRequest {
   pos: Vec3;
   isPlayer?: boolean;
   preferredLineId?: string;
+  voicePersona?: VoicePersona;
+}
+
+export interface DeathScreamRequest {
+  actorId: string;
+  persona: VoicePersona;
+  pos: Vec3;
+  vel?: Vec3;
+  isLocal: boolean;
 }
 
 export interface ActiveVoicePlayback {
@@ -61,12 +92,19 @@ export interface VoiceLoadedStats {
   decodedCount: number;
   quickCommsDecoded: number;
   quickCommsTotal: number;
+  deathScreamsDecoded: number;
+  deathScreamsTotal: number;
+  lastDeathScreamId: string | null;
+  lastDeathScreamPersona: VoicePersona | null;
+  deathScreamCount: number;
 }
 
 export const GLOBAL_VOICE_COOLDOWN_SEC = 9.0;
 export const CRITICAL_VOICE_COOLDOWN_SEC = 2.5;
 export const ACTOR_VOICE_COOLDOWN_SEC = 22.0;
 export const SPATIAL_VOICE_RANGE_M = 85;
+export const DEATH_SCREAM_DEDUPE_SEC = 0.25;
+export const DEATH_SCREAM_MAX_DECODE_STALE_MS = 250;
 
 export const CATEGORY_COOLDOWN_SEC: Record<VoiceCategory, number> = {
   deploy: 60.0,
@@ -81,6 +119,7 @@ export const CATEGORY_COOLDOWN_SEC: Record<VoiceCategory, number> = {
   skyshot: 8.0,
   repair_gen: 25.0,
   quick_comms: 0.0,
+  death_scream: 0.0,
 };
 
 const PERSONA_BY_NAME: Record<string, VoicePersona> = {
@@ -100,6 +139,7 @@ const PERSONA_BY_NAME: Record<string, VoicePersona> = {
 
 const CATEGORY_PRIORITY: Record<VoiceCategory, number> = {
   quick_comms: 0,
+  death_scream: 0,
   flag_capture: 0,
   flag_grab: 0,
   gen_down: 0,
@@ -113,7 +153,24 @@ const CATEGORY_PRIORITY: Record<VoiceCategory, number> = {
   deploy: 2,
 };
 
-// Built-in contextual fallback lines (meaningful situational callouts only)
+const QUICK_COMMS_FALLBACK_SCRIPTS: ReadonlyArray<readonly [string, string, number]> = [
+  ['01', 'Scrap!', 0.9],
+  ['02', 'I have the flag—cover me!', 1.8],
+  ['03', 'Defend our flag!', 1.3],
+  ['04', 'Thanks—owe you one!', 1.4],
+  ['05', 'Attack their base!', 1.3],
+  ['06', 'Need cover, coming in hot!', 1.7],
+  ['07', 'Repair our generator!', 1.5],
+  ['08', 'Flag is loose—grab it!', 1.415],
+];
+
+const DEATH_SCREAM_FALLBACK_SCRIPTS: ReadonlyArray<readonly [string, string, number]> = [
+  ['01', 'Aaaargh!', 0.72],
+  ['02', 'Nooo—aaagh!', 0.95],
+  ['03', 'Uuuurgh! Aah!', 0.7],
+];
+
+// Built-in contextual fallback lines (meaningful situational callouts + per-persona quick_comms + death_screams)
 const FALLBACK_LINES: VoiceManifestEntry[] = [
   { id: 'deploy_01', persona: 'vanguard_f', category: 'deploy', text: 'Drop-jets hot! Mistfall Valley is ours.', file: 'audio/voices/deploy_01.mp3', durationSec: 2.2 },
   { id: 'flag_grab_01', persona: 'vanguard_f', category: 'flag_grab', text: "I've got their flag! Escort me home!", file: 'audio/voices/flag_grab_01.mp3', durationSec: 2.1 },
@@ -136,19 +193,56 @@ const FALLBACK_LINES: VoiceManifestEntry[] = [
   { id: 'skyshot_01', persona: 'vanguard_f', category: 'skyshot', text: 'Mid-air direct! Skyshot confirmed!', file: 'audio/voices/skyshot_01.mp3', durationSec: 2.1 },
   { id: 'repair_gen_01', persona: 'command_m', category: 'repair_gen', text: 'Moving to repair our generator—cover me!', file: 'audio/voices/repair_gen_01.mp3', durationSec: 2.1 },
   { id: 'repair_gen_02', persona: 'vanguard_f', category: 'repair_gen', text: 'Patching up base power now!', file: 'audio/voices/repair_gen_02.mp3', durationSec: 1.7 },
-  { id: 'quick_comms_01', persona: 'vanguard_f', category: 'quick_comms', text: 'Scrap!', file: 'audio/voices/quick_comms_01.mp3', durationSec: 0.9 },
-  { id: 'quick_comms_02', persona: 'vanguard_f', category: 'quick_comms', text: 'I have the flag—cover me!', file: 'audio/voices/quick_comms_02.mp3', durationSec: 1.8 },
-  { id: 'quick_comms_03', persona: 'vanguard_f', category: 'quick_comms', text: 'Defend our flag!', file: 'audio/voices/quick_comms_03.mp3', durationSec: 1.3 },
-  { id: 'quick_comms_04', persona: 'vanguard_f', category: 'quick_comms', text: 'Thanks—owe you one!', file: 'audio/voices/quick_comms_04.mp3', durationSec: 1.4 },
-  { id: 'quick_comms_05', persona: 'vanguard_f', category: 'quick_comms', text: 'Attack their base!', file: 'audio/voices/quick_comms_05.mp3', durationSec: 1.3 },
-  { id: 'quick_comms_06', persona: 'vanguard_f', category: 'quick_comms', text: 'Need cover, coming in hot!', file: 'audio/voices/quick_comms_06.mp3', durationSec: 1.7 },
-  { id: 'quick_comms_07', persona: 'vanguard_f', category: 'quick_comms', text: 'Repair our generator!', file: 'audio/voices/quick_comms_07.mp3', durationSec: 1.5 },
-  { id: 'quick_comms_08', persona: 'vanguard_f', category: 'quick_comms', text: 'Flag is loose—grab it!', file: 'audio/voices/quick_comms_08.mp3', durationSec: 1.415 },
+  ...QUICK_COMMS_FALLBACK_SCRIPTS.map(([num, text, durationSec]) => ({
+    id: `quick_comms_${num}`,
+    persona: 'vanguard_f' as VoicePersona,
+    category: 'quick_comms' as VoiceCategory,
+    text,
+    file: `audio/voices/quick_comms_${num}.mp3`,
+    durationSec,
+  })),
+  ...(['recon_f', 'command_m', 'heavy_m'] as const).flatMap((persona) =>
+    QUICK_COMMS_FALLBACK_SCRIPTS.map(([num, text, durationSec]) => ({
+      id: `quick_comms_${persona}_${num}`,
+      persona,
+      category: 'quick_comms' as VoiceCategory,
+      text,
+      file: `audio/voices/quick_comms_${persona}_${num}.mp3`,
+      durationSec,
+    }))
+  ),
+  ...VOICE_PERSONA_ORDER.flatMap((persona) =>
+    DEATH_SCREAM_FALLBACK_SCRIPTS.map(([num, text, durationSec]) => ({
+      id: `death_scream_${persona}_${num}`,
+      persona,
+      category: 'death_scream' as VoiceCategory,
+      text,
+      file: `audio/voices/death_scream_${persona}_${num}.mp3`,
+      durationSec,
+    }))
+  ),
 ];
 
 export function resolveVoicePersona(actorName: string): VoicePersona {
   const key = actorName.trim().toLowerCase();
   return PERSONA_BY_NAME[key] ?? 'vanguard_f';
+}
+
+export function resolveActorVoicePersona(
+  actor?: { name?: string; voicePersona?: VoicePersona; armorClass?: ArmorClassId } | null
+): VoicePersona {
+  if (!actor) return 'vanguard_f';
+  if (isVoicePersona(actor.voicePersona)) {
+    return actor.voicePersona;
+  }
+  if (typeof actor.name === 'string' && actor.name.trim().length > 0) {
+    const key = actor.name.trim().toLowerCase();
+    const mapped = PERSONA_BY_NAME[key];
+    if (mapped) return mapped;
+  }
+  if (actor.armorClass === 'heavy') return 'heavy_m';
+  if (actor.armorClass === 'light') return 'recon_f';
+  return 'vanguard_f';
 }
 
 export function computeVoiceEnvelope(elapsedSec: number, durationSec: number, seed = 1): number {
@@ -174,7 +268,7 @@ export function computeVoiceEnvelope(elapsedSec: number, durationSec: number, se
  * - Strictly friendly-team radio only (enemy bots never leak onto player radio)
  * - 9.0s global bot cooldown, 22.0s per-bot cooldown, per-category cooldowns
  * - Priority-0 critical objective interrupts respect >= 2.5s spacing
- * - Player [V] quick-comms always play immediately
+ * - Player [V] quick-comms always play immediately (persona-matched)
  */
 export class VoiceDirector {
   private lines: VoiceManifestEntry[];
@@ -213,6 +307,10 @@ export class VoiceDirector {
     return this.lines;
   }
 
+  getNow(): number {
+    return this.now;
+  }
+
   reset(): void {
     this.active = null;
     this.now = 0;
@@ -239,8 +337,19 @@ export class VoiceDirector {
     preferredLineId?: string
   ): VoiceManifestEntry | null {
     if (preferredLineId) {
+      const qcMatch = /^quick_comms_(\d{2})$/.exec(preferredLineId);
+      if (qcMatch && persona !== 'vanguard_f') {
+        const personaQcId = `quick_comms_${persona}_${qcMatch[1]}`;
+        const personaExact = this.lines.find((l) => l.id === personaQcId);
+        if (personaExact) return personaExact;
+      }
       const exact = this.lines.find((l) => l.id === preferredLineId);
       if (exact) return exact;
+      if (qcMatch && persona !== 'vanguard_f') {
+        const personaQcId = `quick_comms_${persona}_${qcMatch[1]}`;
+        const personaFallback = FALLBACK_LINES.find((l) => l.id === personaQcId);
+        if (personaFallback) return personaFallback;
+      }
       const fallbackExact = FALLBACK_LINES.find((l) => l.id === preferredLineId);
       if (fallbackExact) return fallbackExact;
     }
@@ -251,8 +360,13 @@ export class VoiceDirector {
       }
       return arr;
     };
-    const exactPersona = filterMapAppropriate(this.lines.filter((l) => l.category === category && l.persona === persona));
-    let pool = exactPersona.length > 0 ? exactPersona : filterMapAppropriate(this.lines.filter((l) => l.category === category));
+    const exactPersona = filterMapAppropriate(
+      this.lines.filter((l) => l.category === category && l.persona === persona)
+    );
+    let pool =
+      exactPersona.length > 0
+        ? exactPersona
+        : filterMapAppropriate(this.lines.filter((l) => l.category === category));
     if (pool.length === 0) {
       pool = FALLBACK_LINES.filter((l) => l.category === category);
     }
@@ -295,7 +409,9 @@ export class VoiceDirector {
       }
     }
 
-    const persona = resolveVoicePersona(req.actorName);
+    const persona = isVoicePersona(req.voicePersona)
+      ? req.voicePersona
+      : resolveVoicePersona(req.actorName);
     const entry = this.pickLine(req.category, persona, req.preferredLineId);
     if (!entry) return null;
 
@@ -356,6 +472,12 @@ export class VoiceCommsEngine {
   private readonly pendingLoads = new Set<string>();
   private readonly pendingFetchPromises = new Map<string, Promise<ArrayBuffer | null>>();
   private readonly pendingDecodePromises = new Map<string, Promise<AudioBuffer | null>>();
+  private readonly lastDeathScreamAt = new Map<string, number>();
+  private readonly deathScreamRr = new Map<VoicePersona, number>();
+  private screamClockSec = 0;
+  private lastDeathScreamId: string | null = null;
+  private lastDeathScreamPersona: VoicePersona | null = null;
+  private deathScreamCount = 0;
   private manifestLoaded = false;
   private manifestLoading = false;
   private decodeRequested = false;
@@ -386,6 +508,7 @@ export class VoiceCommsEngine {
           this.manifestLoaded = true;
           for (const line of data.lines) {
             if (
+              line.category === 'death_scream' ||
               line.category === 'quick_comms' ||
               line.category === 'deploy' ||
               line.category === 'flag_grab' ||
@@ -456,15 +579,14 @@ export class VoiceCommsEngine {
       this.prefetch();
     }
     const lines = this.director.getLines();
-    // Prioritize decoding all quick_comms lines first so [V] commands speak immediately
+    // Tier-1 priority: decode death_scream & quick_comms first for immediate impact/VGS response
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].category === 'quick_comms') {
+      if (lines[i].category === 'death_scream' || lines[i].category === 'quick_comms') {
         void this.loadAndDecodeEntry(lines[i]);
       }
     }
-    // Decode any prefetched rawBuffers (e.g. deploy, flag_grab, gen_down) and the rest of the manifest
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].category !== 'quick_comms') {
+      if (lines[i].category !== 'death_scream' && lines[i].category !== 'quick_comms') {
         void this.loadAndDecodeEntry(lines[i]);
       }
     }
@@ -522,6 +644,133 @@ export class VoiceCommsEngine {
     return promise;
   }
 
+  private pickDeathScreamEntry(persona: VoicePersona): VoiceManifestEntry | null {
+    const lines = this.director.getLines();
+    let pool = lines.filter((l) => l.category === 'death_scream' && l.persona === persona);
+    if (pool.length === 0) {
+      pool = FALLBACK_LINES.filter((l) => l.category === 'death_scream' && l.persona === persona);
+    }
+    if (pool.length === 0) {
+      pool = FALLBACK_LINES.filter((l) => l.category === 'death_scream');
+    }
+    if (pool.length === 0) return null;
+    const idx = this.deathScreamRr.get(persona) ?? 0;
+    this.deathScreamRr.set(persona, (idx + 1) % pool.length);
+    return pool[idx % pool.length];
+  }
+
+  /**
+   * Dedicated polyphonic 1P + 3D spatial Tribes-style death scream trigger (STARCREST-142).
+   * Bypasses VoiceDirector radio cooldowns and friendly-only filters so every local, ally,
+   * and enemy death within 115m delivers an immediate persona-matched vocal cry.
+   */
+  triggerDeathScream(req: DeathScreamRequest, listenerPos: Vec3): VoiceManifestEntry | null {
+    const actorKey = req.actorId || (req.isLocal ? '__local__' : '__unknown__');
+    const lastAt = this.lastDeathScreamAt.get(actorKey);
+    if (lastAt !== undefined && this.screamClockSec - lastAt < DEATH_SCREAM_DEDUPE_SEC) {
+      return null;
+    }
+
+    if (!req.isLocal) {
+      if (
+        !Number.isFinite(req.pos.x) ||
+        !Number.isFinite(req.pos.y) ||
+        !Number.isFinite(req.pos.z)
+      ) {
+        return null;
+      }
+      const dist = Math.hypot(
+        req.pos.x - listenerPos.x,
+        req.pos.y - listenerPos.y,
+        req.pos.z - listenerPos.z
+      );
+      if (!Number.isFinite(dist) || dist > DEATH_SCREAM_MAX_DIST_M) {
+        return null;
+      }
+    }
+
+    const persona = sanitizeVoicePersona(req.persona);
+    const entry = this.pickDeathScreamEntry(persona);
+    if (!entry) return null;
+
+    this.lastDeathScreamAt.set(actorKey, this.screamClockSec);
+    this.lastDeathScreamId = entry.id;
+    this.lastDeathScreamPersona = persona;
+    this.deathScreamCount++;
+    this.ensureLoaded();
+
+    const playOpts = {
+      pos: { x: req.pos.x, y: req.pos.y, z: req.pos.z },
+      vel: req.vel ? { x: req.vel.x, y: req.vel.y, z: req.vel.z } : undefined,
+      isLocal: req.isLocal,
+    };
+
+    const buf = this.buffers.get(entry.id);
+    if (buf) {
+      this.sound.playDeathScreamBuffer(buf, playOpts);
+    } else {
+      const triggeredAtMs = Date.now();
+      this.loadAndDecodeEntry(entry).then(
+        (decoded) => {
+          if (Date.now() - triggeredAtMs > DEATH_SCREAM_MAX_DECODE_STALE_MS) {
+            return;
+          }
+          if (decoded) {
+            this.sound.playDeathScreamBuffer(decoded, playOpts);
+          } else {
+            this.sound.playDeathScreamFallback(persona, playOpts.pos, playOpts.isLocal);
+          }
+        },
+        () => {
+          if (Date.now() - triggeredAtMs <= DEATH_SCREAM_MAX_DECODE_STALE_MS) {
+            this.sound.playDeathScreamFallback(persona, playOpts.pos, playOpts.isLocal);
+          }
+        }
+      );
+    }
+
+    return entry;
+  }
+
+  /**
+   * Auditions either the persona's `"Scrap!"` VGS callout or a matching death scream
+   * cleanly from the Lobby or Pause screen (even while gameplay is paused).
+   */
+  async previewPersona(
+    personaInput: VoicePersona,
+    kind: 'callout' | 'scream' = 'callout'
+  ): Promise<boolean> {
+    const persona = sanitizeVoicePersona(personaInput);
+    if (typeof this.sound.unlockAsync === 'function') {
+      await this.sound.unlockAsync();
+    } else if (typeof this.sound.unlock === 'function') {
+      this.sound.unlock();
+    }
+    this.ensureLoaded();
+
+    let entry: VoiceManifestEntry | null = null;
+    if (kind === 'scream') {
+      entry = this.pickDeathScreamEntry(persona);
+    } else {
+      const targetId = persona === 'vanguard_f' ? 'quick_comms_01' : `quick_comms_${persona}_01`;
+      entry =
+        this.director.getLines().find((l) => l.id === targetId) ??
+        FALLBACK_LINES.find((l) => l.id === targetId) ??
+        FALLBACK_LINES.find((l) => l.id === 'quick_comms_01') ??
+        null;
+    }
+    if (!entry) return false;
+
+    const decoded = this.buffers.get(entry.id) ?? (await this.loadAndDecodeEntry(entry));
+    if (decoded) {
+      return this.sound.playVoicePreviewBuffer(decoded, kind === 'scream' ? 0.92 : 0.88);
+    }
+    if (kind === 'scream') {
+      return this.sound.playDeathScreamFallback(persona, { x: 0, y: 0, z: 0 }, true, true);
+    }
+    return false;
+  }
+
   trigger(req: VoiceRequest, listenerPos: Vec3): ActiveVoicePlayback | null {
     this.ensureLoaded();
     const playback = this.director.request(req);
@@ -574,11 +823,18 @@ export class VoiceCommsEngine {
     const lines = this.director.getLines();
     let quickCommsTotal = 0;
     let quickCommsDecoded = 0;
+    let deathScreamsTotal = 0;
+    let deathScreamsDecoded = 0;
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].category === 'quick_comms') {
         quickCommsTotal++;
         if (this.buffers.has(lines[i].id)) {
           quickCommsDecoded++;
+        }
+      } else if (lines[i].category === 'death_scream') {
+        deathScreamsTotal++;
+        if (this.buffers.has(lines[i].id)) {
+          deathScreamsDecoded++;
         }
       }
     }
@@ -586,16 +842,30 @@ export class VoiceCommsEngine {
       decodedCount: this.buffers.size,
       quickCommsDecoded,
       quickCommsTotal,
+      deathScreamsDecoded,
+      deathScreamsTotal,
+      lastDeathScreamId: this.lastDeathScreamId,
+      lastDeathScreamPersona: this.lastDeathScreamPersona,
+      deathScreamCount: this.deathScreamCount,
     };
   }
 
   step(dt: number): void {
+    if (dt > 0) {
+      this.screamClockSec += dt;
+    }
     this.director.step(dt);
   }
 
   reset(): void {
     this.director.reset();
+    this.screamClockSec = 0;
+    this.lastDeathScreamId = null;
+    this.lastDeathScreamPersona = null;
+    this.deathScreamCount = 0;
+    this.lastDeathScreamAt.clear();
     this.sound.stopActiveVoice();
+    this.sound.stopAllDeathScreams();
   }
 
   getActorVoicePulse(actorId: string): number {
@@ -608,9 +878,12 @@ export class VoiceCommsEngine {
 
   dispose(): void {
     this.sound.stopActiveVoice();
+    this.sound.stopAllDeathScreams();
+    this.sound.stopPreviewVoice();
     this.buffers.clear();
     this.rawBuffers.clear();
     this.pendingLoads.clear();
     this.pendingDecodePromises.clear();
+    this.lastDeathScreamAt.clear();
   }
 }

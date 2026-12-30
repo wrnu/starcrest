@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEATH_SCREAM_MAX_DIST_M,
+  MAX_CONCURRENT_DEATH_SCREAMS,
   SoundEngine,
   computeAirAbsorptionHz,
   computeDopplerRate,
@@ -983,6 +985,276 @@ describe('Starcrest v8 Neural SFX Pack, Loop Sanitizer & Runtime Hot-Swap (STARC
         engine.playMissileLockWarn();
       }).not.toThrow();
 
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+});
+
+
+describe('STARCREST-144 Polyphonic 1P & 3D Spatial Death Scream Audio Path', () => {
+  function createDeathScreamMockCtx(initialState: 'running' | 'suspended' = 'running') {
+    const connections: Array<{ from: string; to: string }> = [];
+    const createdSources: Array<{
+      _id: string;
+      buffer: AudioBuffer | null;
+      playbackRate: { value: number; setValueAtTime: (v: number) => void };
+      onended: (() => void) | null;
+      startedAt: number | null;
+      stopped: boolean;
+      disconnected: boolean;
+      start: (when?: number) => void;
+      stop: () => void;
+      connect: (dest: { _id?: string }) => unknown;
+      disconnect: () => void;
+    }> = [];
+    const createdPanners: Array<{
+      _id: string;
+      panningModel: string;
+      maxDistance: number;
+    }> = [];
+    let nodeId = 0;
+    const makeParam = (init = 0) => ({
+      value: init,
+      setValueAtTime(v: number) {
+        this.value = v;
+      },
+      setTargetAtTime(v: number) {
+        this.value = v;
+      },
+      cancelScheduledValues() {
+        return this;
+      },
+    });
+    const makeNode = (kind: string) => {
+      const id = `${kind}_${++nodeId}`;
+      return {
+        _id: id,
+        _kind: kind,
+        connect(dest: { _id?: string }) {
+          connections.push({ from: id, to: dest?._id ?? 'unknown' });
+          return dest;
+        },
+        disconnect() {},
+      };
+    };
+
+    const ctx = {
+      sampleRate: 44100,
+      currentTime: 2.0,
+      state: initialState,
+      destination: makeNode('destination'),
+      listener: {
+        positionX: makeParam(),
+        positionY: makeParam(),
+        positionZ: makeParam(),
+        forwardX: makeParam(),
+        forwardY: makeParam(),
+        forwardZ: makeParam(-1),
+        upX: makeParam(),
+        upY: makeParam(1),
+        upZ: makeParam(),
+      },
+      resume: vi.fn(async () => {
+        ctx.state = 'running';
+      }),
+      close: async () => {},
+      createBuffer(ch: number, len: number, sr: number) {
+        const channels = Array.from({ length: ch }, () => new Float32Array(len));
+        return {
+          numberOfChannels: ch,
+          length: len,
+          sampleRate: sr,
+          duration: len / sr,
+          getChannelData: (i: number) => channels[i],
+        };
+      },
+      createGain() {
+        return { ...makeNode('gain'), gain: makeParam(1) };
+      },
+      createBiquadFilter() {
+        return { ...makeNode('filter'), type: 'lowpass', frequency: makeParam(1000), Q: makeParam(1) };
+      },
+      createConvolver() {
+        return { ...makeNode('convolver'), buffer: null, normalize: true };
+      },
+      createDynamicsCompressor() {
+        return {
+          ...makeNode('compressor'),
+          threshold: makeParam(-12),
+          knee: makeParam(12),
+          ratio: makeParam(4),
+          attack: makeParam(0.01),
+          release: makeParam(0.1),
+        };
+      },
+      createPanner() {
+        const node = {
+          ...makeNode('panner'),
+          panningModel: 'HRTF',
+          distanceModel: 'inverse',
+          refDistance: 8,
+          maxDistance: 220,
+          rolloffFactor: 1,
+          positionX: makeParam(),
+          positionY: makeParam(),
+          positionZ: makeParam(),
+        };
+        createdPanners.push(node);
+        return node;
+      },
+      createBufferSource() {
+        const id = `source_${++nodeId}`;
+        const src = {
+          _id: id,
+          buffer: null as AudioBuffer | null,
+          loop: false,
+          playbackRate: makeParam(1),
+          onended: null as (() => void) | null,
+          startedAt: null as number | null,
+          stopped: false,
+          disconnected: false,
+          connect(dest: { _id?: string }) {
+            connections.push({ from: id, to: dest?._id ?? 'unknown' });
+            return dest;
+          },
+          disconnect() {
+            src.disconnected = true;
+          },
+          start(when = 0) {
+            src.startedAt = when;
+          },
+          stop() {
+            src.stopped = true;
+          },
+        };
+        createdSources.push(src);
+        return src;
+      },
+    };
+    return { ctx, connections, createdSources, createdPanners };
+  }
+
+  it('plays 1P & 3D spatial death screams, enforces 115m cull, 4-voice polyphony cap, voiceVolume & WebRTC deafen immunity', async () => {
+    const { ctx, createdSources, createdPanners } = createDeathScreamMockCtx();
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+
+    try {
+      const engine = new SoundEngine();
+      await engine.unlockAsync();
+      engine.setPaused(false);
+      engine.updateListener({ x: 0, y: 10, z: 0 }, { x: 0, y: 0, z: -1 }, { x: 0, y: 1, z: 0 }, { x: 0, y: 0, z: 0 });
+
+      const dummyBuf = ctx.createBuffer(1, 4096, 44100) as unknown as AudioBuffer;
+
+      // 1. WebRTC voiceDeafened does NOT silence in-world death screams
+      engine.setVoiceDeafened(true);
+      expect(
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: 0, y: 10, z: 0 },
+          isLocal: true,
+        })
+      ).toBe(true);
+      expect(engine.getActiveDeathScreamCount()).toBe(1);
+
+      // 2. voiceVolume === 0 silences death screams cleanly
+      engine.setSettings({ voiceVolume: 0 });
+      expect(
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: 0, y: 10, z: 0 },
+          isLocal: true,
+        })
+      ).toBe(false);
+      engine.setSettings({ voiceVolume: 0.9 });
+
+      // 3. Remote > 115m and non-finite positions are culled cleanly
+      expect(
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: DEATH_SCREAM_MAX_DIST_M + 1, y: 10, z: 0 },
+          isLocal: false,
+        })
+      ).toBe(false);
+      expect(
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: Number.NaN, y: 10, z: 0 },
+          isLocal: false,
+        })
+      ).toBe(false);
+
+      // 4. Remote within 110m uses HRTF + velocity-clamped Doppler; 112m uses equalpower
+      const beforePanners = createdPanners.length;
+      expect(
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: 0, y: 10, z: 30 },
+          vel: { x: 0, y: 0, z: -200 },
+          isLocal: false,
+        })
+      ).toBe(true);
+      const nearPanner = createdPanners[beforePanners];
+      expect(nearPanner.panningModel).toBe('HRTF');
+      expect(nearPanner.maxDistance).toBe(DEATH_SCREAM_MAX_DIST_M);
+      const nearSrc = createdSources[createdSources.length - 1];
+      expect(nearSrc.playbackRate.value).toBeGreaterThanOrEqual(0.8);
+      expect(nearSrc.playbackRate.value).toBeLessThanOrEqual(1.25);
+
+      expect(
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: 0, y: 10, z: 112 },
+          isLocal: false,
+        })
+      ).toBe(true);
+      expect(createdPanners[createdPanners.length - 1].panningModel).toBe('equalpower');
+
+      // 5. Polyphony cap evicts oldest active scream once > MAX_CONCURRENT_DEATH_SCREAMS (4)
+      for (let i = 0; i < 4; i++) {
+        engine.playDeathScreamBuffer(dummyBuf, {
+          pos: { x: 10 + i, y: 10, z: 0 },
+          isLocal: false,
+        });
+      }
+      expect(engine.getActiveDeathScreamCount()).toBe(MAX_CONCURRENT_DEATH_SCREAMS);
+
+      // 6. Pause tears down all active death screams cleanly
+      engine.setPaused(true);
+      expect(engine.getActiveDeathScreamCount()).toBe(0);
+
+      // 7. playVoicePreviewBuffer plays even while paused and restores master silence on end
+      const intern = engine as unknown as {
+        masterBus: { gain: { value: number } };
+        activePreviewSource: { onended: (() => void) | null } | null;
+      };
+      expect(engine.playVoicePreviewBuffer(dummyBuf, 0.9)).toBe(true);
+      expect(intern.masterBus.gain.value).toBeGreaterThan(0);
+      intern.activePreviewSource?.onended?.();
+      expect(intern.masterBus.gain.value).toBe(0);
+
+      // 8. playDeath(0.22) schedules delayed flatline at ctx.currentTime + 0.22
+      engine.setPaused(false);
+      const prevCount = createdSources.length;
+      engine.playDeath(0.22);
+      expect(createdSources.length).toBe(prevCount + 1);
+      expect(createdSources[createdSources.length - 1].startedAt).toBeCloseTo(2.22, 4);
+
+      engine.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+
+  it('unlockAsync() awaits suspended AudioContext.resume() cleanly for first-click previews', async () => {
+    const { ctx } = createDeathScreamMockCtx('suspended');
+    const g = globalThis as unknown as { window?: { AudioContext?: unknown } };
+    const prevWindow = g.window;
+    g.window = { AudioContext: function MockAudioContext() { return ctx; } };
+
+    try {
+      const engine = new SoundEngine();
+      const running = await engine.unlockAsync();
+      expect(ctx.resume).toHaveBeenCalledTimes(1);
+      expect(running).toBe(true);
       engine.dispose();
     } finally {
       g.window = prevWindow;

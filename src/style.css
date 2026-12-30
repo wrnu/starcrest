@@ -4955,3 +4955,52 @@ body.touch-controls-active .hud-voice-speakers {
   color: #7effb9 !important;
   box-shadow: 0 0 14px rgba(69, 255, 154, 0.45);
 }
+
+/* Starcrest v18.5 — Trooper Voice Persona & Death Scream Preview Row (STARCREST-143) */
+.voice-persona-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid rgba(82, 229, 255, 0.18);
+  border-radius: 6px;
+  background: rgba(7, 20, 32, 0.52);
+  text-align: left;
+}
+
+.voice-persona-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 220px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #b6ded0;
+}
+
+.voice-persona-label span {
+  white-space: nowrap;
+  letter-spacing: 0.04em;
+}
+
+.voice-persona-label select {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.voice-persona-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.voice-persona-actions .mini-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}

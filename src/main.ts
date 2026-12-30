@@ -38,14 +38,17 @@ import type {
   VoiceChannelMode,
   VoiceInputMode,
   VoiceMicState,
+  VoicePersona,
   VoiceSettings,
 } from './game/types';
+import { sanitizeVoicePersona } from './game/types';
 import { GameWorld } from './game/world';
 import { NetClient } from './net/client';
 import { loadStoredVoiceSettings, saveVoiceSettings, sanitizeVoiceSettings } from './net/voiceChat';
 import { sanitizeCallsign, sanitizeRoomCode, sanitizeRoomName } from './net/protocol';
 
 const AUDIO_STORAGE_KEY = 'starcrest_audio_v1';
+const VOICE_PERSONA_STORAGE_KEY = 'starcrest_voice_persona_v1';
 const CALLSIGN_STORAGE_KEY = 'starcrest_callsign_v1';
 const LEAD_INDICATOR_STORAGE_KEY = 'starcrest_lead_indicator';
 const CONTROLS_STORAGE_KEY = 'starcrest_controls_v1';
@@ -266,6 +269,12 @@ const startVoice = document.getElementById('start-voice') as HTMLInputElement | 
 const pauseVoice = document.getElementById('pause-voice') as HTMLInputElement | null;
 const startVoiceVal = document.getElementById('start-voice-val') as HTMLElement | null;
 const pauseVoiceVal = document.getElementById('pause-voice-val') as HTMLElement | null;
+const startVoicePersona = document.getElementById('start-voice-persona') as HTMLSelectElement | null;
+const pauseVoicePersona = document.getElementById('pause-voice-persona') as HTMLSelectElement | null;
+const startVoicePreviewBtn = document.getElementById('start-voice-preview') as HTMLButtonElement | null;
+const pauseVoicePreviewBtn = document.getElementById('pause-voice-preview') as HTMLButtonElement | null;
+const startScreamPreviewBtn = document.getElementById('start-scream-preview') as HTMLButtonElement | null;
+const pauseScreamPreviewBtn = document.getElementById('pause-scream-preview') as HTMLButtonElement | null;
 
 // Live Voice Comms DOM refs (STARCREST-133)
 const mpVoiceEnabled = document.getElementById('mp-voice-enabled') as HTMLInputElement | null;
@@ -316,6 +325,22 @@ const startRumbleVal = document.getElementById('start-rumble-val') as HTMLElemen
 const pauseRumbleVal = document.getElementById('pause-rumble-val') as HTMLElement;
 const startGamepadStatus = document.getElementById('start-gamepad-status') as HTMLElement;
 const pauseGamepadStatus = document.getElementById('pause-gamepad-status') as HTMLElement;
+
+function loadStoredVoicePersona(): VoicePersona {
+  try {
+    return sanitizeVoicePersona(window.localStorage.getItem(VOICE_PERSONA_STORAGE_KEY));
+  } catch {
+    return 'vanguard_f';
+  }
+}
+
+function saveVoicePersona(persona: VoicePersona): void {
+  try {
+    window.localStorage.setItem(VOICE_PERSONA_STORAGE_KEY, sanitizeVoicePersona(persona));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadStoredAudioSettings(): AudioSettings {
   try {
@@ -705,6 +730,7 @@ async function launchMultiplayerAction(
     if (!netClient) {
       netClient = new NetClient();
     }
+    netClient.setVoicePersona(currentVoicePersona);
     await netClient.connect(callsign);
     const joined = await action();
 
@@ -851,6 +877,19 @@ function syncAudio(partial: Partial<AudioSettings>, persist = true): void {
   if (persist) saveAudioSettings(currentAudio);
   engine?.setAudioSettings(currentAudio);
 }
+
+let currentVoicePersona: VoicePersona = loadStoredVoicePersona();
+
+function syncVoicePersona(next: VoicePersona, persist = true): void {
+  currentVoicePersona = sanitizeVoicePersona(next);
+  if (startVoicePersona) startVoicePersona.value = currentVoicePersona;
+  if (pauseVoicePersona) pauseVoicePersona.value = currentVoicePersona;
+  if (persist) saveVoicePersona(currentVoicePersona);
+  engine?.setVoicePersona(currentVoicePersona);
+  netClient?.setVoicePersona(currentVoicePersona);
+}
+
+syncVoicePersona(currentVoicePersona, false);
 
 let currentVoiceSettings: VoiceSettings = loadStoredVoiceSettings();
 let pauseVoicePollTimer: number | null = null;
@@ -1385,6 +1424,24 @@ startVoice?.addEventListener('input', () =>
 pauseVoice?.addEventListener('input', () =>
   syncAudio({ voiceVolume: Number(pauseVoice.value) / 100 })
 );
+startVoicePersona?.addEventListener('change', () =>
+  syncVoicePersona(sanitizeVoicePersona(startVoicePersona.value))
+);
+pauseVoicePersona?.addEventListener('change', () =>
+  syncVoicePersona(sanitizeVoicePersona(pauseVoicePersona.value))
+);
+startVoicePreviewBtn?.addEventListener('click', () => {
+  void engine?.previewVoicePersona(currentVoicePersona, 'callout');
+});
+pauseVoicePreviewBtn?.addEventListener('click', () => {
+  void engine?.previewVoicePersona(currentVoicePersona, 'callout');
+});
+startScreamPreviewBtn?.addEventListener('click', () => {
+  void engine?.previewVoicePersona(currentVoicePersona, 'scream');
+});
+pauseScreamPreviewBtn?.addEventListener('click', () => {
+  void engine?.previewVoicePersona(currentVoicePersona, 'scream');
+});
 
 mpVoiceEnabled?.addEventListener('change', () => syncVoiceSettings({ enabled: mpVoiceEnabled.checked }));
 pauseVoiceEnabled?.addEventListener('change', () => syncVoiceSettings({ enabled: pauseVoiceEnabled.checked }));
@@ -1637,6 +1694,7 @@ void loadGameAssets(renderer, (pct) => {
   engine.setQuality(currentQuality);
   engine.setAudioSettings(currentAudio);
   engine.setVoiceSettings(currentVoiceSettings);
+  engine.setVoicePersona(currentVoicePersona);
   void populateVoiceDevices();
   engine.setLeadIndicatorEnabled(currentLeadIndicator);
   engine.setVisorEnabled(currentVisorEnabled);

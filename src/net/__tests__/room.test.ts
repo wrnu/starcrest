@@ -719,4 +719,106 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
 
     room.dispose();
   });
+
+  it('STARCREST-144 syncs voicePersona via hello + rate-limited set_voice_persona across roster, spectate toggle & rematch, and emits lethal crater events', async () => {
+    const srv = await createStarcrestServer({
+      port: 0,
+      host: '127.0.0.1',
+      maxRooms: 2,
+      roomCreateCooldownMs: 500,
+    });
+    handles.push(srv);
+
+    const clientA = await connectWs(`ws://127.0.0.1:${srv.port}/ws`);
+    const clientB = await connectWs(`ws://127.0.0.1:${srv.port}/ws`);
+    try {
+      clientA.sendJson({
+        type: 'hello',
+        protocolVersion: PROTOCOL_VERSION,
+        callsign: 'CmdAlpha',
+        voicePersona: 'command_m',
+      });
+      await clientA.nextJson((m) => m.type === 'welcome');
+
+      clientB.sendJson({
+        type: 'hello',
+        protocolVersion: PROTOCOL_VERSION,
+        callsign: 'HeavyBravo',
+        voicePersona: 'heavy_m',
+      });
+      await clientB.nextJson((m) => m.type === 'welcome');
+
+      clientA.sendJson({
+        type: 'room_create',
+        name: 'VoiceSyncArena',
+        privacy: 'private',
+        botBackfill: false,
+        scoreLimit: 1,
+      });
+      const joinedA = await clientA.nextJson((m) => m.type === 'room_joined');
+      expect(joinedA.type).toBe('room_joined');
+      if (joinedA.type !== 'room_joined') return;
+
+      const entryA = joinedA.roster.find((r) => r.name === 'CmdAlpha');
+      expect(entryA?.voicePersona).toBe('command_m');
+
+      clientB.sendJson({ type: 'room_join', code: joinedA.room.code });
+      const joinedB = await clientB.nextJson((m) => m.type === 'room_joined');
+      expect(joinedB.type).toBe('room_joined');
+      if (joinedB.type !== 'room_joined') return;
+      expect(joinedB.roster.find((r) => r.name === 'CmdAlpha')?.voicePersona).toBe('command_m');
+      expect(joinedB.roster.find((r) => r.name === 'HeavyBravo')?.voicePersona).toBe('heavy_m');
+
+      // Live mid-match persona update broadcasts roster_update to peer
+      clientB.sendJson({ type: 'set_voice_persona', voicePersona: 'recon_f' });
+      const rosterUpdate = await clientA.nextJson(
+        (m) =>
+          m.type === 'roster_update' &&
+          m.roster.some((r) => r.name === 'HeavyBravo' && r.voicePersona === 'recon_f')
+      );
+      expect(rosterUpdate.type).toBe('roster_update');
+
+      // Immediate second set_voice_persona within 500ms is rate-limited on the server
+      clientB.sendJson({ type: 'set_voice_persona', voicePersona: 'vanguard_f' });
+      await new Promise((r) => setTimeout(r, 60));
+      const room = srv.rooms.getRoom(joinedA.room.code)!;
+      expect(room.getRoster().find((r) => r.name === 'HeavyBravo')?.voicePersona).toBe('recon_f');
+
+      // Spectate toggle (combat -> spectator -> combat) preserves voicePersona
+      const cidB = [...room.getRoster()].find((r) => r.name === 'HeavyBravo')!.actorId.replace(/^human_/, '');
+      room.handleSpectateToggle(cidB, true);
+      room.handleSpectateToggle(cidB, false);
+      expect(room.getRoster().find((r) => r.name === 'HeavyBravo')?.voicePersona).toBe('recon_f');
+
+      // Rematch reset preserves human voicePersona
+      room.sim.resetForRematch();
+      expect(room.getRoster().find((r) => r.name === 'CmdAlpha')?.voicePersona).toBe('command_m');
+      expect(room.getRoster().find((r) => r.name === 'HeavyBravo')?.voicePersona).toBe('recon_f');
+
+      // Lethal cratering in MatchSimulation emits crater(lethal: true) & kills actor; kOutActor emits kill with victimPos
+      const actorA = room.sim.getActorById(joinedA.localActorId!)!;
+      const gy = room.sim.map.getHeight(60, 0);
+      actorA.health = 5;
+      actorA.grounded = false;
+      actorA.skiing = false;
+      actorA.pos = { x: 60, y: gy + 0.2, z: 0 };
+      actorA.vel = { x: 0, y: -55, z: 0 };
+      const stepEvs = room.sim.step(1 / 60, new Map([[actorA.id, makeCmd(1)]]));
+      const craterEvs = stepEvs.filter((e) => e.kind === 'weapon' && e.event.type === 'crater');
+      expect(
+        craterEvs.some((e) => e.kind === 'weapon' && e.event.type === 'crater' && e.event.lethal)
+      ).toBe(true);
+      expect(actorA.alive).toBe(false);
+
+      const actorB = room.sim.getActorById(joinedB.localActorId!)!;
+      expect(room.sim.kOutActor(actorB.id)).toBe(true);
+      const kOutEvs = room.sim
+        .drainPendingEvents()
+        .filter((e) => e.kind === 'weapon' && e.event.type === 'kill' && e.event.victimId === actorB.id);
+      expect(kOutEvs.length).toBe(1);
+    } finally {
+      clientA.ws.close();
+      clientB.ws.close();
+    }
+  });
 });

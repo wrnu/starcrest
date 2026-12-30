@@ -7,6 +7,7 @@ import {
 import type { SimEvent } from '../game/sim';
 import { isMapId } from '../game/maps';
 import { GAME_MODE_ORDER, isBotDifficulty, isGameModeId } from '../game/modes';
+import { isVoicePersona } from '../game/types';
 import type {
   ActorController,
   ArmorClassId,
@@ -33,6 +34,7 @@ import type {
   VoiceChannelMode,
   VoiceIceServerConfig,
   VoicePeerInfo,
+  VoicePersona,
   VoiceSignalPayload,
   WeaponId,
 } from '../game/types';
@@ -335,7 +337,8 @@ export interface ServerSnapshot {
 }
 
 export type ClientControlMessage =
-  | { type: 'hello'; protocolVersion: number; callsign: string }
+  | { type: 'hello'; protocolVersion: number; callsign: string; voicePersona?: VoicePersona }
+  | { type: 'set_voice_persona'; voicePersona: VoicePersona }
   | { type: 'room_list' }
   | {
       type: 'room_create';
@@ -1557,10 +1560,19 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
   switch (type) {
     case 'hello': {
       const pv = typeof rec.protocolVersion === 'number' ? rec.protocolVersion : -1;
+      const voicePersona = isVoicePersona(rec.voicePersona) ? rec.voicePersona : undefined;
       return {
         type: 'hello',
         protocolVersion: pv,
         callsign: sanitizeCallsign(rec.callsign),
+        ...(voicePersona ? { voicePersona } : {}),
+      };
+    }
+    case 'set_voice_persona': {
+      if (!isVoicePersona(rec.voicePersona)) return null;
+      return {
+        type: 'set_voice_persona',
+        voicePersona: rec.voicePersona,
       };
     }
     case 'room_list':

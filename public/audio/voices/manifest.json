@@ -1,7 +1,7 @@
 {
-  "version": 3,
+  "version": 4,
   "engine": "qwen3-tts-12hz-1.7b-voicedesign",
-  "count": 38,
+  "count": 74,
   "lines": [
     {
       "id": "deploy_01",
@@ -306,6 +306,294 @@
       "text": "Flag is loose\u2014grab it!",
       "file": "audio/voices/quick_comms_08.mp3",
       "durationSec": 1.415
+    },
+    {
+      "id": "quick_comms_recon_f_01",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Scrap!",
+      "file": "audio/voices/quick_comms_recon_f_01.mp3",
+      "durationSec": 0.832
+    },
+    {
+      "id": "quick_comms_recon_f_02",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "I have the flag\u2014cover me!",
+      "file": "audio/voices/quick_comms_recon_f_02.mp3",
+      "durationSec": 2.097
+    },
+    {
+      "id": "quick_comms_recon_f_03",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Defend our flag!",
+      "file": "audio/voices/quick_comms_recon_f_03.mp3",
+      "durationSec": 1.078
+    },
+    {
+      "id": "quick_comms_recon_f_04",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Thanks\u2014owe you one!",
+      "file": "audio/voices/quick_comms_recon_f_04.mp3",
+      "durationSec": 1.375
+    },
+    {
+      "id": "quick_comms_recon_f_05",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Attack their base!",
+      "file": "audio/voices/quick_comms_recon_f_05.mp3",
+      "durationSec": 1.123
+    },
+    {
+      "id": "quick_comms_recon_f_06",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Need cover, coming in hot!",
+      "file": "audio/voices/quick_comms_recon_f_06.mp3",
+      "durationSec": 1.588
+    },
+    {
+      "id": "quick_comms_recon_f_07",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Repair our generator!",
+      "file": "audio/voices/quick_comms_recon_f_07.mp3",
+      "durationSec": 1.352
+    },
+    {
+      "id": "quick_comms_recon_f_08",
+      "persona": "recon_f",
+      "category": "quick_comms",
+      "text": "Flag is loose\u2014grab it!",
+      "file": "audio/voices/quick_comms_recon_f_08.mp3",
+      "durationSec": 1.872
+    },
+    {
+      "id": "quick_comms_command_m_01",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Scrap!",
+      "file": "audio/voices/quick_comms_command_m_01.mp3",
+      "durationSec": 0.527
+    },
+    {
+      "id": "quick_comms_command_m_02",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "I have the flag\u2014cover me!",
+      "file": "audio/voices/quick_comms_command_m_02.mp3",
+      "durationSec": 1.877
+    },
+    {
+      "id": "quick_comms_command_m_03",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Defend our flag!",
+      "file": "audio/voices/quick_comms_command_m_03.mp3",
+      "durationSec": 1.35
+    },
+    {
+      "id": "quick_comms_command_m_04",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Thanks\u2014owe you one!",
+      "file": "audio/voices/quick_comms_command_m_04.mp3",
+      "durationSec": 1.424
+    },
+    {
+      "id": "quick_comms_command_m_05",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Attack their base!",
+      "file": "audio/voices/quick_comms_command_m_05.mp3",
+      "durationSec": 1.142
+    },
+    {
+      "id": "quick_comms_command_m_06",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Need cover, coming in hot!",
+      "file": "audio/voices/quick_comms_command_m_06.mp3",
+      "durationSec": 1.794
+    },
+    {
+      "id": "quick_comms_command_m_07",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Repair our generator!",
+      "file": "audio/voices/quick_comms_command_m_07.mp3",
+      "durationSec": 1.385
+    },
+    {
+      "id": "quick_comms_command_m_08",
+      "persona": "command_m",
+      "category": "quick_comms",
+      "text": "Flag is loose\u2014grab it!",
+      "file": "audio/voices/quick_comms_command_m_08.mp3",
+      "durationSec": 2.097
+    },
+    {
+      "id": "quick_comms_heavy_m_01",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Scrap!",
+      "file": "audio/voices/quick_comms_heavy_m_01.mp3",
+      "durationSec": 0.824
+    },
+    {
+      "id": "quick_comms_heavy_m_02",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "I have the flag\u2014cover me!",
+      "file": "audio/voices/quick_comms_heavy_m_02.mp3",
+      "durationSec": 1.772
+    },
+    {
+      "id": "quick_comms_heavy_m_03",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Defend our flag!",
+      "file": "audio/voices/quick_comms_heavy_m_03.mp3",
+      "durationSec": 1.365
+    },
+    {
+      "id": "quick_comms_heavy_m_04",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Thanks\u2014owe you one!",
+      "file": "audio/voices/quick_comms_heavy_m_04.mp3",
+      "durationSec": 1.43
+    },
+    {
+      "id": "quick_comms_heavy_m_05",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Attack their base!",
+      "file": "audio/voices/quick_comms_heavy_m_05.mp3",
+      "durationSec": 1.34
+    },
+    {
+      "id": "quick_comms_heavy_m_06",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Need cover, coming in hot!",
+      "file": "audio/voices/quick_comms_heavy_m_06.mp3",
+      "durationSec": 1.941
+    },
+    {
+      "id": "quick_comms_heavy_m_07",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Repair our generator!",
+      "file": "audio/voices/quick_comms_heavy_m_07.mp3",
+      "durationSec": 1.562
+    },
+    {
+      "id": "quick_comms_heavy_m_08",
+      "persona": "heavy_m",
+      "category": "quick_comms",
+      "text": "Flag is loose\u2014grab it!",
+      "file": "audio/voices/quick_comms_heavy_m_08.mp3",
+      "durationSec": 1.629
+    },
+    {
+      "id": "death_scream_vanguard_f_01",
+      "persona": "vanguard_f",
+      "category": "death_scream",
+      "text": "Aaaargh!",
+      "file": "audio/voices/death_scream_vanguard_f_01.mp3",
+      "durationSec": 1.065
+    },
+    {
+      "id": "death_scream_vanguard_f_02",
+      "persona": "vanguard_f",
+      "category": "death_scream",
+      "text": "Nooo\u2014aaagh!",
+      "file": "audio/voices/death_scream_vanguard_f_02.mp3",
+      "durationSec": 1.486
+    },
+    {
+      "id": "death_scream_vanguard_f_03",
+      "persona": "vanguard_f",
+      "category": "death_scream",
+      "text": "Uuuurgh! Aah!",
+      "file": "audio/voices/death_scream_vanguard_f_03.mp3",
+      "durationSec": 1.486
+    },
+    {
+      "id": "death_scream_recon_f_01",
+      "persona": "recon_f",
+      "category": "death_scream",
+      "text": "Aaaargh!",
+      "file": "audio/voices/death_scream_recon_f_01.mp3",
+      "durationSec": 0.727
+    },
+    {
+      "id": "death_scream_recon_f_02",
+      "persona": "recon_f",
+      "category": "death_scream",
+      "text": "Nooo\u2014aaagh!",
+      "file": "audio/voices/death_scream_recon_f_02.mp3",
+      "durationSec": 1.261
+    },
+    {
+      "id": "death_scream_recon_f_03",
+      "persona": "recon_f",
+      "category": "death_scream",
+      "text": "Uuuurgh! Aah!",
+      "file": "audio/voices/death_scream_recon_f_03.mp3",
+      "durationSec": 1.235
+    },
+    {
+      "id": "death_scream_command_m_01",
+      "persona": "command_m",
+      "category": "death_scream",
+      "text": "Aaaargh!",
+      "file": "audio/voices/death_scream_command_m_01.mp3",
+      "durationSec": 1.103
+    },
+    {
+      "id": "death_scream_command_m_02",
+      "persona": "command_m",
+      "category": "death_scream",
+      "text": "Nooo\u2014aaagh!",
+      "file": "audio/voices/death_scream_command_m_02.mp3",
+      "durationSec": 1.381
+    },
+    {
+      "id": "death_scream_command_m_03",
+      "persona": "command_m",
+      "category": "death_scream",
+      "text": "Uuuurgh! Aah!",
+      "file": "audio/voices/death_scream_command_m_03.mp3",
+      "durationSec": 1.486
+    },
+    {
+      "id": "death_scream_heavy_m_01",
+      "persona": "heavy_m",
+      "category": "death_scream",
+      "text": "Aaaargh!",
+      "file": "audio/voices/death_scream_heavy_m_01.mp3",
+      "durationSec": 0.895
+    },
+    {
+      "id": "death_scream_heavy_m_02",
+      "persona": "heavy_m",
+      "category": "death_scream",
+      "text": "Nooo\u2014aaagh!",
+      "file": "audio/voices/death_scream_heavy_m_02.mp3",
+      "durationSec": 1.486
+    },
+    {
+      "id": "death_scream_heavy_m_03",
+      "persona": "heavy_m",
+      "category": "death_scream",
+      "text": "Uuuurgh! Aah!",
+      "file": "audio/voices/death_scream_heavy_m_03.mp3",
+      "durationSec": 1.486
     }
   ]
 }
