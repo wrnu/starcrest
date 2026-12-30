@@ -2729,6 +2729,8 @@ body,
 
 .settings-row-ctrl {
   margin-bottom: 6px !important;
+  padding-top: 0 !important;
+  border-top: none !important;
 }
 
 .ctrl-toggles-bar {
@@ -2802,25 +2804,43 @@ body,
   display: block;
 }
 
-/* Right drag-to-aim surface behind action buttons */
+/* Full-viewport drag-to-aim surface behind sticks and action buttons */
 .tc-look-zone {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 55%;
+  inset: 0;
   pointer-events: auto;
   touch-action: none;
   z-index: 1;
 }
 
-/* Left virtual joystick capture zone */
+.tc-look-ripple {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(82, 229, 255, 0.55);
+  background: radial-gradient(circle, rgba(82, 229, 255, 0.14), transparent 72%);
+  box-shadow: 0 0 12px rgba(82, 229, 255, 0.25);
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 0.1s ease, transform 0.1s ease;
+  pointer-events: none;
+}
+
+.tc-look-ripple.visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Left virtual MOVE joystick capture zone */
 .tc-stick-zone {
   position: absolute;
   left: calc(10px + env(safe-area-inset-left, 0px));
   bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-  width: 164px;
-  height: 164px;
+  width: 156px;
+  height: 156px;
   pointer-events: auto;
   touch-action: none;
   z-index: 3;
@@ -2830,13 +2850,13 @@ body,
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 120px;
-  height: 120px;
+  width: 114px;
+  height: 114px;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(82, 229, 255, 0.08), rgba(6, 18, 24, 0.42));
-  border: 2px solid rgba(82, 229, 255, 0.36);
-  box-shadow: inset 0 0 16px rgba(82, 229, 255, 0.12);
+  background: radial-gradient(circle, rgba(69, 255, 154, 0.08), rgba(6, 18, 24, 0.44));
+  border: 2px solid rgba(69, 255, 154, 0.42);
+  box-shadow: inset 0 0 16px rgba(69, 255, 154, 0.12);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2844,28 +2864,145 @@ body,
 }
 
 .tc-stick-base.active {
-  border-color: rgba(69, 255, 154, 0.72);
-  box-shadow: 0 0 16px rgba(69, 255, 154, 0.28), inset 0 0 18px rgba(69, 255, 154, 0.16);
+  border-color: rgba(69, 255, 154, 0.82);
+  box-shadow: 0 0 18px rgba(69, 255, 154, 0.34), inset 0 0 18px rgba(69, 255, 154, 0.18);
 }
 
 .tc-stick-puck {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, rgba(164, 255, 222, 0.92), rgba(40, 178, 165, 0.78));
-  border: 2px solid rgba(220, 255, 244, 0.85);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.48), 0 0 12px rgba(69, 255, 154, 0.42);
+  background: radial-gradient(circle at 35% 30%, rgba(164, 255, 222, 0.94), rgba(40, 178, 165, 0.8));
+  border: 2px solid rgba(220, 255, 244, 0.88);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.48), 0 0 12px rgba(69, 255, 154, 0.45);
   will-change: transform;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Dedicated visible Right virtual LOOK stick */
+.tc-look-stick-zone {
+  position: absolute;
+  right: calc(88px + env(safe-area-inset-right, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  width: 124px;
+  height: 124px;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 3;
+}
+
+.tc-look-stick-base {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100px;
+  height: 100px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(82, 229, 255, 0.1), rgba(6, 18, 28, 0.46));
+  border: 2px solid rgba(82, 229, 255, 0.46);
+  box-shadow: inset 0 0 16px rgba(82, 229, 255, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
 }
 
-/* Right thumb ergonomic action cluster */
+.tc-look-stick-base.active {
+  border-color: rgba(114, 238, 255, 0.88);
+  box-shadow: 0 0 18px rgba(82, 229, 255, 0.4), inset 0 0 18px rgba(82, 229, 255, 0.22);
+}
+
+.tc-look-stick-puck {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(190, 246, 255, 0.94), rgba(34, 152, 198, 0.82));
+  border: 2px solid rgba(224, 250, 255, 0.9);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.48), 0 0 12px rgba(82, 229, 255, 0.48);
+  will-change: transform;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tc-look-stick-puck::before,
+.tc-look-stick-puck::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background: rgba(6, 26, 38, 0.72);
+  border-radius: 1px;
+  transform: translate(-50%, -50%);
+}
+
+.tc-look-stick-puck::before {
+  width: 16px;
+  height: 2px;
+}
+
+.tc-look-stick-puck::after {
+  width: 2px;
+  height: 16px;
+}
+
+/* Cardinal directional cues & micro-labels for MOVE / LOOK sticks */
+.tc-stick-dir {
+  position: absolute;
+  font-size: 8px;
+  line-height: 1;
+  color: rgba(198, 244, 255, 0.56);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.tc-stick-dir-n {
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.tc-stick-dir-s {
+  bottom: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.tc-stick-dir-w {
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.tc-stick-dir-e {
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.tc-stick-label {
+  position: absolute;
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: rgba(208, 248, 240, 0.68);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Right thumb ergonomic action cluster (wraps cleanly around Right LOOK stick) */
 .tc-actions-right {
   position: absolute;
-  right: calc(10px + env(safe-area-inset-right, 0px));
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-  width: 218px;
-  height: 190px;
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  width: 260px;
+  height: 210px;
   pointer-events: none;
   z-index: 4;
 }
@@ -2930,10 +3067,10 @@ body,
 }
 
 .tc-btn-fire {
-  width: 68px;
-  height: 68px;
-  right: 6px;
-  bottom: 58px;
+  width: 64px;
+  height: 64px;
+  right: 10px;
+  bottom: 72px;
   border-color: rgba(255, 108, 120, 0.85);
   background: rgba(88, 16, 26, 0.62);
   box-shadow: 0 0 18px rgba(255, 77, 94, 0.34);
@@ -2948,16 +3085,16 @@ body,
 }
 
 .tc-btn-ski {
-  width: 62px;
-  height: 62px;
-  right: 84px;
-  bottom: 10px;
+  width: 58px;
+  height: 58px;
+  right: 12px;
+  bottom: 6px;
   border-color: rgba(69, 255, 154, 0.88);
   background: rgba(12, 62, 42, 0.66);
   box-shadow: 0 0 16px rgba(69, 255, 154, 0.3);
 }
 .tc-btn-ski .tc-btn-label {
-  font-size: 13px;
+  font-size: 12.5px;
   color: #b4ffd7;
 }
 .tc-btn-ski.pressed {
@@ -2976,10 +3113,10 @@ body,
 }
 
 .tc-btn-jet {
-  width: 58px;
-  height: 58px;
-  right: 156px;
-  bottom: 62px;
+  width: 56px;
+  height: 56px;
+  right: 14px;
+  bottom: 146px;
   border-color: rgba(82, 229, 255, 0.88);
   background: rgba(10, 52, 74, 0.66);
   box-shadow: 0 0 16px rgba(82, 229, 255, 0.3);
@@ -2994,10 +3131,10 @@ body,
 }
 
 .tc-btn-pack {
-  width: 46px;
-  height: 46px;
-  right: 160px;
-  bottom: 4px;
+  width: 44px;
+  height: 44px;
+  right: 188px;
+  bottom: 144px;
 }
 .tc-btn-pack .tc-btn-label {
   font-size: 9px;
@@ -3008,10 +3145,10 @@ body,
 }
 
 .tc-btn-gren {
-  width: 46px;
-  height: 46px;
-  right: 92px;
-  bottom: 84px;
+  width: 44px;
+  height: 44px;
+  right: 80px;
+  bottom: 144px;
   border-color: rgba(255, 190, 69, 0.72);
 }
 .tc-btn-gren .tc-btn-label {
@@ -3022,8 +3159,8 @@ body,
 .tc-btn-scope {
   width: 44px;
   height: 44px;
-  right: 26px;
-  bottom: 138px;
+  right: 134px;
+  bottom: 144px;
 }
 .tc-btn-scope .tc-btn-label {
   font-size: 8.5px;
@@ -3034,10 +3171,10 @@ body,
 }
 
 .tc-btn-wep {
-  width: 44px;
-  height: 44px;
-  right: 16px;
-  bottom: 4px;
+  width: 42px;
+  height: 42px;
+  right: 212px;
+  bottom: 82px;
 }
 .tc-btn-wep .tc-btn-label {
   font-size: 9.5px;
@@ -3283,7 +3420,7 @@ body.touch-controls-active .hud-weapons {
   right: auto;
   transform: translateX(-50%);
   width: auto;
-  max-width: min(380px, calc(100vw - 448px));
+  max-width: min(300px, calc(100vw - 540px));
   flex-direction: row;
   align-items: center;
   gap: 3px;
@@ -3401,35 +3538,98 @@ body.touch-controls-active .terminal-prompt {
   }
 
   body.touch-controls-active .tc-stick-zone {
-    width: 142px;
-    height: 142px;
+    width: 126px;
+    height: 126px;
     left: calc(6px + env(safe-area-inset-left, 0px));
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   }
 
   body.touch-controls-active .tc-stick-base {
-    width: 108px;
-    height: 108px;
+    width: 100px;
+    height: 100px;
+  }
+
+  body.touch-controls-active .tc-look-stick-zone {
+    width: 118px;
+    height: 118px;
+    right: calc(74px + env(safe-area-inset-right, 0px));
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  body.touch-controls-active .tc-look-stick-base {
+    width: 96px;
+    height: 96px;
   }
 
   body.touch-controls-active .tc-actions-right {
+    width: 268px;
+    height: 196px;
     right: calc(6px + env(safe-area-inset-right, 0px));
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  body.touch-controls-active .tc-btn-fire {
+    width: 56px;
+    height: 56px;
+    right: 4px;
+    bottom: 68px;
+  }
+
+  body.touch-controls-active .tc-btn-ski {
+    width: 52px;
+    height: 52px;
+    right: 6px;
+    bottom: 6px;
+  }
+
+  body.touch-controls-active .tc-btn-jet {
+    width: 52px;
+    height: 52px;
+    right: 6px;
+    bottom: 134px;
+  }
+
+  body.touch-controls-active .tc-btn-gren {
+    width: 42px;
+    height: 42px;
+    right: 68px;
+    bottom: 136px;
+  }
+
+  body.touch-controls-active .tc-btn-scope {
+    width: 42px;
+    height: 42px;
+    right: 118px;
+    bottom: 136px;
+  }
+
+  body.touch-controls-active .tc-btn-pack {
+    width: 42px;
+    height: 42px;
+    right: 168px;
+    bottom: 136px;
+  }
+
+  body.touch-controls-active .tc-btn-wep {
+    width: 42px;
+    height: 42px;
+    right: 218px;
+    bottom: 136px;
   }
 
   body.touch-controls-active .hud-speed {
-    bottom: calc(204px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(208px + env(safe-area-inset-bottom, 0px));
   }
 
   body.touch-controls-active .hud-weapons {
-    bottom: calc(254px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(258px + env(safe-area-inset-bottom, 0px));
     max-width: 94vw;
     flex-wrap: wrap;
     justify-content: center;
   }
 
   body.touch-controls-active .tc-context-pills {
-    bottom: calc(304px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(308px + env(safe-area-inset-bottom, 0px));
   }
 
   body.touch-controls-active .hud-comms {

@@ -294,6 +294,10 @@ const pauseSpatial = document.getElementById('pause-spatial') as HTMLSelectEleme
 
 const startTouchMode = document.getElementById('start-touch-mode') as HTMLSelectElement;
 const pauseTouchMode = document.getElementById('pause-touch-mode') as HTMLSelectElement;
+const startTouchMoveSens = document.getElementById('start-touch-move-sens') as HTMLInputElement;
+const pauseTouchMoveSens = document.getElementById('pause-touch-move-sens') as HTMLInputElement;
+const startTouchMoveSensVal = document.getElementById('start-touch-move-sens-val') as HTMLElement;
+const pauseTouchMoveSensVal = document.getElementById('pause-touch-move-sens-val') as HTMLElement;
 const startCtrlSens = document.getElementById('start-ctrl-sens') as HTMLInputElement;
 const pauseCtrlSens = document.getElementById('pause-ctrl-sens') as HTMLInputElement;
 const startCtrlSensVal = document.getElementById('start-ctrl-sens-val') as HTMLElement;
@@ -766,7 +770,13 @@ function syncController(partial: Partial<ControllerSettings>, persist = true): v
   startTouchMode.value = currentController.touchControlsMode;
   pauseTouchMode.value = currentController.touchControlsMode;
 
-  const sensTxt = currentController.gamepadSensitivity.toFixed(1);
+  const moveSensTxt = currentController.touchMoveSensitivity.toFixed(2);
+  startTouchMoveSens.value = moveSensTxt;
+  pauseTouchMoveSens.value = moveSensTxt;
+  startTouchMoveSensVal.textContent = moveSensTxt;
+  pauseTouchMoveSensVal.textContent = moveSensTxt;
+
+  const sensTxt = currentController.touchSensitivity.toFixed(1);
   startCtrlSens.value = sensTxt;
   pauseCtrlSens.value = sensTxt;
   startCtrlSensVal.textContent = sensTxt;
@@ -1414,6 +1424,12 @@ startTouchMode.addEventListener('change', () =>
 pauseTouchMode.addEventListener('change', () =>
   syncController({ touchControlsMode: pauseTouchMode.value as TouchControlsMode })
 );
+startTouchMoveSens.addEventListener('input', () => {
+  syncController({ touchMoveSensitivity: Number(startTouchMoveSens.value) });
+});
+pauseTouchMoveSens.addEventListener('input', () => {
+  syncController({ touchMoveSensitivity: Number(pauseTouchMoveSens.value) });
+});
 startCtrlSens.addEventListener('input', () => {
   const v = Number(startCtrlSens.value);
   syncController({ gamepadSensitivity: v, touchSensitivity: v });

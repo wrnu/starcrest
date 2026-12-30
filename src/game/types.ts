@@ -217,7 +217,8 @@ export interface ControllerSettings {
   invertY: boolean; // default false (applies to gamepad right stick & touch look)
   rumbleEnabled: boolean; // default true
   touchControlsMode: TouchControlsMode; // default 'auto'
-  touchSensitivity: number; // 0.4..2.5, default 1.0
+  touchSensitivity: number; // 0.4..2.5, default 1.2 (touch drag + right look stick)
+  touchMoveSensitivity: number; // 0.6..2.5, default 1.45 (left move stick response gain)
 }
 
 export type QuickCommKey = 'S' | 'C' | 'D' | 'G' | 'A' | 'F' | 'T' | 'H' | 'R' | 'E';

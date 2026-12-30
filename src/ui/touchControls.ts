@@ -20,6 +20,13 @@ export interface TouchLookDelta {
   dPitch: number;
 }
 
+export interface VirtualLookStickVelocity {
+  yawRate: number;
+  pitchRate: number;
+  clampedX: number;
+  clampedY: number;
+}
+
 export interface TouchInputFrame {
   activeThisFrame: boolean;
   moveForward: number;
@@ -64,10 +71,14 @@ export interface TouchHudState {
   voiceTransmitting?: boolean;
 }
 
-const STICK_MAX_RADIUS = 46;
-const STICK_DEADZONE = 0.1;
+const STICK_MAX_RADIUS = 38;
+const STICK_DEADZONE = 0.06;
+const LOOK_STICK_MAX_RADIUS = 36;
+const LOOK_STICK_DEADZONE = 0.08;
 const MAX_LOOK_DELTA_PX = 140;
-const TOUCH_LOOK_RAD_PER_PX = 0.0052;
+const TOUCH_LOOK_RAD_PER_PX = 0.0072;
+const TOUCH_LOOK_STICK_MAX_YAW_RAD_S = 3.4;
+const TOUCH_LOOK_STICK_MAX_PITCH_RAD_S = 2.3;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -87,8 +98,9 @@ export function resolveTouchControlsEnabled(
 export function computeVirtualStickAxes(
   dx: number,
   dy: number,
-  maxRadius: number,
-  deadzone = STICK_DEADZONE
+  maxRadius = STICK_MAX_RADIUS,
+  deadzone = STICK_DEADZONE,
+  moveSensitivity = 1.0
 ): VirtualStickResult {
   const safeDx = Number.isFinite(dx) ? dx : 0;
   const safeDy = Number.isFinite(dy) ? dy : 0;
@@ -111,11 +123,57 @@ export function computeVirtualStickAxes(
     return { forward: 0, right: 0, clampedX, clampedY };
   }
 
-  const scaled = clamp((mag - dz) / Math.max(0.01, 1 - dz), 0, 1);
+  const linear = clamp((mag - dz) / Math.max(0.01, 1 - dz), 0, 1);
+  const sens = Number.isFinite(moveSensitivity) ? clamp(moveSensitivity, 0.5, 3.0) : 1.0;
+  const scaled = clamp(Math.pow(linear, 0.75) * sens, 0, 1);
   const inv = 1 / mag;
   return {
     forward: -normY * inv * scaled,
     right: normX * inv * scaled,
+    clampedX,
+    clampedY,
+  };
+}
+
+export function computeVirtualLookStickVelocity(
+  dx: number,
+  dy: number,
+  maxRadius = LOOK_STICK_MAX_RADIUS,
+  sensitivity = 1.2,
+  zoomLevel = 1,
+  invertY = false,
+  deadzone = LOOK_STICK_DEADZONE
+): VirtualLookStickVelocity {
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const rMax = Number.isFinite(maxRadius) && maxRadius > 1 ? maxRadius : LOOK_STICK_MAX_RADIUS;
+  const dz = clamp(Number.isFinite(deadzone) ? deadzone : LOOK_STICK_DEADZONE, 0, 0.9);
+  const sens = Number.isFinite(sensitivity) ? clamp(sensitivity, 0.2, 4.0) : 1.2;
+  const zoom = Number.isFinite(zoomLevel) && zoomLevel >= 1 ? zoomLevel : 1;
+
+  const rawDist = Math.hypot(safeDx, safeDy);
+  let clampedX = safeDx;
+  let clampedY = safeDy;
+  if (rawDist > rMax && rawDist > 1e-6) {
+    const scale = rMax / rawDist;
+    clampedX = safeDx * scale;
+    clampedY = safeDy * scale;
+  }
+
+  const normX = clampedX / rMax;
+  const normY = clampedY / rMax;
+  const mag = Math.hypot(normX, normY);
+  if (mag <= dz) {
+    return { yawRate: 0, pitchRate: 0, clampedX, clampedY };
+  }
+
+  const linear = clamp((mag - dz) / Math.max(0.01, 1 - dz), 0, 1);
+  const curve = 0.35 * linear + 0.65 * linear * linear;
+  const inv = 1 / mag;
+  const ySign = invertY ? 1 : -1;
+  return {
+    yawRate: -(normX * inv) * curve * ((TOUCH_LOOK_STICK_MAX_YAW_RAD_S * sens) / zoom),
+    pitchRate: (normY * inv) * curve * ((TOUCH_LOOK_STICK_MAX_PITCH_RAD_S * sens) / zoom) * ySign,
     clampedX,
     clampedY,
   };
@@ -165,9 +223,13 @@ export class TouchControlsOverlay {
   private readonly root: HTMLElement;
   private readonly container: HTMLElement;
   private readonly lookZone: HTMLElement;
+  private readonly lookRippleEl: HTMLElement;
   private readonly stickZone: HTMLElement;
   private readonly stickBase: HTMLElement;
   private readonly stickPuck: HTMLElement;
+  private readonly lookStickZone: HTMLElement;
+  private readonly lookStickBase: HTMLElement;
+  private readonly lookStickPuck: HTMLElement;
   private readonly fireBtn: HTMLButtonElement;
   private readonly skiBtn: HTMLButtonElement;
   private readonly jetBtn: HTMLButtonElement;
@@ -201,6 +263,14 @@ export class TouchControlsOverlay {
   private stickPointerId: number | null = null;
   private stickOriginX = 0;
   private stickOriginY = 0;
+  private stickDx = 0;
+  private stickDy = 0;
+  private currentMoveSensitivity = 1.45;
+  private lookStickPointerId: number | null = null;
+  private lookStickOriginX = 0;
+  private lookStickOriginY = 0;
+  private lookStickDx = 0;
+  private lookStickDy = 0;
   private lookPointerId: number | null = null;
   private lookLastX = 0;
   private lookLastY = 0;
@@ -208,6 +278,8 @@ export class TouchControlsOverlay {
   private fireLastX = 0;
   private fireLastY = 0;
   private jetPointerId: number | null = null;
+  private jetLastX = 0;
+  private jetLastY = 0;
   private micPointerId: number | null = null;
 
   private moveForward = 0;
@@ -244,22 +316,39 @@ export class TouchControlsOverlay {
     this.container.className = 'touch-controls';
     this.container.setAttribute('aria-label', 'Virtual Touch Controls');
 
-    // Right look capture surface (sits behind action buttons)
+    // Full-viewport drag-to-aim capture surface (sits behind sticks & action buttons)
     this.lookZone = document.createElement('div');
     this.lookZone.className = 'tc-look-zone';
     this.lookZone.dataset.tcControl = 'look';
+    this.lookRippleEl = document.createElement('div');
+    this.lookRippleEl.className = 'tc-look-ripple';
+    this.lookZone.appendChild(this.lookRippleEl);
 
-    // Left virtual joystick zone
+    // Left virtual MOVE joystick zone
     this.stickZone = document.createElement('div');
     this.stickZone.className = 'tc-stick-zone';
     this.stickZone.dataset.tcControl = 'stick';
 
     this.stickBase = document.createElement('div');
     this.stickBase.className = 'tc-stick-base';
+    this.appendStickMarkings(this.stickBase, 'MOVE');
     this.stickPuck = document.createElement('div');
     this.stickPuck.className = 'tc-stick-puck';
     this.stickBase.appendChild(this.stickPuck);
     this.stickZone.appendChild(this.stickBase);
+
+    // Right virtual LOOK joystick zone (continuous yaw/pitch aiming)
+    this.lookStickZone = document.createElement('div');
+    this.lookStickZone.className = 'tc-look-stick-zone';
+    this.lookStickZone.dataset.tcControl = 'look_stick';
+
+    this.lookStickBase = document.createElement('div');
+    this.lookStickBase.className = 'tc-look-stick-base';
+    this.appendStickMarkings(this.lookStickBase, 'LOOK');
+    this.lookStickPuck = document.createElement('div');
+    this.lookStickPuck.className = 'tc-look-stick-puck';
+    this.lookStickBase.appendChild(this.lookStickPuck);
+    this.lookStickZone.appendChild(this.lookStickBase);
 
     // Right thumb action cluster
     const rightCluster = document.createElement('div');
@@ -369,6 +458,7 @@ export class TouchControlsOverlay {
     this.container.append(
       this.lookZone,
       this.stickZone,
+      this.lookStickZone,
       rightCluster,
       utilStrip,
       contextPills,
@@ -377,6 +467,25 @@ export class TouchControlsOverlay {
     this.root.replaceChildren(this.container);
 
     this.bindPointerEvents();
+  }
+
+  private appendStickMarkings(base: HTMLElement, labelText: string): void {
+    const dirs: Array<[string, string]> = [
+      ['tc-stick-dir tc-stick-dir-n', '▲'],
+      ['tc-stick-dir tc-stick-dir-s', '▼'],
+      ['tc-stick-dir tc-stick-dir-w', '◀'],
+      ['tc-stick-dir tc-stick-dir-e', '▶'],
+    ];
+    for (const [cls, glyph] of dirs) {
+      const tick = document.createElement('span');
+      tick.className = cls;
+      tick.textContent = glyph;
+      base.appendChild(tick);
+    }
+    const label = document.createElement('span');
+    label.className = 'tc-stick-label';
+    label.textContent = labelText;
+    base.appendChild(label);
   }
 
   private makeBtn(className: string, label: string, id: string): HTMLButtonElement {
@@ -438,7 +547,7 @@ export class TouchControlsOverlay {
   }
 
   private bindPointerEvents(): void {
-    // 1. Virtual Stick (floating origin inside stickZone)
+    // 1. Left Virtual MOVE Stick (floating origin inside stickZone + instant edge tap deflection)
     this.stickZone.addEventListener('pointerdown', (e) => {
       if (!this.visible) return;
       e.preventDefault();
@@ -449,28 +558,55 @@ export class TouchControlsOverlay {
       this.safeCapture(this.stickZone, e.pointerId);
 
       const rect = this.stickZone.getBoundingClientRect();
-      const pad = 60; // half of 120px base ring
-      const relX = clamp(e.clientX - rect.left, pad, Math.max(pad, rect.width - pad));
-      const relY = clamp(e.clientY - rect.top, pad, Math.max(pad, rect.height - pad));
+      const pad = Math.min(48, rect.width * 0.34);
+      const cx = Number.isFinite(e.clientX) ? e.clientX : rect.left + rect.width * 0.5;
+      const cy = Number.isFinite(e.clientY) ? e.clientY : rect.top + rect.height * 0.5;
+      const relX = clamp(cx - rect.left, pad, Math.max(pad, rect.width - pad));
+      const relY = clamp(cy - rect.top, pad, Math.max(pad, rect.height - pad));
       this.stickOriginX = rect.left + relX;
       this.stickOriginY = rect.top + relY;
       this.stickBase.style.left = `${relX}px`;
       this.stickBase.style.top = `${relY}px`;
       this.stickBase.classList.add('active');
-      this.stickPuck.style.transform = 'translate3d(0px, 0px, 0px)';
-      this.moveForward = 0;
-      this.moveRight = 0;
+
+      const offsetX = cx - this.stickOriginX;
+      const offsetY = cy - this.stickOriginY;
+      if (Math.hypot(offsetX, offsetY) > 6) {
+        this.stickDx = offsetX;
+        this.stickDy = offsetY;
+        const res = computeVirtualStickAxes(
+          offsetX,
+          offsetY,
+          STICK_MAX_RADIUS,
+          STICK_DEADZONE,
+          this.currentMoveSensitivity
+        );
+        this.moveForward = res.forward;
+        this.moveRight = res.right;
+        this.stickPuck.style.transform = `translate3d(${res.clampedX.toFixed(1)}px, ${res.clampedY.toFixed(1)}px, 0px)`;
+      } else {
+        this.stickDx = 0;
+        this.stickDy = 0;
+        this.moveForward = 0;
+        this.moveRight = 0;
+        this.stickPuck.style.transform = 'translate3d(0px, 0px, 0px)';
+      }
     });
 
     this.stickZone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.stickPointerId) return;
       e.preventDefault();
       e.stopPropagation();
+      const dx = (Number.isFinite(e.clientX) ? e.clientX : this.stickOriginX) - this.stickOriginX;
+      const dy = (Number.isFinite(e.clientY) ? e.clientY : this.stickOriginY) - this.stickOriginY;
+      this.stickDx = dx;
+      this.stickDy = dy;
       const res = computeVirtualStickAxes(
-        e.clientX - this.stickOriginX,
-        e.clientY - this.stickOriginY,
+        dx,
+        dy,
         STICK_MAX_RADIUS,
-        STICK_DEADZONE
+        STICK_DEADZONE,
+        this.currentMoveSensitivity
       );
       this.moveForward = res.forward;
       this.moveRight = res.right;
@@ -488,30 +624,101 @@ export class TouchControlsOverlay {
     this.stickZone.addEventListener('pointercancel', endStick);
     this.stickZone.addEventListener('lostpointercapture', endStick);
 
-    // 2. Right Look Zone (drag to aim)
+    // 1b. Right Virtual LOOK Stick (continuous velocity yaw/pitch aiming)
+    this.lookStickZone.addEventListener('pointerdown', (e) => {
+      if (!this.visible) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.lookStickPointerId !== null) return;
+      this.lookStickPointerId = e.pointerId;
+      this.activeSinceLastConsume = true;
+      this.safeCapture(this.lookStickZone, e.pointerId);
+
+      const rect = this.lookStickZone.getBoundingClientRect();
+      const pad = Math.min(44, rect.width * 0.36);
+      const cx = Number.isFinite(e.clientX) ? e.clientX : rect.left + rect.width * 0.5;
+      const cy = Number.isFinite(e.clientY) ? e.clientY : rect.top + rect.height * 0.5;
+      const relX = clamp(cx - rect.left, pad, Math.max(pad, rect.width - pad));
+      const relY = clamp(cy - rect.top, pad, Math.max(pad, rect.height - pad));
+      this.lookStickOriginX = rect.left + relX;
+      this.lookStickOriginY = rect.top + relY;
+      this.lookStickBase.style.left = `${relX}px`;
+      this.lookStickBase.style.top = `${relY}px`;
+      this.lookStickBase.classList.add('active');
+
+      const offsetX = cx - this.lookStickOriginX;
+      const offsetY = cy - this.lookStickOriginY;
+      if (Math.hypot(offsetX, offsetY) > 6) {
+        this.lookStickDx = offsetX;
+        this.lookStickDy = offsetY;
+        const vel = computeVirtualLookStickVelocity(offsetX, offsetY, LOOK_STICK_MAX_RADIUS);
+        this.lookStickPuck.style.transform = `translate3d(${vel.clampedX.toFixed(1)}px, ${vel.clampedY.toFixed(1)}px, 0px)`;
+      } else {
+        this.lookStickDx = 0;
+        this.lookStickDy = 0;
+        this.lookStickPuck.style.transform = 'translate3d(0px, 0px, 0px)';
+      }
+    });
+
+    this.lookStickZone.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.lookStickPointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dx = (Number.isFinite(e.clientX) ? e.clientX : this.lookStickOriginX) - this.lookStickOriginX;
+      const dy = (Number.isFinite(e.clientY) ? e.clientY : this.lookStickOriginY) - this.lookStickOriginY;
+      this.lookStickDx = dx;
+      this.lookStickDy = dy;
+      const vel = computeVirtualLookStickVelocity(dx, dy, LOOK_STICK_MAX_RADIUS);
+      this.activeSinceLastConsume = true;
+      this.lookStickPuck.style.transform = `translate3d(${vel.clampedX.toFixed(1)}px, ${vel.clampedY.toFixed(1)}px, 0px)`;
+    });
+
+    const endLookStick = (e: PointerEvent): void => {
+      if (e.pointerId !== this.lookStickPointerId) return;
+      e.stopPropagation();
+      this.safeRelease(this.lookStickZone, e.pointerId);
+      this.resetLookStickVisual();
+    };
+    this.lookStickZone.addEventListener('pointerup', endLookStick);
+    this.lookStickZone.addEventListener('pointercancel', endLookStick);
+    this.lookStickZone.addEventListener('lostpointercapture', endLookStick);
+
+    // 2. Full-Viewport Look Zone (direct 1:1 drag to aim anywhere on open sky)
+    const positionLookRipple = (clientX: number, clientY: number): void => {
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+      const rect = this.lookZone.getBoundingClientRect();
+      this.lookRippleEl.style.left = `${(clientX - rect.left).toFixed(1)}px`;
+      this.lookRippleEl.style.top = `${(clientY - rect.top).toFixed(1)}px`;
+    };
+
     this.lookZone.addEventListener('pointerdown', (e) => {
       if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.lookPointerId !== null) return;
       this.lookPointerId = e.pointerId;
-      this.lookLastX = e.clientX;
-      this.lookLastY = e.clientY;
+      this.lookLastX = Number.isFinite(e.clientX) ? e.clientX : 0;
+      this.lookLastY = Number.isFinite(e.clientY) ? e.clientY : 0;
       this.activeSinceLastConsume = true;
       this.safeCapture(this.lookZone, e.pointerId);
+      positionLookRipple(this.lookLastX, this.lookLastY);
+      this.lookRippleEl.classList.add('visible');
     });
 
     this.lookZone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.lookPointerId) return;
       e.preventDefault();
       e.stopPropagation();
-      const dx = e.clientX - this.lookLastX;
-      const dy = e.clientY - this.lookLastY;
-      this.lookLastX = e.clientX;
-      this.lookLastY = e.clientY;
+      const cx = Number.isFinite(e.clientX) ? e.clientX : this.lookLastX;
+      const cy = Number.isFinite(e.clientY) ? e.clientY : this.lookLastY;
+      const dx = cx - this.lookLastX;
+      const dy = cy - this.lookLastY;
+      this.lookLastX = cx;
+      this.lookLastY = cy;
       this.pendingLookDx += dx;
       this.pendingLookDy += dy;
       this.activeSinceLastConsume = true;
+      positionLookRipple(cx, cy);
     });
 
     const endLook = (e: PointerEvent): void => {
@@ -519,6 +726,7 @@ export class TouchControlsOverlay {
       e.stopPropagation();
       this.safeRelease(this.lookZone, e.pointerId);
       this.lookPointerId = null;
+      this.lookRippleEl.classList.remove('visible');
     };
     this.lookZone.addEventListener('pointerup', endLook);
     this.lookZone.addEventListener('pointercancel', endLook);
@@ -531,8 +739,8 @@ export class TouchControlsOverlay {
       e.stopPropagation();
       if (this.firePointerId !== null) return;
       this.firePointerId = e.pointerId;
-      this.fireLastX = e.clientX;
-      this.fireLastY = e.clientY;
+      this.fireLastX = Number.isFinite(e.clientX) ? e.clientX : 0;
+      this.fireLastY = Number.isFinite(e.clientY) ? e.clientY : 0;
       this.fireHeld = true;
       this.activeSinceLastConsume = true;
       this.fireBtn.classList.add('pressed');
@@ -543,10 +751,12 @@ export class TouchControlsOverlay {
       if (e.pointerId !== this.firePointerId) return;
       e.preventDefault();
       e.stopPropagation();
-      const dx = e.clientX - this.fireLastX;
-      const dy = e.clientY - this.fireLastY;
-      this.fireLastX = e.clientX;
-      this.fireLastY = e.clientY;
+      const cx = Number.isFinite(e.clientX) ? e.clientX : this.fireLastX;
+      const cy = Number.isFinite(e.clientY) ? e.clientY : this.fireLastY;
+      const dx = cx - this.fireLastX;
+      const dy = cy - this.fireLastY;
+      this.fireLastX = cx;
+      this.fireLastY = cy;
       this.pendingLookDx += dx;
       this.pendingLookDy += dy;
       this.activeSinceLastConsume = true;
@@ -564,17 +774,34 @@ export class TouchControlsOverlay {
     this.fireBtn.addEventListener('pointercancel', endFire);
     this.fireBtn.addEventListener('lostpointercapture', endFire);
 
-    // 4. JET button (hold)
+    // 4. JET button (hold to jet AND drag while held to aim mid-flight)
     this.jetBtn.addEventListener('pointerdown', (e) => {
       if (!this.visible) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.jetPointerId !== null) return;
       this.jetPointerId = e.pointerId;
+      this.jetLastX = Number.isFinite(e.clientX) ? e.clientX : 0;
+      this.jetLastY = Number.isFinite(e.clientY) ? e.clientY : 0;
       this.jetHeld = true;
       this.activeSinceLastConsume = true;
       this.jetBtn.classList.add('pressed');
       this.safeCapture(this.jetBtn, e.pointerId);
+    });
+
+    this.jetBtn.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.jetPointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cx = Number.isFinite(e.clientX) ? e.clientX : this.jetLastX;
+      const cy = Number.isFinite(e.clientY) ? e.clientY : this.jetLastY;
+      const dx = cx - this.jetLastX;
+      const dy = cy - this.jetLastY;
+      this.jetLastX = cx;
+      this.jetLastY = cy;
+      this.pendingLookDx += dx;
+      this.pendingLookDy += dy;
+      this.activeSinceLastConsume = true;
     });
 
     const endJet = (e: PointerEvent): void => {
@@ -688,6 +915,8 @@ export class TouchControlsOverlay {
 
   private resetStickVisual(): void {
     this.stickPointerId = null;
+    this.stickDx = 0;
+    this.stickDy = 0;
     this.moveForward = 0;
     this.moveRight = 0;
     this.stickBase.classList.remove('active');
@@ -696,15 +925,28 @@ export class TouchControlsOverlay {
     this.stickPuck.style.transform = 'translate3d(0px, 0px, 0px)';
   }
 
+  private resetLookStickVisual(): void {
+    this.lookStickPointerId = null;
+    this.lookStickDx = 0;
+    this.lookStickDy = 0;
+    this.lookStickBase.classList.remove('active');
+    this.lookStickBase.style.left = '50%';
+    this.lookStickBase.style.top = '50%';
+    this.lookStickPuck.style.transform = 'translate3d(0px, 0px, 0px)';
+  }
+
   resetInputs(): void {
     if (this.stickPointerId !== null) this.safeRelease(this.stickZone, this.stickPointerId);
+    if (this.lookStickPointerId !== null) this.safeRelease(this.lookStickZone, this.lookStickPointerId);
     if (this.lookPointerId !== null) this.safeRelease(this.lookZone, this.lookPointerId);
     if (this.firePointerId !== null) this.safeRelease(this.fireBtn, this.firePointerId);
     if (this.jetPointerId !== null) this.safeRelease(this.jetBtn, this.jetPointerId);
     if (this.micPointerId !== null) this.safeRelease(this.micBtn, this.micPointerId);
 
     this.resetStickVisual();
+    this.resetLookStickVisual();
     this.lookPointerId = null;
+    this.lookRippleEl.classList.remove('visible');
     this.firePointerId = null;
     this.jetPointerId = null;
     this.micPointerId = null;
@@ -789,8 +1031,25 @@ export class TouchControlsOverlay {
     this.micBtn.classList.toggle('active', Boolean(state.voiceTransmitting));
   }
 
-  consumeFrame(settings: ControllerSettings, zoomLevel: number): TouchInputFrame {
-    const look = computeTouchLookDelta(
+  consumeFrame(settings: ControllerSettings, zoomLevel: number, dt = 1 / 60): TouchInputFrame {
+    const nextMoveSens = Number.isFinite(settings.touchMoveSensitivity)
+      ? clamp(settings.touchMoveSensitivity, 0.6, 2.5)
+      : 1.45;
+    this.currentMoveSensitivity = nextMoveSens;
+    if (this.stickPointerId !== null) {
+      const stickRes = computeVirtualStickAxes(
+        this.stickDx,
+        this.stickDy,
+        STICK_MAX_RADIUS,
+        STICK_DEADZONE,
+        this.currentMoveSensitivity
+      );
+      this.moveForward = stickRes.forward;
+      this.moveRight = stickRes.right;
+    }
+
+    const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 1 / 60;
+    const dragLook = computeTouchLookDelta(
       this.pendingLookDx,
       this.pendingLookDy,
       settings.touchSensitivity,
@@ -800,19 +1059,35 @@ export class TouchControlsOverlay {
     this.pendingLookDx = 0;
     this.pendingLookDy = 0;
 
+    const stickLook =
+      this.lookStickPointerId !== null
+        ? computeVirtualLookStickVelocity(
+            this.lookStickDx,
+            this.lookStickDy,
+            LOOK_STICK_MAX_RADIUS,
+            settings.touchSensitivity,
+            zoomLevel,
+            settings.invertY
+          )
+        : null;
+
+    const lookDeltaYaw = dragLook.dYaw + (stickLook ? stickLook.yawRate * safeDt : 0);
+    const lookDeltaPitch = dragLook.dPitch + (stickLook ? stickLook.pitchRate * safeDt : 0);
+
     const frame: TouchInputFrame = {
       activeThisFrame:
         this.activeSinceLastConsume ||
         this.fireHeld ||
         this.jetHeld ||
+        this.lookStickPointerId !== null ||
         Math.abs(this.moveForward) > 0.01 ||
         Math.abs(this.moveRight) > 0.01 ||
-        Math.abs(look.dYaw) > 1e-6 ||
-        Math.abs(look.dPitch) > 1e-6,
+        Math.abs(lookDeltaYaw) > 1e-6 ||
+        Math.abs(lookDeltaPitch) > 1e-6,
       moveForward: this.moveForward,
       moveRight: this.moveRight,
-      lookDeltaYaw: look.dYaw,
-      lookDeltaPitch: look.dPitch,
+      lookDeltaYaw,
+      lookDeltaPitch,
       fire: this.fireHeld,
       jet: this.jetHeld,
       jumpPressed: this.jumpPressed,

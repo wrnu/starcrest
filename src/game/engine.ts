@@ -2762,7 +2762,7 @@ export class GameEngine {
 
     // Consume touch controls frame
     const touch = this.touchControls
-      ? this.touchControls.consumeFrame(this.controllerSettings, this.zoomLevel)
+      ? this.touchControls.consumeFrame(this.controllerSettings, this.zoomLevel, dt)
       : null;
     if (touch && touch.activeThisFrame) {
       this.activeInputMethod = 'touch';
@@ -2910,13 +2910,24 @@ export class GameEngine {
 
     const dYaw = gp.lookDeltaYaw + (touch ? touch.lookDeltaYaw : 0);
     const dPitch = gp.lookDeltaPitch + (touch ? touch.lookDeltaPitch : 0);
-    if (dYaw !== 0 || dPitch !== 0) {
-      this.player.yaw += dYaw;
-      this.player.pitch = clamp(
-        this.player.pitch + dPitch,
-        -Math.PI / 2 + 0.04,
-        Math.PI / 2 - 0.04
-      );
+    if ((dYaw !== 0 || dPitch !== 0) && !this.chatOpen && !this.vehiclePadMenuOpen) {
+      if (this.localSpectating) {
+        if (this.spectatorCamMode === 'freecam') {
+          this.freeCamYaw += dYaw;
+          this.freeCamPitch = clamp(this.freeCamPitch + dPitch, -1.45, 1.45);
+        } else {
+          this.spectatorOrbitYaw += dYaw;
+          this.spectatorOrbitPitch = clamp(this.spectatorOrbitPitch + dPitch, -1.2, 0.7);
+        }
+      } else {
+        this.player.yaw += dYaw;
+        this.player.pitch = clamp(
+          this.player.pitch + dPitch,
+          -Math.PI / 2 + 0.04,
+          Math.PI / 2 - 0.04
+        );
+        this.world.addViewmodelLookSway(-dYaw, -dPitch);
+      }
     }
 
     // Active Gameplay: edge-triggered actions from Gamepad (skip D-Pad/A/B while navigating Quick-Comms)
@@ -4781,9 +4792,25 @@ export class GameEngine {
     }
     if (this.localSpectating && this.spectatorCamMode === 'freecam' && !this.paused && !this.chatOpen) {
       const kb = this.keybinds;
-      const fwd = (this.keys.has(kb.moveForward) ? 1 : 0) - (this.keys.has(kb.moveBackward) ? 1 : 0);
-      const rgt = (this.keys.has(kb.moveRight) ? 1 : 0) - (this.keys.has(kb.moveLeft) ? 1 : 0);
-      const up = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
+      const fwd = clamp(
+        (this.keys.has(kb.moveForward) ? 1 : 0) -
+          (this.keys.has(kb.moveBackward) ? 1 : 0) +
+          this.gamepadMoveForward +
+          this.touchMoveForward,
+        -1,
+        1
+      );
+      const rgt = clamp(
+        (this.keys.has(kb.moveRight) ? 1 : 0) -
+          (this.keys.has(kb.moveLeft) ? 1 : 0) +
+          this.gamepadMoveRight +
+          this.touchMoveRight,
+        -1,
+        1
+      );
+      const up =
+        (this.keys.has('KeyE') || this.touchJet || this.gamepadJet ? 1 : 0) -
+        (this.keys.has('KeyQ') ? 1 : 0);
       const turbo = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 3.0 : 1.0;
       const flySpeed = 48 * turbo * dt;
       const look = getLookDirection(this.freeCamYaw, this.freeCamPitch);
@@ -5063,7 +5090,9 @@ export class GameEngine {
         !this.paused &&
         !this.matchOver &&
         !this.terminalMenuOpen &&
-        !this.commandCircuitOpen;
+        !this.commandCircuitOpen &&
+        !this.vehiclePadMenuOpen &&
+        !this.chatOpen;
       this.touchControls.setVisible(showPad);
       if (showPad) {
         this.touchControls.updateState({

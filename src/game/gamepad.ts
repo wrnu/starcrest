@@ -6,7 +6,8 @@ export const DEFAULT_CONTROLLER_SETTINGS: ControllerSettings = {
   invertY: false,
   rumbleEnabled: true,
   touchControlsMode: 'auto',
-  touchSensitivity: 1.0,
+  touchSensitivity: 1.2,
+  touchMoveSensitivity: 1.45,
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -39,6 +40,10 @@ export function sanitizeControllerSettings(
       typeof src.touchSensitivity === 'number' && Number.isFinite(src.touchSensitivity)
         ? clamp(src.touchSensitivity, 0.4, 2.5)
         : DEFAULT_CONTROLLER_SETTINGS.touchSensitivity,
+    touchMoveSensitivity:
+      typeof src.touchMoveSensitivity === 'number' && Number.isFinite(src.touchMoveSensitivity)
+        ? clamp(src.touchMoveSensitivity, 0.6, 2.5)
+        : DEFAULT_CONTROLLER_SETTINGS.touchMoveSensitivity,
   };
 }
 

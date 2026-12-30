@@ -177,7 +177,7 @@
               <button id="start-keybinds-btn" class="mini-btn" type="button" style="margin-left:auto">KEYBINDS...</button>
             </div>
             <div class="controller-settings-block">
-              <div class="settings-row settings-row-3 settings-row-ctrl">
+              <div class="settings-row settings-row-4 settings-row-ctrl">
                 <label>
                   Touch Controls
                   <select id="start-touch-mode" class="quality-select">
@@ -187,7 +187,11 @@
                   </select>
                 </label>
                 <label>
-                  Stick / Touch Sens <span id="start-ctrl-sens-val">1.2</span>
+                  Touch Move Sens <span id="start-touch-move-sens-val">1.45</span>
+                  <input id="start-touch-move-sens" type="range" min="0.6" max="2.5" step="0.05" value="1.45" />
+                </label>
+                <label>
+                  Look / Touch Sens <span id="start-ctrl-sens-val">1.2</span>
                   <input id="start-ctrl-sens" type="range" min="0.4" max="2.5" step="0.1" value="1.2" />
                 </label>
                 <label>
@@ -486,7 +490,7 @@
             <button id="pause-keybinds-btn" class="mini-btn" type="button" style="margin-left:auto">KEYBINDS...</button>
           </div>
           <div class="controller-settings-block">
-            <div class="settings-row settings-row-3 settings-row-ctrl">
+            <div class="settings-row settings-row-4 settings-row-ctrl">
               <label>
                 Touch Controls
                 <select id="pause-touch-mode" class="quality-select">
@@ -496,7 +500,11 @@
                 </select>
               </label>
               <label>
-                Stick / Touch Sens <span id="pause-ctrl-sens-val">1.2</span>
+                Touch Move Sens <span id="pause-touch-move-sens-val">1.45</span>
+                <input id="pause-touch-move-sens" type="range" min="0.6" max="2.5" step="0.05" value="1.45" />
+              </label>
+              <label>
+                Look / Touch Sens <span id="pause-ctrl-sens-val">1.2</span>
                 <input id="pause-ctrl-sens" type="range" min="0.4" max="2.5" step="0.1" value="1.2" />
               </label>
               <label>

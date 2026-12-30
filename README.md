@@ -4,7 +4,7 @@
 
 ---
 
-## Core Features (v18.2)
+## Core Features (v18.3)
 
 - **Authentic 1998 *Starsiege: Tribes* (T1) Movement & Tap-to-Ski Physics:** Shared-pool WASD jetpack thrust vectoring (`sidePower` / `upForce` / `sideForce` scaled against class `jetForwardSpeed`, with `minJetEnergy` ignition hysteresis and pure-vertical liftoff), simultaneous **`Space + RMB` Jump-Jetting**, pure ballistic unpowered air flight, pure geometric slope projection & perpendicular ski-edge carving (strict **Tap-to-Ski** — tap `Space` repeatedly on slopes), progressive touchdown ground traction, steep-slope sliding, T1 linear-dominant air drag glide, biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
 - **4 Distinct Maps & Biomes:**
@@ -33,7 +33,7 @@
 - **Aerial Dropships (`[E]` at Vehicle Pad):**
   - Flyable **Shrike Scout** (1-seat interceptor), **Valkyrie LPC** (3-seat troop dropship), and **Goliath HPC** (5-seat gunship carrier) with continuous `[Space]` hover-climb, boost thrusters, and seat boarding/eject.
 - **Combat Feedback, Streak Medals & Controls:**
-  - Real-time **Combat Streak & Skill Medal Banners** (Killing Spree, Airshot Ace, Blue-Plate Special), **Homing Missile Lock (`⚠ MISSILE LOCK`)** HUD + cockpit radar chirp, friendly Force-Field pass shimmer, momentum-preserving death ragdoll + Killcam, post-match Accolades, full Keybind remapping, **Hardware Gamepad** (with rumble), and **Mobile Touch Controls**.
+  - Real-time **Combat Streak & Skill Medal Banners** (Killing Spree, Airshot Ace, Blue-Plate Special), **Homing Missile Lock (`⚠ MISSILE LOCK`)** HUD + cockpit radar chirp, friendly Force-Field pass shimmer, momentum-preserving death ragdoll + Killcam, post-match Accolades, full Keybind remapping, **Hardware Gamepad** (with rumble), and **Dual-Stick Mobile Touch Controls** (high-sensitivity `MOVE` stick, dedicated right `LOOK` stick, full-viewport drag-to-aim, simultaneous `FIRE`/`JET` drag-aim, and independent Move & Look sensitivity sliders).
 - **Studio Neural Audio & Dynamic Music:**
   - 68-key Stable Audio 3 neural SFX & loop bank + deterministic offline Web Audio procedural fallback, 3D HRTF spatialization with Doppler & canyon reverb, biome-accurate local & remote/bot ski surface foley (`snow` / `rock` / `metal`), continuous dropship `vehicle_hover_loop`, biome-tuned wind beds, spoken `[V]` quick-comms voice pack, and dynamic **Menu / Overtime / Victory / Defeat** music with persisted volume controls.
 

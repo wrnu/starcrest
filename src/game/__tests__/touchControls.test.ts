@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeTouchLookDelta,
+  computeVirtualLookStickVelocity,
   computeVirtualStickAxes,
   resolveTouchControlsEnabled,
   TouchControlsOverlay,
@@ -242,9 +243,10 @@ describe('mobile virtual controller helpers (STARCREST-070)', () => {
       // target handlers run, no touch zone/button consumes, stops, or captures that pointerdown
       const lookZone = root.findByClass('tc-look-zone')!;
       const stickZone = root.findByClass('tc-stick-zone')!;
+      const lookStickZone = root.findByControl('look_stick')!;
       const hintClose = root.findByClass('tc-portrait-dismiss')!;
       overlay.setVisible(false);
-      for (const el of [lookZone, stickZone, fireBtn, jetBtn, skiBtn, hintClose]) {
+      for (const el of [lookZone, stickZone, lookStickZone, fireBtn, jetBtn, skiBtn, hintClose]) {
         const beforeCap = el.capturedPointers.length;
         const res = el.dispatch('pointerdown', { pointerId: 99, clientX: 640, clientY: 400 });
         expect(res.prevented).toBe(false);
@@ -256,6 +258,179 @@ describe('mobile virtual controller helpers (STARCREST-070)', () => {
       expect(afterHidden.fire).toBe(false);
       expect(afterHidden.jet).toBe(false);
       expect(afterHidden.jumpPressed).toBe(false);
+
+      overlay.dispose();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  });
+
+  it('applies high-sensitivity concave curve on MOVE stick and precision curve on LOOK stick (STARCREST-135)', () => {
+    // Default high-sensitivity MOVE stick (maxRadius=38, deadzone=0.06, moveSensitivity=1.45)
+    const jitter = computeVirtualStickAxes(2, 0, 38, 0.06, 1.45);
+    expect(jitter.right).toBe(0);
+    expect(jitter.forward).toBe(0);
+
+    const medium = computeVirtualStickAxes(14, 0, 38, 0.06, 1.45);
+    expect(medium.right).toBeGreaterThanOrEqual(0.6);
+    expect(medium.right).toBeLessThan(1);
+
+    const full = computeVirtualStickAxes(25, 0, 38, 0.06, 1.45);
+    expect(full.right).toBeCloseTo(1, 5);
+
+    const diag = computeVirtualStickAxes(32, -32, 38, 0.06, 1.45);
+    expect(Math.hypot(diag.forward, diag.right)).toBeCloseTo(1, 5);
+    expect(diag.forward).toBeGreaterThan(0.7);
+    expect(diag.right).toBeGreaterThan(0.7);
+
+    // Dedicated Right LOOK stick velocity: deadzone, signs, precision curve, zoom, invertY
+    const lookDead = computeVirtualLookStickVelocity(2, -1, 36, 1.2, 1, false);
+    expect(lookDead.yawRate).toBe(0);
+    expect(lookDead.pitchRate).toBe(0);
+
+    const lookMid = computeVirtualLookStickVelocity(18, 0, 36, 1.2, 1, false);
+    const lookFull = computeVirtualLookStickVelocity(36, 0, 36, 1.2, 1, false);
+    expect(lookMid.yawRate).toBeLessThan(0);
+    expect(lookFull.yawRate).toBeLessThan(lookMid.yawRate);
+    // Precision curve: mid deflection is finer than 50% of full speed
+    expect(Math.abs(lookMid.yawRate)).toBeLessThan(Math.abs(lookFull.yawRate) * 0.5);
+
+    const lookUp = computeVirtualLookStickVelocity(0, -36, 36, 1.2, 1, false);
+    expect(lookUp.pitchRate).toBeGreaterThan(0);
+    const lookUpInv = computeVirtualLookStickVelocity(0, -36, 36, 1.2, 1, true);
+    expect(lookUpInv.pitchRate).toBeCloseTo(-lookUp.pitchRate, 6);
+
+    const lookZoom25 = computeVirtualLookStickVelocity(36, -36, 36, 1.2, 2.5, false);
+    const lookZoom5 = computeVirtualLookStickVelocity(36, -36, 36, 1.2, 5, false);
+    const lookZoom1 = computeVirtualLookStickVelocity(36, -36, 36, 1.2, 1, false);
+    expect(lookZoom25.yawRate).toBeCloseTo(lookZoom1.yawRate / 2.5, 6);
+    expect(lookZoom5.yawRate).toBeCloseTo(lookZoom1.yawRate / 5, 6);
+    expect(lookZoom5.pitchRate).toBeCloseTo(lookZoom1.pitchRate / 5, 6);
+  });
+
+  it('supports instant edge tap on MOVE stick, 4-finger dual-stick + FIRE + JET drag-to-aim, and clean reset (STARCREST-135/137)', () => {
+    class MockClassList {
+      private set = new Set<string>();
+      add(...cls: string[]) { cls.forEach((c) => this.set.add(c)); }
+      remove(...cls: string[]) { cls.forEach((c) => this.set.delete(c)); }
+      toggle(c: string, force?: boolean) {
+        if (force === undefined) {
+          if (this.set.has(c)) this.set.delete(c); else this.set.add(c);
+        } else if (force) {
+          this.set.add(c);
+        } else {
+          this.set.delete(c);
+        }
+      }
+      contains(c: string) { return this.set.has(c); }
+    }
+    class MockEl {
+      tagName: string;
+      className = '';
+      classList = new MockClassList();
+      dataset: Record<string, string> = {};
+      style: Record<string, string> = {};
+      textContent = '';
+      children: MockEl[] = [];
+      offsetWidth = 60;
+      private listeners = new Map<string, Array<(e: unknown) => void>>();
+      constructor(tag: string) { this.tagName = tag; }
+      setAttribute() {}
+      appendChild(c: MockEl) { this.children.push(c); return c; }
+      append(...cs: MockEl[]) { cs.forEach((c) => this.children.push(c)); }
+      replaceChildren(...cs: MockEl[]) { this.children = [...cs]; }
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      dispatch(type: string, ev: Record<string, unknown>) {
+        const list = this.listeners.get(type) ?? [];
+        const payload = { preventDefault() {}, stopPropagation() {}, ...ev };
+        list.forEach((fn) => fn(payload));
+      }
+      getBoundingClientRect() { return { left: 0, top: 0, width: 156, height: 156 }; }
+      setPointerCapture() {}
+      hasPointerCapture() { return false; }
+      releasePointerCapture() {}
+      findByControl(id: string): MockEl | null {
+        if (this.dataset.tcControl === id) return this;
+        for (const c of this.children) {
+          const hit = c.findByControl(id);
+          if (hit) return hit;
+        }
+        return null;
+      }
+    }
+
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = {
+      createElement: (tag: string) => new MockEl(tag),
+    };
+
+    try {
+      const root = new MockEl('div');
+      const overlay = new TouchControlsOverlay(root as unknown as HTMLElement);
+      overlay.setVisible(true);
+
+      const stickZone = root.findByControl('stick')!;
+      const lookStickZone = root.findByControl('look_stick')!;
+      const fireBtn = root.findByControl('fire')!;
+      const jetBtn = root.findByControl('jet')!;
+
+      // 1. Instant edge tap near right rim of MOVE stick -> immediate deflection on frame 1
+      stickZone.dispatch('pointerdown', { pointerId: 1, clientX: 150, clientY: 78 });
+      const edgeFrame = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1, 1 / 60);
+      expect(edgeFrame.moveRight).toBeGreaterThan(0.5);
+      expect(Math.abs(edgeFrame.moveForward)).toBeLessThan(0.05);
+
+      // Dynamic touchMoveSensitivity scaling while stick is held
+      const lowSensFrame = overlay.consumeFrame(
+        { ...DEFAULT_CONTROLLER_SETTINGS, touchMoveSensitivity: 0.6 },
+        1,
+        1 / 60
+      );
+      expect(lowSensFrame.moveRight).toBeLessThan(edgeFrame.moveRight);
+
+      // 2. Simultaneous 4-finger multi-touch: MOVE + LOOK_STICK + FIRE + JET
+      lookStickZone.dispatch('pointerdown', { pointerId: 2, clientX: 78, clientY: 78 });
+      lookStickZone.dispatch('pointermove', { pointerId: 2, clientX: 114, clientY: 60 });
+      fireBtn.dispatch('pointerdown', { pointerId: 3, clientX: 700, clientY: 280 });
+      jetBtn.dispatch('pointerdown', { pointerId: 4, clientX: 700, clientY: 200 });
+
+      // Continuous dt-scaled turning across consecutive frames while LOOK stick stays held
+      const fA = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1, 0.05);
+      const fB = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1, 0.1);
+      expect(fA.fire).toBe(true);
+      expect(fA.jet).toBe(true);
+      expect(fA.moveRight).toBeGreaterThan(0.5);
+      expect(fA.lookDeltaYaw).toBeLessThan(0);
+      expect(fA.lookDeltaPitch).toBeGreaterThan(0);
+      expect(fB.lookDeltaYaw).toBeCloseTo(fA.lookDeltaYaw * 2, 5);
+      expect(fB.lookDeltaPitch).toBeCloseTo(fA.lookDeltaPitch * 2, 5);
+
+      // 3. Releasing LOOK stick stops spin immediately, while JET drag-to-aim still works
+      lookStickZone.dispatch('lostpointercapture', { pointerId: 2 });
+      const stoppedLook = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1, 0.05);
+      expect(stoppedLook.lookDeltaYaw).toBe(0);
+      expect(stoppedLook.lookDeltaPitch).toBe(0);
+      expect(stoppedLook.jet).toBe(true);
+
+      jetBtn.dispatch('pointermove', { pointerId: 4, clientX: 725, clientY: 185 });
+      const jetDrag = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1, 0.05);
+      expect(jetDrag.jet).toBe(true);
+      expect(jetDrag.lookDeltaYaw).toBeLessThan(0);
+      expect(jetDrag.lookDeltaPitch).toBeGreaterThan(0);
+
+      // 4. Hiding overlay zeros all sticks and buttons cleanly
+      overlay.setVisible(false);
+      const cleared = overlay.consumeFrame(DEFAULT_CONTROLLER_SETTINGS, 1, 0.05);
+      expect(cleared.moveForward).toBe(0);
+      expect(cleared.moveRight).toBe(0);
+      expect(cleared.lookDeltaYaw).toBe(0);
+      expect(cleared.lookDeltaPitch).toBe(0);
+      expect(cleared.fire).toBe(false);
+      expect(cleared.jet).toBe(false);
 
       overlay.dispose();
     } finally {

@@ -258,6 +258,7 @@ describe('hardware gamepad controller (STARCREST-069)', () => {
       gamepadSensitivity: 99,
       gamepadDeadzone: -5,
       touchSensitivity: NaN,
+      touchMoveSensitivity: NaN,
       touchControlsMode: 'invalid' as unknown as ControllerSettings['touchControlsMode'],
       invertY: true,
       rumbleEnabled: false,
@@ -265,8 +266,15 @@ describe('hardware gamepad controller (STARCREST-069)', () => {
     expect(clean.gamepadSensitivity).toBe(2.5);
     expect(clean.gamepadDeadzone).toBe(0.05);
     expect(clean.touchSensitivity).toBe(DEFAULT_CONTROLLER_SETTINGS.touchSensitivity);
+    expect(clean.touchSensitivity).toBe(1.2);
+    expect(clean.touchMoveSensitivity).toBe(DEFAULT_CONTROLLER_SETTINGS.touchMoveSensitivity);
+    expect(clean.touchMoveSensitivity).toBe(1.45);
     expect(clean.touchControlsMode).toBe('auto');
     expect(clean.invertY).toBe(true);
     expect(clean.rumbleEnabled).toBe(false);
+
+    expect(sanitizeControllerSettings({ touchMoveSensitivity: 0.1 }).touchMoveSensitivity).toBe(0.6);
+    expect(sanitizeControllerSettings({ touchMoveSensitivity: 9.9 }).touchMoveSensitivity).toBe(2.5);
+    expect(sanitizeControllerSettings({}).touchMoveSensitivity).toBe(1.45);
   });
 });
