@@ -1,0 +1,245 @@
+{
+  "version": "19.1",
+  "milestone": "v19.1 vehicles-props",
+  "meshyOptions": {
+    "aiModel": "latest",
+    "textureModel": "meshy-7",
+    "shouldTexture": true,
+    "enablePbr": true,
+    "removeLighting": true,
+    "shouldRemesh": true,
+    "topology": "triangle",
+    "targetPolycount": 14000,
+    "textureResolution": "2k",
+    "targetFormats": [
+      "glb"
+    ]
+  },
+  "sharedSuffix": ", hard-surface sci-fi military aerospace design, weathered gunmetal and dark titanium armor plating with crisp panel seams and recessed mechanical vents, neutral matte alloy surfaces with subtle cyan or amber accents, clean watertight solid geometry, no floating disconnected fragments, no text, no logos, game asset",
+  "assets": [
+    {
+      "key": "shrike",
+      "assetKey": "vehicle_shrike",
+      "category": "vehicle",
+      "name": "Shrike Scout Interceptor",
+      "yawDeg": -90,
+      "targetBounds": {
+        "x": 5.43,
+        "y": 1.48,
+        "z": 6.68,
+        "minY": -0.56
+      },
+      "anchors": {
+        "ThrusterL": [
+          -0.495,
+          0.08,
+          3.34
+        ],
+        "ThrusterR": [
+          0.495,
+          0.08,
+          3.34
+        ],
+        "WingtipL": [
+          -2.68,
+          -0.22,
+          1.63
+        ],
+        "WingtipR": [
+          2.68,
+          -0.22,
+          1.63
+        ]
+      },
+      "prompt": "Sleek twin-engine sci-fi single-seat interceptor hover-fighter aircraft, aggressive forward-swept delta wings with beveled leading edges, streamlined armored titanium fuselage, recessed central cockpit bay, twin rear circular vectored jet thruster nozzles at tail, twin forward nose blaster fairings, strict left-to-right bilateral symmetry, nose pointing straight forward, level horizontal hover stance"
+    },
+    {
+      "key": "valkyrie",
+      "assetKey": "vehicle_valkyrie",
+      "category": "vehicle",
+      "name": "Valkyrie 3-Seat VTOL LPC",
+      "yawDeg": -90,
+      "targetBounds": {
+        "x": 5.48,
+        "y": 2.12,
+        "z": 7.8,
+        "minY": -0.48
+      },
+      "nacelleSplitX": 1.88,
+      "nacellePivot": [
+        2.05,
+        1.12,
+        2.52
+      ],
+      "nacelleThrusterLocal": [
+        0,
+        -0.06,
+        0.78
+      ],
+      "anchors": {
+        "ThrusterC": [
+          0,
+          0.72,
+          3.9
+        ],
+        "WingtipL": [
+          -2.7,
+          1.12,
+          2.52
+        ],
+        "WingtipR": [
+          2.7,
+          1.12,
+          2.52
+        ]
+      },
+      "prompt": "Armored sci-fi VTOL tactical troop dropship transport spacecraft, angular faceted forward cockpit nose, enclosed mid-body troop cabin with armored side sponsons, sturdy high-mounted shoulder wing stubs for outboard tilt-jet nacelles, central rear main booster exhaust nozzle, rugged landing skids tucked underneath, strict left-to-right bilateral symmetry, nose pointing straight forward, level horizontal flight stance"
+    },
+    {
+      "key": "goliath",
+      "assetKey": "vehicle_goliath",
+      "category": "vehicle",
+      "name": "Goliath 5-Seat Heavy HPC",
+      "yawDeg": -90,
+      "targetBounds": {
+        "x": 6.98,
+        "y": 3.1,
+        "z": 9.92,
+        "minY": -1.04
+      },
+      "chinTurretPos": [
+        0,
+        -0.78,
+        -3.95
+      ],
+      "anchors": {
+        "ThrusterL": [
+          -2.94,
+          0.27,
+          3.06
+        ],
+        "ThrusterR": [
+          2.94,
+          0.27,
+          3.06
+        ],
+        "ThrusterBL": [
+          -0.86,
+          0.35,
+          4.96
+        ],
+        "ThrusterBR": [
+          0.86,
+          0.35,
+          4.96
+        ],
+        "WingtipL": [
+          -3.46,
+          0.36,
+          2.2
+        ],
+        "WingtipR": [
+          3.46,
+          0.36,
+          2.2
+        ]
+      },
+      "prompt": "Massive heavy sci-fi armored assault gunship carrier spacecraft, twin-deck reinforced forward hull with wide armored bridge canopy, thick sloping hull armor plates, heavy stubby wing sponsons with engine nacelles, four rear heavy thruster exhaust pods, imposing aerospace dreadnought silhouette, strict left-to-right bilateral symmetry, nose pointing straight forward, level horizontal flight stance"
+    },
+    {
+      "key": "inventory_terminal",
+      "assetKey": "inventory_terminal",
+      "category": "prop",
+      "name": "Inventory Armory Terminal",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 4.6,
+        "y": 4.37,
+        "z": 4.4,
+        "minY": 0
+      },
+      "deckRemapFrom": 0.515,
+      "deckRemapTo": 0.24,
+      "meshyOptions": {
+        "targetPolycount": 10000
+      },
+      "prompt": "Sci-fi military armored loadout armory station kiosk, heavy octagonal walk-in deck pad base on the ground, twin flanking armored arch support pillars rising cleanly on left and right sides, heavy overhead canopy gantry arch, recessed rear armored console bulkhead with clear open front step-in walkway deck, symmetrical industrial military base station equipment"
+    },
+    {
+      "key": "base_generator",
+      "assetKey": "base_generator",
+      "category": "prop",
+      "name": "Base Fusion Generator",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 5.3,
+        "y": 5.85,
+        "z": 5.18,
+        "minY": 0
+      },
+      "meshyOptions": {
+        "targetPolycount": 10000
+      },
+      "prompt": "Massive heavy sci-fi base fusion power generator reactor structure, four thick armored structural buttress legs standing on a heavy base plinth framing a wide open hollow central vertical containment bay, heavy industrial radiator cooling fins, armored hexagonal top crown cap, symmetrical heavy military facility power reactor"
+    },
+    {
+      "key": "base_turret",
+      "assetKey": "base_turret",
+      "category": "prop",
+      "name": "Base Defense Turret Head",
+      "yawDeg": 180,
+      "targetBounds": {
+        "x": 2.3,
+        "y": 1.22,
+        "z": 2.4,
+        "minY": 1.06
+      },
+      "yawPivotY": 1.05,
+      "barrelLocal": [
+        0,
+        0.24,
+        -0.78
+      ],
+      "meshyOptions": {
+        "targetPolycount": 10000
+      },
+      "prompt": "Heavy armored sci-fi automated defense turret head assembly only without ground pedestal, sleek sloped angular armored gun-mantlet housing, forward recessed electro-optical sensor visor and front cannon mount port facing straight forward, heavy rear counterweight battery pack, twin armored side cooling vents, symmetrical standalone military turret head"
+    },
+    {
+      "key": "repair_pad",
+      "assetKey": "repair_pad",
+      "category": "prop",
+      "name": "Nanite Repair Pad",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 7.98,
+        "y": 3.45,
+        "z": 8.2,
+        "minY": 0
+      },
+      "deckRemapFrom": 0.78,
+      "deckRemapTo": 0.4,
+      "meshyOptions": {
+        "targetPolycount": 10000
+      },
+      "prompt": "Heavy sci-fi military vehicle and armor repair pad platform, wide low-profile octagonal armored steel deck plate with beveled ramp edges, four angled corner nanite emitter stanchion pylons curving inward around an open central deck with recessed circular energy conduit ring, symmetrical base facility repair platform"
+    },
+    {
+      "key": "flag_pole",
+      "assetKey": "flag_pole",
+      "category": "prop",
+      "name": "CTF Flag Pole",
+      "yawDeg": 0,
+      "targetBounds": {
+        "x": 0.82,
+        "y": 4.48,
+        "z": 0.82,
+        "minY": 0
+      },
+      "meshyOptions": {
+        "targetPolycount": 6000
+      },
+      "prompt": "Sleek sci-fi military capture-the-flag stand pedestal and tall slender vertical armored mast spire, compact beveled octagonal armored base plinth tapering cleanly into a narrow ribbed cylindrical metallic mast pole with small armored beacon collar at top, no cloth banner, no flag fabric, symmetrical vertical monument pole"
+    }
+  ]
+}

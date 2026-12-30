@@ -277,21 +277,88 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     const armsPrims = armsDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
     expect(armsPrims.length, 'viewmodel_arms.glb must stay <= 5 primitives').toBeLessThanOrEqual(5);
 
-    // Verify all 3 v16 sculpted vehicle GLBs preserve required thruster/nacelle/turret anchors & team materials (STARCREST-101)
-    for (const [vFile, reqNodes] of [
-      ['vehicle_shrike.glb', ['ThrusterL', 'ThrusterR', 'WingtipL', 'WingtipR']],
-      ['vehicle_valkyrie.glb', ['NacelleL', 'NacelleR', 'ThrusterL', 'ThrusterR', 'ThrusterC']],
-      ['vehicle_goliath.glb', ['ChinTurret', 'ThrusterL', 'ThrusterR', 'ThrusterBL', 'ThrusterBR']],
+    // Verify all 3 v19.1 Meshy vehicle GLBs preserve anchors, KTX2/size/tri budgets & team materials (STARCREST-101, STARCREST-152)
+    for (const [vKey, vFile, reqNodes] of [
+      ['shrike', 'vehicle_shrike.glb', ['ThrusterL', 'ThrusterR', 'WingtipL', 'WingtipR']],
+      ['valkyrie', 'vehicle_valkyrie.glb', ['NacelleL', 'NacelleR', 'ThrusterL', 'ThrusterR', 'ThrusterC', 'WingtipL', 'WingtipR']],
+      ['goliath', 'vehicle_goliath.glb', ['ChinTurret', 'ThrusterL', 'ThrusterR', 'ThrusterBL', 'ThrusterBR', 'WingtipL', 'WingtipR']],
     ] as const) {
-      const vDoc = await io.read(path.join(MODELS_DIR, vFile));
+      const vPath = path.join(MODELS_DIR, vFile);
+      expect(fs.statSync(vPath).size, `${vFile} size <= 1.4 MiB`).toBeLessThanOrEqual(1.4 * 1024 * 1024);
+      const vDoc = await io.read(vPath);
       const vNodes = new Set(vDoc.getRoot().listNodes().map((n) => n.getName()));
       for (const rn of reqNodes) {
         expect(vNodes.has(rn), `${vFile} missing node ${rn}`).toBe(true);
       }
+      const vPrims = vDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+      let vTris = 0;
+      for (const pr of vPrims) {
+        const idx = pr.getIndices();
+        vTris += idx ? Math.floor(idx.getCount() / 3) : Math.floor((pr.getAttribute('POSITION')?.getCount() ?? 0) / 3);
+      }
+      expect(vTris, `${vFile} tris >= 3000`).toBeGreaterThanOrEqual(3_000);
+      expect(vTris, `${vFile} tris <= 18000`).toBeLessThanOrEqual(18_000);
+      const vTextures = vDoc.getRoot().listTextures();
+      expect(vTextures.length, `${vFile} embedded KTX2 count`).toBeGreaterThan(0);
+      for (const vt of vTextures) {
+        expect(vt.getMimeType(), `${vFile} texture mimeType`).toBe('image/ktx2');
+      }
       const vMats = new Set(vDoc.getRoot().listMaterials().map((m) => m.getName()));
+      expect(vMats.has(`VehicleChassis_${vKey}`), `${vFile} missing VehicleChassis_${vKey}`).toBe(true);
       expect(vMats.has('ArmorFaction'), `${vFile} missing ArmorFaction`).toBe(true);
       expect(vMats.has('VehicleCanopy'), `${vFile} missing VehicleCanopy`).toBe(true);
       expect(vMats.has('TeamGlow'), `${vFile} missing TeamGlow`).toBe(true);
+      if (vKey === 'valkyrie') {
+        const nacL = vDoc.getRoot().listNodes().find((n) => n.getName() === 'NacelleL');
+        const nacR = vDoc.getRoot().listNodes().find((n) => n.getName() === 'NacelleR');
+        expect(nacL?.listChildren().some((c) => c.getName() === 'ThrusterL'), 'NacelleL must parent ThrusterL').toBe(true);
+        expect(nacR?.listChildren().some((c) => c.getName() === 'ThrusterR'), 'NacelleR must parent ThrusterR').toBe(true);
+      }
+    }
+
+    // Verify all 5 v19.1 Meshy hero base prop GLBs enforce size/tri/KTX2 & runtime hierarchy contracts (STARCREST-152)
+    for (const [pFile, heroMat, reqNodes, reqMats] of [
+      ['inventory_terminal.glb', 'HeroProp_Terminal', ['TerminalChassis', 'TerminalStatusGlowMesh'], ['TerminalStatusGlow']],
+      ['base_generator.glb', 'HeroProp_Generator', ['GeneratorChassis', 'ContainmentRings', 'GeneratorCore'], ['GeneratorCoreGlow']],
+      ['base_turret.glb', 'HeroProp_Turret', ['TurretYaw', 'TurretBarrel'], ['TeamArmor', 'TurretSensorGlow']],
+      ['repair_pad.glb', 'HeroProp_RepairPad', ['RepairPadArchitecture', 'EmitterRing', 'RepairEmitterRing'], ['RepairEmerald']],
+      ['flag_pole.glb', 'HeroProp_FlagPole', ['FlagPoleMast'], ['TeamAccent', 'TeamBeacon']],
+    ] as const) {
+      const pPath = path.join(MODELS_DIR, pFile);
+      expect(fs.statSync(pPath).size, `${pFile} size <= 680 KB`).toBeLessThanOrEqual(680 * 1024);
+      const pDoc = await io.read(pPath);
+      const pNodes = new Set(pDoc.getRoot().listNodes().map((n) => n.getName()));
+      for (const rn of reqNodes) {
+        expect(pNodes.has(rn), `${pFile} missing node ${rn}`).toBe(true);
+      }
+      const pMats = new Set(pDoc.getRoot().listMaterials().map((m) => m.getName()));
+      expect(pMats.has(heroMat), `${pFile} missing ${heroMat}`).toBe(true);
+      for (const rm of reqMats) {
+        expect(pMats.has(rm), `${pFile} missing material ${rm}`).toBe(true);
+      }
+      const pPrims = pDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+      let pTris = 0;
+      for (const pr of pPrims) {
+        const idx = pr.getIndices();
+        pTris += idx ? Math.floor(idx.getCount() / 3) : Math.floor((pr.getAttribute('POSITION')?.getCount() ?? 0) / 3);
+      }
+      expect(pTris, `${pFile} tris >= 1500`).toBeGreaterThanOrEqual(1_500);
+      expect(pTris, `${pFile} tris <= 12000`).toBeLessThanOrEqual(12_000);
+      const pTextures = pDoc.getRoot().listTextures();
+      expect(pTextures.length, `${pFile} embedded KTX2 count`).toBeGreaterThan(0);
+      for (const pt of pTextures) {
+        expect(pt.getMimeType(), `${pFile} texture mimeType`).toBe('image/ktx2');
+      }
+      if (pFile === 'inventory_terminal.glb') {
+        // Strict 2-mesh instancing contract (world.ts:2648-2705)
+        expect(pDoc.getRoot().listMeshes().length, 'inventory_terminal.glb must have strictly 2 meshes').toBe(2);
+      }
+      if (pFile === 'base_turret.glb') {
+        // Critical split-pedestal contract (world.ts:2112 & 2214): direct scene-root mesh !== TurretYaw
+        const rootChildren = pDoc.getRoot().listScenes()[0].listChildren();
+        const hasDirectPedestal = rootChildren.some((n) => n.getMesh() !== null && n.getName() !== 'TurretYaw');
+        expect(hasDirectPedestal, 'base_turret.glb must have direct root pedestal mesh for static merge & indoor ceiling strip').toBe(true);
+      }
     }
     const armsMats = new Set(armsDoc.getRoot().listMaterials().map((m) => m.getName()));
     expect(armsMats.has('ArmorPrimary')).toBe(true);
