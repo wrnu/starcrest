@@ -1,0 +1,64 @@
+{
+  "version": "19.2",
+  "category": "exo-troopers",
+  "milestone": "v19.2 exo-troopers",
+  "meshyOptions": {
+    "aiModel": "latest",
+    "textureModel": "meshy-7",
+    "shouldTexture": true,
+    "enablePbr": true,
+    "removeLighting": true,
+    "shouldRemesh": true,
+    "topology": "triangle",
+    "textureResolution": "2k",
+    "poseMode": "a-pose",
+    "targetFormats": [
+      "glb"
+    ]
+  },
+  "sharedSuffix": ", symmetrical standing A-pose facing straight forward, arms angled 40 deg clear of hips, empty hands, feet shoulder-width apart, neutral matte satin-white and pale brushed-titanium armor plates over dark charcoal carbon-fiber undersuit, no red blue or green paint, flat armored dorsal backplate with no jetpack or wings, no weapon, no stand, watertight game character",
+  "assets": [
+    {
+      "key": "light",
+      "assetKey": "trooper_light",
+      "className": "Strider",
+      "role": "Light Scout",
+      "meshyOptions": {
+        "targetPolycount": 12000
+      },
+      "scale": [0.90, 0.91, 0.935],
+      "targetHeight": 1.84,
+      "zRange": [0.0, 1.92],
+      "maxTris": 21000,
+      "prompt": "Lean athletic sci-fi recon exo-trooper inspired by classic Tribes power armor, sleek swept aerodynamic recon helmet with recessed wraparound visor slot, compact angular shoulder guards, streamlined chest carapace with crisp panel seams, slim armored forearms, agile knee guards and alpine ski-boot greaves"
+    },
+    {
+      "key": "medium",
+      "assetKey": "trooper_medium",
+      "className": "Vanguard",
+      "role": "Medium Assault",
+      "meshyOptions": {
+        "targetPolycount": 14500
+      },
+      "scale": [1.00, 1.00, 0.990],
+      "targetHeight": 1.96,
+      "zRange": [0.0, 2.02],
+      "maxTris": 22000,
+      "prompt": "Iconic heroic sci-fi assault exo-trooper inspired by classic Tribes power armor, faceted combat helmet with brow ridge and recessed visor slot, multi-layered tactical chest cuirass with sternum vents, medium angular shoulder pauldrons, armored forearm vambraces, waist utility pouches, reinforced knee guards and armored alpine ski boots"
+    },
+    {
+      "key": "heavy",
+      "assetKey": "trooper_heavy",
+      "className": "Juggernaut",
+      "role": "Heavy Siege",
+      "meshyOptions": {
+        "targetPolycount": 17000
+      },
+      "scale": [1.18, 1.15, 1.060],
+      "targetHeight": 2.12,
+      "zRange": [0.0, 2.18],
+      "maxTris": 24000,
+      "prompt": "Massive broad-shouldered heavy siege sci-fi power-armor juggernaut inspired by classic Tribes heavy armor, recessed armored siege helmet inside high protective gorget collar, fortress-thick beveled chestplate, massive overlapping shoulder pauldrons, heavy piston-braced forearms, armored hip tassets, bulky hydraulic shin greaves and wide heavy boots"
+    }
+  ]
+}

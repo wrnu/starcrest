@@ -418,16 +418,16 @@ async function main() {
     const isVehicle = file.startsWith('vehicle_');
     const isWeapon = file.startsWith('weapon_') || file === 'viewmodel_arms.glb';
     const isHeroBaseProp = ['base_generator.glb', 'base_turret.glb', 'inventory_terminal.glb', 'repair_pad.glb', 'flag_pole.glb'].includes(file);
-    const isTrooperLod0 = file.startsWith('trooper_') && !stripAll;
+    const isMeshyTrooper = file.startsWith('trooper_') && !stripAll;
     const isMeshyWeapon = file.startsWith('weapon_');
     const res = await optimizeGlb(io, src, dst, {
       simplifyRatio: isVehicle ? 0.72 : (file === 'base_generator.glb' ? 0.56 : (isHeroBaseProp ? 0.68 : (isMeshyWeapon ? 0.78 : null))),
       maxTexSize: isHeroBaseProp ? 512 : 1024,
-      maxNormalSize: isTrooperLod0 ? 1024 : 512,
-      maxOrmSize: (isMeshyWeapon || isHeroBaseProp) ? 256 : (isVehicle ? 512 : (isTrooperLod0 ? 1024 : 512)),
-      normalRdo: file === 'base_generator.glb' ? 18.0 : (isHeroBaseProp ? 13.5 : (isMeshyWeapon ? 14.5 : (isVehicle ? 11.5 : (isTrooperLod0 ? 6.8 : (isWeapon ? 8.2 : 6.5))))),
-      ormRdo: isHeroBaseProp ? 9.0 : ((isMeshyWeapon || isVehicle) ? 9.0 : (isTrooperLod0 ? 8.8 : (isWeapon ? 10.0 : 8.5))),
-      qlevel: isHeroBaseProp ? 145 : (isMeshyWeapon ? 120 : (isVehicle ? 145 : (isWeapon ? 140 : 195))),
+      maxNormalSize: 512,
+      maxOrmSize: (isMeshyWeapon || isHeroBaseProp) ? 256 : 512,
+      normalRdo: file === 'base_generator.glb' ? 18.0 : (isHeroBaseProp ? 13.5 : (isMeshyWeapon ? 14.5 : ((isVehicle || isMeshyTrooper) ? 11.5 : (isWeapon ? 8.2 : 6.5)))),
+      ormRdo: (isHeroBaseProp || isMeshyWeapon || isVehicle || isMeshyTrooper) ? 9.0 : (isWeapon ? 10.0 : 8.5),
+      qlevel: isMeshyTrooper ? 215 : (isHeroBaseProp ? 145 : (isMeshyWeapon ? 120 : (isVehicle ? 145 : (isWeapon ? 140 : 195)))),
       stripAllTextures: stripAll,
     });
     console.log(

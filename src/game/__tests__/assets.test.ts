@@ -443,13 +443,21 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     for (const cls of TROOPER_CLASSES) {
       const trooperPath = path.join(MODELS_DIR, `trooper_${cls}.glb`);
       const lod1Path = path.join(MODELS_DIR, `trooper_${cls}_lod1.glb`);
-      expect(fs.statSync(trooperPath).size, `trooper_${cls}.glb size`).toBeLessThanOrEqual(2.0 * 1024 * 1024);
-      expect(fs.statSync(lod1Path).size, `trooper_${cls}_lod1.glb size`).toBeLessThanOrEqual(0.25 * 1024 * 1024);
+      // Phase 3 (v19.2 STARCREST-153): Meshy AI KTX2+Meshopt exo-trooper budgets
+      expect(fs.statSync(trooperPath).size, `trooper_${cls}.glb size`).toBeLessThanOrEqual(1.25 * 1024 * 1024);
+      expect(fs.statSync(lod1Path).size, `trooper_${cls}_lod1.glb size`).toBeLessThanOrEqual(150 * 1024);
 
       const trooperDoc = await io.read(trooperPath);
       const trooperTris = countTris(trooperDoc);
       expect(trooperTris).toBeGreaterThanOrEqual(10_000);
       expect(trooperTris).toBeLessThanOrEqual(24_000);
+
+      // Exactly 3 shared embedded KTX2 textures (0 raw PNG/JPEG) across ArmorPrimary + ArmorFaction
+      const trooperTextures = trooperDoc.getRoot().listTextures();
+      expect(trooperTextures.length, `trooper_${cls}.glb must embed exactly 3 KTX2 textures`).toBe(3);
+      for (const tex of trooperTextures) {
+        expect(tex.getMimeType(), `trooper_${cls}.glb embedded texture must be image/ktx2`).toBe('image/ktx2');
+      }
 
       expect(trooperDoc.getRoot().listSkins().length).toBe(1);
       const prims = trooperDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
@@ -473,6 +481,7 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       const lod1Mats = new Set(lod1Doc.getRoot().listMaterials().map((m) => m.getName()));
       expect(lod1Mats.size, `trooper_${cls}_lod1.glb must use 1 atlas material`).toBe(1);
       expect(lod1Mats.has('TrooperLod1Atlas'), `trooper_${cls}_lod1.glb missing TrooperLod1Atlas`).toBe(true);
+      expect(lod1Doc.getRoot().listTextures().length, `trooper_${cls}_lod1.glb must embed 0 textures`).toBe(0);
 
       const lod1Bounds = measureBounds(lod1Doc);
       const headNode = trooperDoc.getRoot().listNodes().find((n) => n.getName() === 'Head')!;
