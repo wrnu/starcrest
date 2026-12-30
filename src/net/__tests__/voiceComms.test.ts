@@ -547,6 +547,49 @@ describe('Server Live Voice Relay, Privacy Masking & Rate Limits (STARCREST-130)
       expect(c2SigCount).toBeGreaterThanOrEqual(50);
       expect(c2SigCount).toBeLessThanOrEqual(70);
 
+      // P0-REV-V18.2-1: Spectate toggle preserves client voice channel/muted state (with speaking cleared)
+      // At this point c1 has channel="all", speaking=true, muted=false
+      const c1SpecVoiceP = c1.waitFor(
+        'voice_peers',
+        (m) => m.peers.find((p) => p.clientId === c1.clientId)?.team === 'spectator'
+      );
+      c1.sendJson({ type: 'spectate_toggle', spectate: true });
+      const c1SpecVoice = await c1SpecVoiceP;
+      const specPeer = c1SpecVoice.peers.find((p) => p.clientId === c1.clientId);
+      expect(specPeer?.channel).toBe('all');
+      expect(specPeer?.muted).toBe(false);
+      expect(specPeer?.speaking).toBe(false);
+
+      const c1MutedProxP = c1.waitFor(
+        'voice_peers',
+        (m) => {
+          const me = m.peers.find((p) => p.clientId === c1.clientId);
+          return me?.channel === 'proximity' && me?.muted === true;
+        }
+      );
+      c1.sendJson({
+        type: 'voice_state',
+        enabled: true,
+        channel: 'proximity',
+        speaking: false,
+        muted: true,
+      });
+      await c1MutedProxP;
+
+      const c1RejoinVoiceP = c1.waitFor(
+        'voice_peers',
+        (m) => {
+          const me = m.peers.find((p) => p.clientId === c1.clientId);
+          return Boolean(me && me.team !== 'spectator');
+        }
+      );
+      c1.sendJson({ type: 'spectate_toggle', spectate: false });
+      const c1RejoinVoice = await c1RejoinVoiceP;
+      const rejoinedPeer = c1RejoinVoice.peers.find((p) => p.clientId === c1.clientId);
+      expect(rejoinedPeer?.channel).toBe('proximity');
+      expect(rejoinedPeer?.muted).toBe(true);
+      expect(rejoinedPeer?.speaking).toBe(false);
+
       const c1AfterLeaveP = c1.waitFor('voice_peers', (m) => m.peers.length === 1);
       c2.sendJson({ type: 'room_leave' });
       const c1AfterLeave = await c1AfterLeaveP;
@@ -844,5 +887,392 @@ describe('VoiceChatManager WebRTC Mesh, Sender-Side TEAM Privacy & Edge Cases (S
     expect(await pendingReq).toBe('idle');
     expect(leakedTrack.stopped).toBe(true);
     raceMgr.dispose();
+  });
+
+  it('preserves connected PCs and active mic across same-clientId enterRoom (spectate toggle / rematch) while reconciling eligibility (P0-REV-V18.2-1)', async () => {
+    FakeRTCPeerConnection.instances = [];
+    const createdTracks: FakeMediaStreamTrack[] = [];
+    const sentSignals: Array<{ to: string; sig: VoiceSignalPayload }> = [];
+    const soundMock = createMockSoundBridge();
+
+    const mgr = new VoiceChatManager(
+      soundMock.bridge,
+      {
+        createPeerConnection: (cfg) => new FakeRTCPeerConnection(cfg) as unknown as RTCPeerConnection,
+        getUserMedia: async () => {
+          const track = new FakeMediaStreamTrack();
+          createdTracks.push(track);
+          return new FakeMediaStream([track]) as unknown as MediaStream;
+        },
+        createLocalMeter: () => ({ getRms: () => 0, dispose: vi.fn() }),
+        isSecureContext: () => true,
+      },
+      { enabled: true, inputMode: 'ptt', channel: 'team', deafened: false, radioFilter: true }
+    );
+
+    const baseCtx = {
+      localClientId: 'c1',
+      mode: 'ctf' as const,
+      iceServers: [{ urls: 'stun:stun.test:3478' }],
+      localCallsign: 'Alpha',
+      localActorId: 'human_c1' as string | null,
+      localTeam: 'crimson_talon' as const,
+      sendState: () => {},
+      sendSignal: (to: string, sig: VoiceSignalPayload) => sentSignals.push({ to, sig }),
+    };
+    mgr.enterRoom(baseCtx);
+    expect(await mgr.requestMicrophone()).toBe('ready');
+    expect(createdTracks.length).toBe(1);
+
+    mgr.updatePeers([
+      {
+        clientId: 'c1',
+        actorId: 'human_c1',
+        callsign: 'Alpha',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'team',
+        speaking: false,
+        muted: false,
+      },
+      {
+        clientId: 'c2',
+        actorId: 'human_c2',
+        callsign: 'BravoAll',
+        team: 'azure_spire',
+        enabled: true,
+        channel: 'all',
+        speaking: false,
+        muted: false,
+      },
+      {
+        clientId: 'c3',
+        actorId: 'human_c3',
+        callsign: 'CharlieTeam',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'team',
+        speaking: false,
+        muted: false,
+      },
+    ]);
+    await Promise.resolve();
+
+    // c1 is polite answerer for both c2 (ALL) and c3 (TEAM)
+    await mgr.handleSignal('c2', { kind: 'offer', sdp: 'v=0\r\nC2-OFFER' });
+    await mgr.handleSignal('c3', { kind: 'offer', sdp: 'v=0\r\nC3-OFFER' });
+    const pcC2 = FakeRTCPeerConnection.instances[0];
+    const pcC3 = FakeRTCPeerConnection.instances[1];
+    expect(pcC2.closed).toBe(false);
+    expect(pcC3.closed).toBe(false);
+
+    // Spectate toggle: same localClientId, now spectator (no actorId, team = spectator)
+    mgr.enterRoom({
+      ...baseCtx,
+      localCallsign: 'Spectator',
+      localActorId: null,
+      localTeam: 'spectator',
+    });
+    // Local mic stream MUST stay alive (not stopped)
+    expect(createdTracks[0].stopped).toBe(false);
+    expect(mgr.getMicState()).toBe('ready');
+    // Connection to c2 (ALL) stays alive (no offer deadlock!)
+    expect(pcC2.closed).toBe(false);
+    // Connection to c3 (TEAM-only crimson_talon) is closed because spectator cannot hear/send TEAM
+    expect(pcC3.closed).toBe(true);
+
+    // Post-match rematch rotation to DM mode with same clientId keeps mic and c2 PC intact
+    mgr.enterRoom({
+      ...baseCtx,
+      mode: 'dm',
+      localTeam: 'crimson_talon',
+    });
+    expect(createdTracks[0].stopped).toBe(false);
+    expect(pcC2.closed).toBe(false);
+    expect(FakeRTCPeerConnection.instances.length).toBe(3); // c3 re-created in DM, c2 preserved
+
+    mgr.dispose();
+  });
+
+  it('clears conn.ignoreOffer on valid answer so remote ICE candidates succeed after impolite glare (P1-REV-V18.2-2)', async () => {
+    FakeRTCPeerConnection.instances = [];
+    const sentSignals: Array<{ to: string; sig: VoiceSignalPayload }> = [];
+    const soundMock = createMockSoundBridge();
+
+    const mgr = new VoiceChatManager(
+      soundMock.bridge,
+      {
+        createPeerConnection: (cfg) => new FakeRTCPeerConnection(cfg) as unknown as RTCPeerConnection,
+        isSecureContext: () => true,
+      },
+      { enabled: true, inputMode: 'ptt', channel: 'all', deafened: false, radioFilter: true }
+    );
+
+    // c2 > c1 => c2 is impolite offerer
+    mgr.enterRoom({
+      localClientId: 'c2',
+      mode: 'ctf',
+      iceServers: [],
+      localTeam: 'crimson_talon',
+      sendState: () => {},
+      sendSignal: (to, sig) => sentSignals.push({ to, sig }),
+    });
+    mgr.updatePeers([
+      {
+        clientId: 'c1',
+        actorId: 'human_c1',
+        callsign: 'Alpha',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'all',
+        speaking: false,
+        muted: false,
+      },
+      {
+        clientId: 'c2',
+        actorId: 'human_c2',
+        callsign: 'Bravo',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'all',
+        speaking: false,
+        muted: false,
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const pc = FakeRTCPeerConnection.instances[0];
+    expect(pc.signalingState).toBe('have-local-offer');
+
+    // Colliding offer from polite peer c1 -> impolite c2 ignores it and any ICE from that ignored offer
+    await mgr.handleSignal('c1', { kind: 'offer', sdp: 'v=0\r\nCOLLIDING-OFFER' });
+    await mgr.handleSignal('c1', { kind: 'ice', candidate: 'candidate:ignored-glare' });
+    expect(pc.addedIce.length).toBe(0);
+
+    // Polite peer c1 accepts our offer and sends answer -> must clear ignoreOffer
+    await mgr.handleSignal('c1', { kind: 'answer', sdp: 'v=0\r\nVALID-ANSWER' });
+    expect(pc.signalingState).toBe('stable');
+
+    // Subsequent ICE candidates from c1 MUST be accepted
+    await mgr.handleSignal('c1', { kind: 'ice', candidate: 'candidate:post-answer-1', sdpMid: '0', sdpMLineIndex: 0 });
+    expect(pc.addedIce.length).toBe(1);
+    expect(pc.addedIce[0].candidate).toBe('candidate:post-answer-1');
+
+    mgr.dispose();
+  });
+
+  it('emits voice_state before new offers on setSettings (P2-REV-V18.2-1) and keeps ready lobby mic on fresh enterRoom (P2-REV-V18.2-2)', async () => {
+    FakeRTCPeerConnection.instances = [];
+    const createdTracks: FakeMediaStreamTrack[] = [];
+    const eventOrder: string[] = [];
+    const soundMock = createMockSoundBridge();
+
+    const mgr = new VoiceChatManager(
+      soundMock.bridge,
+      {
+        createPeerConnection: (cfg) => new FakeRTCPeerConnection(cfg) as unknown as RTCPeerConnection,
+        getUserMedia: async () => {
+          const track = new FakeMediaStreamTrack();
+          createdTracks.push(track);
+          return new FakeMediaStream([track]) as unknown as MediaStream;
+        },
+        createLocalMeter: () => ({ getRms: () => 0, dispose: vi.fn() }),
+        isSecureContext: () => true,
+      },
+      { enabled: true, inputMode: 'ptt', channel: 'team', deafened: false, radioFilter: true }
+    );
+
+    // Pre-room lobby ENABLE MIC
+    expect(await mgr.requestMicrophone()).toBe('ready');
+    expect(createdTracks.length).toBe(1);
+    createdTracks[0].enabled = true;
+
+    // Fresh enterRoom should preserve the ready lobby mic (muted initially, no second getUserMedia)
+    mgr.enterRoom({
+      localClientId: 'c2',
+      mode: 'ctf',
+      iceServers: [],
+      localTeam: 'crimson_talon',
+      sendState: () => eventOrder.push('voice_state'),
+      sendSignal: (_to, sig) => eventOrder.push(`voice_signal:${sig.kind}`),
+    });
+    expect(createdTracks[0].stopped).toBe(false);
+    expect(createdTracks[0].enabled).toBe(false);
+    expect(mgr.getMicState()).toBe('ready');
+
+    // Add opposite-team peer on TEAM (ineligible until we switch to ALL)
+    mgr.updatePeers([
+      {
+        clientId: 'c1',
+        actorId: 'human_c1',
+        callsign: 'Enemy',
+        team: 'azure_spire',
+        enabled: true,
+        channel: 'team',
+        speaking: false,
+        muted: false,
+      },
+      {
+        clientId: 'c2',
+        actorId: 'human_c2',
+        callsign: 'Local',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'team',
+        speaking: false,
+        muted: false,
+      },
+    ]);
+    eventOrder.length = 0;
+
+    // Switch channel to ALL: voice_state MUST fire before voice_signal:offer
+    mgr.setSettings({ channel: 'all' }, false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(eventOrder[0]).toBe('voice_state');
+    expect(eventOrder).toContain('voice_signal:offer');
+    expect(eventOrder.indexOf('voice_state')).toBeLessThan(eventOrder.indexOf('voice_signal:offer'));
+
+    mgr.dispose();
+  });
+
+  it('keeps meterTrack enabled=true with cloned sendTrack for VAD and idle MIC LEVEL metering and wires analyser->zeroGain->destination (P1-V18.2-1)', async () => {
+    FakeRTCPeerConnection.instances = [];
+    class CloneableFakeTrack extends FakeMediaStreamTrack {
+      readonly clones: CloneableFakeTrack[] = [];
+      clone(): CloneableFakeTrack {
+        const copy = new CloneableFakeTrack();
+        copy.enabled = this.enabled;
+        this.clones.push(copy);
+        return copy;
+      }
+    }
+
+    const meterTracks: CloneableFakeTrack[] = [];
+    const connectedPairs: Array<[string, string]> = [];
+    const disconnectedNodes: string[] = [];
+    const fakeDestination = { name: 'destination' };
+    const zeroGainNode = {
+      gain: { value: 1 },
+      connect: (dest: { name?: string }) => connectedPairs.push(['zeroGain', dest?.name ?? 'unknown']),
+      disconnect: () => disconnectedNodes.push('zeroGain'),
+    };
+    const analyserNode = {
+      fftSize: 256,
+      smoothingTimeConstant: 0.35,
+      connect: (dest: unknown) =>
+        connectedPairs.push(['analyser', dest === zeroGainNode ? 'zeroGain' : 'unknown']),
+      disconnect: () => disconnectedNodes.push('analyser'),
+      getFloatTimeDomainData: (buf: Float32Array) => {
+        // Real-browser MediaStreamAudioSourceNode behavior: outputs silence when meterTrack.enabled === false!
+        const activeTrack = meterTracks[0];
+        const amp = activeTrack && activeTrack.enabled && !activeTrack.stopped ? 0.12 : 0;
+        buf.fill(amp);
+      },
+    };
+    const sourceNode = {
+      connect: (dest: unknown) =>
+        connectedPairs.push(['source', dest === analyserNode ? 'analyser' : 'unknown']),
+      disconnect: () => disconnectedNodes.push('source'),
+    };
+    const fakeAudioCtx = {
+      state: 'running',
+      destination: fakeDestination,
+      createMediaStreamSource: () => sourceNode,
+      createAnalyser: () => analyserNode,
+      createGain: () => zeroGainNode,
+    } as unknown as AudioContext;
+
+    const soundMock = createMockSoundBridge();
+    const bridgeWithRealMeter: VoiceSoundBridge = {
+      ...soundMock.bridge,
+      getAudioContext: () => fakeAudioCtx,
+    };
+
+    const mgr = new VoiceChatManager(
+      bridgeWithRealMeter,
+      {
+        createPeerConnection: (cfg) => new FakeRTCPeerConnection(cfg) as unknown as RTCPeerConnection,
+        getUserMedia: async () => {
+          const track = new CloneableFakeTrack();
+          meterTracks.push(track);
+          return new FakeMediaStream([track]) as unknown as MediaStream;
+        },
+        isSecureContext: () => true,
+      },
+      { enabled: true, inputMode: 'ptt', channel: 'all', deafened: false, radioFilter: true, vadThresholdDb: -42 }
+    );
+
+    mgr.enterRoom({
+      localClientId: 'c2',
+      mode: 'ctf',
+      iceServers: [],
+      localTeam: 'crimson_talon',
+      sendState: () => {},
+      sendSignal: () => {},
+    });
+    mgr.updatePeers([
+      {
+        clientId: 'c1',
+        actorId: 'human_c1',
+        callsign: 'Alpha',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'all',
+        speaking: false,
+        muted: false,
+      },
+      {
+        clientId: 'c2',
+        actorId: 'human_c2',
+        callsign: 'Bravo',
+        team: 'crimson_talon',
+        enabled: true,
+        channel: 'all',
+        speaking: false,
+        muted: false,
+      },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(await mgr.requestMicrophone()).toBe('ready');
+    const meterTrack = meterTracks[0];
+    expect(meterTrack.clones.length).toBe(1);
+    const sendTrack = meterTrack.clones[0];
+
+    // meterTrack stays enabled=true while idle; cloned sendTrack starts muted (enabled=false) and is attached to sender
+    expect(meterTrack.enabled).toBe(true);
+    expect(sendTrack.enabled).toBe(false);
+    expect(FakeRTCPeerConnection.instances[0].transceivers[0].sender.track).toBe(sendTrack);
+
+    // defaultCreateLocalMeter wired source -> analyser -> zeroGain(0) -> destination
+    expect(zeroGainNode.gain.value).toBe(0);
+    expect(connectedPairs).toEqual([
+      ['source', 'analyser'],
+      ['analyser', 'zeroGain'],
+      ['zeroGain', 'destination'],
+    ]);
+
+    // Idle PTT tick still reads live Pause MIC LEVEL (> 0) without transmitting
+    mgr.tick(0.016);
+    expect(mgr.isTransmitting()).toBe(false);
+    expect(sendTrack.enabled).toBe(false);
+    expect(mgr.getHudSnapshot('V', 'N').localLevel).toBeGreaterThan(0.2);
+
+    // Switch to Open Mic (VAD): live audio unlocks transmission immediately (zero deadlock!)
+    mgr.setSettings({ inputMode: 'vad' }, false);
+    mgr.tick(0.016);
+    expect(mgr.isTransmitting()).toBe(true);
+    expect(sendTrack.enabled).toBe(true);
+    expect(meterTrack.enabled).toBe(true);
+
+    // Teardown stops BOTH meterTrack and cloned sendTrack and disconnects all 3 audio nodes
+    mgr.leaveRoom();
+    expect(meterTrack.stopped).toBe(true);
+    expect(sendTrack.stopped).toBe(true);
+    expect(disconnectedNodes).toEqual(['source', 'analyser', 'zeroGain']);
+    mgr.dispose();
   });
 });

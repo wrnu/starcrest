@@ -4763,6 +4763,25 @@ body.touch-controls-active .terminal-prompt {
 .hud-voice-local.visible {
   display: flex;
 }
+/* P1-REV-V18.2-3: Keep desktop feed cleanly below #hud-voice-local (>= 12px gap) and avoid mobile touch overlap */
+body:not(.touch-controls-active) #hud-root:has(.hud-voice-local.visible) .hud-feed {
+  top: 88px;
+}
+body.touch-controls-active .hud-voice-local,
+body.touch-controls-active .hud-voice-local.visible {
+  display: none;
+}
+body.touch-controls-active .hud-voice-speakers {
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  top: calc(144px + env(safe-area-inset-top, 0px));
+  width: 196px;
+}
+@media (max-width: 600px) and (orientation: portrait) {
+  body.touch-controls-active .hud-voice-speakers {
+    top: calc(258px + env(safe-area-inset-top, 0px));
+    width: 170px;
+  }
+}
 .hud-voice-local.tx {
   border-color: rgba(69, 255, 154, 0.8);
   background: rgba(10, 44, 30, 0.9);

@@ -365,7 +365,8 @@ export class MatchRoom {
   }
 
   addSpectator(
-    socket: RoomClientSocket
+    socket: RoomClientSocket,
+    preservedVoice?: ClientVoiceState
   ): { ok: true } | { ok: false; code: string; message: string } {
     if (this.spectators.has(socket.clientId)) return { ok: true };
     if (this.isSpectatorsFull()) {
@@ -376,7 +377,7 @@ export class MatchRoom {
       socket,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
-      voice: this.createDefaultVoiceState(nowMs),
+      voice: preservedVoice ? { ...preservedVoice, speaking: false } : this.createDefaultVoiceState(nowMs),
     };
     this.spectators.set(socket.clientId, spec);
     this.emptySinceMs = null;
@@ -401,10 +402,11 @@ export class MatchRoom {
   addClient(
     socket: RoomClientSocket,
     preferredTeam?: Team,
-    spectator = false
+    spectator = false,
+    preservedVoice?: ClientVoiceState
   ): { ok: true; actorId: string | null; slotId: number } | { ok: false; code: string; message: string } {
     if (spectator) {
-      const res = this.addSpectator(socket);
+      const res = this.addSpectator(socket, preservedVoice);
       if (!res.ok) return res;
       return { ok: true, actorId: null, slotId: -1 };
     }
@@ -444,7 +446,7 @@ export class MatchRoom {
       lastMapVoteMs: 0,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
-      voice: this.createDefaultVoiceState(nowMs),
+      voice: preservedVoice ? { ...preservedVoice, speaking: false } : this.createDefaultVoiceState(nowMs),
     });
     this.emptySinceMs = null;
 
@@ -518,12 +520,13 @@ export class MatchRoom {
         return;
       }
       const sock = player.socket;
+      const preservedVoice: ClientVoiceState = { ...player.voice, speaking: false };
       this.clients.delete(clientId);
       const removedVote = this.mapVotes.delete(clientId);
       this.sim.removeHumanPlayer(player.actorId);
       this.syncSlotAssignments();
       this.flushImmediateEvents(this.sim.drainPendingEvents());
-      this.addSpectator(sock);
+      this.addSpectator(sock, preservedVoice);
       if (removedVote && this.mapVoteCandidates.length > 0) {
         this.broadcastMapVoteState();
       }
@@ -540,8 +543,9 @@ export class MatchRoom {
         return;
       }
       const sock = spec.socket;
+      const preservedVoice: ClientVoiceState = { ...spec.voice, speaking: false };
       this.spectators.delete(clientId);
-      const joined = this.addClient(sock, undefined, false);
+      const joined = this.addClient(sock, undefined, false, preservedVoice);
       if (!joined.ok) {
         this.spectators.set(clientId, spec);
         sock.sendJson({

@@ -168,8 +168,12 @@ function defaultCreateLocalMeter(
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.35;
+    const zeroGain = ctx.createGain();
+    zeroGain.gain.value = 0;
     const buf = new Float32Array(analyser.fftSize);
     source.connect(analyser);
+    analyser.connect(zeroGain);
+    zeroGain.connect(ctx.destination);
     let disposed = false;
     return {
       getRms(): number {
@@ -189,6 +193,7 @@ function defaultCreateLocalMeter(
         try {
           source.disconnect();
           analyser.disconnect();
+          zeroGain.disconnect();
         } catch {
           // ignore
         }
@@ -242,6 +247,7 @@ export class VoiceChatManager {
   private micState: VoiceMicState = 'idle';
   private micPromise: Promise<VoiceMicState> | null = null;
   private localStream: MediaStream | null = null;
+  private localMeterTrack: MediaStreamTrack | null = null;
   private localTrack: MediaStreamTrack | null = null;
   private localMeter: VoiceLocalMeter | null = null;
   private localLevel = 0;
@@ -343,21 +349,68 @@ export class VoiceChatManager {
       this.closeAllPeerConnections();
       this.releaseMicrophone();
       this.sound.setLiveVoiceDucking(false);
+      if (this.inRoom) {
+        this.pushVoiceState(true);
+      }
     } else if (this.inRoom) {
+      // Emit updated voice_state ahead of any newly initiated voice_signal offers
+      this.pushVoiceState(true);
       if (this.settings.inputMode === 'vad' && !this.localTrack && this.micState === 'idle') {
         void this.requestMicrophone();
       }
       this.reconcilePeers();
     }
-
-    if (this.inRoom) {
-      this.pushVoiceState(true);
-    }
   }
 
   enterRoom(ctx: VoiceRoomContext): void {
     if (this.disposed) return;
-    this.leaveRoom();
+
+    // P0-REV-V18.2-1: In-room spectate toggle or post-match rematch keeps the same localClientId.
+    // Update room context in place to preserve healthy RTCPeerConnections & active mic (no offer deadlock).
+    if (this.inRoom && this.localClientId === ctx.localClientId) {
+      this.mode = ctx.mode;
+      this.iceServers = ctx.iceServers.map((s) => ({ ...s }));
+      if (ctx.localCallsign) this.localCallsign = ctx.localCallsign;
+      if (ctx.localActorId !== undefined) this.localActorId = ctx.localActorId;
+      if (ctx.localTeam) this.localTeam = ctx.localTeam;
+      this.sendStateFn = ctx.sendState;
+      this.sendSignalFn = ctx.sendSignal;
+      const existingSelf = this.peersById.get(this.localClientId);
+      if (existingSelf) {
+        this.peersById.set(this.localClientId, {
+          ...existingSelf,
+          callsign: this.localCallsign,
+          actorId: this.localActorId,
+          team: this.localTeam,
+        });
+      }
+      this.sound.setVoiceDeafened(this.settings.deafened);
+      this.sound.setVoiceChatActive(this.settings.enabled && !this.settings.deafened);
+      this.pushVoiceState(true);
+      this.reconcilePeers();
+      if (
+        this.settings.enabled &&
+        this.settings.inputMode === 'vad' &&
+        !this.localTrack &&
+        this.micState === 'idle'
+      ) {
+        void this.requestMicrophone();
+      }
+      return;
+    }
+
+    // P2-REV-V18.2-2: Keep an already-ready pre-room lobby mic stream on fresh room entry when voice is enabled.
+    const keepReadyLobbyMic =
+      !this.inRoom &&
+      this.settings.enabled &&
+      this.micState === 'ready' &&
+      this.localStream !== null &&
+      this.localTrack !== null;
+    this.leaveRoomInternal(!keepReadyLobbyMic);
+    if (keepReadyLobbyMic && this.localTrack) {
+      this.localTrack.enabled = false;
+    }
+
     this.roomEpoch += 1;
     this.inRoom = true;
     this.localClientId = ctx.localClientId;
@@ -382,12 +435,21 @@ export class VoiceChatManager {
     this.pushVoiceState(true);
 
     // Only auto-request microphone on join if user explicitly chose Open Mic (VAD)
-    if (this.settings.enabled && this.settings.inputMode === 'vad' && this.micState === 'idle') {
+    if (
+      this.settings.enabled &&
+      this.settings.inputMode === 'vad' &&
+      !this.localTrack &&
+      this.micState === 'idle'
+    ) {
       void this.requestMicrophone();
     }
   }
 
   leaveRoom(): void {
+    this.leaveRoomInternal(true);
+  }
+
+  private leaveRoomInternal(releaseMic: boolean): void {
     this.roomEpoch += 1;
     this.inRoom = false;
     this.pttHeld = false;
@@ -397,7 +459,9 @@ export class VoiceChatManager {
     this.localLevel = 0;
     this.peersById.clear();
     this.closeAllPeerConnections();
-    this.releaseMicrophone();
+    if (releaseMic) {
+      this.releaseMicrophone();
+    }
     this.sendStateFn = null;
     this.sendSignalFn = null;
     this.lastSentStateSig = '';
@@ -579,9 +643,16 @@ export class VoiceChatManager {
           return this.micState;
         }
 
-        audioTrack.enabled = false;
+        // P1-V18.2-1: Keep captured meterTrack enabled=true so MediaStreamAudioSourceNode
+        // feeds live RMS into VAD & Pause MIC LEVEL even while idle; clone a dedicated
+        // sendTrack for RTCRtpSender PTT/VAD transmission gating.
+        audioTrack.enabled = true;
+        const sendTrack =
+          typeof audioTrack.clone === 'function' ? audioTrack.clone() : audioTrack;
+        sendTrack.enabled = false;
         this.localStream = stream;
-        this.localTrack = audioTrack;
+        this.localMeterTrack = audioTrack;
+        this.localTrack = sendTrack;
         this.micState = 'ready';
         this.attachLocalMeter();
         this.reconcileAllSenderTracks();
@@ -629,8 +700,16 @@ export class VoiceChatManager {
       this.localMeter.dispose();
       this.localMeter = null;
     }
+    if (this.localTrack && this.localTrack !== this.localMeterTrack) {
+      try {
+        this.localTrack.stop?.();
+      } catch {
+        // ignore
+      }
+    }
     this.stopStreamTracks(this.localStream);
     this.localStream = null;
+    this.localMeterTrack = null;
     this.localTrack = null;
     this.localLevel = 0;
     if (this.micState === 'ready' || this.micState === 'requesting') {
@@ -904,6 +983,7 @@ export class VoiceChatManager {
   private async initiateOffer(conn: PeerConnState, iceRestart: boolean): Promise<void> {
     if (!this.inRoom || this.conns.get(conn.peerId) !== conn || !this.sendSignalFn) return;
     try {
+      conn.ignoreOffer = false;
       conn.makingOffer = true;
       const peer = this.peersById.get(conn.peerId);
       if (peer) this.reconcileSenderTrack(conn, peer);
@@ -982,6 +1062,7 @@ export class VoiceChatManager {
         }
       } else if (signal.kind === 'answer') {
         if (pc.signalingState !== 'have-local-offer') return;
+        conn.ignoreOffer = false;
         await pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp });
         if (!this.inRoom || this.conns.get(fromClientId) !== conn) return;
         await this.flushPendingIce(conn);

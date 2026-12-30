@@ -1781,7 +1781,9 @@ export class GameEngine {
     this.pendingMpLoadout = null;
     this.lastSyncedTacticalRefs = {};
     this.touchVoicePttHeld = false;
-    this.voiceChat.leaveRoom();
+    if (this.netClient || leaveAndDisconnect) {
+      this.voiceChat.leaveRoom();
+    }
     if (!this.netClient) return;
     const client = this.netClient;
     this.netClient = null;
