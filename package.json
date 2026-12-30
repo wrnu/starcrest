@@ -25,7 +25,10 @@
     "server:build": "tsc -p server/tsconfig.json && printf '{\"type\":\"commonjs\"}\\n' > server/dist/package.json",
     "server:start": "node server/dist/server/src/index.js",
     "dev:mp": "concurrently -n vite,server \"npm run dev\" \"npm run server:dev\"",
-    "assets:trooper": "/opt/homebrew/bin/blender --background --python scripts/build_trooper.py && node scripts/optimize_assets.mjs --skip-atlases --file trooper && node scripts/optimize_assets.mjs --skip-atlases --file trooper_lod1"
+    "assets:trooper": "/opt/homebrew/bin/blender --background --python scripts/build_trooper.py && node scripts/optimize_assets.mjs --skip-atlases --file trooper && node scripts/optimize_assets.mjs --skip-atlases --file trooper_lod1",
+    "cf:typecheck": "tsc -p cloudflare/tsconfig.json",
+    "cf:dry-run": "npm run build && wrangler deploy --dry-run",
+    "cf:deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "n8ao": "^2.1.2",
@@ -34,6 +37,8 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@cloudflare/containers": "^0.3.7",
+    "@cloudflare/workers-types": "^5.20261227.1",
     "@gltf-transform/cli": "^4.5.1",
     "@gltf-transform/core": "^4.5.1",
     "@gltf-transform/extensions": "^4.5.1",

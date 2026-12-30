@@ -1,0 +1,51 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "starcrest",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "observability": {
+    "enabled": true
+  },
+  "routes": [
+    {
+      "pattern": "starcrest.wrnu.dev",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/ws",
+      "/api/*",
+      "/health",
+      "/ready"
+    ]
+  },
+  "containers": [
+    {
+      "class_name": "StarcrestServerContainer",
+      "image": "./Dockerfile.cf",
+      "instance_type": "standard-1",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "STARCREST_SERVER",
+        "class_name": "StarcrestServerContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "StarcrestServerContainer"
+      ]
+    }
+  ]
+}

@@ -91,6 +91,52 @@ server {
 
 ## 4. Cloud Platform Deploys
 
+### Cloudflare Workers Static Assets + Cloudflare Containers (`starcrest.wrnu.dev`)
+
+Starcrest includes a first-class Cloudflare Workers + Containers deployment topology (`wrangler.jsonc`, `cloudflare/worker.ts`, `Dockerfile.cf`, `public/_headers`):
+
+- **Edge Static Assets (`dist/` + `public/_headers`):** Serves the compiled Vite client directly from Cloudflare's edge (`$0` egress, automatic Brotli/Gzip, exact `SECURITY_HEADERS` + `Permissions-Policy: camera=(), microphone=(self), geolocation=()` parity) without waking the container for page loads or Solo play.
+- **Singleton Authoritative Container (`StarcrestServerContainer`):** Intercepts only `/ws`, `/api/*`, `/health`, and `/ready` via `run_worker_first`, overwrites `X-Forwarded-For` from `CF-Connecting-IP`, and routes to a single named Durable Object Container (`global-hub`, `max_instances: 1`, `standard-1`) running the lean server-only `Dockerfile.cf` (`linux/amd64`, Node 20 Alpine). `onActivityExpired()` probes `/health` and renews the activity timer whenever `totalClients > 0 || rooms > 0` so active matches never sleep mid-game while idle servers scale to zero after `15m`.
+
+#### Prerequisites
+- Cloudflare **Workers Paid** plan enabled on the target account (required for Cloudflare Containers).
+- Docker daemon running locally (for `linux/amd64` `Dockerfile.cf` image builds) and `wrangler` authenticated (`npx wrangler login`).
+
+#### Validate & Deploy
+
+```bash
+# Typecheck Worker + run unit/parity tests
+npm run cf:typecheck
+npm test
+
+# Dry-run bundle + asset validation (supply your account ID at deploy time; never commit account_id)
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npm run cf:dry-run
+
+# Build dist/, build & push Dockerfile.cf, and deploy to https://starcrest.wrnu.dev
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npm run cf:deploy
+```
+
+#### Optional WebRTC TURN Secrets (Live Voice Comms)
+Default STUN servers work automatically; to add TURN relay fallback for strict symmetric NATs, configure Cloudflare Worker secrets (automatically forwarded into `StarcrestServerContainer`):
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npx wrangler secret put TURN_URL
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npx wrangler secret put TURN_USERNAME
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npx wrangler secret put TURN_CREDENTIAL
+# Or provide a full JSON array of RTCIceServer objects:
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npx wrangler secret put VOICE_ICE_SERVERS_JSON
+```
+
+#### Live Logs & Container Observability
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npx wrangler tail
+CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id> npx wrangler containers list
+curl -s https://starcrest.wrnu.dev/health
+curl -s https://starcrest.wrnu.dev/ready
+curl -s https://starcrest.wrnu.dev/api/rooms
+```
+
 ### Fly.io
 1. Copy `fly.toml.example` to `fly.toml` and choose your unique `app` name and `primary_region`.
 2. Deploy:

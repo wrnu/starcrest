@@ -1,0 +1,36 @@
+# Stage 1: Compile authoritative Node WebSocket/API server only
+# (Client dist/ is served directly by Cloudflare Workers Static Assets;
+#  tsc emits pure platform-independent JS so Stage 1 runs natively on $BUILDPLATFORM)
+FROM --platform=$BUILDPLATFORM node:20-alpine AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+
+COPY src ./src
+COPY server ./server
+
+RUN npm run server:build
+
+# Stage 2: Minimal non-root server runtime (target linux/amd64 for Cloudflare Containers)
+FROM node:20-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=8080
+ENV TRUST_PROXY=true
+ENV TELEMETRY_DIR=/app/data
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+
+COPY --from=builder /app/server/dist ./server/dist
+
+RUN mkdir -p /app/data && chown -R node:node /app/data
+
+USER node
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:${PORT}/ready || exit 1
+
+CMD ["node", "server/dist/server/src/index.js"]

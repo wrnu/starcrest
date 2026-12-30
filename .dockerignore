@@ -8,3 +8,5 @@ data
 *.log
 *.patch
 *.tar.gz
+.wrangler
+cloudflare
