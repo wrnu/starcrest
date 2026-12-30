@@ -1,0 +1,464 @@
+{
+  "version": "v19.0",
+  "category": "weapons",
+  "sharedSuffix": ", hard-surface military aerospace sci-fi FPS weapon, dark brushed titanium gunmetal and matte slate ceramic composite armor plates, machined panel seams and chamfered rails, crisp tactical details, realistic PBR materials, clean closed game-ready silhouette, horizontal side profile, no hands, no stand, no base, no text, no floating parts",
+  "meshyOptions": {
+    "aiModel": "latest",
+    "textureModel": "meshy-7",
+    "shouldTexture": true,
+    "enablePbr": true,
+    "removeLighting": true,
+    "shouldRemesh": true,
+    "topology": "triangle",
+    "targetPolycount": 8000,
+    "textureResolution": "2k",
+    "targetFormats": [
+      "glb"
+    ]
+  },
+  "assets": [
+    {
+      "key": "discus",
+      "assetKey": "weapon_discus",
+      "label": "ARC DISCUS (SPINFUSOR)",
+      "rootNode": "WeaponDiscusRoot",
+      "chassisNode": "WeaponDiscusChassis",
+      "materialName": "WeaponChassis_discus",
+      "prompt": "Iconic sci-fi spinfusor energy disc launcher rifle with wide flat twin parallel magnetic accelerator fork rails at the front and a recessed central horizontal launch slot glowing with cyan plasma coils, angled tactical holographic iron rail on top, ergonomic rear stock and pistol grip",
+      "targetLengthZ": 0.96,
+      "maxWidthX": 0.21,
+      "maxHeightY": 0.35,
+      "targetMinZ": -0.66,
+      "targetMaxZ": 0.3,
+      "targetCenterY": -0.006,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.032,
+        -0.66
+      ],
+      "viewmodelScale": [
+        0.78,
+        0.78,
+        0.78
+      ],
+      "viewmodelPos": [
+        0,
+        0,
+        0
+      ],
+      "accentColor": [
+        0.15,
+        0.92,
+        1
+      ],
+      "special": {
+        "type": "spinDisc",
+        "pos": [
+          0,
+          0.03,
+          -0.36
+        ],
+        "radius": 0.044,
+        "thickness": 0.011
+      }
+    },
+    {
+      "key": "chaingun",
+      "assetKey": "weapon_chaingun",
+      "label": "ROTARY CHAINGUN",
+      "rootNode": "WeaponChaingunRoot",
+      "chassisNode": "WeaponChaingunChassis",
+      "materialName": "WeaponChassis_chaingun",
+      "prompt": "Heavy sci-fi military rotary chaingun minigun rifle with six-barrel clustered rotary gunmetal barrels extending from a ventilated cylindrical shroud, armored side-fed ammo housing, under-barrel cooling fins, top carry handle rail, tactical rear stock and pistol grip",
+      "targetLengthZ": 1.18,
+      "maxWidthX": 0.2,
+      "maxHeightY": 0.36,
+      "targetMinZ": -0.87,
+      "targetMaxZ": 0.31,
+      "targetCenterY": -0.01,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.028,
+        -0.88
+      ],
+      "viewmodelScale": [
+        0.74,
+        0.74,
+        0.74
+      ],
+      "viewmodelPos": [
+        0.02,
+        -0.02,
+        0.04
+      ],
+      "accentColor": [
+        1,
+        0.52,
+        0.14
+      ],
+      "special": {
+        "type": "chaingun",
+        "barrelCenter": [
+          0.01,
+          0.044,
+          -0.74
+        ],
+        "barrelLength": 0.3,
+        "barrelTipLength": 0.11,
+        "clusterRadius": 0.044,
+        "tubeRadius": 0.014,
+        "trimFrontZ": -0.61,
+        "ejectPort": [
+          0.095,
+          0.048,
+          -0.14
+        ]
+      }
+    },
+    {
+      "key": "grenade",
+      "assetKey": "weapon_grenade",
+      "label": "GRENADE LAUNCHER",
+      "rootNode": "WeaponGrenadeRoot",
+      "chassisNode": "WeaponGrenadeChassis",
+      "materialName": "WeaponChassis_grenade",
+      "prompt": "Compact tactical sci-fi military rotary grenade launcher with a prominent 6-chamber revolving cylindrical drum magazine in the center, thick wide-bore vented barrel shroud, folding reflex sight on top rail, subtle amber indicator strips, solid stock and pistol grip",
+      "targetLengthZ": 0.9,
+      "maxWidthX": 0.16,
+      "maxHeightY": 0.37,
+      "targetMinZ": -0.62,
+      "targetMaxZ": 0.27,
+      "targetCenterY": -0.002,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.034,
+        -0.625
+      ],
+      "viewmodelScale": [
+        0.8,
+        0.8,
+        0.8
+      ],
+      "viewmodelPos": [
+        0,
+        -0.01,
+        0.02
+      ],
+      "accentColor": [
+        1,
+        0.68,
+        0.18
+      ],
+      "special": {
+        "type": "ammoDrum",
+        "pos": [
+          0,
+          -0.042,
+          -0.195
+        ],
+        "radius": 0.072,
+        "length": 0.125
+      }
+    },
+    {
+      "key": "laser",
+      "assetKey": "weapon_laser",
+      "label": "RAIL LASER RIFLE",
+      "rootNode": "WeaponLaserRoot",
+      "chassisNode": "WeaponLaserChassis",
+      "materialName": "WeaponChassis_laser",
+      "prompt": "Sleek long-barreled sci-fi precision sniper laser railgun rifle with elongated split cooling radiator shroud, high-magnification tactical sniper scope mounted on top rail, glowing cyan energy capacitor cells along the receiver side, slender skeletonized sniper stock and pistol grip",
+      "targetLengthZ": 1.23,
+      "maxWidthX": 0.13,
+      "maxHeightY": 0.36,
+      "targetMinZ": -0.89,
+      "targetMaxZ": 0.34,
+      "targetCenterY": 0.001,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.026,
+        -0.89
+      ],
+      "viewmodelScale": [
+        0.76,
+        0.76,
+        0.76
+      ],
+      "viewmodelPos": [
+        0.01,
+        -0.01,
+        0.02
+      ],
+      "accentColor": [
+        0.22,
+        0.94,
+        1
+      ]
+    },
+    {
+      "key": "mortar",
+      "assetKey": "weapon_mortar",
+      "label": "FUSION MORTAR",
+      "rootNode": "WeaponMortarRoot",
+      "chassisNode": "WeaponMortarChassis",
+      "materialName": "WeaponChassis_mortar",
+      "prompt": "Massive heavy sci-fi military fusion mortar cannon launcher with an oversized wide heavy-walled lobbing barrel, reinforced hydraulic recoil dampers, bulky armored breech chamber with glowing emerald green plasma containment vents, heavy shoulder stock and reinforced grip",
+      "targetLengthZ": 1.02,
+      "maxWidthX": 0.24,
+      "maxHeightY": 0.36,
+      "targetMinZ": -0.72,
+      "targetMaxZ": 0.3,
+      "targetCenterY": -0.016,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.056,
+        -0.73
+      ],
+      "viewmodelScale": [
+        0.78,
+        0.78,
+        0.78
+      ],
+      "viewmodelPos": [
+        0.03,
+        -0.03,
+        0.04
+      ],
+      "accentColor": [
+        0.22,
+        0.98,
+        0.45
+      ]
+    },
+    {
+      "key": "plasma",
+      "assetKey": "weapon_plasma",
+      "label": "PLASMA CANNON",
+      "rootNode": "WeaponPlasmaRoot",
+      "chassisNode": "WeaponPlasmaChassis",
+      "materialName": "WeaponChassis_plasma",
+      "prompt": "Industrial sci-fi military plasma gun rifle with twin heavy insulated thermal emitter tubes, ribbed copper-bronze heat sink fins, pressurized orange-amber plasma core chamber along the upper receiver, rugged compact stock and pistol grip",
+      "targetLengthZ": 0.9,
+      "maxWidthX": 0.22,
+      "maxHeightY": 0.31,
+      "targetMinZ": -0.61,
+      "targetMaxZ": 0.29,
+      "targetCenterY": -0.031,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.026,
+        -0.62
+      ],
+      "viewmodelScale": [
+        0.8,
+        0.8,
+        0.8
+      ],
+      "viewmodelPos": [
+        0.01,
+        -0.01,
+        0.02
+      ],
+      "accentColor": [
+        1,
+        0.54,
+        0.14
+      ]
+    },
+    {
+      "key": "elf",
+      "assetKey": "weapon_elf",
+      "label": "ELF PROJECTOR",
+      "rootNode": "WeaponElfRoot",
+      "chassisNode": "WeaponElfChassis",
+      "materialName": "WeaponChassis_elf",
+      "prompt": "Futuristic sci-fi electromagnetic arc projector rifle with three splayed forward induction emitter prongs around a central tesla coil core, braided high-voltage conduit housings, glowing electric violet capacitor strips, compact military receiver and pistol grip",
+      "targetLengthZ": 0.93,
+      "maxWidthX": 0.23,
+      "maxHeightY": 0.3,
+      "targetMinZ": -0.65,
+      "targetMaxZ": 0.28,
+      "targetCenterY": -0.039,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.026,
+        -0.65
+      ],
+      "viewmodelScale": [
+        0.76,
+        0.8,
+        0.84
+      ],
+      "viewmodelPos": [
+        0.01,
+        -0.01,
+        0.02
+      ],
+      "accentColor": [
+        0.68,
+        0.32,
+        1
+      ]
+    },
+    {
+      "key": "blaster",
+      "assetKey": "weapon_blaster",
+      "label": "ENERGY BLASTER",
+      "rootNode": "WeaponBlasterRoot",
+      "chassisNode": "WeaponBlasterChassis",
+      "materialName": "WeaponChassis_blaster",
+      "prompt": "Compact agile sci-fi energy blaster carbine with a stepped faceted angular emitter barrel, ruby-red plasma focusing crystal vents along the sides, low-profile reflex rail sight, sleek lightweight aerospace carbine stock and pistol grip",
+      "targetLengthZ": 0.86,
+      "maxWidthX": 0.14,
+      "maxHeightY": 0.29,
+      "targetMinZ": -0.59,
+      "targetMaxZ": 0.27,
+      "targetCenterY": -0.04,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        0,
+        0
+      ],
+      "scaleOverride": 1,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.028,
+        -0.6
+      ],
+      "viewmodelScale": [
+        0.7,
+        0.72,
+        0.78
+      ],
+      "viewmodelPos": [
+        0.01,
+        -0.01,
+        0.03
+      ],
+      "accentColor": [
+        1,
+        0.18,
+        0.24
+      ]
+    },
+    {
+      "key": "targeter",
+      "assetKey": "weapon_targeter",
+      "label": "TARGETING LASER",
+      "rootNode": "WeaponTargeterRoot",
+      "chassisNode": "WeaponTargeterChassis",
+      "materialName": "WeaponChassis_targeter",
+      "prompt": "Compact tactical sci-fi military laser rangefinder and artillery target designator pistol-carbine with large recessed optical rangefinder lens aperture at front, dual laser range diodes, top digital rangefinder hood, emerald green sensor status strips, ergonomic grip",
+      "targetLengthZ": 0.7,
+      "maxWidthX": 0.18,
+      "maxHeightY": 0.36,
+      "targetMinZ": -0.46,
+      "targetMaxZ": 0.23,
+      "targetCenterY": 0,
+      "yawDeg": 180,
+      "pitchDeg": 0,
+      "rollDeg": 0,
+      "posOffset": [
+        0,
+        -0.015,
+        -0.04
+      ],
+      "scaleOverride": 0.9,
+      "muzzleOffset": null,
+      "muzzleFallback": [
+        0,
+        0.006,
+        -0.47
+      ],
+      "viewmodelScale": [
+        0.72,
+        0.72,
+        0.78
+      ],
+      "viewmodelPos": [
+        0.01,
+        -0.01,
+        0.02
+      ],
+      "accentColor": [
+        0.16,
+        0.96,
+        0.56
+      ]
+    }
+  ]
+}

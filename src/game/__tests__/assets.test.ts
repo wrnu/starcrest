@@ -258,6 +258,20 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
       const chassisPrim = wPrims.find((pr) => pr.getMaterial()?.getName() === `WeaponChassis_${wKey}`);
       expect(chassisPrim, `${wFile} missing Cycles-baked WeaponChassis_${wKey}`).toBeDefined();
       expect(chassisPrim?.getAttribute('TEXCOORD_0'), `${wFile} chassis missing TEXCOORD_0`).not.toBeNull();
+      // v19.0 Meshy AI weapon budget & topology invariants (STARCREST-151)
+      expect(fs.statSync(path.join(MODELS_DIR, wFile)).size, `${wFile} size <= 650 KB`).toBeLessThanOrEqual(650 * 1024);
+      let wTris = 0;
+      for (const pr of wPrims) {
+        const idx = pr.getIndices();
+        wTris += idx ? Math.floor(idx.getCount() / 3) : Math.floor((pr.getAttribute('POSITION')?.getCount() ?? 0) / 3);
+      }
+      expect(wTris, `${wFile} triangle count >= 2000`).toBeGreaterThanOrEqual(2_000);
+      expect(wTris, `${wFile} triangle count <= 14000`).toBeLessThanOrEqual(14_000);
+      const wTextures = wDoc.getRoot().listTextures();
+      expect(wTextures.length, `${wFile} embedded KTX2 count`).toBeGreaterThan(0);
+      for (const wt of wTextures) {
+        expect(wt.getMimeType(), `${wFile} texture mimeType`).toBe('image/ktx2');
+      }
     }
     const armsDoc = await io.read(path.join(MODELS_DIR, 'viewmodel_arms.glb'));
     const armsPrims = armsDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
