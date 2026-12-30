@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { selectRemoteMovementSoundKey, SoundEngine } from '../audio';
@@ -1061,5 +1061,28 @@ describe('STARCREST-121: README v17.2 Modernization & Vite Production Bundle Spl
     expect(viteCfg).toContain("'game-audio'");
     expect(viteCfg).toContain("'game-render'");
     expect(viteCfg).toContain("'game-sim'");
+  });
+});
+
+describe('STARCREST-149: 1998 T1 ENERGY Label Parity', () => {
+  it('labels the HUD vitals bar and Armory chassis pool ENERGY instead of jet-prefixed energy labels', () => {
+    const hudSrc = readFileSync(resolve(process.cwd(), 'src/ui/hud.ts'), 'utf8');
+    expect(hudSrc).toContain('<div class="bar-label"><span>ARMOR</span><span id="hud-hp-val">120</span></div>');
+    expect(hudSrc).toContain('<div class="bar-label"><span>ENERGY</span><span id="hud-en-val">100</span></div>');
+    expect(hudSrc).toContain("label: 'ARMOR HP'");
+    expect(hudSrc).toContain("label: 'ENERGY'");
+    expect(hudSrc).toContain("label: 'JET THRUST'");
+    expect(hudSrc).toContain("label: 'JET FWD CAP'");
+    expect(hudSrc).not.toContain("label: 'CAPACITOR'");
+
+    const forbiddenLabelRe = new RegExp(['jet', 'energy'].join('\\s+'), 'i');
+    const uiDir = resolve(process.cwd(), 'src/ui');
+    for (const file of readdirSync(uiDir)) {
+      if (!file.endsWith('.ts') && !file.endsWith('.css')) continue;
+      const content = readFileSync(resolve(uiDir, file), 'utf8');
+      expect(content).not.toMatch(forbiddenLabelRe);
+    }
+    const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(indexHtml).not.toMatch(forbiddenLabelRe);
   });
 });

@@ -562,7 +562,7 @@ export class HudRenderer {
             <div class="bar-track"><div class="bar-fill health" id="hud-hp-fill" style="width:100%"></div></div>
           </div>
           <div class="bar-group">
-            <div class="bar-label"><span>JET ENERGY</span><span id="hud-en-val">100</span></div>
+            <div class="bar-label"><span>ENERGY</span><span id="hud-en-val">100</span></div>
             <div class="bar-track"><div class="bar-fill energy" id="hud-en-fill" style="width:100%"></div></div>
           </div>
           <div class="gear-row">
@@ -1032,7 +1032,7 @@ export class HudRenderer {
     const barsFrag = document.createDocumentFragment();
     const metrics: Array<{ label: string; value: number; max: number; readout: string; accent: string }> = [
       { label: 'ARMOR HP', value: cls.maxHealth, max: 195, readout: `${cls.maxHealth}`, accent: 'emerald' },
-      { label: 'CAPACITOR', value: cls.maxEnergy, max: 120, readout: `${cls.maxEnergy} EN`, accent: 'cyan' },
+      { label: 'ENERGY', value: cls.maxEnergy, max: 120, readout: `${cls.maxEnergy} EN`, accent: 'cyan' },
       { label: 'JET THRUST', value: cls.jetThrust, max: 26.5, readout: `${cls.jetThrust.toFixed(1)} m/s²`, accent: 'amber' },
       { label: 'JET FWD CAP', value: cls.jetForwardSpeed, max: 22, readout: `${cls.jetForwardSpeed} m/s`, accent: 'cyan' },
     ];
