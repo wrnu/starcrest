@@ -50,7 +50,7 @@ export class StarcrestServerContainer extends Container<StarcrestWorkerEnv> {
   override async onActivityExpired(): Promise<void> {
     try {
       const res = await this.containerFetch(
-        new Request('http://container/health'),
+        new Request('http://container/health', { signal: AbortSignal.timeout(5_000) }),
         this.defaultPort
       );
       if (res.ok) {
@@ -75,6 +75,12 @@ export default {
     if (isBackendPath(url.pathname)) {
       const container = getContainer(env.STARCREST_SERVER, SINGLETON_CONTAINER_NAME);
       return container.fetch(buildForwardedContainerRequest(request));
+    }
+    if (url.pathname.startsWith('/api/')) {
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
     }
     return env.ASSETS.fetch(request);
   },

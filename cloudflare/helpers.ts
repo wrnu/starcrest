@@ -36,6 +36,7 @@ export function isBackendPath(pathname: string): boolean {
 export function buildForwardedContainerRequest(request: Request): Request {
   const headers = new Headers(request.headers);
   headers.delete('x-forwarded-for');
+  headers.delete('cf-container-target-port');
   const cfConnectingIp = request.headers.get('cf-connecting-ip')?.trim();
   if (cfConnectingIp) {
     headers.set('x-forwarded-for', cfConnectingIp);

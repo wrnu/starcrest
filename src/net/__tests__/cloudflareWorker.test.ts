@@ -177,6 +177,27 @@ describe('Cloudflare Worker helpers (v18.4)', () => {
     expect(forwardedPost.headers.get('content-type')).toBe('application/json');
     expect(forwardedPost.headers.get('x-forwarded-for')).toBe('198.51.100.77');
     expect(await forwardedPost.text()).toBe(telemetryBody);
+
+    // 4. P1-REV-V18.4-1: spoofed cf-container-target-port (numeric & non-numeric) is always stripped
+    const numericPortSpoof = buildForwardedContainerRequest(
+      new Request('https://starcrest.wrnu.dev/ws', {
+        headers: {
+          'cf-container-target-port': '9999',
+          'CF-Connecting-IP': '203.0.113.55',
+        },
+      })
+    );
+    expect(numericPortSpoof.headers.get('cf-container-target-port')).toBeNull();
+    expect(numericPortSpoof.headers.get('x-forwarded-for')).toBe('203.0.113.55');
+
+    const invalidPortSpoof = buildForwardedContainerRequest(
+      new Request('https://starcrest.wrnu.dev/health', {
+        headers: {
+          'CF-Container-Target-Port': 'not-a-number',
+        },
+      })
+    );
+    expect(invalidPortSpoof.headers.get('cf-container-target-port')).toBeNull();
   });
 
   it('evaluates shouldKeepContainerAlive truth table accurately', () => {
@@ -223,6 +244,7 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
   it('routes backend paths to singleton global-hub container and static paths to ASSETS, and enforces onActivityExpired keep-alive', async () => {
     const superExpiredCalls: number[] = [];
     const renewCalls: number[] = [];
+    const healthProbeRequests: Request[] = [];
     let mockHealthResponse: () => Promise<Response> = async () =>
       new Response(JSON.stringify({ ok: true, totalClients: 2, rooms: 1 }), { status: 200 });
 
@@ -240,7 +262,8 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
         this.env = env;
       }
 
-      async containerFetch(_req: Request, _port?: number): Promise<Response> {
+      async containerFetch(req: Request, _port?: number): Promise<Response> {
+        healthProbeRequests.push(req);
         return mockHealthResponse();
       }
 
@@ -290,6 +313,7 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
       await instance.onActivityExpired();
       expect(renewCalls.length).toBe(1);
       expect(superExpiredCalls.length).toBe(0);
+      expect(healthProbeRequests[0]?.signal).toBeInstanceOf(AbortSignal);
 
       // Empty server -> proceeds to super.onActivityExpired() (clean sleep)
       mockHealthResponse = async () =>
@@ -339,6 +363,7 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
           headers: {
             'X-Forwarded-For': '9.9.9.9',
             'CF-Connecting-IP': '203.0.113.88',
+            'cf-container-target-port': '9999',
           },
         }),
         mockEnv
@@ -347,6 +372,17 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
       expect(containerRequests.length).toBe(1);
       expect(containerRequests[0].name).toBe(`id:${SINGLETON_CONTAINER_NAME}`);
       expect(containerRequests[0].req.headers.get('x-forwarded-for')).toBe('203.0.113.88');
+      expect(containerRequests[0].req.headers.get('cf-container-target-port')).toBeNull();
+      expect(assetRequests.length).toBe(0);
+
+      const unknownApiRes = await workerMod.default.fetch(
+        new Request('https://starcrest.wrnu.dev/api/unknown'),
+        mockEnv
+      );
+      expect(unknownApiRes.status).toBe(404);
+      expect(unknownApiRes.headers.get('content-type')).toContain('application/json');
+      expect(await unknownApiRes.json()).toEqual({ error: 'Not found' });
+      expect(containerRequests.length).toBe(1);
       expect(assetRequests.length).toBe(0);
 
       const staticRes = await workerMod.default.fetch(
