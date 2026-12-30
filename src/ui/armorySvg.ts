@@ -16,12 +16,12 @@ function svgEl<K extends keyof SVGElementTagNameMap>(
 
 export const PACK_TACTICAL_META: Record<PackId, { tag: string; spec: string }> = {
   energy: {
-    tag: 'REGEN',
-    spec: 'PASSIVE +25% EN REGEN • [Q] +35 EN BURST',
+    tag: 'PASSIVE',
+    spec: 'PASSIVE +55% EN REGEN • +15 MAX EN • POWERS LASER',
   },
   shield: {
     tag: 'SHIELD',
-    spec: 'ABSORBS 65% DMG USING CAPACITOR ENERGY',
+    spec: 'ABSORBS 100% DMG VIA EN • BLASTER/ELF/IMPACT BYPASS',
   },
   repair: {
     tag: 'REPAIR',

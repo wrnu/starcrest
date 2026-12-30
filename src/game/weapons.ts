@@ -1249,26 +1249,15 @@ export function stepActorPack(
     return;
   }
 
-  const maxEnergy =
-    actor.maxEnergy > 0
-      ? actor.maxEnergy
-      : getActorMaxEnergy(actor.armorClass ?? 'medium', actor.pack ?? 'shield');
+  if (actor.pack === 'energy') {
+    // 1998 T1 Energy Pack is purely passive (+55% regen, +15 max EN, powers Rail Laser); [Q] is a no-op
+    actor.packActive = false;
+    actor.packCooldown = 0;
+    return;
+  }
 
   if (packToggle) {
-    if (actor.pack === 'energy') {
-      if (actor.packCooldown <= 0) {
-        actor.energy = Math.min(maxEnergy, actor.energy + PACKS.energy.burstEnergy);
-        actor.packCooldown = PACKS.energy.cooldownSec;
-        actor.packActive = true;
-        events.push({
-          type: 'pack_burst',
-          actorId: actor.id,
-          pack: 'energy',
-          pos: { ...actor.pos },
-          team: actor.team,
-        });
-      }
-    } else if (actor.pack === 'shield') {
+    if (actor.pack === 'shield') {
       actor.packActive = !actor.packActive && actor.energy > 1;
     } else if (actor.pack === 'repair') {
       actor.packActive = !actor.packActive && actor.energy > PACKS.repair.minEnergyToActivate;
@@ -1284,11 +1273,7 @@ export function stepActorPack(
     }
   }
 
-  if (actor.pack === 'energy') {
-    if (actor.packActive && actor.packCooldown <= PACKS.energy.cooldownSec - PACKS.energy.burstDurationSec) {
-      actor.packActive = false;
-    }
-  } else if (actor.pack === 'shield' && actor.packActive) {
+  if (actor.pack === 'shield' && actor.packActive) {
     actor.energy = Math.max(0, actor.energy - PACKS.shield.passiveDrainPerSec * dt);
     actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, 0.12);
     if (actor.energy <= 0.05) {
@@ -1791,6 +1776,7 @@ export function tryFireWeapon(
   const cfg = WEAPONS[actor.weapon];
   if (cfg.isContinuousBeam || cfg.isTargeter) return null;
   if (actor.weaponCooldown > 0) return null;
+  if (cfg.requiresPack && actor.pack !== cfg.requiresPack) return null;
   const energyOnly = isEnergyOnlyWeapon(actor.weapon);
   if (!energyOnly && actor.ammo[actor.weapon] <= 0) return null;
   if (energyOnly) {
@@ -1799,10 +1785,9 @@ export function tryFireWeapon(
   }
   if (cfg.spinUp > 0 && actor.chaingunSpin < cfg.spinUp) return null;
 
-  // Hitscan Rail Laser: consumes jet energy (12 min, linear damage scale up to 26 full)
+  // Hitscan Rail Laser (1998 T1): requires Energy Pack, drains 100% of remaining energy, scales damage linearly with usedEnergy / maxEnergy
   if (cfg.isHitscan) {
     const minEn = cfg.minEnergy ?? 12;
-    const fullEn = cfg.energyCost ?? 26;
     if (actor.energy < minEn) return null;
 
     const normL = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
@@ -1819,11 +1804,26 @@ export function tryFireWeapon(
       z: muzzlePos.z + dir.z * maxRange,
     };
 
-    const usedEnergy = Math.min(actor.energy, fullEn);
-    const energyScale = usedEnergy >= fullEn ? 1.0 : usedEnergy / fullEn;
-    actor.energy = Math.max(0, actor.energy - usedEnergy);
+    const fullEn =
+      actor.maxEnergy > 0
+        ? actor.maxEnergy
+        : getActorMaxEnergy(actor.armorClass ?? 'light', actor.pack ?? 'energy');
+    let usedEnergy: number;
+    let energyScale: number;
+    if (cfg.drainsAllEnergy) {
+      usedEnergy = actor.energy;
+      energyScale = Math.min(1.0, usedEnergy / Math.max(1, fullEn));
+      actor.energy = 0;
+    } else {
+      const capEn = cfg.energyCost ?? 26;
+      usedEnergy = Math.min(actor.energy, capEn);
+      energyScale = usedEnergy >= capEn ? 1.0 : usedEnergy / Math.max(1, capEn);
+      actor.energy = Math.max(0, actor.energy - usedEnergy);
+    }
     actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
-    actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+    if (!energyOnly) {
+      actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+    }
     actor.weaponCooldown = cfg.cooldown;
 
     events.push({
@@ -2121,14 +2121,19 @@ export function applyDamageToActor(
 
   let finalDamage = damage;
   let shieldAbsorbed = false;
-  if (!bypassShield && !isSelf && victim.pack === 'shield' && victim.packActive && victim.energy > 0) {
+  const effectiveBypass = bypassShield || (!mineDisc && Boolean(WEAPONS[weapon]?.bypassesShield));
+  if (!effectiveBypass && !isSelf && victim.pack === 'shield' && victim.packActive && victim.energy > 0) {
+    const isHeavyExplosive = weapon === 'mortar' || weapon === 'grenade' || mineDisc;
+    const energyPerHp = isHeavyExplosive
+      ? PACKS.shield.heavyExplosiveEnergyPerHp
+      : PACKS.shield.energyPerHpAbsorbed;
     const desiredAbsorb = finalDamage * PACKS.shield.absorbFraction;
-    const maxAbsorbable = victim.energy / PACKS.shield.energyPerHpAbsorbed;
+    const maxAbsorbable = victim.energy / energyPerHp;
     const absorbed = Math.min(desiredAbsorb, maxAbsorbable);
     if (absorbed > 0.01) {
       shieldAbsorbed = true;
     }
-    victim.energy = Math.max(0, victim.energy - absorbed * PACKS.shield.energyPerHpAbsorbed);
+    victim.energy = Math.max(0, victim.energy - absorbed * energyPerHp);
     finalDamage = Math.max(0, finalDamage - absorbed);
     if (victim.energy <= 0.05) {
       victim.packActive = false;
@@ -2140,7 +2145,7 @@ export function applyDamageToActor(
     : undefined;
   const victimSpeed = Math.hypot(victim.vel.x, victim.vel.y, victim.vel.z);
 
-  if (!isSelf) {
+  if (!isSelf && finalDamage > 0) {
     victim.lastAttackerId = attackerId;
     victim.lastAttackerWeapon = weapon;
     victim.lastAttackerDistM = hitDistance !== undefined ? Math.round(hitDistance) : 0;

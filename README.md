@@ -4,7 +4,7 @@
 
 ---
 
-## Core Features (v18.3)
+## Core Features (v18.6)
 
 - **Authentic 1998 *Starsiege: Tribes* (T1) Movement & Tap-to-Ski Physics:** Shared-pool WASD jetpack thrust vectoring (`sidePower` / `upForce` / `sideForce` scaled against class `jetForwardSpeed`, with `minJetEnergy` ignition hysteresis and pure-vertical liftoff), simultaneous **`Space + RMB` Jump-Jetting**, pure ballistic unpowered air flight, pure geometric slope projection & perpendicular ski-edge carving (strict **Tap-to-Ski** — tap `Space` repeatedly on slopes), progressive touchdown ground traction, steep-slope sliding, T1 linear-dominant air drag glide, biome-tinted **Ski Carve Tracks**, and 50% weapon velocity inheritance.
 - **4 Distinct Maps & Biomes:**
@@ -25,9 +25,9 @@
   - **Diegetic Exo-Suit Armory Terminal (`[E]`):** Chamfered holographic military HUD featuring live per-class SVG chassis schematics, segmented telemetry bars, 5 Quick-Rig presets, 8 Pack tiles with SVG glyphs, interactive Weapon Hardpoint Rack (`[1–5]`), clickable SVG Ordnance Matrix, and `[Enter]` instant equip.
 - **3 Exo-Trooper Armor Classes & 9 Sculpted Weapons:**
   - **Strider (Light)**, **Vanguard (Medium)**, and **Juggernaut (Heavy)** with distinct sculpted silhouettes, team-colored **1P Armored Gauntlets**, and 3/4/5-slot loadout customization.
-  - **Arc Discus**, **Chaingun**, **Grenade Launcher**, **Laser Rifle**, **Fusion Mortar**, **Plasma Gun**, **ELF Projector**, **Ricochet Blaster**, and **Targeting Laser** (plus optical zoom scope `[Z]`, ballistic lead caret, and Mortar arc hints).
+  - **Arc Discus**, **Chaingun**, **Grenade Launcher**, **Laser Rifle** (1998 T1 pure-energy sniper requiring Energy Pack, flushing 100% capacitor energy with linear damage scaling), **Fusion Mortar**, **Plasma Gun** (physical ammo, zero energy drain), **ELF Projector**, **Ricochet Blaster** (pure energy, bypasses Shield Pack), and **Targeting Laser** (plus optical zoom scope `[Z]`, ballistic lead caret, and Mortar arc hints).
 - **Tactical Packs, Deployables & Base Warfare:**
-  - **8 Tactical Packs:** Energy, Shield, Repair, Ammo Pack, Sensor Jammer (active ECM stealth), and Field Deployables (Deployable Turret, Remote Inventory Station, Pulse Sensor).
+  - **8 Tactical Packs:** **Energy Pack** (1998 T1 purely passive +55% regen, +15 max EN, powers Laser Rifle), **Shield Pack** (1998 T1 100% damage absorption via suit energy with overflow to HP; bypassed by Blaster, ELF & cratering), Repair, Ammo Pack, Sensor Jammer (active ECM stealth), and Field Deployables (Deployable Turret, Remote Inventory Station, Pulse Sensor).
   - **Proximity Mines (`[X]`)**, **Homing/Waypoint Beacons (`[B]`)**, **Belt Grenades (`[G]`)**, **Repair Kits (`[H]`)**, and **Flag Passing (`[F]`)**.
   - **Fortified Indoor Bases & Midfield Outpost:** Destructible Base Generators, Armory Force Fields, Inventory Terminals, Base Vehicle Pads, 4 distinct Turret Archetypes (Watchtower Rocket Homing, Watchtower Plasma, Indoor Ricochet Blaster, Outpost Ballistic Mortar), and **Command Circuit (`[O]`)** remote turret piloting & team orders.
 - **Aerial Dropships (`[E]` at Vehicle Pad):**

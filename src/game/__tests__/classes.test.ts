@@ -110,7 +110,7 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     expect(light.pos.y).toBeGreaterThan(heavy.pos.y + 1.5);
   });
 
-  it('scales Rail Laser hitscan damage linearly with energy and dry-fires below 12 energy', () => {
+  it('scales Rail Laser hitscan damage linearly with full capacitor energy, requires Energy Pack, and dry-fires below 12 energy', () => {
     const sniper = makeActor('sniper', 'crimson_talon', 'light', 'energy', { x: 20, y: 18, z: 460 });
     const target = makeActor('target', 'azure_spire', 'heavy', 'repair', { x: 20, y: 18, z: 430 });
     sniper.weapon = 'laser';
@@ -118,22 +118,25 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     const nextId = { value: 1 };
     const events: WeaponEvent[] = [];
 
-    // Below 12 energy -> dry-fire (no beam, no ammo consumed)
+    // Pure energy weapon: 0 physical ammo
+    expect(sniper.ammo.laser).toBe(0);
+
+    // Below 12 energy -> dry-fire (no beam, energy unchanged)
     sniper.energy = 10;
     tryFireWeapon(sniper, { x: 0, y: 0, z: -1 }, projectiles, nextId, events, () => 0.5, [sniper, target]);
     expect(events.length).toBe(0);
-    expect(sniper.ammo.laser).toBe(18);
+    expect(sniper.energy).toBe(10);
 
-    // Partial energy (13 = 50% of 26) -> 50% damage (31 dmg)
-    sniper.energy = 13;
+    // Partial energy (50% of maxEnergy = 67.5 / 135) -> 50% damage (31 dmg) & flushes energy to 0
+    sniper.energy = sniper.maxEnergy * 0.5;
     tryFireWeapon(sniper, { x: 0, y: 0, z: -1 }, projectiles, nextId, events, () => 0.5, [sniper, target]);
     expect(events.some((e) => e.type === 'beam')).toBe(true);
     expect(sniper.energy).toBe(0);
     expect(target.health).toBeCloseTo(195 - 31, 0);
 
-    // Full energy (>= 26) on airborne enemy -> full Skyshot damage (88 dmg)
+    // Full energy (100% of maxEnergy = 135) on airborne enemy -> full Skyshot damage (88 dmg) & flushes energy to 0
     sniper.weaponCooldown = 0;
-    sniper.energy = 100;
+    sniper.energy = sniper.maxEnergy;
     target.grounded = false;
     target.pos.y = 32;
     const hpBefore = target.health;
@@ -145,19 +148,22 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
       expect(hit.airshot).toBe(true);
       expect(hit.damage).toBeCloseTo(88, 0);
     }
+    expect(sniper.energy).toBe(0);
     expect(target.health).toBeCloseTo(hpBefore - 88, 0);
   });
 
-  it('activates Energy burst, Shield Pack 65% absorption, and Repair Pack ally/self healing', () => {
+  it('keeps Energy Pack purely passive, Shield Pack 100% energy absorption, and Repair Pack ally/self healing', () => {
     const events: WeaponEvent[] = [];
-    // Energy Pack burst
+    // Energy Pack is purely passive in 1998 T1 ([Q] is a no-op, no burst, no cooldown)
     const strider = makeActor('s', 'crimson_talon', 'light', 'energy');
     strider.energy = 20;
     stepActorPack(strider, true, { x: 0, y: 0, z: -1 }, [strider], PHYSICS.FIXED_DT, events);
-    expect(strider.energy).toBeCloseTo(20 + PACKS.energy.burstEnergy, 1);
-    expect(strider.packCooldown).toBeGreaterThan(10);
+    expect(strider.energy).toBe(20);
+    expect(strider.packActive).toBe(false);
+    expect(strider.packCooldown).toBe(0);
+    expect(events.some((e) => e.type === 'pack_burst')).toBe(false);
 
-    // Shield Pack absorbs 65% of incoming damage using 0.8 energy per HP absorbed
+    // Shield Pack absorbs 100% of incoming standard damage using 0.85 energy per HP absorbed
     const vanguard = makeActor('v', 'azure_spire', 'medium', 'shield', { x: 0, y: 18, z: -10 });
     stepActorPack(vanguard, true, { x: 0, y: 0, z: -1 }, [vanguard], PHYSICS.FIXED_DT, events);
     expect(vanguard.packActive).toBe(true);
@@ -166,9 +172,9 @@ describe('STARCREST-049 Armor Classes, 6 Weapons, Packs, Belt Grenades & Flag Pa
     const hp0 = vanguard.health;
     const en0 = vanguard.energy;
     tryFireWeapon(attacker, { x: 0, y: 0, z: -1 }, [], { value: 1 }, events, () => 0.5, [attacker, vanguard]);
-    // Raw 62 dmg -> 65% absorbed (40.3 HP), 35% taken (~21.7 HP)
-    expect(hp0 - vanguard.health).toBeCloseTo(62 * 0.35, 0);
-    expect(en0 - vanguard.energy).toBeGreaterThan(25);
+    // Full 135 EN Laser -> 62 raw dmg -> 100% absorbed into 62 * 0.85 = 52.7 EN, 0 HP lost!
+    expect(vanguard.health).toBe(hp0);
+    expect(en0 - vanguard.energy).toBeCloseTo(62 * PACKS.shield.energyPerHpAbsorbed, 1);
 
     // Repair Pack heals self and wounded ally in 16m cone
     const eng = makeActor('eng', 'crimson_talon', 'medium', 'repair', { x: 0, y: 18, z: 0 });

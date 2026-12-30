@@ -811,7 +811,7 @@ export function encodeServerSnapshot(
     const a = snap.actors[i];
     const clsId = a.armorClass ?? 'medium';
     const clsCfg = ARMOR_CLASSES[clsId] ?? ARMOR_CLASSES.medium;
-    const slots = sanitizeLoadoutWeapons(clsId, a.loadoutSlots);
+    const slots = sanitizeLoadoutWeapons(clsId, a.loadoutSlots, a.pack);
 
     view.setUint8(off, clamp(Math.round(a.slotId), 0, 254));
     const teamAndMeta =
@@ -1249,7 +1249,7 @@ export function decodeServerSnapshot(data: ArrayBuffer | Uint8Array): ServerSnap
       const idx = rawSlotIdxs[s];
       if (idx < WEAPONS_BY_INDEX.length) rawSlots.push(WEAPONS_BY_INDEX[idx]);
     }
-    const loadoutSlots = sanitizeLoadoutWeapons(armorClass, rawSlots);
+    const loadoutSlots = sanitizeLoadoutWeapons(armorClass, rawSlots, pack);
 
     const ammo = createDefaultAmmo(pack);
     for (let s = 0; s < loadoutSlots.length && s < 5; s++) {

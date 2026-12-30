@@ -467,6 +467,7 @@ describe('STARCREST-117: Solid Physical Colliders for Hero Base, Outpost & Deplo
     // Direct Laser hit on Azure Generator core from inside Generator Hall
     const gen = baseSys.teams.azure_spire.generator;
     const raider = makeTestActor('raider', 'crimson_talon', gen.pos.x + 4.5, gen.pos.y, gen.pos.z);
+    raider.pack = 'energy';
     raider.weapon = 'laser';
     raider.yaw = Math.PI * 0.5; // looking -X toward generator
     const genHpBefore = gen.health;

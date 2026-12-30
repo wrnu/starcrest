@@ -2395,6 +2395,18 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.term-ordnance-btn.locked-pack {
+  opacity: 0.48;
+  cursor: not-allowed;
+  border-color: rgba(255, 184, 77, 0.34);
+  background: rgba(18, 20, 26, 0.72);
+  color: #93a6b0;
+}
+.term-ordnance-btn.locked-pack:hover {
+  background: rgba(18, 20, 26, 0.72);
+  border-color: rgba(255, 184, 77, 0.42);
+  color: #93a6b0;
+}
 .term-ord-slot-badge {
   flex: 0 0 auto;
   font-size: 8px;
@@ -2403,6 +2415,13 @@ kbd {
   background: rgba(69, 255, 154, 0.22);
   border: 1px solid rgba(69, 255, 154, 0.6);
   color: #84ffbf;
+}
+.term-ord-slot-badge.locked-pack-badge {
+  background: rgba(255, 178, 64, 0.16);
+  border-color: rgba(255, 178, 64, 0.55);
+  color: #ffca74;
+  font-size: 7px;
+  letter-spacing: 0.04em;
 }
 .term-ord-meta {
   font-size: 7.5px;

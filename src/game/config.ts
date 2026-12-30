@@ -666,19 +666,21 @@ export const PACKS = {
   energy: {
     id: 'energy' as PackId,
     name: 'Energy Pack',
-    passiveRegenMult: 1.25,
+    passiveRegenMult: 1.55,
     passiveEnergyBonus: 15,
-    burstEnergy: 35,
-    burstDurationSec: 1.4,
-    cooldownSec: 14.0,
+    burstEnergy: 0,
+    burstDurationSec: 0,
+    cooldownSec: 0,
+    isPassive: true as const,
     isDeployable: false,
   },
   shield: {
     id: 'shield' as PackId,
     name: 'Shield Pack',
-    passiveDrainPerSec: 3.5,
-    absorbFraction: 0.65,
-    energyPerHpAbsorbed: 0.8,
+    passiveDrainPerSec: 4.5,
+    absorbFraction: 1.0,
+    energyPerHpAbsorbed: 0.85,
+    heavyExplosiveEnergyPerHp: 1.15,
     isDeployable: false,
   },
   repair: {
@@ -825,6 +827,9 @@ export interface WeaponConfig {
   maxRange?: number;
   energyCost?: number;
   minEnergy?: number;
+  requiresPack?: PackId;
+  drainsAllEnergy?: boolean;
+  bypassesShield?: boolean;
   targetEnergyDrainPerSec?: number;
   tugAccel?: number;
   structureDamageMult?: number;
@@ -913,15 +918,17 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     splashRadius: 0,
     knockback: 2.5,
     selfDamageCap: 0,
-    maxAmmo: 18,
+    maxAmmo: 0,
     maxAge: 0.1,
     bounces: 0,
     restitution: 0,
     hitRadius: 0.9,
     isHitscan: true,
     maxRange: 520,
-    energyCost: 26,
+    energyCost: 0, // drainsAllEnergy flushes 100% of remaining energy capacitor on fire (1998 T1)
     minEnergy: 12,
+    requiresPack: 'energy',
+    drainsAllEnergy: true,
     structureDamageMult: 0.6,
   },
   mortar: {
@@ -992,6 +999,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     maxRange: 28,
     energyCost: 4,
     minEnergy: 2,
+    bypassesShield: true,
     targetEnergyDrainPerSec: 32,
     tugAccel: 9.0,
     structureDamageMult: 0.35,
@@ -1018,6 +1026,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     hitRadius: 0.65,
     energyCost: 6,
     minEnergy: 6,
+    bypassesShield: true,
     structureDamageMult: 0.85,
   },
   targeter: {
@@ -1093,11 +1102,28 @@ export function createDefaultAmmo(pack: PackId = 'shield'): Record<WeaponId, num
   };
 }
 
+export function isWeaponAllowedForLoadout(
+  armorClass: ArmorClassId,
+  weapon: WeaponId,
+  pack?: PackId
+): boolean {
+  const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
+  if (!cls.allowedWeapons.includes(weapon)) return false;
+  const reqPack = WEAPONS[weapon]?.requiresPack;
+  if (reqPack) {
+    const resolvedPack = pack ?? cls.defaultPack;
+    if (resolvedPack !== reqPack) return false;
+  }
+  return true;
+}
+
 export function sanitizeLoadoutWeapons(
   armorClass: ArmorClassId,
-  requested?: readonly WeaponId[]
+  requested?: readonly WeaponId[],
+  pack?: PackId
 ): WeaponId[] {
   const cls = ARMOR_CLASSES[armorClass] ?? ARMOR_CLASSES.medium;
+  const resolvedPack = pack ?? cls.defaultPack;
   const maxSlots = cls.maxWeaponSlots;
   const allowed = cls.allowedWeapons;
   const out: WeaponId[] = [];
@@ -1105,20 +1131,20 @@ export function sanitizeLoadoutWeapons(
   if (requested && requested.length > 0) {
     for (let i = 0; i < requested.length && out.length < maxSlots; i++) {
       const w = requested[i];
-      if (allowed.includes(w) && !out.includes(w)) {
+      if (isWeaponAllowedForLoadout(cls.id, w, resolvedPack) && !out.includes(w)) {
         out.push(w);
       }
     }
   }
   for (let i = 0; i < cls.defaultWeapons.length && out.length < maxSlots; i++) {
     const w = cls.defaultWeapons[i];
-    if (allowed.includes(w) && !out.includes(w)) {
+    if (isWeaponAllowedForLoadout(cls.id, w, resolvedPack) && !out.includes(w)) {
       out.push(w);
     }
   }
   for (let i = 0; i < allowed.length && out.length < maxSlots; i++) {
     const w = allowed[i];
-    if (!out.includes(w)) {
+    if (isWeaponAllowedForLoadout(cls.id, w, resolvedPack) && !out.includes(w)) {
       out.push(w);
     }
   }
@@ -1150,7 +1176,7 @@ export function applyArmorClassToActor(
   if (actor.alive) {
     actor.energy = actor.maxEnergy;
   }
-  actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, weapons);
+  actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, weapons, resolvedPack);
   if (!actor.loadoutSlots.includes(actor.weapon)) {
     actor.weapon = actor.loadoutSlots[0];
   }

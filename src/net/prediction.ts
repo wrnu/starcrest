@@ -161,11 +161,24 @@ export class ClientPredictor {
         // continuous beam weapons have no projectile
       } else if (cfg.isHitscan) {
         const minEn = cfg.minEnergy ?? 12;
-        const fullEn = cfg.energyCost ?? 26;
-        if (actor.weaponCooldown <= 0 && actor.ammo[actor.weapon] > 0 && actor.energy >= minEn) {
-          actor.energy = Math.max(0, actor.energy - Math.min(actor.energy, fullEn));
+        const energyOnly = isEnergyOnlyWeapon(actor.weapon);
+        const packOk = !cfg.requiresPack || actor.pack === cfg.requiresPack;
+        if (
+          actor.weaponCooldown <= 0 &&
+          packOk &&
+          (energyOnly || actor.ammo[actor.weapon] > 0) &&
+          actor.energy >= minEn
+        ) {
+          if (cfg.drainsAllEnergy) {
+            actor.energy = 0;
+          } else {
+            const fullEn = cfg.energyCost ?? 26;
+            actor.energy = Math.max(0, actor.energy - Math.min(actor.energy, fullEn));
+          }
           actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
-          actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+          if (!energyOnly) {
+            actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+          }
           actor.weaponCooldown = cfg.cooldown;
         }
       } else if (
@@ -342,7 +355,7 @@ export class ClientPredictor {
     const clsCfg = ARMOR_CLASSES[localActor.armorClass] ?? ARMOR_CLASSES.medium;
     localActor.maxHealth = auth.maxHealth || clsCfg.maxHealth;
     localActor.maxEnergy = auth.maxEnergy || getActorMaxEnergy(localActor.armorClass, localActor.pack);
-    localActor.loadoutSlots = sanitizeLoadoutWeapons(localActor.armorClass, auth.loadoutSlots);
+    localActor.loadoutSlots = sanitizeLoadoutWeapons(localActor.armorClass, auth.loadoutSlots, localActor.pack);
     localActor.health = auth.health;
     localActor.energy = auth.energy;
     for (let w = 0; w < WEAPON_ORDER.length; w++) {
@@ -431,18 +444,27 @@ export class ClientPredictor {
           const cfg = WEAPONS[localActor.weapon];
           if (cfg.isHitscan) {
             const minEn = cfg.minEnergy ?? 12;
-            const fullEn = cfg.energyCost ?? 26;
+            const energyOnly = isEnergyOnlyWeapon(localActor.weapon);
+            const packOk = !cfg.requiresPack || localActor.pack === cfg.requiresPack;
             if (
               localActor.weaponCooldown <= 0 &&
-              localActor.ammo[localActor.weapon] > 0 &&
+              packOk &&
+              (energyOnly || localActor.ammo[localActor.weapon] > 0) &&
               localActor.energy >= minEn
             ) {
-              localActor.energy = Math.max(0, localActor.energy - Math.min(localActor.energy, fullEn));
+              if (cfg.drainsAllEnergy) {
+                localActor.energy = 0;
+              } else {
+                const fullEn = cfg.energyCost ?? 26;
+                localActor.energy = Math.max(0, localActor.energy - Math.min(localActor.energy, fullEn));
+              }
               localActor.jetRechargeTimer = Math.max(
                 localActor.jetRechargeTimer,
                 PHYSICS.JET_RECHARGE_DELAY
               );
-              localActor.ammo[localActor.weapon] = Math.max(0, localActor.ammo[localActor.weapon] - 1);
+              if (!energyOnly) {
+                localActor.ammo[localActor.weapon] = Math.max(0, localActor.ammo[localActor.weapon] - 1);
+              }
               localActor.weaponCooldown = cfg.cooldown;
             }
           }

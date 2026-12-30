@@ -1110,7 +1110,7 @@ export class GameEngine {
   selectPlayerLoadout(armorClass: ArmorClassId, pack: PackId, weapons?: WeaponId[]): void {
     const prevClass = this.player.armorClass;
     const prevPack = this.player.pack;
-    const sanitized = sanitizeLoadoutWeapons(armorClass, weapons);
+    const sanitized = sanitizeLoadoutWeapons(armorClass, weapons, pack);
     if (this.mode === 'offline') {
       const res = this.sim.selectLoadout(this.player.id, armorClass, pack, sanitized);
       if (!res.ok) {
@@ -1421,7 +1421,7 @@ export class GameEngine {
       beacons: 3,
       beaconCooldown: 0,
       controlledTurretId: null,
-      loadoutSlots: sanitizeLoadoutWeapons(entry.armorClass ?? 'medium', entry.loadoutSlots),
+      loadoutSlots: sanitizeLoadoutWeapons(entry.armorClass ?? 'medium', entry.loadoutSlots, entry.pack ?? 'shield'),
       energy: getActorMaxEnergy(entry.armorClass ?? 'medium', entry.pack ?? 'shield'),
       jetRechargeTimer: 0,
       health: ARMOR_CLASSES[entry.armorClass ?? 'medium'].maxHealth,
@@ -1931,7 +1931,8 @@ export class GameEngine {
         } else {
           const authWeaponsKey = sanitizeLoadoutWeapons(
             authLocal.armorClass,
-            authLocal.loadoutSlots
+            authLocal.loadoutSlots,
+            authLocal.pack
           ).join(',');
           if (
             authLocal.armorClass === this.pendingMpLoadout.armorClass &&
@@ -2346,7 +2347,7 @@ export class GameEngine {
     actor.beltGrenades = sa.beltGrenades ?? 3;
     actor.maxHealth = sa.maxHealth || ARMOR_CLASSES[actor.armorClass].maxHealth;
     actor.maxEnergy = sa.maxEnergy || getActorMaxEnergy(actor.armorClass, actor.pack);
-    actor.loadoutSlots = sanitizeLoadoutWeapons(actor.armorClass, sa.loadoutSlots);
+    actor.loadoutSlots = sanitizeLoadoutWeapons(actor.armorClass, sa.loadoutSlots, actor.pack);
     actor.controlledTurretId = this.resolveTurretIdFromSlot(
       sa.team,
       sa.controlledTurretSlot ?? -1
@@ -2582,17 +2583,22 @@ export class GameEngine {
     const depKind = packToDeployableKind(this.player.pack);
     if (depKind !== null) {
       this.deployPackQueued = true;
+    } else if (this.player.pack === 'energy') {
+      // Purely passive in 1998 T1 — [Q] is a clean no-op
+      return;
     } else {
       this.packToggleQueued = true;
       const willActivatePack =
-        this.player.pack === 'energy'
-          ? this.player.packCooldown <= 0
-          : this.player.pack === 'shield'
-            ? !this.player.packActive && this.player.energy > 1
+        this.player.pack === 'shield'
+          ? !this.player.packActive && this.player.energy > 1
+          : this.player.pack === 'sensor_jammer'
+            ? !this.player.packActive && this.player.energy > PACKS.sensor_jammer.minEnergyToActivate
             : !this.player.packActive && this.player.energy > PACKS.repair.minEnergyToActivate;
       if (willActivatePack) {
         this.telemetry.recordPackActivation(this.player.pack);
-        this.sound.playPackCue(this.player.pack as 'energy' | 'shield' | 'repair');
+        if (this.player.pack === 'shield' || this.player.pack === 'repair' || this.player.pack === 'sensor_jammer') {
+          this.sound.playPackCue(this.player.pack);
+        }
       }
     }
   }
@@ -4174,8 +4180,10 @@ export class GameEngine {
           }
         }
         const hitVictimActor = this.findActorById(ev.victimId);
+        const weaponBypassesShield = !ev.mineDisc && Boolean(WEAPONS[ev.weapon]?.bypassesShield);
         if (
           ev.attackerId !== ev.victimId &&
+          !weaponBypassesShield &&
           (ev.shieldAbsorbed ||
             (hitVictimActor && hitVictimActor.pack === 'shield' && hitVictimActor.packActive)) &&
           (ev.victimId === this.localPlayerId || Boolean(hitVictimActor?.pos))
@@ -4196,7 +4204,10 @@ export class GameEngine {
           if (ev.mineDisc) {
             this.accolade = {
               label: 'MINE-DISC!',
-              subtext: `${Math.round(ev.damage)} DMG • AIR/FIELD DETONATION`,
+              subtext:
+                ev.damage > 0
+                  ? `${Math.round(ev.damage)} DMG • AIR/FIELD DETONATION`
+                  : 'SHIELD ABSORBED • AIR/FIELD DETONATION',
               tier: 'mine_disc',
               timeLeft: 2.4,
             };
@@ -4241,9 +4252,14 @@ export class GameEngine {
           }
         }
         if (ev.victimId === this.localPlayerId) {
-          this.sound.playDamageTaken(ev.damage);
-          this.rumbleIfGamepad(0.35, 0.75, 130);
-          this.world.vfx.addTrauma(clamp(ev.damage / 75, 0.12, 0.55));
+          if (ev.damage > 0) {
+            this.sound.playDamageTaken(ev.damage);
+            this.rumbleIfGamepad(0.35, 0.75, 130);
+            this.world.vfx.addTrauma(clamp(ev.damage / 75, 0.12, 0.55));
+          } else if (ev.shieldAbsorbed) {
+            this.rumbleIfGamepad(0.18, 0.3, 85);
+            this.world.vfx.addTrauma(0.08);
+          }
           const src = ev.shooterPos ?? this.findActorById(ev.attackerId)?.pos;
           if (src && ev.attackerId !== this.localPlayerId) {
             this.damageIndicatorAngle = this.computeRelativeDamageAngle(src);
@@ -4707,9 +4723,17 @@ export class GameEngine {
     if (input.fire && this.player.alive && !this.player.controlledTurretId) {
       this.world.cancelWeaponInspect();
     }
-    if (input.fire && this.player.alive && !this.player.controlledTurretId && !isEnergyOnlyWeapon(this.player.weapon) && this.player.ammo[this.player.weapon] <= 0 && this.dryFireTimer <= 0) {
-      this.dryFireTimer = 0.35;
-      this.sound.playDryFire();
+    if (input.fire && this.player.alive && !this.player.controlledTurretId && this.dryFireTimer <= 0) {
+      const wCfg = WEAPONS[this.player.weapon];
+      const packBlocked = Boolean(wCfg.requiresPack && this.player.pack !== wCfg.requiresPack);
+      const energyOnly = isEnergyOnlyWeapon(this.player.weapon);
+      const minEn = wCfg.minEnergy ?? wCfg.energyCost ?? 0;
+      const lowEnergy = energyOnly && !wCfg.isTargeter && this.player.energy < minEn;
+      const outOfAmmo = !energyOnly && this.player.ammo[this.player.weapon] <= 0;
+      if (packBlocked || lowEnergy || outOfAmmo) {
+        this.dryFireTimer = 0.35;
+        this.sound.playDryFire();
+      }
     }
 
     if (this.mode === 'offline') {
@@ -5652,12 +5676,13 @@ export class GameEngine {
     const pitchDeg = Math.round(clamp((this.player.pitch * 180) / Math.PI, -89, 89));
 
     const laserCfg = WEAPONS.laser;
-    const fullEn = laserCfg.energyCost ?? 26;
+    const fullEn = Math.max(1, this.player.maxEnergy);
     const minEn = laserCfg.minEnergy ?? 12;
+    const hasRequiredPack = !laserCfg.requiresPack || this.player.pack === laserCfg.requiresPack;
     const energyFrac = clamp(this.player.energy / fullEn, 0, 1);
     const laserChargePct = Math.round(energyFrac * 100);
     const laserEstDamage =
-      this.player.energy < minEn ? 0 : Math.round(laserCfg.directDamage * energyFrac);
+      !hasRequiredPack || this.player.energy < minEn ? 0 : Math.round(laserCfg.directDamage * energyFrac);
 
     const out = this.tmpScopeTelemetry;
     out.zoomLevel = this.zoomLevel;

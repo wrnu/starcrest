@@ -3,6 +3,7 @@ import {
   ARMOR_CLASSES,
   BELT_GRENADES,
   isEnergyOnlyWeapon,
+  isWeaponAllowedForLoadout,
   PACK_ORDER,
   PACKS,
   sanitizeLoadoutWeapons,
@@ -85,7 +86,7 @@ function loadSavedFavorites(): Array<SavedLoadoutFavorite | null> {
       const cls = item.armorClass as ArmorClassId;
       const pack = item.pack as PackId;
       if (!ARMOR_CLASSES[cls] || !PACKS[pack]) continue;
-      const weapons = sanitizeLoadoutWeapons(cls, Array.isArray(item.weapons) ? item.weapons : undefined);
+      const weapons = sanitizeLoadoutWeapons(cls, Array.isArray(item.weapons) ? item.weapons : undefined, pack);
       empty[i] = { armorClass: cls, pack, weapons };
     }
   } catch {
@@ -974,7 +975,7 @@ export class HudRenderer {
 
   /** Commits staged Armory loadout immediately (keyboard [Enter] or Equip CTA). */
   applyTerminalLoadout(): void {
-    const sanitized = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons);
+    const sanitized = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons, this.selectedMenuPack);
     this.selectedMenuWeapons = [...sanitized];
     this.activeLoadoutClass = this.selectedMenuClass;
     this.activeLoadoutPack = this.selectedMenuPack;
@@ -1004,7 +1005,7 @@ export class HudRenderer {
     });
 
     const cls = ARMOR_CLASSES[this.selectedMenuClass];
-    this.selectedMenuWeapons = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons);
+    this.selectedMenuWeapons = sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons, this.selectedMenuPack);
     if (this.selectedMenuHardpoint >= cls.maxWeaponSlots) {
       this.selectedMenuHardpoint = 0;
     }
@@ -1125,15 +1126,23 @@ export class HudRenderer {
     matrix.className = 'term-armory-matrix';
     for (let j = 0; j < cls.allowedWeapons.length; j++) {
       const wid = cls.allowedWeapons[j];
+      const allowedByPack = isWeaponAllowedForLoadout(
+        this.selectedMenuClass,
+        wid,
+        this.selectedMenuPack
+      );
       const equippedSlot = this.selectedMenuWeapons.indexOf(wid);
       const isFocusedSlot = equippedSlot === this.selectedMenuHardpoint;
       const tile = document.createElement('button');
       tile.type = 'button';
-      tile.className = isFocusedSlot
-        ? 'term-ordnance-btn equipped focused-equipped'
-        : equippedSlot >= 0
-          ? 'term-ordnance-btn equipped'
-          : 'term-ordnance-btn';
+      tile.disabled = !allowedByPack;
+      tile.className = !allowedByPack
+        ? 'term-ordnance-btn locked-pack'
+        : isFocusedSlot
+          ? 'term-ordnance-btn equipped focused-equipped'
+          : equippedSlot >= 0
+            ? 'term-ordnance-btn equipped'
+            : 'term-ordnance-btn';
       tile.dataset.weaponId = wid;
 
       const head = document.createElement('div');
@@ -1142,7 +1151,12 @@ export class HudRenderer {
       nm.className = 'term-ord-name';
       nm.textContent = WEAPONS[wid].name.toUpperCase();
       head.appendChild(nm);
-      if (equippedSlot >= 0) {
+      if (!allowedByPack) {
+        const badge = document.createElement('span');
+        badge.className = 'term-ord-slot-badge locked-pack-badge';
+        badge.textContent = 'REQ EN PACK';
+        head.appendChild(badge);
+      } else if (equippedSlot >= 0) {
         const badge = document.createElement('span');
         badge.className = 'term-ord-slot-badge';
         badge.textContent = `[${equippedSlot + 1}]`;
@@ -1155,6 +1169,7 @@ export class HudRenderer {
 
       tile.append(head, createWeaponSilhouetteSvg(wid), meta);
       tile.addEventListener('click', () => {
+        if (!allowedByPack) return;
         const slotIdx = this.selectedMenuHardpoint;
         const prev = this.selectedMenuWeapons[slotIdx];
         const existingIdx = this.selectedMenuWeapons.indexOf(wid);
@@ -1218,7 +1233,7 @@ export class HudRenderer {
         this.favorites[i] = {
           armorClass: this.selectedMenuClass,
           pack: this.selectedMenuPack,
-          weapons: sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons),
+          weapons: sanitizeLoadoutWeapons(this.selectedMenuClass, this.selectedMenuWeapons, this.selectedMenuPack),
         };
         saveFavorites(this.favorites);
         this.callbacks.onTerminalUiTick?.();
@@ -1264,7 +1279,7 @@ export class HudRenderer {
       card.addEventListener('click', () => {
         this.selectedMenuClass = cid;
         this.selectedMenuPack = cfg.defaultPack;
-        this.selectedMenuWeapons = [...cfg.defaultWeapons];
+        this.selectedMenuWeapons = sanitizeLoadoutWeapons(cid, cfg.defaultWeapons, cfg.defaultPack);
         this.selectedMenuHardpoint = 0;
         this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
@@ -1296,6 +1311,11 @@ export class HudRenderer {
       btn.append(iconWrap, textWrap);
       btn.addEventListener('click', () => {
         this.selectedMenuPack = pid;
+        this.selectedMenuWeapons = sanitizeLoadoutWeapons(
+          this.selectedMenuClass,
+          this.selectedMenuWeapons,
+          this.selectedMenuPack
+        );
         this.callbacks.onTerminalUiTick?.();
         this.refreshTerminalMenuDom();
       });
@@ -2211,16 +2231,19 @@ export class HudRenderer {
       }
 
       if (snap.weapon === 'laser' && tel) {
+        const missingPack = Boolean(WEAPONS.laser.requiresPack && snap.pack !== WEAPONS.laser.requiresPack);
         this.setText(
           this.scopeChargeLabelEl,
-          tel.laserEstDamage > 0
-            ? `CHG ${tel.laserChargePct}% • ${tel.laserEstDamage} DMG`
-            : `LOW EN ${tel.laserChargePct}% • 0 DMG`
+          missingPack
+            ? 'REQ ENERGY PACK • 0 DMG'
+            : tel.laserEstDamage > 0
+              ? `CHG ${tel.laserChargePct}% • ${tel.laserEstDamage} DMG`
+              : `LOW EN ${tel.laserChargePct}% • 0 DMG`
         );
-        this.setWidthPct(this.scopeChargeFillEl, tel.laserChargePct);
+        this.setWidthPct(this.scopeChargeFillEl, missingPack ? 0 : tel.laserChargePct);
         this.setClass(
           this.scopeChargeFillEl,
-          tel.laserEstDamage > 0 ? 'scope-charge-fill ready' : 'scope-charge-fill low'
+          !missingPack && tel.laserEstDamage > 0 ? 'scope-charge-fill ready' : 'scope-charge-fill low'
         );
       } else {
         const wCfg = WEAPONS[snap.weapon];
@@ -2391,14 +2414,19 @@ export class HudRenderer {
     this.setText(this.muteBadgeEl, snap.muted ? 'MUTED' : 'SFX ON');
 
     const packName = PACKS[snap.pack]?.name.toUpperCase() ?? 'PACK';
-    const packStatus = snap.packActive
-      ? (snap.pack === 'sensor_jammer' ? 'ECM ACTIVE' : 'ACTIVE')
-      : snap.packCooldown > 0.1
-        ? `${Math.ceil(snap.packCooldown)}s`
-        : 'READY';
     const kb = this.keybinds;
-    this.setText(this.packRowEl, `[${formatKeyCode(kb.pack)}] ${packName} (${packStatus})`);
-    this.setClass(this.packRowEl, snap.packActive ? 'gear-pill active' : 'gear-pill');
+    if (snap.pack === 'energy') {
+      this.setText(this.packRowEl, `${packName} (PASSIVE)`);
+      this.setClass(this.packRowEl, 'gear-pill');
+    } else {
+      const packStatus = snap.packActive
+        ? (snap.pack === 'sensor_jammer' ? 'ECM ACTIVE' : 'ACTIVE')
+        : snap.packCooldown > 0.1
+          ? `${Math.ceil(snap.packCooldown)}s`
+          : 'READY';
+      this.setText(this.packRowEl, `[${formatKeyCode(kb.pack)}] ${packName} (${packStatus})`);
+      this.setClass(this.packRowEl, snap.packActive ? 'gear-pill active' : 'gear-pill');
+    }
 
     const beltName = snap.beltGrenadeKind === 'impulse' ? 'NITRON' : 'FRAG';
     this.setText(this.beltRowEl, `[${formatKeyCode(kb.grenade)}] ${beltName} x${snap.beltGrenades}`);
@@ -2527,7 +2555,7 @@ export class HudRenderer {
 
     const menuOpen = Boolean(snap.terminalPrompt?.menuOpen);
     if (menuOpen && !this.terminalMenuWasOpen) {
-      const sanitizedActive = sanitizeLoadoutWeapons(snap.armorClass, snap.loadoutSlots);
+      const sanitizedActive = sanitizeLoadoutWeapons(snap.armorClass, snap.loadoutSlots, snap.pack);
       this.activeLoadoutClass = snap.armorClass;
       this.activeLoadoutPack = snap.pack;
       this.activeLoadoutWeapons = [...sanitizedActive];

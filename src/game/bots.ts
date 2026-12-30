@@ -524,7 +524,10 @@ function selectBotWeapon(
   const slots = bot.loadoutSlots ?? ARMOR_CLASSES[bot.armorClass ?? 'medium'].defaultWeapons;
   const has = (w: WeaponId) => {
     if (!slots.includes(w) || w === 'targeter') return false;
-    if (isEnergyOnlyWeapon(w)) return bot.energy >= (WEAPONS[w].minEnergy ?? 4) + 2;
+    const wCfg = WEAPONS[w];
+    if (wCfg.requiresPack && bot.pack !== wCfg.requiresPack) return false;
+    if (w === 'laser') return bot.energy >= Math.max(wCfg.minEnergy ?? 12, bot.maxEnergy * 0.72);
+    if (isEnergyOnlyWeapon(w)) return bot.energy >= (wCfg.minEnergy ?? 4) + 2;
     return bot.ammo[w] > 0;
   };
 
@@ -542,7 +545,7 @@ function selectBotWeapon(
   if (dist < 30 && has('blaster')) {
     return 'blaster';
   }
-  if (has('laser') && dist > 80 && dist < 240 && bot.energy > 36) {
+  if (has('laser') && dist > 80 && dist < 240) {
     return 'laser';
   }
   if (has('mortar') && !targetAirborne && dist > 35 && dist < 135) {
@@ -1322,7 +1325,7 @@ export function computeBotInput(
       if (bot.pack === 'shield') {
         const shouldShield = dist < 75 && bot.health < bot.maxHealth * 0.85 && bot.energy > 35;
         if (shouldShield && !bot.packActive) packToggle = true;
-        else if (!shouldShield && bot.packActive && bot.energy < 25) packToggle = true;
+        else if (!shouldShield && bot.packActive && bot.energy < 20) packToggle = true;
       }
 
       const isEnemyCarrier = ownFlag.status === 'CARRIED' && ownFlag.carrierId === bestTarget.id;
@@ -1368,7 +1371,7 @@ export function computeBotInput(
     }
   }
 
-  if (bot.pack === 'energy' && bot.packCooldown <= 0 && bot.energy < 35 && (isCarryingFlag || bot.jetting)) {
+  if (bot.pack === 'shield' && bot.packActive && (!bestTarget || bot.energy < 20)) {
     packToggle = true;
   }
 

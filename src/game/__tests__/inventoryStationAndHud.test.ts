@@ -303,6 +303,7 @@ describe('STARCREST-116: Physical Permanent & Deployable Inventory Stations', ()
       y: baseY + 1.4,
       z: westTerm.pos.z,
     });
+    laserShooter.pack = 'energy';
     laserShooter.weapon = 'laser';
     laserShooter.loadoutSlots = ['discus', 'chaingun', 'laser'];
     laserShooter.yaw = -Math.PI * 0.5; // looking +X into westTerm back gantry

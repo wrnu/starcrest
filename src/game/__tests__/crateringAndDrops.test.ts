@@ -75,7 +75,7 @@ describe('STARCREST-062 Cratering, Field Repair Kit ([H]) & Scavengable Death Dr
     expect(player.health).toBe(startHp);
   });
 
-  it('applies authoritative crater damage on flat vertical slam, Shield Pack absorbs 65%, and lethal slam drops flag + spawns drop', () => {
+  it('applies authoritative crater damage on flat vertical slam, Shield Pack does NOT absorb cratering (1998 T1), and lethal slam drops flag + spawns drop', () => {
     const sim = new MatchSimulation({ seed: 6202, teamSize: 2, botBackfill: false });
     const p1 = sim.addHumanPlayer('p1', 'Dropper', 'crimson_talon');
     const base = BASES.crimson_talon.center;
@@ -99,7 +99,7 @@ describe('STARCREST-062 Cratering, Field Repair Kit ([H]) & Scavengable Death Dr
     expect(p1.health).toBeLessThan(120);
     const unshieldedLoss = 120 - p1.health;
 
-    // 2. Shield Pack active absorbs 65% of crater damage
+    // 2. Shield Pack active does NOT absorb crater damage in 1998 T1 (full HP damage, zero crater energy drain)
     p1.pos = { x: base.x + 20, y: gy + 0.2, z: base.z - 20 };
     p1.vel = { x: 0, y: -36, z: 0 };
     p1.grounded = false;
@@ -110,8 +110,9 @@ describe('STARCREST-062 Cratering, Field Repair Kit ([H]) & Scavengable Death Dr
     inputs.set(p1.id, idleCmd(2, 2));
     sim.step(PHYSICS.FIXED_DT, inputs);
     const shieldedLoss = 120 - p1.health;
-    expect(shieldedLoss).toBeLessThan(unshieldedLoss * 0.45);
-    expect(p1.energy).toBeLessThan(100);
+    expect(shieldedLoss).toBe(unshieldedLoss);
+    // Only 1 tick of passive shield drain (4.5 * 1/60 = 0.075 EN), zero crater absorption drain
+    expect(p1.energy).toBeCloseTo(100 - 4.5 * PHYSICS.FIXED_DT, 2);
 
     // 3. Lethal crater slam kills actor, drops enemy flag, and spawns a scavengable death drop
     p1.packActive = false;

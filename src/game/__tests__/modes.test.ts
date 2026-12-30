@@ -427,6 +427,7 @@ describe('Classic Game Modes, Difficulty, Friendly Fire & Accolades (STARCREST-0
     const sniper = ffSim.addHumanPlayer('sn1', 'Sniper', 'crimson_talon');
     const airborneAlly = ffSim.addHumanPlayer('sn2', 'Flyer', 'crimson_talon');
     const y0 = ffSim.map.getHeight(0, 0);
+    sniper.pack = 'energy';
     sniper.weapon = 'laser';
     sniper.energy = 100;
     sniper.pos = { x: 0, y: y0 + 20, z: 10 };

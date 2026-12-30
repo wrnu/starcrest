@@ -46,7 +46,6 @@ import {
   getActorMaxEnergy,
   getActorMaxMines,
   isEnergyOnlyWeapon,
-  PACKS,
   PHYSICS,
   REPAIR_KIT,
   sanitizeLoadoutWeapons,
@@ -1556,7 +1555,7 @@ export class MatchSimulation {
     actor.controlledTurretId = null;
     actor.vehicleId = null;
     actor.vehicleSeat = -1;
-    actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, actor.loadoutSlots);
+    actor.loadoutSlots = sanitizeLoadoutWeapons(cls.id, actor.loadoutSlots, actor.pack);
     if (!actor.loadoutSlots.includes(actor.weapon)) {
       actor.weapon = actor.loadoutSlots[0];
     }
@@ -1642,18 +1641,8 @@ export class MatchSimulation {
     const rawDamage = computeCraterDamage(res.impactSpeed, res.impactKind, cls.mass);
     if (rawDamage <= 0) return;
 
-    let finalDamage = rawDamage;
-    if (actor.pack === 'shield' && actor.packActive && actor.energy > 0) {
-      const desiredAbsorb = finalDamage * PACKS.shield.absorbFraction;
-      const maxAbsorbable = actor.energy / PACKS.shield.energyPerHpAbsorbed;
-      const absorbed = Math.min(desiredAbsorb, maxAbsorbable);
-      actor.energy = Math.max(0, actor.energy - absorbed * PACKS.shield.energyPerHpAbsorbed);
-      finalDamage = Math.max(0, finalDamage - absorbed);
-      if (actor.energy <= 0.05) {
-        actor.packActive = false;
-      }
-    }
-
+    // 1998 T1: impact/landing crater damage always bypasses Shield Pack
+    const finalDamage = rawDamage;
     actor.health = Math.max(0, actor.health - finalDamage);
     const lethal = actor.health <= 0;
     fireEvents.push({
