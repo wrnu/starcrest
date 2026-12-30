@@ -3473,20 +3473,26 @@ export class GameEngine {
     this.commsOpen = false;
     this.scoreboardVisible = false;
     this.sound.unlock();
+    this.voice.setActiveMap(this.activeMap.id, this.activeMap.name);
     this.voice.ensureLoaded();
-    const lead = this.actors.find(
+    const mapDeployPersonas = this.voice.director.getDeployPersonasForMap(this.activeMap.id);
+    const aliveAllies = this.actors.filter(
       (a) => a.id !== this.localPlayerId && a.team === this.player.team && a.alive
     );
+    const lead =
+      aliveAllies.find((a) => mapDeployPersonas.includes(resolveActorVoicePersona(a))) ??
+      aliveAllies[0] ??
+      (this.player.alive ? this.player : undefined);
     if (lead) {
       this.triggerVoice({
-          actorId: lead.id,
-          actorName: lead.name,
-          team: lead.team,
-          role: lead.controller === 'human' ? 'player' : lead.role,
-          category: 'deploy',
-          pos: lead.pos,
-          voicePersona: resolveActorVoicePersona(lead),
-        });
+        actorId: lead.id,
+        actorName: lead.name,
+        team: lead.team,
+        role: lead.controller === 'human' ? 'player' : lead.role,
+        category: 'deploy',
+        pos: lead.pos,
+        voicePersona: resolveActorVoicePersona(lead),
+      });
     }
     this.sound.setPaused(false);
     this.sound.setMusicState(this.ctf.overtime ? 'overtime' : 'gameplay');

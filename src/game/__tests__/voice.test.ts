@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { MAP_ORDER, MAPS } from '../maps';
 import { QUICK_COMM_KEYS, QUICK_COMMS } from '../sim';
 import {
   ACTOR_VOICE_COOLDOWN_SEC,
@@ -21,14 +22,14 @@ import {
 const VOICES_DIR = path.resolve(process.cwd(), 'public', 'audio', 'voices');
 
 describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Contextual Pack', () => {
-  it('ships a v4 contextual voice & death scream manifest with all 74 MP3s present, zero spam clips, and <= 1.45 MiB budget', () => {
+  it('ships a v5 locked-speaker ICL voice & death scream manifest with all 78 MP3s present, zero spam clips, and <= 1.75 MiB budget', () => {
     const manifestPath = path.join(VOICES_DIR, 'manifest.json');
     expect(fs.existsSync(manifestPath), 'missing public/audio/voices/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as VoiceManifest;
-    expect(manifest.version).toBeGreaterThanOrEqual(4);
-    expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-voicedesign');
-    expect(manifest.count).toBe(74);
+    expect(manifest.version).toBeGreaterThanOrEqual(5);
+    expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-icl-clone');
+    expect(manifest.count).toBe(78);
     expect(manifest.lines.length).toBe(manifest.count);
 
     let totalBytes = 0;
@@ -56,7 +57,7 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
     expect(categories.has('carrier_down')).toBe(true);
     expect(categories.has('repair_gen')).toBe(true);
     expect(categories.has('death_scream')).toBe(true);
-    expect(totalBytes).toBeLessThanOrEqual(1.45 * 1024 * 1024);
+    expect(totalBytes).toBeLessThanOrEqual(1.75 * 1024 * 1024);
   });
 
   it('maps squad callsigns consistently across the 4 voice personas', () => {
@@ -218,7 +219,7 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
     const byId = new Map(manifest.lines.map((l) => [l.id, l]));
 
     expect(QUICK_COMM_KEYS.length).toBe(10);
-    expect(manifest.count).toBe(74);
+    expect(manifest.count).toBe(78);
     const original8 = new Set(['S', 'C', 'D', 'G', 'A', 'F', 'T', 'H']);
 
     for (const key of QUICK_COMM_KEYS) {
@@ -399,13 +400,13 @@ describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Context
 
 
 describe('STARCREST-144 Trooper Voice Personas, Per-Persona Quick-Comms & Death Screams', () => {
-  it('verifies v4 manifest integrity: all 4 personas have >=3 death screams (0.38s..1.50s) and 8 quick_comms', () => {
+  it('verifies v5 manifest integrity: all 4 personas have >=3 death screams (0.38s..1.50s) and 8 quick_comms', () => {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
     ) as VoiceManifest;
-    expect(manifest.version).toBe(4);
-    expect(manifest.count).toBe(74);
-    expect(manifest.lines.length).toBe(74);
+    expect(manifest.version).toBe(5);
+    expect(manifest.count).toBe(78);
+    expect(manifest.lines.length).toBe(78);
 
     for (const persona of VOICE_PERSONA_ORDER) {
       expect(VOICE_PERSONA_META[persona].label.length).toBeGreaterThan(0);
@@ -735,7 +736,7 @@ describe('STARCREST-144 Trooper Voice Personas, Per-Persona Quick-Comms & Death 
 
       // Pre-load buffers and verify previewPersona for callout & scream awaits unlockAsync()
       const bufs = (engine as unknown as { buffers: Map<string, AudioBuffer> }).buffers;
-      bufs.set('quick_comms_heavy_m_01', fakeBuf);
+      bufs.set('quick_comms_heavy_m_02', fakeBuf);
       bufs.set('death_scream_heavy_m_01', fakeBuf);
 
       const okCallout = await engine.previewPersona('heavy_m', 'callout');
@@ -747,5 +748,155 @@ describe('STARCREST-144 Trooper Voice Personas, Per-Persona Quick-Comms & Death 
     } finally {
       vi.stubGlobal('fetch', origFetch);
     }
+  });
+});
+
+
+describe('STARCREST-160 Unified Character Voices & Unique Map-Start Voice Lines (All 4 Maps)', () => {
+  it('selects a unique map-specific deploy line for every map in MAP_ORDER and NEVER plays Mistfall Valley on other maps', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+
+    const mapKeywords: Record<string, RegExp> = {
+      mistfall_valley: /mistfall/i,
+      skybridge_canyon: /skybridge/i,
+      sunscorch_basin: /sunscorch/i,
+      starfall_caldera: /starfall/i,
+    };
+
+    const selectedIdsByMap = new Map<string, Set<string>>();
+
+    for (const mapId of MAP_ORDER) {
+      const mapDef = MAPS[mapId];
+      const mapIds = new Set<string>();
+      selectedIdsByMap.set(mapId, mapIds);
+
+      for (const persona of VOICE_PERSONA_ORDER) {
+        const dir = new VoiceDirector(manifest.lines);
+        dir.setLocalTeam('crimson_talon');
+        dir.setActiveMap(mapId, mapDef.name);
+
+        const pb = dir.request({
+          actorId: `ally_${persona}`,
+          actorName: 'SquadLead',
+          team: 'crimson_talon',
+          role: 'capper',
+          category: 'deploy',
+          voicePersona: persona,
+          pos: { x: 0, y: 0, z: 0 },
+        });
+        expect(pb, `${mapId} (${persona}) must pick a deploy line`).not.toBeNull();
+        const entry = pb!.entry;
+        expect(entry.category).toBe('deploy');
+        expect(entry.mapId, `${mapId} (${persona}) entry.mapId`).toBe(mapId);
+        expect(entry.text).toMatch(mapKeywords[mapId]);
+        if (mapId !== 'mistfall_valley') {
+          expect(entry.id).not.toBe('deploy_01');
+          expect(entry.id).not.toBe('deploy_mistfall_02');
+          expect(entry.text.toLowerCase()).not.toContain('mistfall');
+        }
+        // Same-gender invariant: every map has 1 female + 1 male deploy line so gender ALWAYS matches!
+        expect(VOICE_PERSONA_META[entry.persona].gender).toBe(VOICE_PERSONA_META[persona].gender);
+        mapIds.add(entry.id);
+      }
+      // Both bespoke lines for the map are exercised across the 4 personas (1F + 1M)
+      expect(mapIds.size).toBe(2);
+    }
+
+    // All 4 maps must have disjoint deploy line ID sets (8 unique map-start files total)
+    const allIds = [...selectedIdsByMap.values()].flatMap((s) => [...s]);
+    expect(new Set(allIds).size).toBe(8);
+  });
+
+  it('verifies manifest.json on disk has valid mapId tags for all 4 maps, zero missing MP3s, and <= 1.75 MiB total', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+
+    const deployLines = manifest.lines.filter((l) => l.category === 'deploy');
+    expect(deployLines.length).toBe(8);
+
+    for (const mapId of MAP_ORDER) {
+      const forMap = deployLines.filter((l) => l.mapId === mapId);
+      expect(forMap.length, `${mapId} deploy line count`).toBe(2);
+      const genders = new Set(forMap.map((l) => VOICE_PERSONA_META[l.persona].gender));
+      expect(genders.has('female'), `${mapId} female deploy line`).toBe(true);
+      expect(genders.has('male'), `${mapId} male deploy line`).toBe(true);
+      for (const line of forMap) {
+        const mp3Path = path.resolve(process.cwd(), 'public', line.file);
+        expect(fs.existsSync(mp3Path), `missing deploy MP3 ${line.file}`).toBe(true);
+        expect(fs.statSync(mp3Path).size).toBeGreaterThan(2000);
+      }
+    }
+
+    // Retired generic deploy files should not remain in manifest
+    const ids = new Set(manifest.lines.map((l) => l.id));
+    expect(ids.has('deploy_02')).toBe(false);
+    expect(ids.has('deploy_03')).toBe(false);
+    expect(ids.has('deploy_04')).toBe(false);
+
+    // flag_drop_02 is neutralized (no hardcoded "valley")
+    const drop02 = manifest.lines.find((l) => l.id === 'flag_drop_02');
+    expect(drop02).toBeDefined();
+    expect(drop02!.text.toLowerCase()).not.toContain('valley');
+
+    const totalBytes = manifest.lines.reduce(
+      (sum, entry) => sum + fs.statSync(path.resolve(process.cwd(), 'public', entry.file)).size,
+      0
+    );
+    expect(totalBytes).toBeLessThanOrEqual(1.75 * 1024 * 1024);
+  });
+
+  it('enforces same-gender fallback when a non-VGS category lacks an exact persona line', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(VOICES_DIR, 'manifest.json'), 'utf8')
+    ) as VoiceManifest;
+    const dir = new VoiceDirector(manifest.lines);
+    dir.setLocalTeam('crimson_talon');
+
+    // gen_up has vanguard_f (female) and command_m (male) -> recon_f MUST pick vanguard_f (female), never command_m
+    const reconGenUp = dir.request({
+      actorId: 'ally_recon',
+      actorName: 'Kestrel',
+      team: 'crimson_talon',
+      role: 'capper',
+      category: 'gen_up',
+      voicePersona: 'recon_f',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(reconGenUp).not.toBeNull();
+    expect(reconGenUp!.entry.persona).toBe('vanguard_f');
+    expect(VOICE_PERSONA_META[reconGenUp!.entry.persona].gender).toBe('female');
+
+    // Advance past cooldowns and test heavy_m on gen_up -> MUST pick command_m (male), never vanguard_f
+    dir.step(60);
+    const heavyGenUp = dir.request({
+      actorId: 'ally_heavy',
+      actorName: 'Warden',
+      team: 'crimson_talon',
+      role: 'defender',
+      category: 'gen_up',
+      voicePersona: 'heavy_m',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(heavyGenUp).not.toBeNull();
+    expect(heavyGenUp!.entry.persona).toBe('command_m');
+    expect(VOICE_PERSONA_META[heavyGenUp!.entry.persona].gender).toBe('male');
+
+    // flag_drop has recon_f (female) and command_m (male) -> vanguard_f MUST pick recon_f (female)
+    dir.step(60);
+    const vanguardDrop = dir.request({
+      actorId: 'ally_vanguard',
+      actorName: 'Valkyrie',
+      team: 'crimson_talon',
+      role: 'capper',
+      category: 'flag_drop',
+      voicePersona: 'vanguard_f',
+      pos: { x: 0, y: 0, z: 0 },
+    });
+    expect(vanguardDrop).not.toBeNull();
+    expect(vanguardDrop!.entry.persona).toBe('recon_f');
+    expect(VOICE_PERSONA_META[vanguardDrop!.entry.persona].gender).toBe('female');
   });
 });

@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_MAP, type MapDefinition } from '../maps';
 import {
   bindTrooperRig,
+  CLASS_ANIM_PROFILE,
   createTrooperAnimState,
   DEATH_COLLAPSE_DURATION,
   triggerTrooperHitFlinch,
   triggerTrooperRecoil,
   updateTrooperAnimation,
 } from '../trooperAnim';
+import { MAX_NEARBY_BOT_LOD0, TROOPER_LOD1_DIST_SQ } from '../world';
 
 function buildMockTrooperRoot(): THREE.Group {
   const root = new THREE.Group();
@@ -226,5 +229,305 @@ describe('Hard-surface 19-node trooper procedural animation engine (STARCREST-02
     );
     expect(Math.abs(barrelDir.y)).toBeLessThan(0.08);
     expect(barrelDir.z).toBeLessThan(-0.95);
+  });
+});
+
+
+describe('STARCREST-159 Trooper Movement Animations Overhaul & 72m Animated LOD0 Budget', () => {
+  it('raises animated LOD0 budget to 72m and 6 concurrent bots (5 in 3P)', () => {
+    expect(TROOPER_LOD1_DIST_SQ).toBe(72 * 72);
+    expect(MAX_NEARBY_BOT_LOD0).toBe(6);
+  });
+
+  it('reverses stridePhase when backpedaling, keeps torso balanced, and stops stride drift when idle', () => {
+    const root = buildMockTrooperRoot();
+    const rig = bindTrooperRig(root);
+    const state = createTrooperAnimState(0, rig.hipsRestY);
+
+    // Idle must produce ZERO stridePhase drift
+    const idleStartPhase = state.stridePhase;
+    for (let i = 0; i < 45; i++) {
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: true, skiing: false, jetting: false,
+        pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0,
+      }, 1 / 60);
+    }
+    expect(state.stridePhase).toBeCloseTo(idleStartPhase, 6);
+
+    // Forward run (yaw=0 -> fwd=(0,0,-1)) advances stridePhase positively
+    for (let i = 0; i < 30; i++) {
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: true, skiing: false, jetting: false,
+        pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: -9 }, yaw: 0, pitch: 0,
+      }, 1 / 60);
+    }
+    const afterFwdPhase = state.stridePhase;
+    expect(afterFwdPhase).toBeGreaterThan(idleStartPhase + 1.0);
+
+    // Backpedal (vel.z = +6.5 -> fwdSpeed = -6.5) reverses stridePhase & keeps torso leaned slightly forward (not falling backward)
+    for (let i = 0; i < 40; i++) {
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: true, skiing: false, jetting: false,
+        pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 6.5 }, yaw: 0, pitch: 0,
+      }, 1 / 60);
+    }
+    expect(state.stridePhase).toBeLessThan(afterFwdPhase - 0.5);
+    expect(state.backpedalWeight).toBeGreaterThan(0.75);
+    expect(rig.hips!.rotation.x).toBeLessThan(0);
+    expect(rig.spine!.rotation.x).toBeLessThan(0);
+  });
+
+  it('twists pelvis toward travel direction on lateral strafe while upper body counter-rotates to preserve aim', () => {
+    const runStrafe = (latVelX: number) => {
+      const root = buildMockTrooperRoot();
+      const rig = bindTrooperRig(root);
+      const state = createTrooperAnimState(0, rig.hipsRestY);
+      for (let i = 0; i < 45; i++) {
+        updateTrooperAnimation(rig, state, {
+          alive: true, grounded: true, skiing: false, jetting: false,
+          pos: { x: 0, y: 0, z: 0 }, vel: { x: latVelX, y: 0, z: -1.5 }, yaw: 0, pitch: 0,
+        }, 1 / 60);
+      }
+      return {
+        hipsYaw: rig.hips!.rotation.y,
+        upperYaw: rig.spine!.rotation.y + rig.chest!.rotation.y,
+        netTorsoYaw: rig.hips!.rotation.y + rig.spine!.rotation.y + rig.chest!.rotation.y,
+      };
+    };
+
+    const rightStrafe = runStrafe(8.0);
+    const leftStrafe = runStrafe(-8.0);
+
+    // Three.js: turning right = more negative Y; turning left = more positive Y
+    expect(rightStrafe.hipsYaw).toBeLessThan(leftStrafe.hipsYaw - 0.35);
+    // Upper body counter-rotates in opposite direction to hold weapon aim forward
+    expect(rightStrafe.upperYaw).toBeGreaterThan(leftStrafe.upperYaw + 0.30);
+    // Net chest world yaw remains tightly aligned between left & right strafe
+    expect(Math.abs(rightStrafe.netTorsoYaw - leftStrafe.netTorsoYaw)).toBeLessThan(0.18);
+  });
+
+  it('triggers stationary turn-in-place foot-pivot without snapping on the first frame', () => {
+    const root = buildMockTrooperRoot();
+    const rig = bindTrooperRig(root);
+    const state = createTrooperAnimState(0, rig.hipsRestY);
+
+    // First frame at large initial yaw = 2.4 rad must NOT cause a 1-frame yawRate spike
+    updateTrooperAnimation(rig, state, {
+      alive: true, grounded: true, skiing: false, jetting: false,
+      pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw: 2.4, pitch: 0,
+    }, 1 / 60);
+    expect(state.yawRate).toBe(0);
+    expect(state.turnStepWeight).toBeLessThan(0.05);
+
+    // Sustained stationary turning at 3.2 rad/s engages turnStepWeight & pivots boots
+    let yaw = 2.4;
+    let maxKneeLiftDiff = 0;
+    for (let i = 0; i < 45; i++) {
+      yaw += 3.2 / 60;
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: true, skiing: false, jetting: false,
+        pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw, pitch: 0,
+      }, 1 / 60);
+      maxKneeLiftDiff = Math.max(
+        maxKneeLiftDiff,
+        Math.abs(rig.kneeL!.rotation.x - rig.kneeR!.rotation.x)
+      );
+    }
+    expect(state.turnStepWeight).toBeGreaterThan(0.6);
+    expect(Math.abs(state.turnStepPhase)).toBeGreaterThan(1.0);
+    expect(maxKneeLiftDiff).toBeGreaterThan(0.12);
+  });
+
+  it('produces distinct airborne launch (vel.y=+12) vs fast-fall landing brace (vel.y=-14) leg poses', () => {
+    const simAir = (vy: number) => {
+      const root = buildMockTrooperRoot();
+      const rig = bindTrooperRig(root);
+      const state = createTrooperAnimState(0, rig.hipsRestY);
+      for (let i = 0; i < 45; i++) {
+        updateTrooperAnimation(rig, state, {
+          alive: true, grounded: false, skiing: false, jetting: false,
+          pos: { x: 0, y: 12, z: 0 }, vel: { x: 0, y: vy, z: -10 }, yaw: 0, pitch: 0,
+        }, 1 / 60);
+      }
+      return {
+        airPhase: state.airPhase,
+        hipL: rig.hipL!.rotation.x,
+        kneeL: rig.kneeL!.rotation.x,
+        hipR: rig.hipR!.rotation.x,
+        ankleR: rig.ankleR!.rotation.x,
+      };
+    };
+
+    const launch = simAir(12);
+    const fall = simAir(-14);
+
+    expect(launch.airPhase).toBeGreaterThan(0.8);
+    expect(fall.airPhase).toBeLessThan(-0.8);
+    // Launch drives lead knee up high & trails rear leg; fall braces both legs down for touchdown
+    expect(launch.hipL).toBeGreaterThan(fall.hipL + 0.2);
+    expect(launch.kneeL).toBeLessThan(fall.kneeL - 0.3);
+    expect(fall.hipR).toBeGreaterThan(launch.hipR + 0.25);
+    expect(fall.ankleR).toBeGreaterThan(launch.ankleR + 0.3);
+  });
+
+  it('leans significantly further forward and sweeps legs aft during forward jet burn vs vertical hover', () => {
+    const simJet = (fwdVel: number) => {
+      const root = buildMockTrooperRoot();
+      const rig = bindTrooperRig(root);
+      const state = createTrooperAnimState(0, rig.hipsRestY);
+      for (let i = 0; i < 50; i++) {
+        updateTrooperAnimation(rig, state, {
+          alive: true, grounded: false, skiing: false, jetting: true,
+          pos: { x: 0, y: 16, z: 0 }, vel: { x: 0, y: 4, z: -fwdVel }, yaw: 0, pitch: 0,
+        }, 1 / 60);
+      }
+      return {
+        hipsPitch: rig.hips!.rotation.x,
+        spinePitch: rig.spine!.rotation.x,
+        hipL: rig.hipL!.rotation.x,
+        hipR: rig.hipR!.rotation.x,
+        wingSpread: state.wingSpread,
+      };
+    };
+
+    const hover = simJet(0);
+    const burn = simJet(28);
+
+    // Forward jet burn leans much further forward (more negative X rotation) & sweeps legs aft
+    expect(burn.hipsPitch).toBeLessThan(hover.hipsPitch - 0.22);
+    expect(burn.spinePitch).toBeLessThan(hover.spinePitch - 0.10);
+    expect(burn.hipL).toBeLessThan(hover.hipL - 0.25);
+    expect(burn.hipR).toBeLessThan(hover.hipR - 0.20);
+    expect(burn.wingSpread).toBeGreaterThan(0.45);
+  });
+
+  it('tucks deeper at 40 m/s skiing than 8 m/s and aligns pitch/roll to terrain slope normal', () => {
+    const makeSlopeMap = (nx: number, ny: number, nz: number): MapDefinition => ({
+      ...DEFAULT_MAP,
+      getNormal: () => ({ x: nx, y: ny, z: nz }),
+    });
+
+    const simSki = (speed: number, map: MapDefinition) => {
+      const root = buildMockTrooperRoot();
+      const rig = bindTrooperRig(root);
+      const state = createTrooperAnimState(0, rig.hipsRestY);
+      for (let i = 0; i < 60; i++) {
+        updateTrooperAnimation(
+          rig,
+          state,
+          {
+            alive: true, grounded: true, skiing: true, jetting: false,
+            pos: { x: 0, y: 5, z: 0 }, vel: { x: 0, y: 0, z: -speed }, yaw: 0, pitch: 0,
+          },
+          1 / 60,
+          map
+        );
+      }
+      return {
+        hipsY: rig.hips!.position.y,
+        hipsPitch: rig.hips!.rotation.x,
+        hipsRoll: rig.hips!.rotation.z,
+        kneeL: rig.kneeL!.rotation.x,
+        slopePitch: state.slopePitch,
+      };
+    };
+
+    const flat = makeSlopeMap(0, 1, 0);
+    const slowSki = simSki(8, flat);
+    const fastSki = simSki(40, flat);
+
+    // 40 m/s ski drops hips lower, leans torso deeper, and bends knees tighter than 8 m/s
+    expect(fastSki.hipsY).toBeLessThan(slowSki.hipsY - 0.08);
+    expect(fastSki.hipsPitch).toBeLessThan(slowSki.hipsPitch - 0.09);
+    expect(fastSki.kneeL).toBeLessThan(slowSki.kneeL - 0.14);
+
+    // Downhill slope (normal tilted toward -Z forward) pitches trooper nose-down vs uphill (+Z normal)
+    const downhill = simSki(25, makeSlopeMap(0, 0.90, -0.43));
+    const uphill = simSki(25, makeSlopeMap(0, 0.90, 0.43));
+    expect(downhill.slopePitch).toBeLessThan(-0.15);
+    expect(uphill.slopePitch).toBeGreaterThan(0.15);
+    expect(downhill.hipsPitch).toBeLessThan(uphill.hipsPitch - 0.25);
+  });
+
+  it('differentiates armor class weight cadence (faster stride & shallower landing squat for light vs heavy)', () => {
+    expect(CLASS_ANIM_PROFILE.light.strideRateMult).toBeGreaterThan(CLASS_ANIM_PROFILE.heavy.strideRateMult);
+    expect(CLASS_ANIM_PROFILE.heavy.landSquatMult).toBeGreaterThan(CLASS_ANIM_PROFILE.light.landSquatMult);
+
+    const simRun = (cls: 'light' | 'heavy') => {
+      const root = buildMockTrooperRoot();
+      const rig = bindTrooperRig(root);
+      const state = createTrooperAnimState(0, rig.hipsRestY);
+      for (let i = 0; i < 60; i++) {
+        updateTrooperAnimation(rig, state, {
+          alive: true, grounded: true, skiing: false, jetting: false,
+          pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: -10 }, yaw: 0, pitch: 0,
+          armorClass: cls,
+        }, 1 / 60);
+      }
+      return state.stridePhase;
+    };
+    expect(simRun('light')).toBeGreaterThan(simRun('heavy') + 1.5);
+
+    const simLanding = (cls: 'light' | 'heavy') => {
+      const root = buildMockTrooperRoot();
+      const rig = bindTrooperRig(root);
+      const state = createTrooperAnimState(0, rig.hipsRestY);
+      // Fall fast then touch down
+      updateTrooperAnimation(rig, state, {
+        alive: true, grounded: false, skiing: false, jetting: false,
+        pos: { x: 0, y: 6, z: 0 }, vel: { x: 0, y: -16, z: 0 }, yaw: 0, pitch: 0,
+        armorClass: cls,
+      }, 1 / 60);
+      let minHipsY = Infinity;
+      for (let i = 0; i < 20; i++) {
+        updateTrooperAnimation(rig, state, {
+          alive: true, grounded: true, skiing: false, jetting: false,
+          pos: { x: 0, y: 0, z: 0 }, vel: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0,
+          armorClass: cls,
+        }, 1 / 60);
+        minHipsY = Math.min(minHipsY, rig.hips!.position.y);
+      }
+      return minHipsY;
+    };
+    // Heavy armor absorbs touchdown with a noticeably deeper squat than Light armor
+    expect(simLanding('heavy')).toBeLessThan(simLanding('light') - 0.04);
+  });
+
+  it('produces strictly finite joint angles across all states and extreme edge inputs (dt=0, yaw=±100)', () => {
+    const root = buildMockTrooperRoot();
+    const rig = bindTrooperRig(root);
+    const state = createTrooperAnimState(0, rig.hipsRestY);
+    const cases = [
+      { dt: 0, yaw: 100, pitch: 0.2, grounded: true, skiing: false, jetting: false, vel: { x: 0, y: 0, z: 0 } },
+      { dt: 0, yaw: -100, pitch: -0.5, grounded: false, skiing: false, jetting: true, vel: { x: 20, y: 15, z: -30 } },
+      { dt: 1 / 60, yaw: -100, pitch: 0.9, grounded: true, skiing: true, jetting: false, vel: { x: -12, y: -8, z: 45 } },
+      { dt: 1 / 60, yaw: 100, pitch: -0.9, grounded: false, skiing: false, jetting: false, vel: { x: 5, y: -25, z: 12 } },
+      { dt: Number.NaN, yaw: Number.NaN, pitch: Number.NaN, grounded: true, skiing: false, jetting: false, vel: { x: Number.NaN, y: 0, z: 0 } },
+    ];
+    for (const c of cases) {
+      updateTrooperAnimation(rig, state, {
+        alive: true,
+        grounded: c.grounded,
+        skiing: c.skiing,
+        jetting: c.jetting,
+        pos: { x: 10, y: 5, z: -10 },
+        vel: c.vel,
+        yaw: c.yaw,
+        pitch: c.pitch,
+        armorClass: 'heavy',
+      }, c.dt);
+      const vals = [
+        state.hipsY, state.hipsPitch, state.hipsYaw, state.hipsRoll,
+        state.spinePitch, state.spineYaw, state.chestPitch, state.chestYaw,
+        state.headPitch, state.headYaw, state.headRoll, state.wingSpread,
+        state.hipLPitch, state.hipLRoll, state.kneeLPitch, state.ankleLPitch,
+        state.hipRPitch, state.hipRRoll, state.kneeRPitch, state.ankleRPitch,
+        state.yawRate, state.turnStepWeight, state.slopePitch, state.slopeRoll,
+        state.airPhase, state.jetFwdNorm, state.skiSpeedNorm,
+      ];
+      for (const v of vals) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+    }
   });
 });

@@ -3,7 +3,7 @@ import { DEFAULT_MAP, type MapDefinition } from './maps';
 import { sampleSupportSurface } from './physics';
 import { forEachNearbyCylinder } from './spatialGrid';
 import { getSurfaceType } from './surface';
-import type { Vec3, WorldColliders } from './types';
+import type { ArmorClassId, Vec3, WorldColliders } from './types';
 
 export const DEATH_COLLAPSE_DURATION = 1.35;
 
@@ -11,6 +11,46 @@ export const DEATH_COLLAPSE_DURATION = 1.35;
 const _qChain = new THREE.Quaternion();
 const _qTarget = new THREE.Quaternion();
 const _eTarget = new THREE.Euler(0, 0, 0, 'YXZ');
+
+export interface ArmorClassAnimProfile {
+  strideRateMult: number;
+  strideAmpMult: number;
+  bankMult: number;
+  jointRateMult: number;
+  landSquatMult: number;
+  torsoSwayMult: number;
+  bounceMult: number;
+}
+
+export const CLASS_ANIM_PROFILE: Record<ArmorClassId, ArmorClassAnimProfile> = {
+  light: {
+    strideRateMult: 1.12,
+    strideAmpMult: 1.06,
+    bankMult: 1.15,
+    jointRateMult: 1.14,
+    landSquatMult: 0.84,
+    torsoSwayMult: 0.90,
+    bounceMult: 1.10,
+  },
+  medium: {
+    strideRateMult: 1.0,
+    strideAmpMult: 1.0,
+    bankMult: 1.0,
+    jointRateMult: 1.0,
+    landSquatMult: 1.0,
+    torsoSwayMult: 1.0,
+    bounceMult: 1.0,
+  },
+  heavy: {
+    strideRateMult: 0.84,
+    strideAmpMult: 0.88,
+    bankMult: 0.82,
+    jointRateMult: 0.78,
+    landSquatMult: 1.32,
+    torsoSwayMult: 1.24,
+    bounceMult: 0.80,
+  },
+};
 
 export interface TrooperRigNodes {
   hips: THREE.Object3D | null;
@@ -58,6 +98,22 @@ export interface TrooperAnimState {
   headScanYaw: number;
   headScanTimer: number;
   headScanTarget: number;
+
+  // v19.3b directional locomotion, yaw-rate inertia, terrain slope & 3-phase air/jet tracking
+  prevYaw: number;
+  yawInitialized: boolean;
+  yawRate: number;
+  turnStepPhase: number;
+  turnStepWeight: number;
+  slopePitch: number;
+  slopeRoll: number;
+  velYFiltered: number;
+  accelY: number;
+  strafeRatio: number;
+  backpedalWeight: number;
+  skiSpeedNorm: number;
+  jetFwdNorm: number;
+  airPhase: number;
 
   // Dynamic impulse layers
   landingCompression: number;
@@ -128,6 +184,7 @@ export interface TrooperAnimInput {
   pitch: number;
   voicePulse?: number;
   ridingVehicle?: boolean;
+  armorClass?: ArmorClassId;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -138,6 +195,12 @@ function damp(current: number, target: number, lambda: number, dt: number): numb
   if (dt <= 0) return current;
   const t = 1 - Math.exp(-lambda * dt);
   return current + (target - current) * t;
+}
+
+function wrapAngle(a: number): number {
+  if (!Number.isFinite(a)) return 0;
+  const twoPi = Math.PI * 2;
+  return ((((a + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
 }
 
 export function bindTrooperRig(root: THREE.Object3D): TrooperRigNodes {
@@ -213,6 +276,20 @@ export function createTrooperAnimState(seed = 0, hipsRestY = 0.96): TrooperAnimS
     headScanYaw: 0,
     headScanTimer: 1.2 + (seed % 3) * 0.7,
     headScanTarget: 0,
+    prevYaw: 0,
+    yawInitialized: false,
+    yawRate: 0,
+    turnStepPhase: 0,
+    turnStepWeight: 0,
+    slopePitch: 0,
+    slopeRoll: 0,
+    velYFiltered: 0,
+    accelY: 0,
+    strafeRatio: 0,
+    backpedalWeight: 0,
+    skiSpeedNorm: 0,
+    jetFwdNorm: 0,
+    airPhase: 0,
     landingCompression: 0,
     landingVel: 0,
     recoilImpulse: 0,
@@ -547,7 +624,7 @@ export function updateTrooperAnimation(
   map: MapDefinition = DEFAULT_MAP,
   colliders?: WorldColliders
 ): boolean {
-  const dt = clamp(dtRaw, 0, 0.08);
+  const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0, 0, 0.08);
   const restY = rig.hipsRestY;
 
   // Handle alive -> dead transition (momentum-preserving ragdoll / death tumble!)
@@ -597,6 +674,19 @@ export function updateTrooperAnimation(
     state.hipsPitch = 0;
     state.hipsYaw = 0;
     state.hipsRoll = 0;
+    state.yawInitialized = false;
+    state.yawRate = 0;
+    state.turnStepPhase = 0;
+    state.turnStepWeight = 0;
+    state.slopePitch = 0;
+    state.slopeRoll = 0;
+    state.velYFiltered = 0;
+    state.accelY = 0;
+    state.strafeRatio = 0;
+    state.backpedalWeight = 0;
+    state.skiSpeedNorm = 0;
+    state.jetFwdNorm = 0;
+    state.airPhase = 0;
   }
 
   // Momentum-Preserving Death Tumble (1.35s stationary -> up to 3.2s high-speed ragdoll)
@@ -668,14 +758,44 @@ export function updateTrooperAnimation(
     return state.deathTimer < dur;
   }
 
-  // --- ALIVE MULTI-LAYER PROCEDURAL ANIMATION ---
-  const horizSpeed = Math.hypot(input.vel.x, input.vel.z);
-  const fwdX = -Math.sin(input.yaw);
-  const fwdZ = -Math.cos(input.yaw);
-  const rightX = Math.cos(input.yaw);
-  const rightZ = -Math.sin(input.yaw);
-  const fwdSpeed = input.vel.x * fwdX + input.vel.z * fwdZ;
-  const lateralSpeed = input.vel.x * rightX + input.vel.z * rightZ;
+  // --- ALIVE MULTI-LAYER PROCEDURAL ANIMATION (v19.3b STARCREST-159) ---
+  const profile =
+    CLASS_ANIM_PROFILE[input.armorClass ?? 'medium'] ?? CLASS_ANIM_PROFILE.medium;
+  const posX = Number.isFinite(input.pos.x) ? input.pos.x : 0;
+  const posZ = Number.isFinite(input.pos.z) ? input.pos.z : 0;
+  const vx = Number.isFinite(input.vel.x) ? input.vel.x : 0;
+  const vy = Number.isFinite(input.vel.y) ? input.vel.y : 0;
+  const vz = Number.isFinite(input.vel.z) ? input.vel.z : 0;
+  const yaw = wrapAngle(input.yaw);
+  const pitch = Number.isFinite(input.pitch) ? input.pitch : 0;
+
+  const horizSpeed = Math.hypot(vx, vz);
+  const fwdX = -Math.sin(yaw);
+  const fwdZ = -Math.cos(yaw);
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  const fwdSpeed = vx * fwdX + vz * fwdZ;
+  const lateralSpeed = vx * rightX + vz * rightZ;
+
+  // Yaw-rate inertia (shortest-arc, guarded on first frame after spawn/respawn)
+  if (!state.yawInitialized) {
+    state.prevYaw = yaw;
+    state.yawInitialized = true;
+    state.yawRate = 0;
+  } else if (dt > 0) {
+    const dYaw = wrapAngle(yaw - state.prevYaw);
+    state.prevYaw = yaw;
+    const rawYawRate = clamp(dYaw / Math.max(dt, 0.004), -8.0, 8.0);
+    state.yawRate = damp(state.yawRate, rawYawRate, 10.0, dt);
+  }
+
+  // Vertical acceleration tracking for alpine ski G-force compression
+  if (dt > 0) {
+    const prevVelY = state.velYFiltered;
+    state.velYFiltered = damp(state.velYFiltered, vy, 12.0, dt);
+    const rawAccelY = clamp((state.velYFiltered - prevVelY) / Math.max(dt, 0.004), -45.0, 45.0);
+    state.accelY = damp(state.accelY, rawAccelY, 8.0, dt);
+  }
 
   // Touchdown detection -> spring-damped landing squat impulse
   if (!input.ridingVehicle && !state.wasGrounded && input.grounded && state.lastVelY < -4.0) {
@@ -684,7 +804,7 @@ export function updateTrooperAnimation(
     state.landingVel = 0;
   }
   state.wasGrounded = input.grounded;
-  state.lastVelY = input.vel.y;
+  state.lastVelY = vy;
 
   // Critically-damped spring rebound for landing squat
   if (state.landingCompression > 0.001 || Math.abs(state.landingVel) > 0.001) {
@@ -741,10 +861,51 @@ export function updateTrooperAnimation(
   const wJ = state.wJet / wSum;
   const wA = state.wAir / wSum;
 
-  // Advance continuous phases
+  // Advance continuous phases (zero stride drift when idle; reverses cleanly on backpedal!)
   state.breathPhase += dt * 2.15;
-  const strideRate = clamp(horizSpeed * 0.92, 4.2, 13.5);
-  state.stridePhase += dt * strideRate * Math.max(wR, 0.08);
+  const speedNorm = clamp((horizSpeed - 0.35) / 8.5, 0.16, 1.0);
+  const strideRate = clamp(horizSpeed * 0.92, 4.2, 13.5) * profile.strideRateMult;
+  const strideDir = fwdSpeed < -0.55 ? -1 : 1;
+  state.stridePhase += dt * strideRate * wR * strideDir;
+
+  // Backpedal & lateral strafe continuous weights
+  const tgtBackpedal =
+    wR > 0.05 && fwdSpeed < -0.5 ? clamp((-fwdSpeed - 0.5) / 3.5, 0, 1) : 0;
+  state.backpedalWeight = damp(state.backpedalWeight, tgtBackpedal, 10.0, dt);
+
+  const tgtStrafeRatio =
+    horizSpeed > 0.5 ? clamp(lateralSpeed / (horizSpeed + 0.25), -1, 1) : 0;
+  state.strafeRatio = damp(state.strafeRatio, tgtStrafeRatio * wR, 10.0, dt);
+
+  // Stationary turn-in-place foot shuffle
+  const wantTurnStep =
+    !input.ridingVehicle && wI > 0.55 && Math.abs(state.yawRate) > 1.1 ? 1 : 0;
+  state.turnStepWeight = damp(state.turnStepWeight, wantTurnStep, 11.0, dt);
+  if (state.turnStepWeight > 0.01) {
+    const turnDir = state.yawRate >= 0 ? 1 : -1;
+    state.turnStepPhase +=
+      dt * clamp(Math.abs(state.yawRate) * 2.8, 3.5, 9.0) * turnDir;
+  }
+
+  // Terrain-slope alignment while skiing (fast analytic zero-alloc normal lookup)
+  if (wS > 0.02 && !input.ridingVehicle) {
+    const n = map.getNormal(posX, posZ);
+    const nFwd = n.x * fwdX + n.z * fwdZ;
+    const nRight = n.x * rightX + n.z * rightZ;
+    const tgtSlopePitch = clamp(-Math.asin(clamp(nFwd, -0.7, 0.7)) * 0.75, -0.34, 0.34);
+    const tgtSlopeRoll = clamp(-Math.asin(clamp(nRight, -0.7, 0.7)) * 0.75, -0.34, 0.34);
+    state.slopePitch = damp(state.slopePitch, tgtSlopePitch, 9.0, dt);
+    state.slopeRoll = damp(state.slopeRoll, tgtSlopeRoll, 9.0, dt);
+  } else {
+    state.slopePitch = damp(state.slopePitch, 0, 8.0, dt);
+    state.slopeRoll = damp(state.slopeRoll, 0, 8.0, dt);
+  }
+
+  // Speed-driven ski tuck, 3-phase airborne tracking, and hover vs forward-burn jet tracking
+  const tgtSkiSpeed = input.ridingVehicle ? 0.2 : clamp((horizSpeed - 6.0) / 38.0, 0, 1);
+  state.skiSpeedNorm = damp(state.skiSpeedNorm, tgtSkiSpeed, 6.5, dt);
+  state.airPhase = damp(state.airPhase, clamp(vy / 9.0, -1, 1), 9.0, dt);
+  state.jetFwdNorm = damp(state.jetFwdNorm, clamp(fwdSpeed / 22.0, -0.35, 1.0), 7.5, dt);
 
   // Periodic tactical helmet scanning when idle
   state.headScanTimer -= dt;
@@ -756,162 +917,275 @@ export function updateTrooperAnimation(
 
   // Smooth alpine carve banking & pitch lean
   const targetBank =
-    wS * clamp(-lateralSpeed * 0.017, -0.38, 0.38) +
-    wJ * clamp(-lateralSpeed * 0.014, -0.30, 0.30) +
-    wR * clamp(-lateralSpeed * 0.008, -0.12, 0.12);
+    (wS * clamp(-lateralSpeed * 0.017, -0.38, 0.38) +
+      wJ * clamp(-lateralSpeed * 0.014, -0.30, 0.30) +
+      wR * clamp(-lateralSpeed * 0.008, -0.12, 0.12)) *
+    profile.bankMult;
   state.bankAngle = damp(state.bankAngle, targetBank, 9.0, dt);
 
   const speedLean = clamp(fwdSpeed / 28.0, -0.25, 0.42);
   state.pitchLean = damp(state.pitchLean, speedLean, 8.0, dt);
-  state.aimPitch = damp(state.aimPitch, clamp(input.pitch, -0.95, 0.95), 14.0, dt);
+  state.aimPitch = damp(state.aimPitch, clamp(pitch, -0.95, 0.95), 14.0, dt);
 
   // --- SYNTHESIZE BLENDED TARGET ANGLES ---
   const breath = Math.sin(state.breathPhase);
   const ph = state.stridePhase;
   const sL = Math.sin(ph);
   const sR = Math.sin(ph + Math.PI);
-  // Natural anatomical knee bend peaks just after foot lift
-  const runKneeL = -Math.max(0, Math.sin(ph - 0.65)) * 1.15 - 0.14;
-  const runKneeR = -Math.max(0, Math.sin(ph + Math.PI - 0.65)) * 1.15 - 0.14;
-  const runHipL = sL * 0.62 + 0.08;
-  const runHipR = sR * 0.62 + 0.08;
-  const runAnkleL = -runKneeL * 0.42 - sL * 0.18;
-  const runAnkleR = -runKneeR * 0.42 - sR * 0.18;
-  const runBounce = Math.abs(Math.cos(ph)) * 0.055;
 
-  // Landing impact squat delta
-  const landDrop = Math.max(0, state.landingCompression) * 0.24;
-  const landHip = Math.max(0, state.landingCompression) * 0.48;
-  const landKnee = -Math.max(0, state.landingCompression) * 0.92;
-  const landAnkle = Math.max(0, state.landingCompression) * 0.40;
+  // Directional run / backpedal / strafe leg kinematics (speed-scaled, armor-class weighted)
+  const ampScale = speedNorm * profile.strideAmpMult * (1 - state.backpedalWeight * 0.22);
+  const kneePhaseShift = 0.65 * (1 - 2 * state.backpedalWeight);
+  const runKneeL =
+    -Math.max(0, Math.sin(ph - kneePhaseShift)) * (1.15 * ampScale) -
+    0.14 -
+    state.backpedalWeight * 0.12;
+  const runKneeR =
+    -Math.max(0, Math.sin(ph + Math.PI - kneePhaseShift)) * (1.15 * ampScale) -
+    0.14 -
+    state.backpedalWeight * 0.12;
+  const runHipL = sL * 0.62 * ampScale + 0.08 + state.backpedalWeight * 0.08;
+  const runHipR = sR * 0.62 * ampScale + 0.08 + state.backpedalWeight * 0.08;
+  const runAnkleL = -runKneeL * 0.42 - sL * 0.18 * ampScale;
+  const runAnkleR = -runKneeR * 0.42 - sR * 0.18 * ampScale;
+  const runBounce = Math.abs(Math.cos(ph)) * 0.055 * ampScale * profile.bounceMult;
+
+  // Strafe pelvis twist toward travel direction + upper-body counter-rotation to keep aim locked
+  const pelvisTravelYaw =
+    wR *
+    clamp(
+      Math.atan2(lateralSpeed, Math.abs(fwdSpeed) + 1.8) * (fwdSpeed < -0.5 ? -0.65 : 0.75),
+      -0.42,
+      0.42
+    );
+  const strafeAbduct = state.strafeRatio * Math.cos(ph) * 0.16;
+  const runPelvisSway = Math.cos(ph) * 0.032 * ampScale * profile.torsoSwayMult;
+
+  // Stationary turn-in-place alternating boot shuffle
+  const turnLiftL = Math.max(0, Math.sin(state.turnStepPhase)) * state.turnStepWeight;
+  const turnLiftR = Math.max(0, Math.sin(state.turnStepPhase + Math.PI)) * state.turnStepWeight;
+  const turnHipsYaw = Math.sin(state.turnStepPhase) * 0.07 * state.turnStepWeight;
+  const turnHipsBounce = Math.abs(Math.sin(state.turnStepPhase)) * 0.016 * state.turnStepWeight;
+
+  // Yaw-rate upper-body anticipation & follow-through
+  const yawHeadAnticipation = clamp(state.yawRate * 0.055, -0.22, 0.22);
+  const yawSpineLag = clamp(-state.yawRate * 0.032, -0.14, 0.14);
+  const yawShoulderBank = clamp(-state.yawRate * 0.02, -0.10, 0.10);
+
+  // Tribes alpine carving ski kinematics (slope-matched, speed-tucked, G-force compressed)
+  const skiGComp = input.ridingVehicle ? 0 : clamp(-state.accelY * 0.012, -0.10, 0.16);
+  const carveStagger = clamp(state.bankAngle * 0.85, -0.32, 0.32);
+  const skiHipsDrop = -0.14 - state.skiSpeedNorm * 0.13 - skiGComp * 0.35;
+  const skiHipsPitch = -0.18 - state.skiSpeedNorm * 0.16 + state.slopePitch * 0.65;
+  const skiSpinePitch = -0.20 - state.skiSpeedNorm * 0.18 + state.slopePitch * 0.35;
+  const skiChestPitch = -0.14 - state.skiSpeedNorm * 0.12;
+  const skiHipL = 0.50 + state.skiSpeedNorm * 0.20 + carveStagger + skiGComp * 0.45;
+  const skiHipR = 0.40 + state.skiSpeedNorm * 0.20 - carveStagger + skiGComp * 0.45;
+  const skiKneeL =
+    -0.92 - state.skiSpeedNorm * 0.26 - Math.max(0, carveStagger) * 0.25 - skiGComp * 0.85;
+  const skiKneeR =
+    -0.84 - state.skiSpeedNorm * 0.26 - Math.max(0, -carveStagger) * 0.25 - skiGComp * 0.85;
+  const skiAnkleL = 0.40 + state.skiSpeedNorm * 0.14 + skiGComp * 0.35;
+  const skiAnkleR = 0.36 + state.skiSpeedNorm * 0.14 + skiGComp * 0.35;
+
+  // 3-phase airborne kinematics (launch -> apex -> fast-fall landing brace)
+  const launchW = Math.max(0, state.airPhase);
+  const fallW = Math.max(0, -state.airPhase);
+  const apexW = 1 - Math.abs(state.airPhase);
+  const airHipsPitch = launchW * -0.04 + apexW * -0.10 + fallW * -0.16;
+  const airHipL = launchW * 0.58 + apexW * 0.34 + fallW * 0.26;
+  const airKneeL = launchW * -1.05 + apexW * -0.72 + fallW * -0.52;
+  const airAnkleL = launchW * -0.15 + apexW * -0.10 + fallW * 0.18;
+  const airHipR = launchW * -0.28 + apexW * -0.12 + fallW * 0.14;
+  const airKneeR = launchW * -0.25 + apexW * -0.36 + fallW * -0.44;
+  const airAnkleR = launchW * -0.32 + apexW * -0.18 + fallW * 0.18;
+
+  // Hover vs forward-burn jetpack flight kinematics
+  const fwdBurn = Math.max(0, state.jetFwdNorm);
+  const hoverAmt = 1 - Math.min(1, Math.abs(state.jetFwdNorm) / 0.45);
+  const hoverLegOsc = Math.sin(state.breathPhase * 2.4) * 0.10 * hoverAmt;
+  const jetHipsPitch = -0.10 - 0.34 * fwdBurn - Math.min(0, state.jetFwdNorm) * 0.22;
+  const jetSpinePitch = -0.06 - 0.18 * fwdBurn;
+  const jetHipL = 0.24 * (1 - fwdBurn) - 0.22 * fwdBurn + hoverLegOsc;
+  const jetHipR = -0.08 * (1 - fwdBurn) - 0.46 * fwdBurn - hoverLegOsc;
+  const jetKneeL = -0.52 * (1 - fwdBurn) - 0.58 * fwdBurn;
+  const jetKneeR = -0.36 * (1 - fwdBurn) - 0.28 * fwdBurn;
+  const jetAnkleL = -0.22 * (1 - fwdBurn) - 0.42 * fwdBurn;
+  const jetAnkleR = -0.24 * (1 - fwdBurn) - 0.46 * fwdBurn;
+
+  // Landing impact squat delta (scaled by armor class weight profile)
+  const landComp = Math.max(0, state.landingCompression) * profile.landSquatMult;
+  const landDrop = landComp * 0.24;
+  const landHip = landComp * 0.48;
+  const landKnee = -landComp * 0.92;
+  const landAnkle = landComp * 0.40;
 
   // Hips height & orientation
   const tgtHipsY =
     restY +
-    wI * (breath * 0.012 - 0.02) +
+    wI * (breath * 0.012 - 0.02 + turnHipsBounce) +
     wR * (runBounce - 0.04) +
-    wS * -0.18 +
-    wJ * 0.04 +
-    wA * -0.05 -
+    wS * skiHipsDrop +
+    wJ * (0.04 + 0.02 * hoverAmt) +
+    wA * (-0.04 - fallW * 0.05) -
     landDrop;
 
+  const runLeanPitch =
+    -0.08 - Math.max(-0.04, state.pitchLean * 0.16) - state.backpedalWeight * 0.06;
   const tgtHipsPitch =
     wI * -0.03 +
-    wR * (-0.08 - state.pitchLean * 0.16) +
-    wS * -0.22 +
-    wJ * (-0.28 - state.pitchLean * 0.28) +
-    wA * -0.10 -
+    wR * runLeanPitch +
+    wS * skiHipsPitch +
+    wJ * jetHipsPitch +
+    wA * airHipsPitch -
     landHip * 0.18;
 
+  // Three.js +Y turns left / -Y turns right: negate pelvisTravelYaw so right strafe twists pelvis right
   const tgtHipsYaw =
-    wI * -0.14 +
-    wR * (-0.08 + Math.sin(ph) * 0.10) +
+    wI * (-0.14 + turnHipsYaw) +
+    wR * (-0.08 + sL * 0.10 * ampScale * profile.torsoSwayMult) -
+    pelvisTravelYaw +
     wS * clamp(-state.bankAngle * 0.45, -0.22, 0.22);
 
-  // Spine & Chest (distribute aim pitch + counter-rotate against pelvis stride + recoil + flinch)
+  // Spine & Chest (distribute aim pitch + counter-rotate against strafe & pelvis stride + recoil + flinch)
   const flinchPitch = state.hitFlinch * 0.36;
   const flinchRoll = state.hitFlinch * state.hitDirX * 0.28;
   const recoilKick = state.recoilImpulse * 0.14;
 
   const tgtSpinePitch =
     wI * (-0.03 + breath * 0.025) +
-    wR * -0.10 +
-    wS * -0.26 +
-    wJ * -0.12 +
-    wA * -0.08 +
-    state.aimPitch * 0.25 +
+    wR * (-0.10 - state.backpedalWeight * 0.05) +
+    wS * skiSpinePitch +
+    wJ * jetSpinePitch +
+    wA * (-0.06 - fallW * 0.06) +
+    state.aimPitch * 0.28 +
     flinchPitch +
     recoilKick * 0.45;
 
   const tgtSpineYaw =
     wI * -0.10 +
-    wR * (-0.08 - Math.sin(ph) * 0.10);
+    wR * (-0.08 - sL * 0.10 * ampScale * profile.torsoSwayMult) +
+    pelvisTravelYaw * 0.45 +
+    yawSpineLag;
 
   const tgtChestPitch =
     wI * (-0.02 + breath * 0.03) +
     wR * -0.06 +
-    wS * -0.18 +
-    wJ * -0.06 +
-    state.aimPitch * 0.35 +
+    wS * skiChestPitch +
+    wJ * (-0.06 - 0.08 * fwdBurn) +
+    wA * (-0.02 - fallW * 0.04) +
+    state.aimPitch * 0.38 +
     flinchPitch * 0.65 +
     recoilKick * 0.55;
 
-  const tgtChestYaw = wI * -0.10 + wR * (-0.08 - Math.sin(ph) * 0.08);
+  const tgtChestYaw =
+    wI * -0.10 +
+    wR * (-0.08 - sL * 0.08 * ampScale * profile.torsoSwayMult) +
+    pelvisTravelYaw * 0.45 +
+    yawSpineLag * 0.6;
 
-  // Head tracks aim elevation + counter-rotates bladed combat stance + idle scan + speech tilt
+  // Head tracks aim elevation + counter-rotates bladed stance & strafe + yaw anticipation + idle scan + speech tilt
   const voiceTilt = state.voicePulse * Math.sin(state.breathPhase * 7.5) * 0.09;
-  const tgtHeadPitch = clamp(state.aimPitch * 0.40 - tgtSpinePitch * 0.22 + state.voicePulse * 0.05, -0.52, 0.52);
-  const tgtHeadYaw = state.headScanYaw + wI * 0.30 + wR * 0.20;
-  const tgtHeadRoll = voiceTilt - state.bankAngle * 0.35;
+  const tgtHeadPitch = clamp(
+    state.aimPitch * 0.40 - tgtSpinePitch * 0.22 + state.voicePulse * 0.05,
+    -0.52,
+    0.52
+  );
+  const tgtHeadYaw =
+    state.headScanYaw +
+    wI * 0.30 +
+    wR * 0.20 +
+    pelvisTravelYaw * 0.10 +
+    yawHeadAnticipation;
+  const tgtHeadRoll = voiceTilt - (state.bankAngle + state.slopeRoll * 0.45) * 0.35;
 
-  // Jetpack articulated aero wings flare dramatically during jetpack flight & ski boosts
-  const tgtWingSpread = wJ * 0.44 + wS * 0.24 + wA * 0.16;
+  // Jetpack articulated aero wings flare dramatically during jetpack flight (with thrust vibration) & ski boosts
+  const jetWingVib = Math.sin(state.breathPhase * 14.0) * 0.03;
+  const tgtWingSpread =
+    wJ * (0.42 + 0.10 * fwdBurn + jetWingVib) +
+    wS * (0.20 + 0.12 * state.skiSpeedNorm) +
+    wA * (0.14 + 0.06 * fallW);
 
-  // Legs: athletic staggered stance (idle), full stride (run), deep carved ski tuck, heroic airborne trail
+  // Legs: athletic stance + turn-in-place shuffle (idle), directional stride (run), carved ski tuck, hover/burn jet, 3-phase air
   const tgtHipLPitch =
-    wI * 0.14 +
+    wI * (0.14 + turnLiftL * 0.16) +
     wR * runHipL +
-    wS * (0.58 + state.bankAngle * 0.25) +
-    wJ * 0.38 +
-    wA * 0.32 +
+    wS * skiHipL +
+    wJ * jetHipL +
+    wA * airHipL +
     landHip;
   const tgtKneeLPitch =
-    wI * -0.24 +
+    wI * (-0.24 - turnLiftL * 0.26) +
     wR * runKneeL +
-    wS * -1.08 +
-    wJ * -0.78 +
-    wA * -0.68 +
+    wS * skiKneeL +
+    wJ * jetKneeL +
+    wA * airKneeL +
     landKnee;
   const tgtAnkleLPitch =
-    wI * 0.10 +
+    wI * (0.10 + turnLiftL * 0.10) +
     wR * runAnkleL +
-    wS * 0.46 +
-    wJ * -0.28 +
-    wA * -0.12 +
+    wS * skiAnkleL +
+    wJ * jetAnkleL +
+    wA * airAnkleL +
     landAnkle;
 
   const tgtHipRPitch =
-    wI * -0.10 +
+    wI * (-0.10 + turnLiftR * 0.16) +
     wR * runHipR +
-    wS * (0.44 - state.bankAngle * 0.25) +
-    wJ * -0.26 +
-    wA * -0.16 +
+    wS * skiHipR +
+    wJ * jetHipR +
+    wA * airHipR +
     landHip;
   const tgtKneeRPitch =
-    wI * -0.18 +
+    wI * (-0.18 - turnLiftR * 0.26) +
     wR * runKneeR +
-    wS * -0.96 +
-    wJ * -0.34 +
-    wA * -0.38 +
+    wS * skiKneeR +
+    wJ * jetKneeR +
+    wA * airKneeR +
     landKnee;
   const tgtAnkleRPitch =
-    wI * 0.08 +
+    wI * (0.08 + turnLiftR * 0.10) +
     wR * runAnkleR +
-    wS * 0.42 +
-    wJ * -0.36 +
-    wA * -0.18 +
+    wS * skiAnkleR +
+    wJ * jetAnkleR +
+    wA * airAnkleR +
     landAnkle;
 
-  const tgtHipLRoll = wI * -0.06 + wS * -0.12 + wJ * -0.08;
-  const tgtHipRRoll = wI * 0.06 + wS * 0.12 + wJ * 0.08;
+  const tgtHipLRoll =
+    wI * -0.06 +
+    wR * (-0.04 + strafeAbduct) +
+    wS * (-0.12 - state.skiSpeedNorm * 0.04) +
+    wJ * -0.08 +
+    wA * (-0.05 - fallW * 0.06);
+  const tgtHipRRoll =
+    wI * 0.06 +
+    wR * (0.04 - strafeAbduct) +
+    wS * (0.12 + state.skiSpeedNorm * 0.04) +
+    wJ * 0.08 +
+    wA * (0.05 + fallW * 0.06);
 
-  // Arms: mathematically solved two-handed tactical rifle hold (idle/run, left palm <6cm on foregrip),
-  // flared balance arm (ski/jet), celebrate fist-pump!
-  const celeb = state.celebrateTimer > 0 ? Math.sin(clamp(state.celebrateTimer / 1.4, 0, 1) * Math.PI) : 0;
+  // Arms: mathematically solved two-handed tactical rifle hold (idle/run), stride-synced rifle carry rhythm,
+  // streamlined aero balance arm (ski/jet), fall-brace flare (air), celebrate fist-pump!
+  const celeb =
+    state.celebrateTimer > 0
+      ? Math.sin(clamp(state.celebrateTimer / 1.4, 0, 1) * Math.PI)
+      : 0;
   const aimArmPitch = clamp(state.aimPitch * 0.48, -0.50, 0.50);
+  const runArmRhythm = sL * 0.045 * ampScale;
   const tgtShLPitch =
     wI * (0.70 + breath * 0.02 + aimArmPitch * 0.65) +
-    wR * (0.86 + sL * 0.04 + aimArmPitch * 0.65) +
-    wS * -0.30 +
-    wJ * -0.26 +
-    wA * 0.20 +
+    wR * (0.86 + runArmRhythm + aimArmPitch * 0.65) +
+    wS * (-0.28 - state.skiSpeedNorm * 0.14) +
+    wJ * (-0.24 - 0.18 * fwdBurn) +
+    wA * (0.20 - fallW * 0.16) +
     celeb * 1.95;
   const tgtShLRoll =
     wI * -0.35 +
     wR * -0.35 +
-    wS * -0.46 +
-    wJ * -0.52 +
-    wA * -0.32 -
+    wS * (-0.44 + state.skiSpeedNorm * 0.10) +
+    wJ * (-0.50 + 0.10 * fwdBurn) +
+    wA * (-0.32 - fallW * 0.18) +
+    yawShoulderBank -
     celeb * 0.35;
   const tgtShLYaw =
     wI * -0.58 +
@@ -922,17 +1196,17 @@ export function updateTrooperAnimation(
   const tgtElLPitch =
     wI * 0.73 +
     wR * 0.73 +
-    wS * 0.42 +
+    wS * (0.42 + state.skiSpeedNorm * 0.12) +
     wJ * 0.36 +
-    wA * 0.52 +
+    wA * (0.52 - fallW * 0.10) +
     celeb * 0.45;
 
   const tgtShRPitch =
     wI * (0.24 + breath * 0.015) +
-    wR * (0.36 + sR * 0.05) +
-    wS * 0.68 +
-    wJ * 0.54 +
-    wA * 0.48 +
+    wR * (0.36 - runArmRhythm) +
+    wS * (0.68 - state.skiSpeedNorm * 0.08) +
+    wJ * (0.54 - 0.10 * fwdBurn) +
+    wA * (0.48 - fallW * 0.08) +
     aimArmPitch +
     state.recoilImpulse * 0.18;
   const tgtShRYaw =
@@ -941,7 +1215,8 @@ export function updateTrooperAnimation(
     wS * 0.16 +
     wJ * 0.18 +
     wA * 0.24;
-  const tgtShRRoll = -0.06 + flinchRoll * 0.45;
+  const tgtShRRoll =
+    -0.06 + wA * (fallW * 0.14) + yawShoulderBank + flinchRoll * 0.45;
   const tgtElRPitch =
     wI * 1.32 +
     wR * 1.30 +
@@ -950,35 +1225,37 @@ export function updateTrooperAnimation(
     wA * 1.16 +
     state.recoilImpulse * 0.22;
 
-  // Root-space weapon barrel aim orientation (compensates torso pitch/yaw so barrel never dips/pitches wildly!)
+  // Root-space weapon barrel aim orientation (compensates torso pitch/yaw/slope so barrel stays dead-level!)
   const tgtWmPitch = clamp(state.aimPitch * 0.85, -0.75, 0.75) + state.recoilImpulse * 0.14;
   const tgtWmYaw = wI * 0.36 + wR * 0.36 + (wS + wJ + wA) * 0.08;
 
-  // Critically-damped interpolation of every joint (silky movie-like motion, zero snaps!)
-  const jRate = 13.5;
+  // Critically-damped interpolation of every joint (armor-class weighted response, zero snaps!)
+  const jRate = 13.5 * profile.jointRateMult;
+  const tgtHipsRoll =
+    state.bankAngle + state.slopeRoll * 0.65 * wS + wR * runPelvisSway + flinchRoll;
   state.hipsY = damp(state.hipsY, tgtHipsY, jRate, dt);
   state.hipsPitch = damp(state.hipsPitch, tgtHipsPitch, jRate, dt);
   state.hipsYaw = damp(state.hipsYaw, tgtHipsYaw, jRate, dt);
-  state.hipsRoll = damp(state.hipsRoll, state.bankAngle + flinchRoll, jRate, dt);
+  state.hipsRoll = damp(state.hipsRoll, tgtHipsRoll, jRate, dt);
   state.spinePitch = damp(state.spinePitch, tgtSpinePitch, jRate, dt);
   state.spineYaw = damp(state.spineYaw, tgtSpineYaw, jRate, dt);
   state.chestPitch = damp(state.chestPitch, tgtChestPitch, jRate, dt);
   state.chestYaw = damp(state.chestYaw, tgtChestYaw, jRate, dt);
-  state.headPitch = damp(state.headPitch, tgtHeadPitch, 15, dt);
-  state.headYaw = damp(state.headYaw, tgtHeadYaw, 11, dt);
-  state.headRoll = damp(state.headRoll, tgtHeadRoll, 11, dt);
-  state.wingSpread = damp(state.wingSpread, tgtWingSpread, 11, dt);
+  state.headPitch = damp(state.headPitch, tgtHeadPitch, 15.0 * profile.jointRateMult, dt);
+  state.headYaw = damp(state.headYaw, tgtHeadYaw, 11.0 * profile.jointRateMult, dt);
+  state.headRoll = damp(state.headRoll, tgtHeadRoll, 11.0 * profile.jointRateMult, dt);
+  state.wingSpread = damp(state.wingSpread, tgtWingSpread, 11.0, dt);
 
   state.shLPitch = damp(state.shLPitch, tgtShLPitch, jRate, dt);
   state.shLRoll = damp(state.shLRoll, tgtShLRoll, jRate, dt);
   state.shLYaw = damp(state.shLYaw, tgtShLYaw, jRate, dt);
   state.elLPitch = damp(state.elLPitch, tgtElLPitch, jRate, dt);
-  state.shRPitch = damp(state.shRPitch, tgtShRPitch, 16, dt);
-  state.shRYaw = damp(state.shRYaw, tgtShRYaw, 14, dt);
-  state.shRRoll = damp(state.shRRoll, tgtShRRoll, 14, dt);
-  state.elRPitch = damp(state.elRPitch, tgtElRPitch, 16, dt);
-  state.wmPitch = damp(state.wmPitch, tgtWmPitch, 18, dt);
-  state.wmYaw = damp(state.wmYaw, tgtWmYaw, 14, dt);
+  state.shRPitch = damp(state.shRPitch, tgtShRPitch, 16.0 * profile.jointRateMult, dt);
+  state.shRYaw = damp(state.shRYaw, tgtShRYaw, 14.0 * profile.jointRateMult, dt);
+  state.shRRoll = damp(state.shRRoll, tgtShRRoll, 14.0 * profile.jointRateMult, dt);
+  state.elRPitch = damp(state.elRPitch, tgtElRPitch, 16.0 * profile.jointRateMult, dt);
+  state.wmPitch = damp(state.wmPitch, tgtWmPitch, 18.0, dt);
+  state.wmYaw = damp(state.wmYaw, tgtWmYaw, 14.0, dt);
 
   state.hipLPitch = damp(state.hipLPitch, tgtHipLPitch, jRate, dt);
   state.hipLRoll = damp(state.hipLRoll, tgtHipLRoll, jRate, dt);

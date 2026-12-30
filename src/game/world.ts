@@ -246,8 +246,8 @@ interface ViewmodelRig {
   armsByTeam: Record<Team, THREE.Group>;
 }
 
-const TROOPER_LOD1_DIST_SQ = 26 * 26;
-const MAX_NEARBY_BOT_LOD0 = 2;
+export const TROOPER_LOD1_DIST_SQ = 72 * 72;
+export const MAX_NEARBY_BOT_LOD0 = 6;
 
 /**
  * Converts a (possibly indexed, interleaved, or KHR_mesh_quantization normalized Int16/Uint16)
@@ -506,7 +506,12 @@ export class GameWorld {
   private readonly tmpVehScaleMat = new THREE.Matrix4();
   private readonly tmpVehInstMat = new THREE.Matrix4();
   private readonly tmpBankQuat = new THREE.Quaternion();
+  private readonly tmpPitchQuat = new THREE.Quaternion();
+  private readonly tmpXAxis = new THREE.Vector3(1, 0, 0);
   private readonly tmpZAxis = new THREE.Vector3(0, 0, 1);
+  private readonly tmpCamDir = new THREE.Vector3();
+  private readonly lod0SlotIdx = new Int32Array(8);
+  private readonly lod0SlotScore = new Float64Array(8);
 
   // GPU-instanced per-class Trooper LOD1 batches (visible only when class/team has distant actors!)
   private readonly lod1SharedMeshes: Record<ArmorClassId, Array<{ inst: THREE.InstancedMesh; localMat: THREE.Matrix4 }>> = {
@@ -3469,14 +3474,18 @@ export class GameWorld {
       heavy: { crimson_talon: 0, azure_spire: 0 },
     };
 
-    // Cap concurrent non-local alive LOD0 bots (1 when local 3P trooper is rendered, 2 in 1P)
-    // so peak draw calls stay comfortably <= 85 DC even looking across both bases + full squads.
-    const maxBotLod0 = showLocalActor ? 1 : MAX_NEARBY_BOT_LOD0;
-    let closestLod0Idx0 = -1;
-    let closestLod0Dist0 = TROOPER_LOD1_DIST_SQ;
-    let closestLod0Idx1 = -1;
-    let closestLod0Dist1 = TROOPER_LOD1_DIST_SQ;
+    // Frustum-prioritized zero-alloc top-K animated LOD0 bot selection (STARCREST-159: 72m, 6 in 1P / 5 in 3P)
+    const maxBotLod0 = Math.min(
+      this.lod0SlotIdx.length,
+      showLocalActor ? MAX_NEARBY_BOT_LOD0 - 1 : MAX_NEARBY_BOT_LOD0
+    );
+    let lod0Count = 0;
     if (maxBotLod0 > 0) {
+      this.camera.getWorldDirection(this.tmpCamDir);
+      const cfx = this.tmpCamDir.x;
+      const cfy = this.tmpCamDir.y;
+      const cfz = this.tmpCamDir.z;
+      const behindPenalty = TROOPER_LOD1_DIST_SQ * 4.0;
       for (let i = 0; i < actors.length; i++) {
         const a = actors[i];
         if (!a.alive || a.id === localPlayerId || (a.vehicleId != null && a.vehicleSeat === 0)) continue;
@@ -3484,16 +3493,29 @@ export class GameWorld {
         const dy = a.pos.y - camPos.y;
         const dz = a.pos.z - camPos.z;
         const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < closestLod0Dist0) {
-          if (maxBotLod0 > 1) {
-            closestLod0Dist1 = closestLod0Dist0;
-            closestLod0Idx1 = closestLod0Idx0;
+        if (d2 >= TROOPER_LOD1_DIST_SQ) continue;
+        const invDist = d2 > 1e-6 ? 1.0 / Math.sqrt(d2) : 0.0;
+        const viewDot = (dx * cfx + dy * cfy + dz * cfz) * invDist;
+        const score = viewDot > -0.2 ? d2 : d2 + behindPenalty;
+        if (lod0Count < maxBotLod0) {
+          let pos = lod0Count;
+          while (pos > 0 && score < this.lod0SlotScore[pos - 1]) {
+            this.lod0SlotScore[pos] = this.lod0SlotScore[pos - 1];
+            this.lod0SlotIdx[pos] = this.lod0SlotIdx[pos - 1];
+            pos--;
           }
-          closestLod0Dist0 = d2;
-          closestLod0Idx0 = i;
-        } else if (maxBotLod0 > 1 && d2 < closestLod0Dist1) {
-          closestLod0Dist1 = d2;
-          closestLod0Idx1 = i;
+          this.lod0SlotScore[pos] = score;
+          this.lod0SlotIdx[pos] = i;
+          lod0Count++;
+        } else if (score < this.lod0SlotScore[maxBotLod0 - 1]) {
+          let pos = maxBotLod0 - 1;
+          while (pos > 0 && score < this.lod0SlotScore[pos - 1]) {
+            this.lod0SlotScore[pos] = this.lod0SlotScore[pos - 1];
+            this.lod0SlotIdx[pos] = this.lod0SlotIdx[pos - 1];
+            pos--;
+          }
+          this.lod0SlotScore[pos] = score;
+          this.lod0SlotIdx[pos] = i;
         }
       }
     }
@@ -3544,6 +3566,7 @@ export class GameWorld {
           pitch: actor.pitch,
           voicePulse,
           ridingVehicle,
+          armorClass: actorCls,
         },
         dt,
         this.currentMap,
@@ -3598,10 +3621,15 @@ export class GameWorld {
       const dz = vis.group.position.z - camPos.z;
       const distSq = dx * dx + dy * dy + dz * dz;
       const isLocalActor = actor.id === localPlayerId;
+      let inLod0Slot = false;
+      for (let k = 0; k < lod0Count; k++) {
+        if (this.lod0SlotIdx[k] === i) {
+          inLod0Slot = true;
+          break;
+        }
+      }
       const allowBotLod0 =
-        (this.showcaseCameraActive && distSq < 7.5 * 7.5) ||
-        i === closestLod0Idx0 ||
-        i === closestLod0Idx1;
+        (this.showcaseCameraActive && distSq < 7.5 * 7.5) || inLod0Slot;
       const useLod1 = actor.alive && !isLocalActor && (distSq >= TROOPER_LOD1_DIST_SQ || !allowBotLod0);
 
       vis.lod0Root.visible = !useLod1;
@@ -3614,10 +3642,12 @@ export class GameWorld {
         vis.jammerMesh.visible = false;
         const sc = lod1SharedCount[actorCls];
         if (sc < 12) {
-          this.tmpPos.set(actor.pos.x, actor.pos.y, actor.pos.z);
+          const crouchDrop = Math.max(-0.22, Math.min(0.08, vis.anim.hipsY - vis.rig.hipsRestY));
+          this.tmpPos.set(actor.pos.x, actor.pos.y + crouchDrop, actor.pos.z);
           this.tmpQuat.setFromAxisAngle(this.tmpUp, actor.yaw);
+          this.tmpPitchQuat.setFromAxisAngle(this.tmpXAxis, vis.anim.pitchLean * 0.45);
           this.tmpBankQuat.setFromAxisAngle(this.tmpZAxis, vis.anim.bankAngle);
-          this.tmpQuat.multiply(this.tmpBankQuat);
+          this.tmpQuat.multiply(this.tmpPitchQuat).multiply(this.tmpBankQuat);
           this.tmpScale.set(clsScale[0], clsScale[1], clsScale[2]);
           this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
           const sList = this.lod1SharedMeshes[actorCls];

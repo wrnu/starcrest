@@ -46,6 +46,7 @@ export interface VoiceManifestEntry {
   text: string;
   file: string;
   durationSec: number;
+  mapId?: MapId;
 }
 
 export interface VoiceManifest {
@@ -172,13 +173,20 @@ const DEATH_SCREAM_FALLBACK_SCRIPTS: ReadonlyArray<readonly [string, string, num
 
 // Built-in contextual fallback lines (meaningful situational callouts + per-persona quick_comms + death_screams)
 const FALLBACK_LINES: VoiceManifestEntry[] = [
-  { id: 'deploy_01', persona: 'vanguard_f', category: 'deploy', text: 'Drop-jets hot! Mistfall Valley is ours.', file: 'audio/voices/deploy_01.mp3', durationSec: 2.2 },
+  { id: 'deploy_01', persona: 'vanguard_f', category: 'deploy', mapId: 'mistfall_valley', text: 'Drop-jets hot! Mistfall Valley is ours.', file: 'audio/voices/deploy_01.mp3', durationSec: 2.2 },
+  { id: 'deploy_mistfall_02', persona: 'command_m', category: 'deploy', mapId: 'mistfall_valley', text: 'Alpine bowls ahead—hit the Mistfall ridge and take their flag!', file: 'audio/voices/deploy_mistfall_02.mp3', durationSec: 2.9 },
+  { id: 'deploy_skybridge_01', persona: 'recon_f', category: 'deploy', mapId: 'skybridge_canyon', text: 'Jets online! Seize the Skybridge span and own the canyon!', file: 'audio/voices/deploy_skybridge_01.mp3', durationSec: 2.8 },
+  { id: 'deploy_skybridge_02', persona: 'command_m', category: 'deploy', mapId: 'skybridge_canyon', text: 'Skybridge Canyon is live—control the high span and watch the gorge!', file: 'audio/voices/deploy_skybridge_02.mp3', durationSec: 3.1 },
+  { id: 'deploy_sunscorch_01', persona: 'heavy_m', category: 'deploy', mapId: 'sunscorch_basin', text: 'Sunscorch Basin is ours! Carve the red-rock bowls and push hard!', file: 'audio/voices/deploy_sunscorch_01.mp3', durationSec: 3.0 },
+  { id: 'deploy_sunscorch_02', persona: 'vanguard_f', category: 'deploy', mapId: 'sunscorch_basin', text: 'Thermal updrafts hot—burn across Sunscorch Basin and lock the spire!', file: 'audio/voices/deploy_sunscorch_02.mp3', durationSec: 3.0 },
+  { id: 'deploy_starfall_01', persona: 'command_m', category: 'deploy', mapId: 'starfall_caldera', text: 'Dropping into Starfall Caldera—seize the volcanic core!', file: 'audio/voices/deploy_starfall_01.mp3', durationSec: 2.8 },
+  { id: 'deploy_starfall_02', persona: 'recon_f', category: 'deploy', mapId: 'starfall_caldera', text: 'Obsidian slopes locked in! Ride the Starfall rim and move out!', file: 'audio/voices/deploy_starfall_02.mp3', durationSec: 2.9 },
   { id: 'flag_grab_01', persona: 'vanguard_f', category: 'flag_grab', text: "I've got their flag! Escort me home!", file: 'audio/voices/flag_grab_01.mp3', durationSec: 2.1 },
   { id: 'flag_grab_02', persona: 'recon_f', category: 'flag_grab', text: 'Enemy flag secured—burning out at high speed!', file: 'audio/voices/flag_grab_02.mp3', durationSec: 2.2 },
   { id: 'flag_grab_03', persona: 'command_m', category: 'flag_grab', text: 'Alert! Hostile grabbed our flag—intercept!', file: 'audio/voices/flag_grab_03.mp3', durationSec: 2.2 },
   { id: 'flag_grab_04', persona: 'heavy_m', category: 'flag_grab', text: 'Our flag is out—cut off the carrier!', file: 'audio/voices/flag_grab_04.mp3', durationSec: 2.1 },
   { id: 'flag_drop_01', persona: 'recon_f', category: 'flag_drop', text: 'Enemy flag is loose—grab it!', file: 'audio/voices/flag_drop_01.mp3', durationSec: 1.7 },
-  { id: 'flag_drop_02', persona: 'command_m', category: 'flag_drop', text: 'Our flag is down in the valley—return it now!', file: 'audio/voices/flag_drop_02.mp3', durationSec: 2.0 },
+  { id: 'flag_drop_02', persona: 'command_m', category: 'flag_drop', text: 'Our flag is down in the field—return it now!', file: 'audio/voices/flag_drop_02.mp3', durationSec: 2.0 },
   { id: 'flag_return_01', persona: 'vanguard_f', category: 'flag_return', text: 'Our flag is back on the stand!', file: 'audio/voices/flag_return_01.mp3', durationSec: 1.7 },
   { id: 'flag_return_02', persona: 'command_m', category: 'flag_return', text: 'Flag returned—stand is secure!', file: 'audio/voices/flag_return_02.mp3', durationSec: 1.7 },
   { id: 'flag_capture_01', persona: 'vanguard_f', category: 'flag_capture', text: 'Touchdown! Point on the board!', file: 'audio/voices/flag_capture_01.mp3', durationSec: 1.9 },
@@ -297,6 +305,22 @@ export class VoiceDirector {
     this.activeMapName = mapName;
   }
 
+  getActiveMapId(): MapId {
+    return this.activeMapId;
+  }
+
+  getDeployPersonasForMap(mapId: MapId = this.activeMapId): VoicePersona[] {
+    let matches = this.lines.filter((l) => l.category === 'deploy' && l.mapId === mapId);
+    if (matches.length === 0) {
+      matches = FALLBACK_LINES.filter((l) => l.category === 'deploy' && l.mapId === mapId);
+    }
+    const out: VoicePersona[] = [];
+    for (let i = 0; i < matches.length; i++) {
+      if (!out.includes(matches[i].persona)) out.push(matches[i].persona);
+    }
+    return out;
+  }
+
   setLines(lines: VoiceManifestEntry[]): void {
     if (lines.length > 0) {
       this.lines = lines;
@@ -353,25 +377,39 @@ export class VoiceDirector {
       const fallbackExact = FALLBACK_LINES.find((l) => l.id === preferredLineId);
       if (fallbackExact) return fallbackExact;
     }
-    const filterMapAppropriate = (arr: VoiceManifestEntry[]): VoiceManifestEntry[] => {
-      if (category === 'deploy' && this.activeMapId !== 'mistfall_valley') {
-        const nonMistfall = arr.filter((l) => l.id !== 'deploy_01');
-        if (nonMistfall.length > 0) return nonMistfall;
-      }
-      return arr;
+    const targetGender = VOICE_PERSONA_META[persona].gender;
+    const narrowByPersonaAndGender = (candidates: VoiceManifestEntry[]): VoiceManifestEntry[] => {
+      if (candidates.length === 0) return candidates;
+      const exact = candidates.filter((l) => l.persona === persona);
+      if (exact.length > 0) return exact;
+      const sameGender = candidates.filter(
+        (l) => VOICE_PERSONA_META[l.persona]?.gender === targetGender
+      );
+      if (sameGender.length > 0) return sameGender;
+      return candidates;
     };
-    const exactPersona = filterMapAppropriate(
-      this.lines.filter((l) => l.category === category && l.persona === persona)
-    );
-    let pool =
-      exactPersona.length > 0
-        ? exactPersona
-        : filterMapAppropriate(this.lines.filter((l) => l.category === category));
-    if (pool.length === 0) {
-      pool = FALLBACK_LINES.filter((l) => l.category === category);
+
+    let pool: VoiceManifestEntry[];
+    if (category === 'deploy') {
+      // Strict per-map deploy routing (STARCREST-160): Mistfall Valley audio can NEVER play on other maps
+      let deployPool = this.lines.filter(
+        (l) => l.category === 'deploy' && l.mapId === this.activeMapId
+      );
+      if (deployPool.length === 0) {
+        deployPool = FALLBACK_LINES.filter(
+          (l) => l.category === 'deploy' && l.mapId === this.activeMapId
+        );
+      }
+      pool = narrowByPersonaAndGender(deployPool);
+    } else {
+      const catLines = this.lines.filter((l) => l.category === category);
+      pool = narrowByPersonaAndGender(catLines);
+      if (pool.length === 0) {
+        pool = narrowByPersonaAndGender(FALLBACK_LINES.filter((l) => l.category === category));
+      }
     }
     if (pool.length === 0) return null;
-    const key = `${category}:${persona}`;
+    const key = category === 'deploy' ? `${category}:${this.activeMapId}:${persona}` : `${category}:${persona}`;
     const idx = this.rrCounters.get(key) ?? 0;
     this.rrCounters.set(key, (idx + 1) % pool.length);
     const chosen = pool[idx % pool.length];
@@ -495,6 +533,15 @@ export class VoiceCommsEngine {
 
   setActiveMap(mapId: MapId, mapName: string): void {
     this.director.setActiveMap(mapId, mapName);
+    if (this.manifestLoaded) {
+      const lines = this.director.getLines();
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.category === 'deploy' && line.mapId === mapId) {
+          this.fetchRawEntry(line);
+        }
+      }
+    }
   }
 
   prefetch(): void {
@@ -506,11 +553,12 @@ export class VoiceCommsEngine {
         if (data && Array.isArray(data.lines) && data.lines.length > 0) {
           this.director.setLines(data.lines);
           this.manifestLoaded = true;
+          const activeMapId = this.director.getActiveMapId();
           for (const line of data.lines) {
             if (
               line.category === 'death_scream' ||
               line.category === 'quick_comms' ||
-              line.category === 'deploy' ||
+              (line.category === 'deploy' && (!line.mapId || line.mapId === activeMapId)) ||
               line.category === 'flag_grab' ||
               line.category === 'gen_down'
             ) {
@@ -752,11 +800,15 @@ export class VoiceCommsEngine {
     if (kind === 'scream') {
       entry = this.pickDeathScreamEntry(persona);
     } else {
-      const targetId = persona === 'vanguard_f' ? 'quick_comms_01' : `quick_comms_${persona}_01`;
+      const primaryId = persona === 'vanguard_f' ? 'quick_comms_02' : `quick_comms_${persona}_02`;
+      const altId = persona === 'vanguard_f' ? 'quick_comms_01' : `quick_comms_${persona}_01`;
+      const liveLines = this.director.getLines();
       entry =
-        this.director.getLines().find((l) => l.id === targetId) ??
-        FALLBACK_LINES.find((l) => l.id === targetId) ??
-        FALLBACK_LINES.find((l) => l.id === 'quick_comms_01') ??
+        liveLines.find((l) => l.id === primaryId) ??
+        liveLines.find((l) => l.id === altId) ??
+        liveLines.find((l) => l.category === 'quick_comms' && l.persona === persona) ??
+        FALLBACK_LINES.find((l) => l.id === primaryId) ??
+        FALLBACK_LINES.find((l) => l.id === altId) ??
         null;
     }
     if (!entry) return false;

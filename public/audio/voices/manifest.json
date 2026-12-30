@@ -1,7 +1,7 @@
 {
-  "version": 4,
-  "engine": "qwen3-tts-12hz-1.7b-voicedesign",
-  "count": 74,
+  "version": 5,
+  "engine": "qwen3-tts-12hz-1.7b-icl-clone",
+  "count": 78,
   "lines": [
     {
       "id": "deploy_01",
@@ -9,31 +9,71 @@
       "category": "deploy",
       "text": "Drop-jets hot! Mistfall Valley is ours.",
       "file": "audio/voices/deploy_01.mp3",
-      "durationSec": 2.796
+      "durationSec": 2.663,
+      "mapId": "mistfall_valley"
     },
     {
-      "id": "deploy_02",
+      "id": "deploy_mistfall_02",
       "persona": "command_m",
       "category": "deploy",
-      "text": "Systems green\u2014hit the ridge!",
-      "file": "audio/voices/deploy_02.mp3",
-      "durationSec": 1.911
+      "text": "Alpine bowls ahead\u2014hit the Mistfall ridge and take their flag!",
+      "file": "audio/voices/deploy_mistfall_02.mp3",
+      "durationSec": 3.826,
+      "mapId": "mistfall_valley"
     },
     {
-      "id": "deploy_03",
+      "id": "deploy_skybridge_01",
       "persona": "recon_f",
       "category": "deploy",
-      "text": "Ski-rails locked. Moving out!",
-      "file": "audio/voices/deploy_03.mp3",
-      "durationSec": 1.875
+      "text": "Jets online! Seize the Skybridge span and own the canyon!",
+      "file": "audio/voices/deploy_skybridge_01.mp3",
+      "durationSec": 3.674,
+      "mapId": "skybridge_canyon"
     },
     {
-      "id": "deploy_04",
+      "id": "deploy_skybridge_02",
+      "persona": "command_m",
+      "category": "deploy",
+      "text": "Skybridge Canyon is live\u2014control the high span and watch the gorge!",
+      "file": "audio/voices/deploy_skybridge_02.mp3",
+      "durationSec": 4.635,
+      "mapId": "skybridge_canyon"
+    },
+    {
+      "id": "deploy_sunscorch_01",
       "persona": "heavy_m",
       "category": "deploy",
-      "text": "All units, push the valley floor!",
-      "file": "audio/voices/deploy_04.mp3",
-      "durationSec": 2.006
+      "text": "Sunscorch Basin is ours! Carve the red-rock bowls and push hard!",
+      "file": "audio/voices/deploy_sunscorch_01.mp3",
+      "durationSec": 4.972,
+      "mapId": "sunscorch_basin"
+    },
+    {
+      "id": "deploy_sunscorch_02",
+      "persona": "vanguard_f",
+      "category": "deploy",
+      "text": "Thermal updrafts hot\u2014burn across Sunscorch Basin and lock the spire!",
+      "file": "audio/voices/deploy_sunscorch_02.mp3",
+      "durationSec": 4.28,
+      "mapId": "sunscorch_basin"
+    },
+    {
+      "id": "deploy_starfall_01",
+      "persona": "command_m",
+      "category": "deploy",
+      "text": "Dropping into Starfall Caldera\u2014seize the volcanic core!",
+      "file": "audio/voices/deploy_starfall_01.mp3",
+      "durationSec": 3.981,
+      "mapId": "starfall_caldera"
+    },
+    {
+      "id": "deploy_starfall_02",
+      "persona": "recon_f",
+      "category": "deploy",
+      "text": "Obsidian slopes locked in! Ride the Starfall rim and move out!",
+      "file": "audio/voices/deploy_starfall_02.mp3",
+      "durationSec": 3.584,
+      "mapId": "starfall_caldera"
     },
     {
       "id": "flag_grab_01",
@@ -41,7 +81,7 @@
       "category": "flag_grab",
       "text": "I've got their flag! Escort me home!",
       "file": "audio/voices/flag_grab_01.mp3",
-      "durationSec": 2.081
+      "durationSec": 1.975
     },
     {
       "id": "flag_grab_02",
@@ -49,7 +89,7 @@
       "category": "flag_grab",
       "text": "Flag secured\u2014burning back to base!",
       "file": "audio/voices/flag_grab_02.mp3",
-      "durationSec": 2.206
+      "durationSec": 2.107
     },
     {
       "id": "flag_grab_03",
@@ -57,7 +97,7 @@
       "category": "flag_grab",
       "text": "Alert! Enemy took our flag\u2014intercept!",
       "file": "audio/voices/flag_grab_03.mp3",
-      "durationSec": 3.083
+      "durationSec": 2.665
     },
     {
       "id": "flag_grab_04",
@@ -65,7 +105,7 @@
       "category": "flag_grab",
       "text": "Our flag is loose, cut them off!",
       "file": "audio/voices/flag_grab_04.mp3",
-      "durationSec": 2.822
+      "durationSec": 2.452
     },
     {
       "id": "flag_drop_01",
@@ -73,15 +113,15 @@
       "category": "flag_drop",
       "text": "Enemy flag is loose\u2014grab it!",
       "file": "audio/voices/flag_drop_01.mp3",
-      "durationSec": 1.884
+      "durationSec": 1.798
     },
     {
       "id": "flag_drop_02",
       "persona": "command_m",
       "category": "flag_drop",
-      "text": "Our flag is down in the valley\u2014return it now!",
+      "text": "Our flag is down in the field\u2014return it now!",
       "file": "audio/voices/flag_drop_02.mp3",
-      "durationSec": 3.491
+      "durationSec": 3.018
     },
     {
       "id": "flag_return_01",
@@ -89,7 +129,7 @@
       "category": "flag_return",
       "text": "Our flag is back on the stand!",
       "file": "audio/voices/flag_return_01.mp3",
-      "durationSec": 2.132
+      "durationSec": 1.875
     },
     {
       "id": "flag_return_02",
@@ -97,7 +137,7 @@
       "category": "flag_return",
       "text": "Flag returned\u2014stand is secure!",
       "file": "audio/voices/flag_return_02.mp3",
-      "durationSec": 2.431
+      "durationSec": 2.612
     },
     {
       "id": "flag_capture_01",
@@ -105,7 +145,7 @@
       "category": "flag_capture",
       "text": "Touchdown! Point on the board!",
       "file": "audio/voices/flag_capture_01.mp3",
-      "durationSec": 1.549
+      "durationSec": 1.704
     },
     {
       "id": "flag_capture_02",
@@ -113,7 +153,7 @@
       "category": "flag_capture",
       "text": "Flag captured\u2014keep the pressure on!",
       "file": "audio/voices/flag_capture_02.mp3",
-      "durationSec": 2.243
+      "durationSec": 2.266
     },
     {
       "id": "flag_capture_03",
@@ -121,7 +161,7 @@
       "category": "flag_capture",
       "text": "Objective complete! Outstanding run!",
       "file": "audio/voices/flag_capture_03.mp3",
-      "durationSec": 2.433
+      "durationSec": 2.238
     },
     {
       "id": "flag_capture_04",
@@ -129,7 +169,7 @@
       "category": "flag_capture",
       "text": "Score confirmed\u2014re-arm and push!",
       "file": "audio/voices/flag_capture_04.mp3",
-      "durationSec": 2.536
+      "durationSec": 2.466
     },
     {
       "id": "gen_down_01",
@@ -137,7 +177,7 @@
       "category": "gen_down",
       "text": "Our generator is down! Terminals and turrets offline!",
       "file": "audio/voices/gen_down_01.mp3",
-      "durationSec": 3.852
+      "durationSec": 3.819
     },
     {
       "id": "gen_down_02",
@@ -145,7 +185,7 @@
       "category": "gen_down",
       "text": "Enemy generator destroyed! Push their base now!",
       "file": "audio/voices/gen_down_02.mp3",
-      "durationSec": 3.318
+      "durationSec": 3.479
     },
     {
       "id": "gen_up_01",
@@ -153,7 +193,7 @@
       "category": "gen_up",
       "text": "Generator back online\u2014base defenses active!",
       "file": "audio/voices/gen_up_01.mp3",
-      "durationSec": 2.792
+      "durationSec": 2.823
     },
     {
       "id": "gen_up_02",
@@ -161,7 +201,7 @@
       "category": "gen_up",
       "text": "Base power restored\u2014terminals are live!",
       "file": "audio/voices/gen_up_02.mp3",
-      "durationSec": 2.744
+      "durationSec": 2.86
     },
     {
       "id": "base_attack_01",
@@ -169,7 +209,7 @@
       "category": "base_attack",
       "text": "Hostiles breaching our base perimeter!",
       "file": "audio/voices/base_attack_01.mp3",
-      "durationSec": 2.239
+      "durationSec": 2.741
     },
     {
       "id": "base_attack_02",
@@ -177,7 +217,7 @@
       "category": "base_attack",
       "text": "Enemy raider at our generator\u2014need backup!",
       "file": "audio/voices/base_attack_02.mp3",
-      "durationSec": 2.618
+      "durationSec": 3.164
     },
     {
       "id": "carrier_down_01",
@@ -185,7 +225,7 @@
       "category": "carrier_down",
       "text": "Enemy flag carrier eliminated!",
       "file": "audio/voices/carrier_down_01.mp3",
-      "durationSec": 2.052
+      "durationSec": 1.987
     },
     {
       "id": "carrier_down_02",
@@ -193,7 +233,7 @@
       "category": "carrier_down",
       "text": "Carrier down! Recover our flag!",
       "file": "audio/voices/carrier_down_02.mp3",
-      "durationSec": 2.226
+      "durationSec": 2.092
     },
     {
       "id": "skyshot_01",
@@ -201,7 +241,7 @@
       "category": "skyshot",
       "text": "Mid-air direct! Skyshot confirmed!",
       "file": "audio/voices/skyshot_01.mp3",
-      "durationSec": 2.67
+      "durationSec": 2.436
     },
     {
       "id": "skyshot_02",
@@ -209,7 +249,7 @@
       "category": "skyshot",
       "text": "Bullseye in flight\u2014incredible shot!",
       "file": "audio/voices/skyshot_02.mp3",
-      "durationSec": 2.758
+      "durationSec": 2.134
     },
     {
       "id": "skyshot_03",
@@ -217,7 +257,7 @@
       "category": "skyshot",
       "text": "Pulled him right out of the sky!",
       "file": "audio/voices/skyshot_03.mp3",
-      "durationSec": 2.725
+      "durationSec": 1.955
     },
     {
       "id": "skyshot_04",
@@ -225,7 +265,7 @@
       "category": "skyshot",
       "text": "Clean airshot! That's going on the reel!",
       "file": "audio/voices/skyshot_04.mp3",
-      "durationSec": 2.628
+      "durationSec": 2.859
     },
     {
       "id": "repair_gen_01",
@@ -233,7 +273,7 @@
       "category": "repair_gen",
       "text": "Moving to repair our generator\u2014cover me!",
       "file": "audio/voices/repair_gen_01.mp3",
-      "durationSec": 2.597
+      "durationSec": 2.543
     },
     {
       "id": "repair_gen_02",
@@ -241,7 +281,7 @@
       "category": "repair_gen",
       "text": "Patching up base power now!",
       "file": "audio/voices/repair_gen_02.mp3",
-      "durationSec": 1.558
+      "durationSec": 1.675
     },
     {
       "id": "quick_comms_01",
@@ -249,7 +289,7 @@
       "category": "quick_comms",
       "text": "Scrap!",
       "file": "audio/voices/quick_comms_01.mp3",
-      "durationSec": 0.596
+      "durationSec": 0.569
     },
     {
       "id": "quick_comms_02",
@@ -257,7 +297,7 @@
       "category": "quick_comms",
       "text": "I have the flag\u2014cover me!",
       "file": "audio/voices/quick_comms_02.mp3",
-      "durationSec": 1.63
+      "durationSec": 1.577
     },
     {
       "id": "quick_comms_03",
@@ -265,7 +305,7 @@
       "category": "quick_comms",
       "text": "Defend our flag!",
       "file": "audio/voices/quick_comms_03.mp3",
-      "durationSec": 1.136
+      "durationSec": 1.296
     },
     {
       "id": "quick_comms_04",
@@ -273,7 +313,7 @@
       "category": "quick_comms",
       "text": "Thanks\u2014owe you one!",
       "file": "audio/voices/quick_comms_04.mp3",
-      "durationSec": 1.268
+      "durationSec": 1.099
     },
     {
       "id": "quick_comms_05",
@@ -281,7 +321,7 @@
       "category": "quick_comms",
       "text": "Attack their base!",
       "file": "audio/voices/quick_comms_05.mp3",
-      "durationSec": 1.094
+      "durationSec": 1.074
     },
     {
       "id": "quick_comms_06",
@@ -289,7 +329,7 @@
       "category": "quick_comms",
       "text": "Need cover, coming in hot!",
       "file": "audio/voices/quick_comms_06.mp3",
-      "durationSec": 1.765
+      "durationSec": 1.84
     },
     {
       "id": "quick_comms_07",
@@ -297,7 +337,7 @@
       "category": "quick_comms",
       "text": "Repair our generator!",
       "file": "audio/voices/quick_comms_07.mp3",
-      "durationSec": 1.42
+      "durationSec": 1.287
     },
     {
       "id": "quick_comms_08",
@@ -305,7 +345,7 @@
       "category": "quick_comms",
       "text": "Flag is loose\u2014grab it!",
       "file": "audio/voices/quick_comms_08.mp3",
-      "durationSec": 1.415
+      "durationSec": 1.398
     },
     {
       "id": "quick_comms_recon_f_01",
@@ -313,7 +353,7 @@
       "category": "quick_comms",
       "text": "Scrap!",
       "file": "audio/voices/quick_comms_recon_f_01.mp3",
-      "durationSec": 0.832
+      "durationSec": 0.489
     },
     {
       "id": "quick_comms_recon_f_02",
@@ -321,7 +361,7 @@
       "category": "quick_comms",
       "text": "I have the flag\u2014cover me!",
       "file": "audio/voices/quick_comms_recon_f_02.mp3",
-      "durationSec": 2.097
+      "durationSec": 1.651
     },
     {
       "id": "quick_comms_recon_f_03",
@@ -329,7 +369,7 @@
       "category": "quick_comms",
       "text": "Defend our flag!",
       "file": "audio/voices/quick_comms_recon_f_03.mp3",
-      "durationSec": 1.078
+      "durationSec": 1.103
     },
     {
       "id": "quick_comms_recon_f_04",
@@ -337,7 +377,7 @@
       "category": "quick_comms",
       "text": "Thanks\u2014owe you one!",
       "file": "audio/voices/quick_comms_recon_f_04.mp3",
-      "durationSec": 1.375
+      "durationSec": 1.252
     },
     {
       "id": "quick_comms_recon_f_05",
@@ -345,7 +385,7 @@
       "category": "quick_comms",
       "text": "Attack their base!",
       "file": "audio/voices/quick_comms_recon_f_05.mp3",
-      "durationSec": 1.123
+      "durationSec": 1.039
     },
     {
       "id": "quick_comms_recon_f_06",
@@ -353,7 +393,7 @@
       "category": "quick_comms",
       "text": "Need cover, coming in hot!",
       "file": "audio/voices/quick_comms_recon_f_06.mp3",
-      "durationSec": 1.588
+      "durationSec": 1.822
     },
     {
       "id": "quick_comms_recon_f_07",
@@ -361,7 +401,7 @@
       "category": "quick_comms",
       "text": "Repair our generator!",
       "file": "audio/voices/quick_comms_recon_f_07.mp3",
-      "durationSec": 1.352
+      "durationSec": 1.484
     },
     {
       "id": "quick_comms_recon_f_08",
@@ -369,7 +409,7 @@
       "category": "quick_comms",
       "text": "Flag is loose\u2014grab it!",
       "file": "audio/voices/quick_comms_recon_f_08.mp3",
-      "durationSec": 1.872
+      "durationSec": 1.428
     },
     {
       "id": "quick_comms_command_m_01",
@@ -377,7 +417,7 @@
       "category": "quick_comms",
       "text": "Scrap!",
       "file": "audio/voices/quick_comms_command_m_01.mp3",
-      "durationSec": 0.527
+      "durationSec": 0.5
     },
     {
       "id": "quick_comms_command_m_02",
@@ -385,7 +425,7 @@
       "category": "quick_comms",
       "text": "I have the flag\u2014cover me!",
       "file": "audio/voices/quick_comms_command_m_02.mp3",
-      "durationSec": 1.877
+      "durationSec": 1.832
     },
     {
       "id": "quick_comms_command_m_03",
@@ -393,7 +433,7 @@
       "category": "quick_comms",
       "text": "Defend our flag!",
       "file": "audio/voices/quick_comms_command_m_03.mp3",
-      "durationSec": 1.35
+      "durationSec": 1.342
     },
     {
       "id": "quick_comms_command_m_04",
@@ -401,7 +441,7 @@
       "category": "quick_comms",
       "text": "Thanks\u2014owe you one!",
       "file": "audio/voices/quick_comms_command_m_04.mp3",
-      "durationSec": 1.424
+      "durationSec": 1.037
     },
     {
       "id": "quick_comms_command_m_05",
@@ -409,7 +449,7 @@
       "category": "quick_comms",
       "text": "Attack their base!",
       "file": "audio/voices/quick_comms_command_m_05.mp3",
-      "durationSec": 1.142
+      "durationSec": 1.184
     },
     {
       "id": "quick_comms_command_m_06",
@@ -417,7 +457,7 @@
       "category": "quick_comms",
       "text": "Need cover, coming in hot!",
       "file": "audio/voices/quick_comms_command_m_06.mp3",
-      "durationSec": 1.794
+      "durationSec": 1.686
     },
     {
       "id": "quick_comms_command_m_07",
@@ -425,7 +465,7 @@
       "category": "quick_comms",
       "text": "Repair our generator!",
       "file": "audio/voices/quick_comms_command_m_07.mp3",
-      "durationSec": 1.385
+      "durationSec": 1.426
     },
     {
       "id": "quick_comms_command_m_08",
@@ -433,7 +473,7 @@
       "category": "quick_comms",
       "text": "Flag is loose\u2014grab it!",
       "file": "audio/voices/quick_comms_command_m_08.mp3",
-      "durationSec": 2.097
+      "durationSec": 1.764
     },
     {
       "id": "quick_comms_heavy_m_01",
@@ -441,7 +481,7 @@
       "category": "quick_comms",
       "text": "Scrap!",
       "file": "audio/voices/quick_comms_heavy_m_01.mp3",
-      "durationSec": 0.824
+      "durationSec": 0.895
     },
     {
       "id": "quick_comms_heavy_m_02",
@@ -449,7 +489,7 @@
       "category": "quick_comms",
       "text": "I have the flag\u2014cover me!",
       "file": "audio/voices/quick_comms_heavy_m_02.mp3",
-      "durationSec": 1.772
+      "durationSec": 2.031
     },
     {
       "id": "quick_comms_heavy_m_03",
@@ -457,7 +497,7 @@
       "category": "quick_comms",
       "text": "Defend our flag!",
       "file": "audio/voices/quick_comms_heavy_m_03.mp3",
-      "durationSec": 1.365
+      "durationSec": 1.387
     },
     {
       "id": "quick_comms_heavy_m_04",
@@ -465,7 +505,7 @@
       "category": "quick_comms",
       "text": "Thanks\u2014owe you one!",
       "file": "audio/voices/quick_comms_heavy_m_04.mp3",
-      "durationSec": 1.43
+      "durationSec": 1.69
     },
     {
       "id": "quick_comms_heavy_m_05",
@@ -473,7 +513,7 @@
       "category": "quick_comms",
       "text": "Attack their base!",
       "file": "audio/voices/quick_comms_heavy_m_05.mp3",
-      "durationSec": 1.34
+      "durationSec": 1.378
     },
     {
       "id": "quick_comms_heavy_m_06",
@@ -481,7 +521,7 @@
       "category": "quick_comms",
       "text": "Need cover, coming in hot!",
       "file": "audio/voices/quick_comms_heavy_m_06.mp3",
-      "durationSec": 1.941
+      "durationSec": 2.093
     },
     {
       "id": "quick_comms_heavy_m_07",
@@ -489,7 +529,7 @@
       "category": "quick_comms",
       "text": "Repair our generator!",
       "file": "audio/voices/quick_comms_heavy_m_07.mp3",
-      "durationSec": 1.562
+      "durationSec": 1.685
     },
     {
       "id": "quick_comms_heavy_m_08",
@@ -497,7 +537,7 @@
       "category": "quick_comms",
       "text": "Flag is loose\u2014grab it!",
       "file": "audio/voices/quick_comms_heavy_m_08.mp3",
-      "durationSec": 1.629
+      "durationSec": 2.047
     },
     {
       "id": "death_scream_vanguard_f_01",
@@ -505,7 +545,7 @@
       "category": "death_scream",
       "text": "Aaaargh!",
       "file": "audio/voices/death_scream_vanguard_f_01.mp3",
-      "durationSec": 1.065
+      "durationSec": 0.609
     },
     {
       "id": "death_scream_vanguard_f_02",
@@ -513,7 +553,7 @@
       "category": "death_scream",
       "text": "Nooo\u2014aaagh!",
       "file": "audio/voices/death_scream_vanguard_f_02.mp3",
-      "durationSec": 1.486
+      "durationSec": 1.096
     },
     {
       "id": "death_scream_vanguard_f_03",
@@ -521,7 +561,7 @@
       "category": "death_scream",
       "text": "Uuuurgh! Aah!",
       "file": "audio/voices/death_scream_vanguard_f_03.mp3",
-      "durationSec": 1.486
+      "durationSec": 0.845
     },
     {
       "id": "death_scream_recon_f_01",
@@ -529,7 +569,7 @@
       "category": "death_scream",
       "text": "Aaaargh!",
       "file": "audio/voices/death_scream_recon_f_01.mp3",
-      "durationSec": 0.727
+      "durationSec": 0.592
     },
     {
       "id": "death_scream_recon_f_02",
@@ -537,7 +577,7 @@
       "category": "death_scream",
       "text": "Nooo\u2014aaagh!",
       "file": "audio/voices/death_scream_recon_f_02.mp3",
-      "durationSec": 1.261
+      "durationSec": 1.095
     },
     {
       "id": "death_scream_recon_f_03",
@@ -545,7 +585,7 @@
       "category": "death_scream",
       "text": "Uuuurgh! Aah!",
       "file": "audio/voices/death_scream_recon_f_03.mp3",
-      "durationSec": 1.235
+      "durationSec": 1.128
     },
     {
       "id": "death_scream_command_m_01",
@@ -553,7 +593,7 @@
       "category": "death_scream",
       "text": "Aaaargh!",
       "file": "audio/voices/death_scream_command_m_01.mp3",
-      "durationSec": 1.103
+      "durationSec": 0.676
     },
     {
       "id": "death_scream_command_m_02",
@@ -561,7 +601,7 @@
       "category": "death_scream",
       "text": "Nooo\u2014aaagh!",
       "file": "audio/voices/death_scream_command_m_02.mp3",
-      "durationSec": 1.381
+      "durationSec": 1.292
     },
     {
       "id": "death_scream_command_m_03",
@@ -569,7 +609,7 @@
       "category": "death_scream",
       "text": "Uuuurgh! Aah!",
       "file": "audio/voices/death_scream_command_m_03.mp3",
-      "durationSec": 1.486
+      "durationSec": 0.84
     },
     {
       "id": "death_scream_heavy_m_01",
@@ -577,7 +617,7 @@
       "category": "death_scream",
       "text": "Aaaargh!",
       "file": "audio/voices/death_scream_heavy_m_01.mp3",
-      "durationSec": 0.895
+      "durationSec": 0.686
     },
     {
       "id": "death_scream_heavy_m_02",
@@ -585,7 +625,7 @@
       "category": "death_scream",
       "text": "Nooo\u2014aaagh!",
       "file": "audio/voices/death_scream_heavy_m_02.mp3",
-      "durationSec": 1.486
+      "durationSec": 1.475
     },
     {
       "id": "death_scream_heavy_m_03",
@@ -593,7 +633,7 @@
       "category": "death_scream",
       "text": "Uuuurgh! Aah!",
       "file": "audio/voices/death_scream_heavy_m_03.mp3",
-      "durationSec": 1.486
+      "durationSec": 1.216
     }
   ]
 }
