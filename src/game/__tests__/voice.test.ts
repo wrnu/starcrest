@@ -22,13 +22,13 @@ import {
 const VOICES_DIR = path.resolve(process.cwd(), 'public', 'audio', 'voices');
 
 describe('STARCREST-051 Meaningful Low-Chatter VoiceDirector & Qwen3-TTS Contextual Pack', () => {
-  it('ships a v5 locked-speaker ICL voice & death scream manifest with all 78 MP3s present, zero spam clips, and <= 1.75 MiB budget', () => {
+  it('ships a v5 VoiceDesign neural voice & death scream manifest with all 78 MP3s present, zero spam clips, and <= 1.75 MiB budget', () => {
     const manifestPath = path.join(VOICES_DIR, 'manifest.json');
     expect(fs.existsSync(manifestPath), 'missing public/audio/voices/manifest.json').toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as VoiceManifest;
     expect(manifest.version).toBeGreaterThanOrEqual(5);
-    expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-icl-clone');
+    expect(manifest.engine).toBe('qwen3-tts-12hz-1.7b-voicedesign');
     expect(manifest.count).toBe(78);
     expect(manifest.lines.length).toBe(manifest.count);
 
