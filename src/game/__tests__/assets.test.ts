@@ -8,7 +8,7 @@ import { MeshoptDecoder } from 'meshoptimizer';
 import { read as readKtx } from 'ktx-parse';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applySharedPbrMaps, createFallbackModel, isDecorativeNoShadow } from '../assets';
-import { normalizeGeometryForMerge } from '../world';
+import { dequantizeBufferGeometry, normalizeGeometryForMerge } from '../world';
 
 const MODELS_DIR = path.resolve(process.cwd(), 'public', 'models');
 
@@ -1057,5 +1057,123 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
     const turretFb = createFallbackModel('deployable_turret');
     expect(turretFb.getObjectByName('DeployTurretBase')).toBeDefined();
     expect(turretFb.getObjectByName('DeployTurretHead')).toBeDefined();
+  });
+
+  it('enforces v19.5 Meshy-7 environment rock/pine GLBs, shared KTX2 caps, canopy clearance & quantized rock dequantization (STARCREST-157)', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    const TEX_DIR = path.resolve(process.cwd(), 'public', 'textures');
+    const rockTexBytes = ['rock_shared_albedo.ktx2', 'rock_shared_normal.ktx2', 'rock_shared_orm.ktx2']
+      .reduce((acc, f) => acc + fs.statSync(path.join(TEX_DIR, f)).size, 0);
+    expect(rockTexBytes, 'rock_shared_*.ktx2 combined <= 1.45 MiB').toBeLessThanOrEqual(Math.round(1.45 * 1024 * 1024));
+
+    const barkTexBytes = ['pine_bark_albedo.ktx2', 'pine_bark_normal.ktx2', 'pine_bark_orm.ktx2']
+      .reduce((acc, f) => acc + fs.statSync(path.join(TEX_DIR, f)).size, 0);
+    expect(barkTexBytes, 'pine_bark_*.ktx2 combined <= 580 KB').toBeLessThanOrEqual(580 * 1024);
+
+    // 1. 3 Meshy-7 environment rocks (1 prim each, AlpineRockShared, TEXCOORD_0, 0 embedded images)
+    const rockContracts: Array<[string, number, number, number]> = [
+      ['alpine_rock_0.glb', 90 * 1024, 1400, 2400],
+      ['alpine_rock_1.glb', 90 * 1024, 1400, 2400],
+      ['alpine_rock_2.glb', 90 * 1024, 1200, 2200],
+    ];
+    for (const [file, maxBytes, minTris, maxTris] of rockContracts) {
+      const fullPath = path.join(MODELS_DIR, file);
+      expect(fs.statSync(fullPath).size, `${file} byte cap`).toBeLessThanOrEqual(maxBytes);
+      const doc = await io.read(fullPath);
+      expect(doc.getRoot().listTextures().length, `${file} must embed 0 textures`).toBe(0);
+      let prims = 0;
+      let tris = 0;
+      for (const mesh of doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          prims++;
+          expect(prim.getMaterial()?.getName(), `${file} material`).toBe('AlpineRockShared');
+          expect(prim.getAttribute('TEXCOORD_0'), `${file} TEXCOORD_0`).not.toBeNull();
+          const idx = prim.getIndices();
+          const pos = prim.getAttribute('POSITION');
+          tris += idx ? Math.floor(idx.getCount() / 3) : Math.floor((pos?.getCount() ?? 0) / 3);
+        }
+      }
+      expect(prims, `${file} single primitive for BatchedMesh`).toBe(1);
+      expect(tris, `${file} tris min`).toBeGreaterThanOrEqual(minTris);
+      expect(tris, `${file} tris max`).toBeLessThanOrEqual(maxTris);
+    }
+
+    // 2. Alpine pine LOD0 & LOD1 (2 prims: PineBark + PineFoliage MASK, 0 embedded images, PineCanopy minY >= 2.15m)
+    const pineContracts: Array<[string, number, number, number]> = [
+      ['alpine_pine.glb', 85 * 1024, 1000, 1700],
+      ['alpine_pine_lod1.glb', 35 * 1024, 260, 460],
+    ];
+    for (const [file, maxBytes, minTris, maxTris] of pineContracts) {
+      const fullPath = path.join(MODELS_DIR, file);
+      expect(fs.statSync(fullPath).size, `${file} byte cap`).toBeLessThanOrEqual(maxBytes);
+      const doc = await io.read(fullPath);
+      expect(doc.getRoot().listTextures().length, `${file} must embed 0 textures`).toBe(0);
+
+      let prims = 0;
+      let tris = 0;
+      const matNames = new Set<string>();
+      let canopyMinY = Infinity;
+      for (const node of doc.getRoot().listNodes()) {
+        const mesh = node.getMesh();
+        if (!mesh) continue;
+        const m4 = node.getWorldMatrix();
+        for (const prim of mesh.listPrimitives()) {
+          prims++;
+          const mat = prim.getMaterial();
+          const mName = mat?.getName() ?? '';
+          matNames.add(mName);
+          expect(prim.getAttribute('TEXCOORD_0'), `${file} ${mName} TEXCOORD_0`).not.toBeNull();
+          if (mName === 'PineFoliage') {
+            expect(mat?.getAlphaMode()).toBe('MASK');
+            expect(mat?.getAlphaCutoff() ?? 0).toBeGreaterThan(0);
+          }
+          const idx = prim.getIndices();
+          const pos = prim.getAttribute('POSITION');
+          tris += idx ? Math.floor(idx.getCount() / 3) : Math.floor((pos?.getCount() ?? 0) / 3);
+          if (node.getName() === 'PineCanopy' && pos) {
+            const v = [0, 0, 0];
+            for (let i = 0; i < pos.getCount(); i++) {
+              pos.getElement(i, v);
+              const wy = m4[1] * v[0] + m4[5] * v[1] + m4[9] * v[2] + m4[13];
+              if (wy < canopyMinY) canopyMinY = wy;
+            }
+          }
+        }
+      }
+      expect(prims, `${file} 2 primitives`).toBe(2);
+      expect(matNames.has('PineBark')).toBe(true);
+      expect(matNames.has('PineFoliage')).toBe(true);
+      expect(tris, `${file} tris min`).toBeGreaterThanOrEqual(minTris);
+      expect(tris, `${file} tris max`).toBeLessThanOrEqual(maxTris);
+      expect(canopyMinY, `${file} PineCanopy under-canopy walk clearance >= 2.15m`).toBeGreaterThanOrEqual(2.15);
+    }
+
+    // 3. Regression check: dequantizeBufferGeometry converts KHR_mesh_quantization Int16 attributes cleanly to Float32Array
+    const quantGeo = new THREE.BufferGeometry();
+    const qPos = new Int16Array([0, 0, 0, 16384, 0, 0, 0, 32767, 0]);
+    const qNorm = new Int8Array([0, 0, 127, 0, 0, 127, 0, 0, 127]);
+    const qUv = new Uint16Array([0, 0, 32768, 0, 0, 65535]);
+    quantGeo.setAttribute('position', new THREE.BufferAttribute(qPos, 3, true));
+    quantGeo.setAttribute('normal', new THREE.BufferAttribute(qNorm, 3, true));
+    quantGeo.setAttribute('uv', new THREE.BufferAttribute(qUv, 2, true));
+    quantGeo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+
+    const deq = dequantizeBufferGeometry(quantGeo);
+    const scaleMat = new THREE.Matrix4().makeScale(4.0, 5.0, 4.0);
+    deq.applyMatrix4(scaleMat);
+    deq.computeBoundingBox();
+    expect(deq.attributes.position.array).toBeInstanceOf(Float32Array);
+    expect(deq.attributes.position.normalized).toBe(false);
+    expect(deq.attributes.normal.array).toBeInstanceOf(Float32Array);
+    expect(deq.attributes.uv.array).toBeInstanceOf(Float32Array);
+    expect(deq.index?.array).toBeInstanceOf(Uint32Array);
+    expect(deq.boundingBox!.max.x).toBeCloseTo(2.0, 2);
+    expect(deq.boundingBox!.max.y).toBeCloseTo(5.0, 2);
+    quantGeo.dispose();
+    deq.dispose();
   });
 });

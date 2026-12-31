@@ -846,6 +846,20 @@ export class GameEngine {
         this.setSpectatorMode(enabled, camMode);
         return { spectating: this.localSpectating, camMode: this.spectatorCamMode, targetId: this.spectatorTargetId };
       },
+      setFreeCam: (x: number, y: number, z: number, targetX?: number, targetY?: number, targetZ?: number) => {
+        this.setSpectatorMode(true, 'freecam');
+        this.freeCamPos.x = x;
+        this.freeCamPos.y = y;
+        this.freeCamPos.z = z;
+        if (targetX !== undefined && targetY !== undefined && targetZ !== undefined) {
+          const dx = targetX - x;
+          const dy = targetY - y;
+          const dz = targetZ - z;
+          this.freeCamYaw = Math.atan2(-dx, -dz);
+          this.freeCamPitch = Math.atan2(dy, Math.hypot(dx, dz));
+        }
+        return { pos: { ...this.freeCamPos }, yaw: this.freeCamYaw, pitch: this.freeCamPitch };
+      },
       getModeState: () => ({
         settings: this.getMatchSettings(),
         mapId: this.activeMap.id,

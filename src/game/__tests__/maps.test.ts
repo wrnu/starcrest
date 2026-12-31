@@ -146,17 +146,40 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     const padHit = sampleSupportSurface(0, 26.1, 0, col, 'crimson_talon', undefined, sky);
     expect(padHit.y).toBeCloseTo(26.24, 2);
 
-    // 2. North & South ski ramps smoothly ascend toward the deck (y=26)
-    const rampMidN = sampleSupportSurface(0, 20, -74, col, 'crimson_talon', undefined, sky);
-    const rampTopN = sampleSupportSurface(0, 26.2, -57, col, 'crimson_talon', undefined, sky);
-    const rampMidS = sampleSupportSurface(0, 20, 74, col, 'crimson_talon', undefined, sky);
-    expect(rampTopN.y).toBeGreaterThan(rampMidN.y);
-    expect(rampTopN.y).toBeCloseTo(25.6, 0);
-    expect(rampMidS.y).toBeCloseTo(rampMidN.y, 1);
+    // 2. Rim-to-rim flush North & South cliff abutments (z=+-76 support y=26.0, z=+-86 mesa road flush within +-0.25m)
+    const abutN = sampleSupportSurface(0, 26.2, -76, col, 'crimson_talon', undefined, sky);
+    const abutS = sampleSupportSurface(0, 26.2, 76, col, 'crimson_talon', undefined, sky);
+    expect(abutN.y).toBeCloseTo(26.0, 2);
+    expect(abutS.y).toBeCloseTo(26.0, 2);
+    expect(Math.abs(sky.getHeight(0, -86) - 26.0)).toBeLessThanOrEqual(0.25);
+    expect(Math.abs(sky.getHeight(0, 86) - 26.0)).toBeLessThanOrEqual(0.25);
+    const abutBoxes = col.boxes.filter((b) => b.id === 'skybridge_abutment_n' || b.id === 'skybridge_abutment_s');
+    expect(abutBoxes.length).toBe(2);
 
-    // 3. Underpass floor is well below deck ceiling (y=24.4) with clear central corridor
+    // 2b. True sheer East-West canyon walls (|x| in [45, 110]: floor <= 4m, rim >= 27m, mid-wall normal.y <= 0.68)
+    for (const x of [-110, -80, -50, 50, 80, 110]) {
+      expect(sky.getHeight(x, 0), `canyon floor at x=${x}`).toBeLessThanOrEqual(4.0);
+      expect(sky.getHeight(x, -76), `north rim at x=${x}`).toBeGreaterThanOrEqual(27.0);
+      expect(sky.getHeight(x, 76), `south rim at x=${x}`).toBeGreaterThanOrEqual(27.0);
+      let minWallNy = 1.0;
+      for (let z = 48; z <= 68; z += 1) {
+        minWallNy = Math.min(minWallNy, sky.getNormal(x, z).y, sky.getNormal(x, -z).y);
+      }
+      expect(minWallNy, `sheer cliff slope at x=${x}`).toBeLessThanOrEqual(0.68);
+      expect(minWallNy, `cliff normal remains finite & > 0.25 at x=${x}`).toBeGreaterThan(0.25);
+    }
+
+    // 2c. Carved flank ski chutes (|x| = 245..258) descend smoothly into West/East Gorge (normal.y >= 0.85, floor <= 6m)
+    for (const x of [-258, -245, 245, 258]) {
+      expect(sky.getHeight(x, 0)).toBeLessThanOrEqual(6.0);
+      for (let z = -150; z <= 150; z += 10) {
+        expect(sky.getNormal(x, z).y, `flank chute skiability at (${x},${z})`).toBeGreaterThanOrEqual(0.85);
+      }
+    }
+
+    // 3. Underpass floor is flat y=2.0m well below deck ceiling (y=24.4) with clear central corridor
     const underFloor = sky.getHeight(0, 0);
-    expect(underFloor).toBeLessThan(14);
+    expect(underFloor).toBeCloseTo(2.0, 2);
     const underHit = sampleSupportSurface(0, underFloor + 0.5, 0, col, 'crimson_talon', undefined, sky);
     expect(underHit.y).toBeCloseTo(underFloor, 1);
 

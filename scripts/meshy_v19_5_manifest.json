@@ -1,0 +1,61 @@
+{
+  "version": "19.5",
+  "category": "environment",
+  "milestone": "v19.5 environment-skybridge",
+  "meshyOptions": {
+    "aiModel": "latest",
+    "textureModel": "meshy-7",
+    "shouldTexture": true,
+    "enablePbr": true,
+    "removeLighting": true,
+    "shouldRemesh": true,
+    "topology": "triangle",
+    "textureResolution": "2k",
+    "targetFormats": [
+      "glb"
+    ]
+  },
+  "sharedSuffix": ", game-ready watertight solid natural environment asset, crisp weathered surface detail, matte PBR materials, no snow, no moss, no text, no logos",
+  "assets": [
+    {
+      "key": "alpine_rock_0",
+      "assetKey": "alpine_rock_0",
+      "category": "environment",
+      "name": "Tall Stratified Granite Cliff Monolith Spire",
+      "meshyOptions": {
+        "targetPolycount": 4500
+      },
+      "prompt": "Tall stratified granite cliff monolith spire rock formation, dramatic vertical angular fractured stone pillar with crisp horizontal sedimentary strata ledges, chiseled columnar cleavage planes, deep weathering crevices, and wide planted solid base footprint, neutral mid-light weathered pale grey granite stone, matte rough rock surface, no green moss, no red or orange paint, no vegetation"
+    },
+    {
+      "key": "alpine_rock_1",
+      "assetKey": "alpine_rock_1",
+      "category": "environment",
+      "name": "Stepped Flat-Topped Canyon Mesa Crag",
+      "meshyOptions": {
+        "targetPolycount": 4500
+      },
+      "prompt": "Stepped flat-topped canyon mesa crag and cliff shelf rock outcrop, broad terraced layered geological rock bluff with overhanging angular sedimentary strata slabs, chipped diagonal fault cracks, and solid wide planted base, neutral mid-light weathered pale grey granite limestone, matte rough stone surface, no green moss, no red or orange paint, no vegetation"
+    },
+    {
+      "key": "alpine_rock_2",
+      "assetKey": "alpine_rock_2",
+      "category": "environment",
+      "name": "Fractured Alpine Boulder Cluster",
+      "meshyOptions": {
+        "targetPolycount": 4000
+      },
+      "prompt": "Fractured alpine boulder cluster and split scree crag, jagged multi-faceted angular granite outcrop boulder with sharp cleaved fracture edges, recessed fault seams, and natural nested angular boulder skirt around a solid planted base, neutral mid-light weathered pale grey granite rock, matte rough stone surface, no green moss, no red or orange paint, no vegetation"
+    },
+    {
+      "key": "pine_trunk",
+      "assetKey": "pine_trunk",
+      "category": "environment",
+      "name": "Gnarled Alpine Conifer Spruce Trunk Only",
+      "meshyOptions": {
+        "targetPolycount": 4500
+      },
+      "prompt": "Gnarled alpine mountain conifer spruce tree trunk standing upright, tall tapered wind-sculpted timber trunk with organically flared buttress roots gripping the ground at the base, deeply furrowed dark grey-brown scaly conifer bark ridges, subtle natural organic bend, and short broken lower deadwood branch stubs, trunk only, no pine needles, no foliage, no leaves, no branches with greenery"
+    }
+  ]
+}

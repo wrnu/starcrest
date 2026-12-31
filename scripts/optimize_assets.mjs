@@ -140,7 +140,7 @@ async function encodeImageToKtx2(srcPath, dstPath, { size = 1024, linear = false
   fs.writeFileSync(dstPath, ktxBytes);
 }
 
-async function buildSharedEnvironmentKtx2() {
+async function buildSharedEnvironmentKtx2(atlasFilter = null) {
   const findMap = (dir, base) => {
     for (const ext of ['png', 'jpg', 'jpeg']) {
       const p = path.join(dir, `${base}.${ext}`);
@@ -163,17 +163,17 @@ async function buildSharedEnvironmentKtx2() {
     { src: path.join(RAW_DIR, 'trim', 'trim_normal.png'), dst: path.join(TEX_DIR, 'base_trim_normal.ktx2'), size: 1024, linear: true, rdo: 4.8, isNormal: true },
     { src: path.join(RAW_DIR, 'trim', 'trim_orm.png'),    dst: path.join(TEX_DIR, 'base_trim_orm.ktx2'),    size: 1024, linear: true, rdo: 7.5 },
     // Shared Sculpted Granite Rock Atlas (1024x1024)
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false, qlevel: 240 },
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 1.9, isNormal: true },
-    { src: path.join(RAW_DIR, 'rock', 'rock_shared_orm.png'),    dst: path.join(TEX_DIR, 'rock_shared_orm.ktx2'),    size: 1024, linear: true, rdo: 2.2 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_albedo.png'), dst: path.join(TEX_DIR, 'rock_shared_albedo.ktx2'), size: 1024, linear: false, qlevel: 225 },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_normal.png'), dst: path.join(TEX_DIR, 'rock_shared_normal.ktx2'), size: 1024, linear: true, rdo: 5.8, isNormal: true },
+    { src: path.join(RAW_DIR, 'rock', 'rock_shared_orm.png'),    dst: path.join(TEX_DIR, 'rock_shared_orm.ktx2'),    size: 512,  linear: true, rdo: 3.6 },
     // Pine Bough Alpha Card Atlas (1024x1024 RGBA)
     { src: path.join(RAW_DIR, 'foliage', 'pine_bough_albedo.png'), dst: path.join(TEX_DIR, 'pine_bough_albedo.ktx2'), size: 1024, linear: false, keepAlpha: true, qlevel: 240 },
     { src: path.join(RAW_DIR, 'foliage', 'pine_bough_normal.png'), dst: path.join(TEX_DIR, 'pine_bough_normal.ktx2'), size: 1024, linear: true, rdo: 2.6, isNormal: true },
     { src: path.join(RAW_DIR, 'foliage', 'pine_bough_orm.png'),    dst: path.join(TEX_DIR, 'pine_bough_orm.ktx2'),    size: 1024, linear: true, rdo: 2.8 },
-    // Pine Bark CC0 (512x512 — reclaims ~1.7 MiB!)
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'Diffuse'), dst: path.join(TEX_DIR, 'pine_bark_albedo.ktx2'), size: 512, linear: false, qlevel: 225 },
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 512, linear: true, rdo: 3.4, isNormal: true },
-    { src: findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'arm'),     dst: path.join(TEX_DIR, 'pine_bark_orm.ktx2'),    size: 512, linear: true, rdo: 3.8 },
+    // Pine Bark (512x512 — prefers Meshy-7 baked foliage/pine_bark_*.png, falls back to CC0)
+    { src: findMap(path.join(RAW_DIR, 'foliage'), 'pine_bark_albedo') || findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'Diffuse'), dst: path.join(TEX_DIR, 'pine_bark_albedo.ktx2'), size: 512, linear: false, qlevel: 225 },
+    { src: findMap(path.join(RAW_DIR, 'foliage'), 'pine_bark_normal') || findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'nor_gl'),  dst: path.join(TEX_DIR, 'pine_bark_normal.ktx2'), size: 512, linear: true, rdo: 3.4, isNormal: true },
+    { src: findMap(path.join(RAW_DIR, 'foliage'), 'pine_bark_orm')    || findMap(path.join(RAW_DIR, 'cc0', 'pine_bark'), 'arm'),     dst: path.join(TEX_DIR, 'pine_bark_orm.ktx2'),    size: 512, linear: true, rdo: 3.8 },
     // Shared Mechanical Weathered Steel / Painted Armor Detail (512x512 seamless)
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_albedo.png'), dst: path.join(TEX_DIR, 'mech_steel_albedo.ktx2'), size: 512, linear: false, qlevel: 235 },
     { src: path.join(RAW_DIR, 'hero_bakes', 'submesh_pbr', 'sub_titanium_normal.png'), dst: path.join(TEX_DIR, 'mech_steel_normal.ktx2'), size: 512, linear: true, rdo: 2.6, isNormal: true },
@@ -190,6 +190,10 @@ async function buildSharedEnvironmentKtx2() {
 
   console.log(`=== Encoding Shared Environment PBR KTX2 Atlases -> public/textures/ (${HAS_TOKTX ? 'toktx' : 'ktx2-encoder'}) ===`);
   for (const job of jobs) {
+    if (atlasFilter) {
+      const base = path.basename(job.dst);
+      if (!atlasFilter.some((prefix) => base.startsWith(prefix))) continue;
+    }
     if (!job.src || !fs.existsSync(job.src)) continue;
     await encodeImageToKtx2(job.src, job.dst, job);
     const kb = (fs.statSync(job.dst).size / 1024).toFixed(1);
@@ -385,8 +389,11 @@ async function main() {
   await MeshoptSimplifier.ready;
 
   const skipAtlases = process.argv.includes('--skip-atlases');
+  const atlasIdx = process.argv.indexOf('--atlases');
+  const atlasRaw = atlasIdx >= 0 ? process.argv[atlasIdx + 1] : null;
+  const atlasFilter = atlasRaw ? atlasRaw.split(',').map((x) => x.trim()).filter(Boolean) : null;
   if (!skipAtlases) {
-    await buildSharedEnvironmentKtx2();
+    await buildSharedEnvironmentKtx2(atlasFilter);
   }
 
   const io = new NodeIO()

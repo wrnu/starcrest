@@ -428,28 +428,33 @@ export function routeNavigationTarget(
     };
   }
 
-  // Both outside: Skybridge elevated deck ramp routing
+  // Both outside: Skybridge rim-to-rim elevated deck routing
   if (
     map.hasSkybridge &&
     rawDest.y >= 22.0 &&
     Math.abs(rawDest.x) < 10.0 &&
-    Math.abs(rawDest.z) < 56.0 &&
-    bot.pos.y < 20.0 &&
-    Math.abs(bot.pos.z) < 96.0
+    Math.abs(rawDest.z) < 66.0
   ) {
-    const zRampSign = bot.pos.z >= 0 ? 1 : -1;
-    if (Math.abs(bot.pos.z) < 88.0 || Math.abs(bot.pos.x) > 6.5) {
+    const zSide = bot.pos.z >= 0 ? 1 : -1;
+    // Canyon floor / mid-chute bot: climb out via nearest carved flank ascent chute until on the high rim (y >= 20m)
+    if (bot.pos.y < 20.0) {
+      const xSide = bot.pos.x >= 0 ? 1 : -1;
+      const chuteX = xSide * 225;
+      const chuteZ = zSide * 115;
       return {
-        wp: { x: 0, y: 2.0, z: zRampSign * 96.0 },
+        wp: { x: chuteX, y: map.getHeight(chuteX, chuteZ), z: chuteZ },
         inside: false,
         insideBunker: false,
       };
     }
-    return {
-      wp: { x: 0, y: 26.0, z: zRampSign * 56.0 },
-      inside: false,
-      insideBunker: false,
-    };
+    // Rim bot outside bridge approach corridor: align onto rim abutment entry before crossing deck
+    if (bot.pos.y >= 20.0 && Math.abs(bot.pos.z) >= 66.0 && Math.abs(bot.pos.x) > 8.5) {
+      return {
+        wp: { x: 0, y: 26.0, z: zSide * 86.0 },
+        inside: false,
+        insideBunker: false,
+      };
+    }
   }
 
   return { wp: rawDest, inside: true, insideBunker: false };

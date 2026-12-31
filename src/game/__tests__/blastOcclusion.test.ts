@@ -250,13 +250,32 @@ describe('STARCREST-091 Universal Explosion & Splash Wall Occlusion', () => {
     expect(insideEnemy.health).toBe(insideEnemy.maxHealth);
     expect(insideEnemy.vel).toEqual({ x: 0, y: 0, z: 0 });
 
-    // Verify helper also blocks blasts across terrain ridges & Skybridge ramps
+    // Verify helper blocks blasts across Skybridge deck, solid rim abutments & sheer canyon cliff walls
     const sky = MAPS.skybridge_canyon;
     const skyCol = sky.createColliders();
+    // Solid Skybridge deck blocks blasts between underpass and roadway
     expect(
       hasLineOfSightSegment(
-        { x: 0, y: 8, z: -74 }, // below north ramp
-        { x: 0, y: 20, z: -74 }, // above north ramp
+        { x: 0, y: 18, z: 16 },
+        { x: 0, y: 28, z: 16 },
+        skyCol,
+        sky
+      )
+    ).toBe(false);
+    // Solid North rim abutment blocks blasts through cliff anchor block
+    expect(
+      hasLineOfSightSegment(
+        { x: 0, y: 12, z: -60 },
+        { x: 0, y: 12, z: -90 },
+        skyCol,
+        sky
+      )
+    ).toBe(false);
+    // Sheer ~28m canyon cliff wall blocks blasts between canyon floor and behind the rim
+    expect(
+      hasLineOfSightSegment(
+        { x: 75, y: 5, z: 36 },
+        { x: 75, y: 18, z: 82 },
         skyCol,
         sky
       )

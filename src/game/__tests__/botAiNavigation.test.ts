@@ -149,13 +149,32 @@ describe('STARCREST-092 Smart Bot AI Wall/LOS Awareness & Bidirectional Pathfind
     expect(rearRoute.wp.x).toBeCloseTo(0, 1);
     expect(rearRoute.wp.z).toBeCloseTo(-460 - 45.5, 1);
 
-    // Skybridge Canyon: bot under bridge heading to elevated Skybridge deck (0, 26, 0) routes to ramp foot
+    // Skybridge Canyon: floor bot in canyon chasm heading to elevated Skybridge deck (0, 26, 0) routes to flank ascent chute
     const sky = MAPS.skybridge_canyon;
     const skyBot = createSingleBot('crimson_talon', 0, undefined, 0, sky);
     skyBot.pos = { x: 18, y: 2.0, z: 25 };
     const skyRoute = routeNavigationTarget(skyBot, sky.midfieldStation, 'crimson_talon', sky);
     expect(Math.abs(skyRoute.wp.z)).toBeGreaterThanOrEqual(90);
-    expect(skyRoute.wp.x).toBeCloseTo(0, 1);
+    expect(Math.abs(skyRoute.wp.x)).toBeGreaterThanOrEqual(120);
+
+    // Skybridge Canyon: mid-chute bot (|z| >= 66, still y < 20m) keeps climbing to rim exit instead of snapping into cliff wall
+    skyBot.pos = { x: 225, y: 10.2, z: 85 };
+    const midChuteRoute = routeNavigationTarget(skyBot, sky.midfieldStation, 'crimson_talon', sky);
+    expect(Math.abs(midChuteRoute.wp.z)).toBeGreaterThanOrEqual(90);
+    expect(Math.abs(midChuteRoute.wp.x)).toBeGreaterThanOrEqual(120);
+
+    // Skybridge Canyon: high-rim bot outside bridge approach corridor routes cleanly onto rim abutment (0, 26, +-86)
+    skyBot.pos = { x: 45, y: 29.0, z: 95 };
+    const rimRouteS = routeNavigationTarget(skyBot, sky.midfieldStation, 'crimson_talon', sky);
+    expect(rimRouteS.wp.x).toBeCloseTo(0, 1);
+    expect(rimRouteS.wp.y).toBeCloseTo(26.0, 1);
+    expect(rimRouteS.wp.z).toBeCloseTo(86.0, 1);
+
+    skyBot.pos = { x: -45, y: 29.0, z: -95 };
+    const rimRouteN = routeNavigationTarget(skyBot, sky.midfieldStation, 'crimson_talon', sky);
+    expect(rimRouteN.wp.x).toBeCloseTo(0, 1);
+    expect(rimRouteN.wp.y).toBeCloseTo(26.0, 1);
+    expect(rimRouteN.wp.z).toBeCloseTo(-86.0, 1);
   });
 
   it('provides distinct map-specific capper routes across all 3 maps', () => {

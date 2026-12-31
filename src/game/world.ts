@@ -305,6 +305,102 @@ export function normalizeGeometryForMerge(
   return clean;
 }
 
+/**
+ * Converts a (possibly KHR_mesh_quantization normalized Int16/Int8/Uint16) BufferGeometry
+ * into an indexed Float32Array geometry with uniform attribute layout (position, normal, uv)
+ * BEFORE applying transforms or feeding into THREE.BatchedMesh.
+ */
+export function dequantizeBufferGeometry(
+  sourceGeo: THREE.BufferGeometry
+): THREE.BufferGeometry {
+  const posAttr = sourceGeo.getAttribute('position');
+  if (!posAttr) {
+    return sourceGeo.clone();
+  }
+
+  const toF32 = (
+    attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+    itemSize: number
+  ): THREE.BufferAttribute => {
+    const out = new Float32Array(attr.count * itemSize);
+    for (let i = 0; i < attr.count; i++) {
+      out[i * itemSize] = attr.getX(i);
+      if (itemSize >= 2) out[i * itemSize + 1] = attr.getY(i);
+      if (itemSize >= 3) out[i * itemSize + 2] = attr.getZ(i);
+    }
+    return new THREE.BufferAttribute(out, itemSize);
+  };
+
+  const clean = new THREE.BufferGeometry();
+  clean.setAttribute('position', toF32(posAttr, 3));
+
+  const normAttr = sourceGeo.getAttribute('normal');
+  if (normAttr) {
+    clean.setAttribute('normal', toF32(normAttr, 3));
+  }
+
+  const uvAttr = sourceGeo.getAttribute('uv');
+  if (uvAttr) {
+    clean.setAttribute('uv', toF32(uvAttr, 2));
+  } else {
+    clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+  }
+
+  // Uniform Uint32Array index buffer across variants so BatchedMesh accepts all rock variants cleanly
+  if (sourceGeo.index) {
+    const srcIdx = sourceGeo.index;
+    const idxOut = new Uint32Array(srcIdx.count);
+    for (let i = 0; i < srcIdx.count; i++) {
+      idxOut[i] = srcIdx.getX(i);
+    }
+    clean.setIndex(new THREE.BufferAttribute(idxOut, 1));
+  } else {
+    const idxOut = new Uint32Array(posAttr.count);
+    for (let i = 0; i < posAttr.count; i++) {
+      idxOut[i] = i;
+    }
+    clean.setIndex(new THREE.BufferAttribute(idxOut, 1));
+  }
+
+  if (!normAttr) {
+    clean.computeVertexNormals();
+  }
+  clean.computeBoundingBox();
+  clean.computeBoundingSphere();
+  return clean;
+}
+
+/**
+ * Projects seamless world-space planar box UVs (in meters / tileMeters) onto a non-indexed
+ * BufferGeometry using each triangle's dominant normal axis, eliminating box-UV stretching.
+ */
+export function applyWorldBoxUVs(geo: THREE.BufferGeometry, tileMeters: number): void {
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  if (!pos || !norm) return;
+  const invTile = 1.0 / Math.max(1e-3, tileMeters);
+  const uvArr = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const anx = Math.abs(norm.getX(i));
+    const any = Math.abs(norm.getY(i));
+    const anz = Math.abs(norm.getZ(i));
+    if (any >= anx && any >= anz) {
+      uvArr[i * 2] = x * invTile;
+      uvArr[i * 2 + 1] = z * invTile;
+    } else if (anx >= anz) {
+      uvArr[i * 2] = z * invTile;
+      uvArr[i * 2 + 1] = y * invTile;
+    } else {
+      uvArr[i * 2] = x * invTile;
+      uvArr[i * 2 + 1] = y * invTile;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+}
+
 interface VehicleVisual {
   id: number;
   kind: VehicleKind;
@@ -476,6 +572,7 @@ export class GameWorld {
   };
   private baseTrimMaterialRef: THREE.Material | null = null;
   private baseConcreteMaterialRef: THREE.Material | null = null;
+  private baseDeckMaterialRef: THREE.Material | null = null;
   private cpPylonInst: THREE.InstancedMesh | null = null;
   private cpRingInst: THREE.InstancedMesh | null = null;
   private skiGateInst: THREE.InstancedMesh | null = null;
@@ -1124,6 +1221,7 @@ export class GameWorld {
 
   private buildSkybridgeStructure(): void {
     const concreteGeos: THREE.BufferGeometry[] = [];
+    const deckGeos: THREE.BufferGeometry[] = [];
     const steelGeos: THREE.BufferGeometry[] = [];
     const glowGeos: THREE.BufferGeometry[] = [];
 
@@ -1162,88 +1260,19 @@ export class GameWorld {
       if (clean) list.push(clean);
     };
 
-    // 1. Exact gameplay deck slab (16m x 1.6m x 112m, y = 24.4..26.0)
-    pushBox(concreteGeos, -8.0, 8.0, 24.4, 26.0, -56.0, 56.0);
-    // 2. 8 paired support piers leaving exact 10m central underpass + battered cliff-anchor footings & tie-beams
-    for (const pz of [-44, -18, 18, 44]) {
-      for (const sx of [-1, 1]) {
-        const px0 = sx < 0 ? -7.6 : 5.0;
-        const px1 = sx < 0 ? -5.0 : 7.6;
-        pushBox(concreteGeos, px0, px1, 0.0, 24.4, pz - 1.5, pz + 1.5);
-        // Flared outer battered concrete footing plinth (flares outward only so |x| < 5.0 underpass stays 100% open!)
-        pushBox(concreteGeos, sx < 0 ? -8.6 : 5.0, sx < 0 ? -5.0 : 8.6, 0.0, 4.2, pz - 2.2, pz + 2.2);
-        // Capital bracket supporting deck overhang
-        pushBox(steelGeos, sx < 0 ? -8.3 : 4.8, sx < 0 ? -4.8 : 8.3, 22.8, 24.4, pz - 2.0, pz + 2.0);
-      }
-      // Upper overhead under-deck cross-tie beam well above ground ski traffic (y = 22.2..23.6)
-      pushBox(steelGeos, -5.0, 5.0, 22.4, 23.8, pz - 0.9, pz + 0.9);
-    }
-
-    // 3. Outer beveled parapet rails with central drop-off opening [-10, 10]
-    for (const [z0, z1] of [[-56.0, -10.0], [10.0, 56.0]] as const) {
-      pushBox(concreteGeos, -8.0, -7.35, 26.0, 27.1, z0, z1);
-      pushBox(concreteGeos, 7.35, 8.0, 26.0, 27.1, z0, z1);
-      // Recessed glowing deck edge strip along parapets
-      pushBox(glowGeos, -7.32, -7.24, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
-      pushBox(glowGeos, 7.24, 7.32, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
-    }
-
-    // 4. Deep triangulated diagonal steel under-deck truss girders along outer deck edges (x = +/-7.2)
-    for (const sx of [-1, 1]) {
-      const tx = sx * 7.25;
-      pushBox(steelGeos, tx - 0.35, tx + 0.35, 21.8, 22.45, -54.0, 54.0);
-      for (let z = -54; z < 54; z += 9) {
-        const zNext = z + 9;
-        const pA = new THREE.Vector3(tx, 24.3, z);
-        const pB = new THREE.Vector3(tx, 22.1, (z + zNext) * 0.5);
-        const pC = new THREE.Vector3(tx, 24.3, zNext);
-        pushStrut(steelGeos, pA, pB, 0.36, 0.36);
-        pushStrut(steelGeos, pB, pC, 0.36, 0.36);
-      }
-    }
-
-    // 5. Twin sweeping overhead steel suspension arches (y = 26..39m, completely clear above deck!) + tension hangers
-    const archSteps = 14;
-    for (let i = 0; i < archSteps; i++) {
-      const t0 = i / archSteps;
-      const t1 = (i + 1) / archSteps;
-      const z0 = -54.0 + t0 * 108.0;
-      const z1 = -54.0 + t1 * 108.0;
-      const y0 = 26.4 + Math.sin(t0 * Math.PI) * 13.4;
-      const y1 = 26.4 + Math.sin(t1 * Math.PI) * 13.4;
-      for (const sx of [-1, 1]) {
-        const ax = sx * 7.82;
-        pushStrut(steelGeos, new THREE.Vector3(ax, y0, z0), new THREE.Vector3(ax, y1, z1), 0.72, 0.88);
-        // Vertical tension hanger rods strictly outside parapet rail line (|x| = 7.82)
-        if (i > 0 && i < archSteps && Math.abs(z0) > 10.5) {
-          pushBox(steelGeos, ax - 0.14, ax + 0.14, 26.9, y0, z0 - 0.14, z0 + 0.14);
-        }
-      }
-      // Overhead lateral arch wind-bracing struts (strictly at y >= 34m!)
-      if (y0 > 34.0 && i % 2 === 0) {
-        pushBox(steelGeos, -7.8, 7.8, y0 - 0.32, y0 + 0.32, z0 - 0.32, z0 + 0.32);
-      }
-    }
-    // Twilight aviation warning beacons at twin arch apexes (y = 40.3m)
-    for (const sx of [-1, 1]) {
-      pushBox(glowGeos, sx * 7.82 - 0.42, sx * 7.82 + 0.42, 39.9, 40.6, -0.45, 0.45);
-    }
-
-    // Center illuminated ski-lane guide chevrons flush on deck (z = -50..50)
-    for (let z = -48; z <= 48; z += 8) {
-      pushBox(glowGeos, -0.22, 0.22, 26.01, 26.05, z - 1.6, z + 1.6);
-    }
-
-    // 6. North & South angled ski ramps (exact colliders z = -92..-56 and z = 56..92, y = 2..26) + ramp side curbs
-    const buildRampPrism = (zLo: number, zHi: number, yLo: number, yHi: number): void => {
-      const w = 14.4;
+    // 1. Suspended Main Deck Roadway (BaseDeck @ 3.5m tile, top flush y = 26.0 across z = -86..86 + beveled aprons)
+    pushBox(deckGeos, -8.0, 8.0, 25.6, 26.0, -66.0, 66.0);
+    pushBox(deckGeos, -8.0, 8.0, 25.6, 26.0, -86.0, -66.0);
+    pushBox(deckGeos, -8.0, 8.0, 25.6, 26.0, 66.0, 86.0);
+    // Beveled rim transition aprons (z = -92..-86 & 86..92, 0.15m flush taper onto y = 26.0 mesa road)
+    const buildApron = (zLo: number, zHi: number, yLo: number, yHi: number): void => {
       const run = zHi - zLo;
       const rise = yHi - yLo;
       const hyp = Math.hypot(run, rise);
-      const thick = 1.4;
+      const thick = 0.55;
       const angle = Math.atan2(rise, run);
       const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-angle, 0, 0));
-      const g = new THREE.BoxGeometry(w, thick, hyp);
+      const g = new THREE.BoxGeometry(16.0, thick, hyp);
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(0, (yLo + yHi) * 0.5 - thick * 0.5, (zLo + zHi) * 0.5),
         quat,
@@ -1251,13 +1280,11 @@ export class GameWorld {
       );
       const clean = normalizeGeometryForMerge(g, m);
       g.dispose();
-      if (clean) concreteGeos.push(clean);
-
-      // Low beveled steel curb lips along ramp edges (strictly at x = +/-7.35, outside 14.4m deck)
+      if (clean) deckGeos.push(clean);
       for (const sx of [-1, 1]) {
-        const cg = new THREE.BoxGeometry(0.42, 0.48, hyp);
+        const cg = new THREE.BoxGeometry(0.46, 0.45, hyp);
         const cm = new THREE.Matrix4().compose(
-          new THREE.Vector3(sx * 7.38, (yLo + yHi) * 0.5 + 0.12, (zLo + zHi) * 0.5),
+          new THREE.Vector3(sx * 8.22, (yLo + yHi) * 0.5 + 0.08, (zLo + zHi) * 0.5),
           quat,
           new THREE.Vector3(1, 1, 1)
         );
@@ -1266,13 +1293,107 @@ export class GameWorld {
         if (cClean) steelGeos.push(cClean);
       }
     };
-    buildRampPrism(-92.0, -56.0, 2.0, 26.0);
-    buildRampPrism(56.0, 92.0, 26.0, 2.0);
+    buildApron(-92.0, -86.0, 25.85, 26.0);
+    buildApron(86.0, 92.0, 26.0, 25.85);
 
-    // Merge into strictly 3 draw calls (Concrete/Trim Deck, Dark Structural Steel Truss/Arches, Emissive Aviation/Lane Strips)
+    // 2. Concrete Structural Girder Bed, Massive Cliff-Anchored Abutments, Wing Buttresses & 8 Towering Piers
+    pushBox(concreteGeos, -8.0, 8.0, 24.4, 25.6, -66.0, 66.0);
+    // North & South brutalist concrete cliff abutments (z = +-66..+-86) + flared cliff-anchor wings
+    for (const sz of [-1, 1]) {
+      const z0 = sz < 0 ? -86.0 : 66.0;
+      const z1 = sz < 0 ? -66.0 : 86.0;
+      const wz0 = sz < 0 ? -84.0 : 67.0;
+      const wz1 = sz < 0 ? -67.0 : 84.0;
+      pushBox(concreteGeos, -9.6, 9.6, 0.0, 25.6, z0, z1);
+      // Flared cliff-anchoring buttress wings embedded visibly into the sheer canyon rock walls
+      pushBox(concreteGeos, -13.4, -9.6, 0.0, 27.4, wz0, wz1);
+      pushBox(concreteGeos, 9.6, 13.4, 0.0, 27.4, wz0, wz1);
+      // Stepped abutment parapet curbs along approach deck
+      pushBox(concreteGeos, -9.6, -8.0, 26.0, 27.6, z0, z1);
+      pushBox(concreteGeos, 8.0, 9.6, 26.0, 27.6, z0, z1);
+      // Heavy steel arch thrust blocks anchored onto abutment crowns at z = +-66
+      const tz = sz * 66.0;
+      pushBox(steelGeos, -8.65, -7.05, 25.0, 28.4, tz - 1.8, tz + 1.8);
+      pushBox(steelGeos, 7.05, 8.65, 25.0, 28.4, tz - 1.8, tz + 1.8);
+    }
+
+    // 8 paired towering piers leaving exact 10m central underpass + outward-flared footings & cross-ties
+    for (const pz of [-44, -18, 18, 44]) {
+      for (const sx of [-1, 1]) {
+        const px0 = sx < 0 ? -7.6 : 5.0;
+        const px1 = sx < 0 ? -5.0 : 7.6;
+        pushBox(concreteGeos, px0, px1, 0.0, 24.4, pz - 1.5, pz + 1.5);
+        pushBox(concreteGeos, sx < 0 ? -8.6 : 5.0, sx < 0 ? -5.0 : 8.6, 0.0, 4.2, pz - 2.2, pz + 2.2);
+        pushBox(steelGeos, sx < 0 ? -8.3 : 4.8, sx < 0 ? -4.8 : 8.3, 22.8, 24.4, pz - 2.0, pz + 2.0);
+      }
+      pushBox(steelGeos, -5.0, 5.0, 22.4, 23.8, pz - 0.9, pz + 0.9);
+    }
+
+    // 3. Outer beveled parapet rails along main span (z = +-10..+-66, central 20m drop-off open)
+    for (const [z0, z1] of [[-66.0, -10.0], [10.0, 66.0]] as const) {
+      pushBox(concreteGeos, -8.0, -7.35, 26.0, 27.1, z0, z1);
+      pushBox(concreteGeos, 7.35, 8.0, 26.0, 27.1, z0, z1);
+      pushBox(glowGeos, -7.32, -7.24, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
+      pushBox(glowGeos, 7.24, 7.32, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
+    }
+
+    // 4. Deep triangulated under-deck Warren steel truss spanning z = -66..66 along x = +-7.25
+    for (const sx of [-1, 1]) {
+      const tx = sx * 7.25;
+      pushBox(steelGeos, tx - 0.36, tx + 0.36, 21.8, 22.45, -66.0, 66.0);
+      const trussBays = 16;
+      const bayLen = 132.0 / trussBays;
+      for (let b = 0; b < trussBays; b++) {
+        const zA = -66.0 + b * bayLen;
+        const zB = zA + bayLen;
+        const pA = new THREE.Vector3(tx, 24.3, zA);
+        const pM = new THREE.Vector3(tx, 22.1, (zA + zB) * 0.5);
+        const pB = new THREE.Vector3(tx, 24.3, zB);
+        pushStrut(steelGeos, pA, pM, 0.38, 0.38);
+        pushStrut(steelGeos, pM, pB, 0.38, 0.38);
+      }
+    }
+
+    // 5. Twin sweeping overhead parabolic steel suspension arches (rim-to-rim z = -66..66, peak y = 42.0m!)
+    const archSteps = 16;
+    for (let i = 0; i < archSteps; i++) {
+      const t0 = i / archSteps;
+      const t1 = (i + 1) / archSteps;
+      const z0 = -66.0 + t0 * 132.0;
+      const z1 = -66.0 + t1 * 132.0;
+      const y0 = 26.4 + Math.sin(t0 * Math.PI) * 15.6;
+      const y1 = 26.4 + Math.sin(t1 * Math.PI) * 15.6;
+      for (const sx of [-1, 1]) {
+        const ax = sx * 7.82;
+        pushStrut(steelGeos, new THREE.Vector3(ax, y0, z0), new THREE.Vector3(ax, y1, z1), 0.78, 0.94);
+        // Vertical tension hanger rods strictly outside parapet lines (|x| = 7.82)
+        if (i > 0 && i < archSteps && Math.abs(z0) > 10.5) {
+          pushBox(steelGeos, ax - 0.15, ax + 0.15, 26.9, y0, z0 - 0.15, z0 + 0.15);
+        }
+      }
+      // Overhead lateral arch wind-bracing struts strictly high above deck (y >= 35.0m!)
+      if (y0 >= 35.0 && i % 2 === 0) {
+        pushBox(steelGeos, -7.85, 7.85, y0 - 0.34, y0 + 0.34, z0 - 0.34, z0 + 0.34);
+      }
+    }
+
+    // 6. Twilight aviation warning beacons at twin arch apexes (y = 42.4m) + flush center ski-lane chevrons
+    for (const sx of [-1, 1]) {
+      pushBox(glowGeos, sx * 7.82 - 0.45, sx * 7.82 + 0.45, 42.0, 42.8, -0.48, 0.48);
+    }
+    for (let z = -82; z <= 82; z += 8) {
+      pushBox(glowGeos, -0.22, 0.22, 26.01, 26.05, z - 1.6, z + 1.6);
+    }
+
+    // Merge into strictly 4 draw calls with world-space box UVs:
+    //   1) SkybridgeConcrete (BaseConcrete @ 4.0m)
+    //   2) SkybridgeDeck (BaseDeck @ 3.5m)
+    //   3) SkybridgeSteelArches (DarkStructuralSteel / mechSteel @ 2.5m)
+    //   4) SkybridgeBeacons (emissive amber 0xffaa44)
     const mergedConc = mergeGeometries(concreteGeos, false);
     for (const g of concreteGeos) g.dispose();
     if (mergedConc) {
+      applyWorldBoxUVs(mergedConc, 4.0);
       const mat =
         this.baseConcreteMaterialRef ??
         this.baseTrimMaterialRef ??
@@ -1281,23 +1402,56 @@ export class GameWorld {
       this.setupCsmForMaterial(mat);
       this.mapOwnedDisposables.push(mergedConc);
       const mesh = new THREE.Mesh(mergedConc, mat);
-      mesh.name = 'SkybridgeStructure';
+      mesh.name = 'SkybridgeConcrete';
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.mapRoot.add(mesh);
     }
 
+    const mergedDeck = mergeGeometries(deckGeos, false);
+    for (const g of deckGeos) g.dispose();
+    if (mergedDeck) {
+      applyWorldBoxUVs(mergedDeck, 3.5);
+      let deckMat = this.baseDeckMaterialRef;
+      if (!deckMat) {
+        const bd = this.assets.sharedTextures.baseDeck;
+        deckMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 1.0,
+          metalness: 1.0,
+          map: bd.albedo ?? null,
+          normalMap: bd.normal ?? null,
+          normalScale: new THREE.Vector2(1.0, 1.0),
+          aoMap: bd.orm ?? null,
+          aoMapIntensity: 0.95,
+          roughnessMap: bd.orm ?? null,
+          metalnessMap: bd.orm ?? null,
+        });
+        this.mapOwnedDisposables.push(deckMat);
+      }
+      this.setupCsmForMaterial(deckMat);
+      this.mapOwnedDisposables.push(mergedDeck);
+      const deckMesh = new THREE.Mesh(mergedDeck, deckMat);
+      deckMesh.name = 'SkybridgeDeck';
+      deckMesh.castShadow = true;
+      deckMesh.receiveShadow = true;
+      this.mapRoot.add(deckMesh);
+    }
+
     const mergedSteel = mergeGeometries(steelGeos, false);
     for (const g of steelGeos) g.dispose();
     if (mergedSteel) {
+      applyWorldBoxUVs(mergedSteel, 2.5);
       const mech = this.assets.sharedTextures.mechSteel;
       const steelMat = new THREE.MeshStandardMaterial({
         color: 0x303946,
         metalness: 0.82,
         roughness: 0.38,
+        map: mech.albedo ?? null,
         normalMap: mech.normal ?? null,
-        normalScale: new THREE.Vector2(0.75, 0.75),
+        normalScale: new THREE.Vector2(0.85, 0.85),
         aoMap: mech.orm ?? null,
+        aoMapIntensity: 0.95,
         roughnessMap: mech.orm ?? null,
         metalnessMap: mech.orm ?? null,
       });
@@ -1807,8 +1961,11 @@ export class GameWorld {
       if (!foundMesh) continue;
 
       const mesh = foundMesh as THREE.Mesh;
-      const geo = mesh.geometry.clone();
+      // Dequantize KHR_mesh_quantization Int16/Int8/Uint16 attributes to Float32Array BEFORE applyMatrix4
+      const geo = dequantizeBufferGeometry(mesh.geometry);
       geo.applyMatrix4(mesh.matrixWorld);
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
       variantGeos.push(geo);
 
       const posAttr = geo.attributes.position;
@@ -1990,6 +2147,7 @@ export class GameWorld {
           const isCmdGlow = matName.includes('commandglow');
           if (isPrimaryTrim && !primaryTrimMat) { primaryTrimMat = mat; this.baseTrimMaterialRef = mat; }
           if (isConcrete && !this.baseConcreteMaterialRef) { this.baseConcreteMaterialRef = mat; }
+          if (isBaseDeck && !this.baseDeckMaterialRef) { this.baseDeckMaterialRef = mat; }
           const key = isPrimaryTrim
             ? 'basetrimsheet'
             : isConcrete

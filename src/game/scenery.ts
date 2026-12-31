@@ -9,12 +9,12 @@ export const SKI_RUN_BEACONS: ReadonlyArray<readonly [number, number]> = [
 
 // Measured directly from production GLB accessors in public/models/alpine_rock_0..2.glb
 const ROCK_GLB_SPECS = [
-  // alpine_rock_0.glb (GraniteBoulder0): [-2.046..1.522] x [-0.807..1.455] x [-1.528..1.759]
-  { cx: -0.262, cz: 0.116, halfX: 1.784, halfZ: 1.644, minY: -0.807, maxY: 1.455 },
-  // alpine_rock_1.glb (GraniteBoulder1): [-2.182..2.387] x [-0.722..1.018] x [-2.287..1.477]
-  { cx: 0.103, cz: -0.405, halfX: 2.285, halfZ: 1.882, minY: -0.722, maxY: 1.018 },
-  // alpine_rock_2.glb (GraniteBoulder2): [-2.319..1.907] x [-0.723..1.010] x [-1.971..2.529]
-  { cx: -0.206, cz: 0.279, halfX: 2.113, halfZ: 2.250, minY: -0.723, maxY: 1.010 },
+  // alpine_rock_0.glb (GraniteBoulder0): [-1.583..1.590] x [-0.751..2.150] x [-1.398..1.425]
+  { cx: 0.003, cz: 0.013, halfX: 1.586, halfZ: 1.412, minY: -0.751, maxY: 2.150 },
+  // alpine_rock_1.glb (GraniteBoulder1): [-2.180..2.179] x [-0.752..1.541] x [-1.868..1.866]
+  { cx: -0.001, cz: -0.001, halfX: 2.179, halfZ: 1.867, minY: -0.752, maxY: 1.541 },
+  // alpine_rock_2.glb (GraniteBoulder2): [-2.080..2.075] x [-0.753..1.459] x [-1.989..1.946]
+  { cx: -0.003, cz: -0.021, halfX: 2.077, halfZ: 1.968, minY: -0.753, maxY: 1.459 },
 ] as const;
 
 export interface PinePlacement {
@@ -80,7 +80,7 @@ export function isExcludedForScenery(map: MapDefinition, x: number, z: number): 
 
   const ax = Math.abs(x);
   const az = Math.abs(z);
-  if (map.hasSkybridge && ax < 38 && az < 115) return true;
+  if (map.hasSkybridge && ax < 30 && az < 108) return true;
   if (ax >= 175 && ax <= 305 && az < 340) return true;
   if (ax < 36 && az < map.baseZ - 10) return true;
   if (ax > map.softBoundary - 12 || az > map.softBoundary - 12) return true;
@@ -145,7 +145,9 @@ function generateMapScenery(map: MapDefinition): MapSceneryLayout {
 
     const y = map.getHeight(x, z);
     const n = map.getNormal(x, z);
-    if (y > 27 || n.y < 0.78) continue;
+    const maxPineY = map.theme.biome === 'canyon' ? 40 : 27;
+    const minPineNy = map.theme.biome === 'canyon' ? 0.80 : 0.78;
+    if (y > maxPineY || n.y < minPineNy) continue;
 
     let tooClose = false;
     for (let j = 0; j < pines.length; j++) {
@@ -248,6 +250,79 @@ function generateMapScenery(map: MapDefinition): MapSceneryLayout {
       surface: 'rock',
       kind: 'rock',
     });
+  }
+
+  // Deterministic hero Meshy stratified cliff buttresses anchored along Skybridge Canyon rim shoulders
+  if (map.hasSkybridge) {
+    const rimRng = mulberry32((map.theme.propsSeed ^ 0x51c7b9) >>> 0);
+    // 24 deterministic shoulder anchors across inner rim (|x| in 44..144) & outer rim (|x| in 312..442)
+    const rimCandidates: Array<[number, number]> = [
+      [-46, -68], [46, -68], [-46, 68], [46, 68],
+      [-74, -71], [74, -71], [-74, 71], [74, 71],
+      [-108, -72], [108, -72], [-108, 72], [108, 72],
+      [-142, -69], [142, -69], [-142, 69], [142, 69],
+      [-328, -72], [328, -72], [-328, 72], [328, 72],
+      [-392, -74], [392, -74], [-392, 74], [392, 74],
+    ];
+    let addedRim = 0;
+    for (let i = 0; i < rimCandidates.length && addedRim < 22; i++) {
+      const [baseX, baseZ] = rimCandidates[i];
+      const rx = baseX + (rimRng() - 0.5) * 8.0;
+      const rz = baseZ + (rimRng() - 0.5) * 5.0;
+      if (isExcludedForScenery(map, rx, rz)) continue;
+
+      const variant = (i % 2 === 0 ? 0 : 1) as 0 | 1;
+      const sx = (variant === 0 ? 2.15 : 2.35) + rimRng() * 0.55;
+      const sy = (variant === 0 ? 3.25 : 2.55) + rimRng() * 0.95;
+      const sz = (variant === 0 ? 2.05 : 2.25) + rimRng() * 0.55;
+      const rotY = rimRng() * Math.PI * 2;
+      const rotX = (rimRng() - 0.5) * 0.08;
+      const rotZ = (rimRng() - 0.5) * 0.08;
+
+      const spec = ROCK_GLB_SPECS[variant];
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+      const wx = rx + (spec.cx * sx) * cosY + (spec.cz * sz) * sinY;
+      const wz = rz - (spec.cx * sx) * sinY + (spec.cz * sz) * cosY;
+      const radius = Math.sqrt((spec.halfX * sx) * (spec.halfZ * sz)) * 0.86;
+
+      // Verify scaled radius keeps strict clearance from gates, control points, bot routes & beacons
+      let clear = true;
+      for (let g = 0; g < map.skiGates.length && clear; g++) {
+        if (Math.hypot(wx - map.skiGates[g].pos.x, wz - map.skiGates[g].pos.z) < radius + 12) clear = false;
+      }
+      for (let cp = 0; cp < map.controlPoints.length && clear; cp++) {
+        if (Math.hypot(wx - map.controlPoints[cp].pos.x, wz - map.controlPoints[cp].pos.z) < radius + 12) clear = false;
+      }
+      if (map.botRoutes && clear) {
+        const allPts = [...map.botRoutes.westCapper, ...map.botRoutes.eastCapper];
+        for (let b = 0; b < allPts.length && clear; b++) {
+          if (Math.hypot(wx - allPts[b].x, wz - allPts[b].z) < radius + 12) clear = false;
+        }
+      }
+      for (let bk = 0; bk < SKI_RUN_BEACONS.length && clear; bk++) {
+        if (Math.hypot(wx - SKI_RUN_BEACONS[bk][0], wz - SKI_RUN_BEACONS[bk][1]) < radius + 8) clear = false;
+      }
+      if (!clear) continue;
+
+      const ry = map.getHeight(rx, rz);
+      const idx = rocks.length;
+      rocks.push({ x: rx, y: ry, z: rz, sx, sy, sz, rotX, rotY, rotZ, variant });
+      const basePosY = ry - 0.38 * sy;
+      const minY = Math.min(ry - 1.0, basePosY + spec.minY * sy);
+      const maxY = Math.max(ry + 0.55, basePosY + spec.maxY * sy * 0.88);
+      colliders.push({
+        id: `prop_rock_${idx}`,
+        x: wx,
+        z: wz,
+        radius,
+        minY,
+        maxY,
+        surface: 'rock',
+        kind: 'rock',
+      });
+      addedRim++;
+    }
   }
 
   for (let i = 0; i < SKI_RUN_BEACONS.length; i++) {

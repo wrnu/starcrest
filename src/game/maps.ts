@@ -339,68 +339,88 @@ const MISTFALL_VALLEY: MapDefinition = {
 const SKYBRIDGE_BASE_Z = 400;
 const SKYBRIDGE_BASE_Y = 38;
 const SKYBRIDGE_DECK_Y = 26;
+const SKYBRIDGE_RIM_Y = 30;
 const SKYBRIDGE_FLOOR_Y = 2;
 
 export function getSkybridgeHeight(x: number, z: number): number {
   const absX = Math.abs(x);
   const absZ = Math.abs(z);
 
-  // Rising twin-tower canyon shelves from shadowed gorge (z=0) to high mesas near |z|=400
-  const mesaRise = 28.0 * smoothstep(95, 360, absZ);
-  // Deep east-west shadowed canyon floor beneath the Skybridge (y down to -4m)
-  const canyonGorge = -13.0 * Math.exp(-(z * z) / 12000);
-  // Serpentine canyon half-pipe ski corridors at |x| = 258
-  const outerBowl =
-    -13.0 *
-    Math.exp(-((absX - 258) * (absX - 258)) / 10500) *
-    Math.exp(-(z * z) / 58000);
+  // 1. Sinuous East-West canyon rim curve (0 near bridge so abutments anchor symmetrically into cliffs)
+  const bridgeCenterMask = smoothstep(32, 84, absX);
+  const wallCurve = bridgeCenterMask * (6.5 * Math.sin(x * 0.0115) + 3.5 * Math.cos(x * 0.0235));
+  const zCanyon = Math.max(0, absZ + wallCurve);
 
-  // Towering stepped basalt monoliths (72-86m) & terraced inner canyon buttresses
+  // 2. Carved flank ski-chute & gorge openings (|x| ~ 220..265) widening cliffs into skiable half-pipes
+  const flankChute = Math.exp(-((absX - 248) * (absX - 248)) / 5400);
+  const wallStart = 46 + flankChute * 8;
+  const wallEnd = 68 + flankChute * 92;
+  // Sheer ~28m stratified canyon cliff wall (58-63 deg on sheer flanks, 20-25 deg in carved ski chutes)
+  const canyonWall = (SKYBRIDGE_RIM_Y - SKYBRIDGE_FLOOR_Y) * smoothstep(wallStart, wallEnd, zCanyon);
+
+  // 3. High mesa shelves, towering basalt monoliths & rear drop-in ridges (strictly behind rim!)
+  const mesaFactor = smoothstep(wallStart + 8, wallEnd + 22, zCanyon);
+  const mesaShelf = (SKYBRIDGE_BASE_Y - SKYBRIDGE_RIM_Y) * smoothstep(130, 340, absZ) * mesaFactor;
+
   const outerMonoliths =
-    plateauPeak(absX, absZ, 395, 115, 78, 86, 62.0, 2.2) +
-    plateauPeak(absX, absZ, 415, 315, 82, 82, 42.0, 2.0);
-  const innerButtresses = plateauPeak(absX, absZ, 168, 205, 62, 66, 36.0, 1.9);
+    (plateauPeak(absX, absZ, 395, 115, 78, 86, 56.0, 2.2) +
+      plateauPeak(absX, absZ, 415, 315, 82, 82, 42.0, 2.0)) *
+    mesaFactor;
+  const innerButtresses = plateauPeak(absX, absZ, 168, 220, 56, 58, 30.0, 1.9) * mesaFactor;
 
-  // High canyon saddle flank & rear drop-in ridges behind twin-tower bases (|z| = 525)
   const rearDropIn =
-    32.0 *
+    (32.0 *
       Math.exp(-(x * x) / 18000) *
       Math.exp(-((absZ - 525) * (absZ - 525)) / 4200) +
-    28.0 *
-      Math.exp(-((absX - 185) * (absX - 185)) / 8200) *
-      Math.exp(-((absZ - 390) * (absZ - 390)) / 7200);
+      24.0 *
+        Math.exp(-((absX - 185) * (absX - 185)) / 8200) *
+        Math.exp(-((absZ - 390) * (absZ - 390)) / 7200)) *
+    mesaFactor;
 
-  // Canyon floor carving undulations
-  const roll1 = 8.0 * Math.cos(x * 0.013) * Math.cos(z * 0.014);
-  const roll2 = 4.5 * Math.cos(x * 0.024 + 0.6) * Math.sin(absZ * 0.016);
+  // Subtle canyon floor rock undulations outside the central underpass
+  const floorUndulation = 1.6 * Math.cos(x * 0.025) * Math.cos(z * 0.04) * (1 - mesaFactor);
+  // Gentle rolling high-mesa topography behind the rim (attenuated in flank chutes)
+  const mesaRoll =
+    (4.0 * Math.cos(x * 0.013) * Math.cos(z * 0.014) +
+      2.5 * Math.cos(x * 0.024 + 0.6) * Math.sin(absZ * 0.016)) *
+    mesaFactor *
+    (1 - 0.55 * flankChute);
 
   const distEdge = Math.max(absX, absZ);
   const outerRim = 54.0 * smoothstep(560, MAP.HALF_SIZE, distEdge);
 
   let height =
-    14.0 +
-    mesaRise +
-    canyonGorge +
-    outerBowl +
+    SKYBRIDGE_FLOOR_Y +
+    canyonWall +
+    mesaShelf +
     outerMonoliths +
     innerButtresses +
     rearDropIn +
-    roll1 +
-    roll2 +
+    floorUndulation +
+    mesaRoll +
     outerRim;
-  if (height < -1.0) {
-    height = -1.0 - 3.5 * Math.tanh((-1.0 - height) / 10.0);
-  }
 
-  // Flatten central underpass floor beneath the Skybridge & approach ramps (|x|<=32, |z|<=96)
-  const bx = smoothstep(32, 70, absX);
-  const bz = smoothstep(96, 152, absZ);
+  // 4. Flatten central underpass floor beneath the Skybridge span (|x| <= 24, |z| <= 48)
+  const bx = smoothstep(22, 46, absX);
+  const bz = smoothstep(46, 54, absZ);
   const bridgeFloorBlend = Math.max(bx, bz);
   if (bridgeFloorBlend < 1.0) {
     height = SKYBRIDGE_FLOOR_Y * (1 - bridgeFloorBlend) + height * bridgeFloorBlend;
   }
 
-  // Smoothstep-flatten symmetrical high twin-tower base plateaus at (0, +-400) to y = 38m
+  // 5. Flush rim abutment roadway notch (|x| <= 16, |z| in [68..96] -> flush y = 25.88m..26.0m entry;
+  // recessed -0.55m strictly beneath the z=+-66..+-84 concrete abutment slab so 8m terrain quads never Z-fight the deck!)
+  if (absX < 38 && absZ > 60 && absZ < 142) {
+    const nx = 1 - smoothstep(16, 38, absX);
+    const nzIn = smoothstep(60, 68, absZ);
+    const nzOut = 1 - smoothstep(98, 142, absZ);
+    const notchBlend = nx * nzIn * nzOut;
+    const underAbutMask = (1 - smoothstep(10, 18, absX)) * (1 - smoothstep(79, 86, absZ));
+    const targetY = SKYBRIDGE_DECK_Y - 0.10 - 0.65 * underAbutMask;
+    height = height * (1 - notchBlend) + targetY * notchBlend;
+  }
+
+  // 6. Smoothstep-flatten symmetrical high twin-tower base plateaus at (0, +-400) to y = 38m
   const distSouth = Math.hypot(x, z - SKYBRIDGE_BASE_Z);
   const distNorth = Math.hypot(x, z + SKYBRIDGE_BASE_Z);
   const minBaseDist = Math.min(distSouth, distNorth);
@@ -418,40 +438,98 @@ const skybridgeBases = createBaseLayoutForMap(SKYBRIDGE_BASE_Z, SKYBRIDGE_BASE_Y
 function createSkybridgeColliders(): WorldColliders {
   const colliders = createBaseCollidersForBases(skybridgeBases, { x: 0, y: SKYBRIDGE_DECK_Y, z: 0 }, true);
 
-  // Main elevated Skybridge deck (top y = 26.0, solid underpass ceiling y = 24.4)
+  // 1. Main rim-to-rim suspended Skybridge deck (132m chasm span z=-66..66, top y=26.0, solid ceiling y=24.4)
   colliders.boxes.push({
     id: 'skybridge_deck',
     minX: -8.0,
     maxX: 8.0,
     minY: 24.4,
     maxY: SKYBRIDGE_DECK_Y,
-    minZ: -56.0,
-    maxZ: 56.0,
+    minZ: -66.0,
+    maxZ: 66.0,
   });
 
-  // North & South ski ramps descending smoothly from deck (y=26) to canyon floor (y=2)
+  // 2. Massive North & South cliff-anchored concrete rim abutments (z = +-66..+-86, flush top y = 26.0)
+  colliders.boxes.push({
+    id: 'skybridge_abutment_n',
+    minX: -9.6,
+    maxX: 9.6,
+    minY: 0.0,
+    maxY: SKYBRIDGE_DECK_Y,
+    minZ: -86.0,
+    maxZ: -66.0,
+  });
+  colliders.boxes.push({
+    id: 'skybridge_abutment_s',
+    minX: -9.6,
+    maxX: 9.6,
+    minY: 0.0,
+    maxY: SKYBRIDGE_DECK_Y,
+    minZ: 66.0,
+    maxZ: 86.0,
+  });
+
+  // 3. Flared cliff-anchor buttress wings embedded into North & South sheer canyon walls
+  colliders.boxes.push({
+    id: 'skybridge_wing_nw',
+    minX: -13.4,
+    maxX: -9.6,
+    minY: 0.0,
+    maxY: 27.4,
+    minZ: -84.0,
+    maxZ: -67.0,
+  });
+  colliders.boxes.push({
+    id: 'skybridge_wing_ne',
+    minX: 9.6,
+    maxX: 13.4,
+    minY: 0.0,
+    maxY: 27.4,
+    minZ: -84.0,
+    maxZ: -67.0,
+  });
+  colliders.boxes.push({
+    id: 'skybridge_wing_sw',
+    minX: -13.4,
+    maxX: -9.6,
+    minY: 0.0,
+    maxY: 27.4,
+    minZ: 67.0,
+    maxZ: 84.0,
+  });
+  colliders.boxes.push({
+    id: 'skybridge_wing_se',
+    minX: 9.6,
+    maxX: 13.4,
+    minY: 0.0,
+    maxY: 27.4,
+    minZ: 67.0,
+    maxZ: 84.0,
+  });
+
+  // 4. Smooth flush rim transition bevel aprons (z = +-86..+-92, 0.15m lip into y=26.0 mesa road)
   colliders.ramps.push({
     id: 'skybridge_ramp_n',
-    minX: -7.2,
-    maxX: 7.2,
+    minX: -8.0,
+    maxX: 8.0,
     minZ: -92.0,
-    maxZ: -56.0,
-    yStart: SKYBRIDGE_FLOOR_Y,
+    maxZ: -86.0,
+    yStart: 25.85,
     yEnd: SKYBRIDGE_DECK_Y,
     axis: 'z',
   });
   colliders.ramps.push({
     id: 'skybridge_ramp_s',
-    minX: -7.2,
-    maxX: 7.2,
-    minZ: 56.0,
+    minX: -8.0,
+    maxX: 8.0,
+    minZ: 86.0,
     maxZ: 92.0,
     yStart: SKYBRIDGE_DECK_Y,
-    yEnd: SKYBRIDGE_FLOOR_Y,
+    yEnd: 25.85,
     axis: 'z',
   });
 
-  // 8 paired support piers along the outer edges of the span (leaving a 10m-wide clear central underpass)
+  // 5. 8 paired towering support piers along the outer edges of the span (leaving a 10m-wide clear central underpass)
   const pierZs = [-44, -18, 18, 44];
   for (let i = 0; i < pierZs.length; i++) {
     const pz = pierZs[i];
@@ -504,10 +582,10 @@ function createSkybridgeColliders(): WorldColliders {
     });
   }
 
-  // Low outer deck parapet rails (with central 20m open drop-off around z in [-10, 10])
+  // 6. Outer deck parapet rails (z = +-10..+-66, leaving central 20m open drop-off around Midfield Station)
   const railSegs: Array<[string, number, number]> = [
-    ['n', -56.0, -10.0],
-    ['s', 10.0, 56.0],
+    ['n', -66.0, -10.0],
+    ['s', 10.0, 66.0],
   ];
   for (const [tag, z0, z1] of railSegs) {
     colliders.boxes.push({
@@ -525,6 +603,32 @@ function createSkybridgeColliders(): WorldColliders {
       maxX: 8.0,
       minY: SKYBRIDGE_DECK_Y,
       maxY: SKYBRIDGE_DECK_Y + 1.1,
+      minZ: z0,
+      maxZ: z1,
+    });
+  }
+
+  // 7. Stepped abutment parapet curbs along North & South cliff anchor approaches (|z| in [66..86])
+  const abutSegs: Array<[string, number, number]> = [
+    ['n', -86.0, -66.0],
+    ['s', 66.0, 86.0],
+  ];
+  for (const [tag, z0, z1] of abutSegs) {
+    colliders.boxes.push({
+      id: `skybridge_abutment_rail_w_${tag}`,
+      minX: -9.6,
+      maxX: -8.0,
+      minY: SKYBRIDGE_DECK_Y,
+      maxY: SKYBRIDGE_DECK_Y + 1.6,
+      minZ: z0,
+      maxZ: z1,
+    });
+    colliders.boxes.push({
+      id: `skybridge_abutment_rail_e_${tag}`,
+      minX: 8.0,
+      maxX: 9.6,
+      minY: SKYBRIDGE_DECK_Y,
+      maxY: SKYBRIDGE_DECK_Y + 1.6,
       minZ: z0,
       maxZ: z1,
     });
