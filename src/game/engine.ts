@@ -1666,6 +1666,7 @@ export class GameEngine {
       localTeam: this.localSpectating ? 'spectator' : this.player.team,
       sendState: (s) => netClient.sendVoiceState(s),
       sendSignal: (targetClientId, signal) => netClient.sendVoiceSignal(targetClientId, signal),
+      refreshIceServers: () => this.fetchFreshVoiceIceServers(),
     });
 
     netClient.setCallbacks({
@@ -1821,6 +1822,7 @@ export class GameEngine {
           localTeam: this.localSpectating ? 'spectator' : this.player.team,
           sendState: (s) => netClient.sendVoiceState(s),
           sendSignal: (targetClientId, signal) => netClient.sendVoiceSignal(targetClientId, signal),
+          refreshIceServers: () => this.fetchFreshVoiceIceServers(),
         });
         this.callbacks.onMapVoteState?.(null);
         this.callbacks.onMatchResume?.();
@@ -1954,6 +1956,22 @@ export class GameEngine {
       formatKeyCode(this.keybinds.pushToTalk),
       formatKeyCode(this.keybinds.voiceMute)
     );
+  }
+
+  isVoiceTurnRelayActive(): boolean {
+    return this.voiceChat.isRelayConfigured();
+  }
+
+  private async fetchFreshVoiceIceServers(): Promise<import('./types').VoiceIceServerConfig[] | null> {
+    if (typeof fetch !== 'function') return null;
+    try {
+      const res = await fetch('/api/voice/ice', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { iceServers?: import('./types').VoiceIceServerConfig[] };
+      return Array.isArray(data.iceServers) && data.iceServers.length > 0 ? data.iceServers : null;
+    } catch {
+      return null;
+    }
   }
 
   getVoicePeerDiagnostics() {

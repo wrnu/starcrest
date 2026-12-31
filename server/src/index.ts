@@ -10,11 +10,27 @@ import {
   parseClientControlMessage,
   PROTOCOL_VERSION,
   sanitizeCallsign,
+  sanitizeRoomCode,
   type ServerControlMessage,
 } from '../../src/net/protocol';
 import type { MatchRoom, RoomClientSocket } from './room';
 import { RoomManager } from './roomManager';
 import { MAX_TELEMETRY_BODY_BYTES, TelemetryStore } from './telemetryStore';
+import {
+  DEFAULT_VOICE_ICE_SERVERS,
+  hasTurnRelayServer,
+  resolveVoiceIceServers,
+  sanitizeIceServerEntry,
+  VoiceIceResolver,
+} from './turnRelay';
+
+export {
+  DEFAULT_VOICE_ICE_SERVERS,
+  hasTurnRelayServer,
+  resolveVoiceIceServers,
+  sanitizeIceServerEntry,
+  VoiceIceResolver,
+};
 
 const HEARTBEAT_MS = 15_000;
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
@@ -23,6 +39,11 @@ const ADMIN_OP_COOLDOWN_MS = 400;
 const ADMIN_CHECK_COOLDOWN_MS = 250;
 const DEFAULT_MAX_TOTAL_CLIENTS = 256;
 const DEFAULT_MAX_WS_PER_IP = 16;
+const ROOM_PREVIEW_PATH_RE = /^\/api\/rooms\/([A-Za-z0-9]{4})$/;
+const ROOM_PREVIEW_RATE_WINDOW_MS = 60_000;
+const ROOM_PREVIEW_RATE_MAX = 60;
+const VOICE_ICE_RATE_WINDOW_MS = 60_000;
+const VOICE_ICE_RATE_MAX = 12;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -96,73 +117,40 @@ export interface StarcrestServerOptions {
   telemetryFilePath?: string;
   disableTelemetry?: boolean;
   iceServers?: VoiceIceServerConfig[];
+  voiceIceResolver?: VoiceIceResolver;
+  roomPreviewRateMax?: number;
+  voiceIceRateMax?: number;
 }
 
-export const DEFAULT_VOICE_ICE_SERVERS: readonly VoiceIceServerConfig[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-];
+class SlidingWindowRateLimiter {
+  private readonly hitsByIp = new Map<string, number[]>();
+  private readonly windowMs: number;
+  private readonly maxHits: number;
 
-const ICE_URL_RE = /^(stuns?|turns?):[^\s]+$/i;
+  constructor(windowMs: number, maxHits: number) {
+    this.windowMs = windowMs;
+    this.maxHits = maxHits;
+  }
 
-function isValidIceUrl(u: unknown): u is string {
-  return typeof u === 'string' && u.length > 5 && u.length <= 512 && ICE_URL_RE.test(u.trim());
-}
-
-function sanitizeIceServerEntry(raw: unknown): VoiceIceServerConfig | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const rec = raw as Record<string, unknown>;
-  let urls: string | string[];
-  if (typeof rec.urls === 'string') {
-    if (!isValidIceUrl(rec.urls)) return null;
-    urls = rec.urls.trim();
-  } else if (Array.isArray(rec.urls) && rec.urls.length > 0 && rec.urls.length <= 8) {
-    const cleaned: string[] = [];
-    for (const u of rec.urls) {
-      if (!isValidIceUrl(u)) return null;
-      cleaned.push(u.trim());
+  allow(ip: string, nowMs = Date.now()): boolean {
+    const cutoff = nowMs - this.windowMs;
+    const prev = this.hitsByIp.get(ip);
+    const active = prev ? prev.filter((t) => t > cutoff) : [];
+    if (active.length >= this.maxHits) {
+      this.hitsByIp.set(ip, active);
+      return false;
     }
-    urls = cleaned;
-  } else {
-    return null;
-  }
-  const out: VoiceIceServerConfig = { urls };
-  if (typeof rec.username === 'string' && rec.username.length > 0 && rec.username.length <= 256) {
-    out.username = rec.username;
-  }
-  if (typeof rec.credential === 'string' && rec.credential.length > 0 && rec.credential.length <= 256) {
-    out.credential = rec.credential;
-  }
-  return out;
-}
-
-export function resolveVoiceIceServers(env: NodeJS.ProcessEnv = process.env): VoiceIceServerConfig[] {
-  const rawJson = env.VOICE_ICE_SERVERS_JSON?.trim();
-  if (rawJson) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        const valid: VoiceIceServerConfig[] = [];
-        for (const item of parsed) {
-          if (valid.length >= 8) break;
-          const entry = sanitizeIceServerEntry(item);
-          if (entry) valid.push(entry);
-        }
-        if (valid.length > 0) return valid;
+    active.push(nowMs);
+    this.hitsByIp.set(ip, active);
+    if (this.hitsByIp.size > 4096) {
+      for (const [k, list] of this.hitsByIp) {
+        const kept = list.filter((t) => t > cutoff);
+        if (kept.length === 0) this.hitsByIp.delete(k);
+        else this.hitsByIp.set(k, kept);
       }
-    } catch {
-      // Fall back to default STUN servers on malformed env JSON
     }
+    return true;
   }
-  const servers: VoiceIceServerConfig[] = DEFAULT_VOICE_ICE_SERVERS.map((s) => ({ ...s }));
-  const turnUrl = env.TURN_URL?.trim();
-  if (turnUrl && isValidIceUrl(turnUrl)) {
-    const turnEntry: VoiceIceServerConfig = { urls: turnUrl };
-    if (env.TURN_USERNAME) turnEntry.username = env.TURN_USERNAME;
-    if (env.TURN_CREDENTIAL) turnEntry.credential = env.TURN_CREDENTIAL;
-    servers.push(turnEntry);
-  }
-  return servers;
 }
 
 export interface StarcrestServerHandle {
@@ -363,9 +351,20 @@ export function createStarcrestServer(
   const maxWsPerIp =
     options.maxWsPerIp ?? parsePositiveIntEnv('MAX_WS_PER_IP', DEFAULT_MAX_WS_PER_IP);
   const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
-  const voiceIceServers = options.iceServers
-    ? options.iceServers.map((s) => sanitizeIceServerEntry(s)).filter((s): s is VoiceIceServerConfig => s !== null)
-    : resolveVoiceIceServers();
+  const voiceIceResolver =
+    options.voiceIceResolver ??
+    new VoiceIceResolver({
+      env: process.env,
+      explicitIceServers: options.iceServers,
+    });
+  const roomPreviewLimiter = new SlidingWindowRateLimiter(
+    ROOM_PREVIEW_RATE_WINDOW_MS,
+    options.roomPreviewRateMax ?? ROOM_PREVIEW_RATE_MAX
+  );
+  const voiceIceLimiter = new SlidingWindowRateLimiter(
+    VOICE_ICE_RATE_WINDOW_MS,
+    options.voiceIceRateMax ?? VOICE_ICE_RATE_MAX
+  );
 
   let nextClientNum = 1;
   let shuttingDown = false;
@@ -387,6 +386,7 @@ export function createStarcrestServer(
         maxRooms: rooms.getMaxRooms(),
         players: rooms.getTotalHumans(),
         totalClients: sessions.size,
+        voiceTurnConfigured: voiceIceResolver.isTurnConfigured(),
         uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
         memoryRssMb: rssMb,
       });
@@ -403,7 +403,65 @@ export function createStarcrestServer(
     }
 
     if (method === 'GET' && urlPath === '/api/rooms') {
-      sendJsonResponse(req, res, 200, { rooms: rooms.listPublicRooms() });
+      const stats = rooms.getPublicSummaryStats();
+      sendJsonResponse(req, res, 200, {
+        rooms: rooms.listPublicRooms(),
+        totalHumans: rooms.getTotalHumans(),
+        totalRooms: rooms.getRoomCount(),
+        onlinePlayers: stats.onlinePlayers,
+        activePublicRooms: stats.activePublicRooms,
+      });
+      return;
+    }
+
+    if (method === 'GET') {
+      const roomMatch = ROOM_PREVIEW_PATH_RE.exec(urlPath);
+      if (roomMatch) {
+        const ip = getClientIp(req, trustProxy);
+        if (!roomPreviewLimiter.allow(ip)) {
+          sendJsonResponse(req, res, 429, { error: 'Too many room lookups.' });
+          return;
+        }
+        const code = sanitizeRoomCode(roomMatch[1]);
+        const target = code.length === 4 ? rooms.getRoom(code) : undefined;
+        if (!target) {
+          sendJsonResponse(req, res, 404, { error: 'Room not found or expired.' });
+          return;
+        }
+        sendJsonResponse(req, res, 200, { room: target.getSummary() });
+        return;
+      }
+    }
+
+    if (method === 'GET' && urlPath === '/api/voice/ice') {
+      if (allowedOrigins) {
+        const originHeader =
+          typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+        if (originHeader && !allowedOrigins.has(originHeader)) {
+          sendJsonResponse(req, res, 403, { error: 'Forbidden origin.' });
+          return;
+        }
+      }
+      const ip = getClientIp(req, trustProxy);
+      if (!voiceIceLimiter.allow(ip)) {
+        sendJsonResponse(req, res, 429, { error: 'Rate limit exceeded' });
+        return;
+      }
+      void voiceIceResolver
+        .resolve()
+        .then((resolved) => {
+          if (res.writableEnded) return;
+          sendJsonResponse(req, res, 200, {
+            iceServers: resolved.iceServers,
+            relayEnabled: resolved.relayEnabled,
+            provider: resolved.provider,
+            ttlSec: resolved.ttlSec,
+          });
+        })
+        .catch(() => {
+          if (res.writableEnded) return;
+          sendJsonResponse(req, res, 500, { error: 'Unable to resolve ICE servers.' });
+        });
       return;
     }
 
@@ -719,13 +777,22 @@ export function createStarcrestServer(
               session.room.setClientVoicePersona(session.clientId, msg.voicePersona);
             }
           }
-          session.sendJson({
-            type: 'welcome',
-            protocolVersion: PROTOCOL_VERSION,
-            clientId: session.clientId,
-            serverTimeMs: Date.now(),
-            iceServers: voiceIceServers,
-          });
+          const sendWelcome = (iceServers: VoiceIceServerConfig[]): void => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            session.sendJson({
+              type: 'welcome',
+              protocolVersion: PROTOCOL_VERSION,
+              clientId: session.clientId,
+              serverTimeMs: Date.now(),
+              iceServers,
+            });
+          };
+          const fastIce = voiceIceResolver.resolveFast();
+          if (fastIce instanceof Promise) {
+            void fastIce.then((resolved) => sendWelcome(resolved.iceServers));
+          } else {
+            sendWelcome(fastIce.iceServers);
+          }
           break;
         }
         case 'room_list': {

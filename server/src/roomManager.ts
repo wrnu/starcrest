@@ -1,7 +1,33 @@
+import { MODE_META } from '../../src/game/modes';
 import type { BotDifficulty, GameModeId, MapId, MapRotationMode, RoomPrivacy, RoomSummary } from '../../src/game/types';
 import { sanitizeRoomCode, sanitizeRoomName } from '../../src/net/protocol';
 import { MatchRoom } from './room';
 import type { TelemetryStore } from './telemetryStore';
+
+export function scoreQuickPlayRoom(
+  summary: RoomSummary,
+  preferredMode?: GameModeId,
+  opts?: { matchEnded?: boolean }
+): number {
+  let score = 0;
+  const mode = summary.mode ?? 'ctf';
+  if (preferredMode && mode === preferredMode) {
+    score += 10_000;
+  }
+  if (summary.humanCount > 0) {
+    score += 1_000 + summary.humanCount * 100;
+  }
+  const timeRemaining = summary.matchTimeRemaining;
+  const isEndingSoon =
+    Boolean(opts?.matchEnded) ||
+    (typeof timeRemaining === 'number' && Number.isFinite(timeRemaining) && timeRemaining < 45);
+  if (isEndingSoon) {
+    score -= 400;
+  }
+  const openSlots = Math.max(0, summary.maxHumans - summary.humanCount);
+  score += Math.min(10, openSlots);
+  return score;
+}
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const EMPTY_GC_MS = 60_000;
@@ -78,6 +104,19 @@ export class RoomManager {
     const code = sanitizeRoomCode(rawCode);
     if (!code) return undefined;
     return this.rooms.get(code);
+  }
+
+  getPublicSummaryStats(): { onlinePlayers: number; activePublicRooms: number } {
+    let onlinePlayers = 0;
+    let activePublicRooms = 0;
+    for (const room of this.rooms.values()) {
+      if (room.privacy !== 'public') continue;
+      onlinePlayers += room.humanCount;
+      if (!room.isFull()) {
+        activePublicRooms += 1;
+      }
+    }
+    return { onlinePlayers, activePublicRooms };
   }
 
   listPublicRooms(): RoomSummary[] {
@@ -163,26 +202,30 @@ export class RoomManager {
     | { ok: true; room: MatchRoom }
     | { ok: false; code: string; message: string } {
     const wantMode = preferredMode && preferredMode !== 'time_trial' ? preferredMode : undefined;
-    let bestMatching: MatchRoom | null = null;
-    let bestAny: MatchRoom | null = null;
+    let bestRoom: MatchRoom | null = null;
+    let bestScore = -Infinity;
     for (const room of this.rooms.values()) {
       if (room.privacy !== 'public' || room.sim.settings.mode === 'time_trial' || room.isFull()) continue;
-      if (wantMode && room.sim.settings.mode === wantMode) {
-        if (!bestMatching || room.humanCount > bestMatching.humanCount) {
-          bestMatching = room;
-        }
-      }
-      if (!bestAny || room.humanCount > bestAny.humanCount) {
-        bestAny = room;
+      const summary = room.getSummary();
+      const score = scoreQuickPlayRoom(summary, wantMode, {
+        matchEnded: room.sim.ctf.winner !== null,
+      });
+      if (
+        !bestRoom ||
+        score > bestScore ||
+        (score === bestScore && room.code.localeCompare(bestRoom.code) < 0)
+      ) {
+        bestRoom = room;
+        bestScore = score;
       }
     }
-    if (bestMatching) return { ok: true, room: bestMatching };
-    if (bestAny) return { ok: true, room: bestAny };
+    if (bestRoom) return { ok: true, room: bestRoom };
+    const mode = wantMode ?? 'ctf';
     return this.createRoom({
-      name: wantMode ? `Public ${wantMode.toUpperCase()} Arena` : 'Public Mistfall 5v5',
+      name: `Public ${MODE_META[mode].shortName} Arena`,
       privacy: 'public',
       botBackfill: true,
-      mode: wantMode ?? 'ctf',
+      mode,
     });
   }
 

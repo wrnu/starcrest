@@ -29,9 +29,14 @@
               <div class="eyebrow">HIGH-VELOCITY SKI-JET ARENA &bull; 4 MAPS &bull; 6 MODES &bull; MP</div>
               <h1 class="title">STAR<span class="accent">CREST</span></h1>
             </div>
-            <button id="start-fullscreen-btn" class="mini-btn fs-toggle-btn" type="button" aria-pressed="false" title="Toggle Fullscreen (Alt+Enter)">
-              ⛶ FULLSCREEN
-            </button>
+            <div class="lobby-header-actions">
+              <button id="lobby-play-now-btn" class="primary-btn lobby-play-now-btn" type="button" disabled title="Quick-join best active multiplayer room">
+                LOADING...
+              </button>
+              <button id="start-fullscreen-btn" class="mini-btn fs-toggle-btn" type="button" aria-pressed="false" title="Toggle Fullscreen (Alt+Enter)">
+                ⛶ FULLSCREEN
+              </button>
+            </div>
           </div>
 
           <div class="lobby-tabs" role="tablist">
@@ -248,6 +253,20 @@
 
           <!-- Multiplayer Tab -->
           <div id="panel-mp" class="lobby-panel">
+            <div id="mp-invite-card" class="mp-invite-card hidden" role="region" aria-label="Room Invite">
+              <div class="mp-invite-header">
+                <span class="mp-invite-eyebrow">ROOM INVITE</span>
+                <span id="mp-invite-code" class="mp-invite-code">----</span>
+                <span id="mp-invite-privacy" class="mp-room-badge map">PUBLIC</span>
+                <button id="mp-invite-dismiss-btn" class="mini-btn mp-invite-dismiss-btn" type="button" aria-label="Dismiss Room Invite" title="Dismiss invite">✕</button>
+              </div>
+              <div id="mp-invite-meta" class="mp-invite-meta">Loading room details...</div>
+              <div class="mp-invite-actions">
+                <button id="mp-invite-join-btn" class="primary-btn mp-invite-btn" type="button" disabled>JOIN ROOM</button>
+                <button id="mp-invite-spectate-btn" class="secondary-btn mp-invite-btn" type="button" disabled>SPECTATE</button>
+                <button id="mp-invite-copy-btn" class="mini-btn" type="button">COPY LINK</button>
+              </div>
+            </div>
             <div class="mp-top-row">
               <label class="mp-field">
                 <span>CALLSIGN</span>
@@ -261,7 +280,7 @@
                 />
               </label>
               <button id="mp-quickplay-btn" class="primary-btn mp-quickplay-btn" type="button" disabled>
-                QUICK PLAY (5v5 CTF)
+                QUICK PLAY (BEST ACTIVE)
               </button>
             </div>
 
@@ -388,6 +407,9 @@
                   <button id="mp-spectate-btn" class="mini-btn" type="button" disabled>
                     SPECTATE
                   </button>
+                  <button id="mp-join-copy-btn" class="mini-btn" type="button" disabled title="Copy Invite Link">
+                    INVITE
+                  </button>
                 </div>
               </div>
             </div>
@@ -443,7 +465,10 @@
                   <span>Deafen</span>
                 </label>
                 <button id="mp-voice-enable-mic" class="mini-btn" type="button">ENABLE MIC</button>
-                <span id="mp-voice-mic-status" class="voice-mic-pill">LISTEN READY</span>
+                <span class="voice-status-pills">
+                  <span id="mp-voice-mic-status" class="voice-mic-pill">LISTEN READY</span>
+                  <span id="mp-voice-relay-status" class="voice-relay-pill relay-stun" title="Direct STUN peer-to-peer (no TURN relay configured)">STUN P2P</span>
+                </span>
               </div>
               <div class="settings-row settings-row-3 mp-voice-row">
                 <label>
@@ -617,7 +642,10 @@
                 <span>Deafen</span>
               </label>
               <button id="pause-voice-enable-mic" class="mini-btn" type="button">ENABLE MIC</button>
-              <span id="pause-voice-mic-status" class="voice-mic-pill">LISTEN READY</span>
+              <span class="voice-status-pills">
+                <span id="pause-voice-mic-status" class="voice-mic-pill">LISTEN READY</span>
+                <span id="pause-voice-relay-status" class="voice-relay-pill relay-stun" title="Direct STUN peer-to-peer (no TURN relay configured)">STUN P2P</span>
+              </span>
             </div>
             <div class="settings-row settings-row-3 mp-voice-row">
               <label>
@@ -916,6 +944,9 @@
           </div>
           <div class="btn-row">
             <button id="rematch-btn" class="primary-btn">PLAY REMATCH</button>
+            <button id="end-copy-invite-btn" class="secondary-btn hidden" type="button">
+              COPY INVITE
+            </button>
             <button id="end-leave-btn" class="secondary-btn danger-btn hidden" type="button">
               LEAVE MATCH
             </button>

@@ -24,6 +24,21 @@ const MAX_ICE_RESTARTS = 2;
 const ICE_RESTART_BACKOFF_MS = [1500, 4000];
 const STATE_MIN_INTERVAL_MS = 125; // <= 8 voice_state messages/sec
 const REMOTE_SPEAKING_RMS_THRESHOLD = 0.025;
+const TURN_SCHEME_RE = /^turns?:/i;
+
+export function hasTurnRelayConfig(servers: readonly VoiceIceServerConfig[]): boolean {
+  for (let i = 0; i < servers.length; i++) {
+    const urls = servers[i].urls;
+    if (typeof urls === 'string') {
+      if (TURN_SCHEME_RE.test(urls.trim())) return true;
+    } else if (Array.isArray(urls)) {
+      for (let j = 0; j < urls.length; j++) {
+        if (TURN_SCHEME_RE.test(urls[j].trim())) return true;
+      }
+    }
+  }
+  return false;
+}
 
 export const DEFAULT_VOICE_SETTINGS: Readonly<VoiceSettings> = {
   enabled: true,
@@ -87,6 +102,7 @@ export interface VoiceRoomContext {
     muted: boolean;
   }) => void;
   sendSignal: (targetClientId: string, signal: VoiceSignalPayload) => void;
+  refreshIceServers?: () => Promise<VoiceIceServerConfig[] | null>;
 }
 
 interface PeerConnState {
@@ -236,8 +252,10 @@ export class VoiceChatManager {
   private localTeam: Team | 'spectator' = 'crimson_talon';
   private mode: GameModeId = 'ctf';
   private iceServers: VoiceIceServerConfig[] = [];
+  private relayConfigured = false;
   private sendStateFn: VoiceRoomContext['sendState'] | null = null;
   private sendSignalFn: VoiceRoomContext['sendSignal'] | null = null;
+  private refreshIceServersFn: VoiceRoomContext['refreshIceServers'] | null = null;
 
   private readonly peersById = new Map<string, VoicePeerInfo>();
   private readonly conns = new Map<string, PeerConnState>();
@@ -362,6 +380,19 @@ export class VoiceChatManager {
     }
   }
 
+  setIceServers(servers: readonly VoiceIceServerConfig[]): void {
+    this.iceServers = servers.map((s) => ({
+      urls: Array.isArray(s.urls) ? [...s.urls] : s.urls,
+      ...(s.username ? { username: s.username } : {}),
+      ...(s.credential ? { credential: s.credential } : {}),
+    }));
+    this.relayConfigured = hasTurnRelayConfig(this.iceServers);
+  }
+
+  isRelayConfigured(): boolean {
+    return this.relayConfigured;
+  }
+
   enterRoom(ctx: VoiceRoomContext): void {
     if (this.disposed) return;
 
@@ -369,12 +400,13 @@ export class VoiceChatManager {
     // Update room context in place to preserve healthy RTCPeerConnections & active mic (no offer deadlock).
     if (this.inRoom && this.localClientId === ctx.localClientId) {
       this.mode = ctx.mode;
-      this.iceServers = ctx.iceServers.map((s) => ({ ...s }));
+      this.setIceServers(ctx.iceServers);
       if (ctx.localCallsign) this.localCallsign = ctx.localCallsign;
       if (ctx.localActorId !== undefined) this.localActorId = ctx.localActorId;
       if (ctx.localTeam) this.localTeam = ctx.localTeam;
       this.sendStateFn = ctx.sendState;
       this.sendSignalFn = ctx.sendSignal;
+      this.refreshIceServersFn = ctx.refreshIceServers ?? null;
       const existingSelf = this.peersById.get(this.localClientId);
       if (existingSelf) {
         this.peersById.set(this.localClientId, {
@@ -415,12 +447,13 @@ export class VoiceChatManager {
     this.inRoom = true;
     this.localClientId = ctx.localClientId;
     this.mode = ctx.mode;
-    this.iceServers = ctx.iceServers.map((s) => ({ ...s }));
+    this.setIceServers(ctx.iceServers);
     if (ctx.localCallsign) this.localCallsign = ctx.localCallsign;
     if (ctx.localActorId !== undefined) this.localActorId = ctx.localActorId;
     if (ctx.localTeam) this.localTeam = ctx.localTeam;
     this.sendStateFn = ctx.sendState;
     this.sendSignalFn = ctx.sendSignal;
+    this.refreshIceServersFn = ctx.refreshIceServers ?? null;
     this.pttHeld = false;
     this.pttHangoverUntilMs = 0;
     this.vadHangoverUntilMs = 0;
@@ -464,6 +497,8 @@ export class VoiceChatManager {
     }
     this.sendStateFn = null;
     this.sendSignalFn = null;
+    this.refreshIceServersFn = null;
+    this.relayConfigured = false;
     this.lastSentStateSig = '';
     this.pendingStateSync = false;
     this.sound.setLiveVoiceDucking(false);
@@ -904,7 +939,7 @@ export class VoiceChatManager {
         conn.iceRestartTimer = this.scheduleTimeout(() => {
           conn.iceRestartTimer = null;
           if (this.conns.get(peerId) !== conn || !this.inRoom) return;
-          void this.initiateOffer(conn, true);
+          void this.restartPeerIce(conn);
         }, delayMs);
       }
     };
@@ -978,6 +1013,31 @@ export class VoiceChatManager {
     } else if (conn.sinkEl) {
       conn.sinkEl.muted = gain <= 0;
     }
+  }
+
+  private async restartPeerIce(conn: PeerConnState): Promise<void> {
+    if (!this.inRoom || this.conns.get(conn.peerId) !== conn) return;
+    if (this.refreshIceServersFn) {
+      try {
+        const fresh = await this.refreshIceServersFn();
+        if (fresh && fresh.length > 0 && this.inRoom && this.conns.get(conn.peerId) === conn) {
+          this.setIceServers(fresh);
+          if (typeof conn.pc.setConfiguration === 'function') {
+            conn.pc.setConfiguration({
+              iceServers: this.iceServers.map((s) => ({
+                urls: s.urls,
+                ...(s.username ? { username: s.username } : {}),
+                ...(s.credential ? { credential: s.credential } : {}),
+              })),
+            });
+          }
+        }
+      } catch {
+        // Proceed with existing ICE servers on refresh failure
+      }
+    }
+    if (!this.inRoom || this.conns.get(conn.peerId) !== conn) return;
+    await this.initiateOffer(conn, true);
   }
 
   private async initiateOffer(conn: PeerConnState, iceRestart: boolean): Promise<void> {

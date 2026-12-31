@@ -29,6 +29,9 @@ export interface StarcrestWorkerEnv {
   TURN_URL?: string;
   TURN_USERNAME?: string;
   TURN_CREDENTIAL?: string;
+  CF_TURN_KEY_ID?: string;
+  CF_TURN_API_TOKEN?: string;
+  CF_TURN_TTL_SEC?: string;
   MAX_ROOMS?: string;
   MAX_TOTAL_CLIENTS?: string;
   MAX_WS_PER_IP?: string;

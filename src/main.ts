@@ -48,6 +48,11 @@ import type {
 import { sanitizeVoicePersona } from './game/types';
 import { GameWorld } from './game/world';
 import {
+  buildRoomInviteUrl,
+  copyTextToClipboard,
+  parseInviteParams,
+} from './net/inviteLinks';
+import {
   getStoredAdminEntry,
   getStoredAdminToken,
   listStoredAdminEntries,
@@ -206,7 +211,20 @@ const playBtn = document.getElementById('play-btn') as HTMLButtonElement;
 const resumeBtn = document.getElementById('resume-btn') as HTMLButtonElement;
 const restartBtn = document.getElementById('restart-btn') as HTMLButtonElement;
 const rematchBtn = document.getElementById('rematch-btn') as HTMLButtonElement;
+const endCopyInviteBtn = document.getElementById('end-copy-invite-btn') as HTMLButtonElement;
 const endLeaveBtn = document.getElementById('end-leave-btn') as HTMLButtonElement;
+
+// Lobby header PLAY NOW & invite card controls (STARCREST-166)
+const lobbyPlayNowBtn = document.getElementById('lobby-play-now-btn') as HTMLButtonElement;
+const mpInviteCard = document.getElementById('mp-invite-card') as HTMLElement;
+const mpInviteCodeEl = document.getElementById('mp-invite-code') as HTMLElement;
+const mpInvitePrivacyEl = document.getElementById('mp-invite-privacy') as HTMLElement;
+const mpInviteDismissBtn = document.getElementById('mp-invite-dismiss-btn') as HTMLButtonElement;
+const mpInviteMetaEl = document.getElementById('mp-invite-meta') as HTMLElement;
+const mpInviteJoinBtn = document.getElementById('mp-invite-join-btn') as HTMLButtonElement;
+const mpInviteSpectateBtn = document.getElementById('mp-invite-spectate-btn') as HTMLButtonElement;
+const mpInviteCopyBtn = document.getElementById('mp-invite-copy-btn') as HTMLButtonElement;
+const mpJoinCopyBtn = document.getElementById('mp-join-copy-btn') as HTMLButtonElement;
 
 // Lobby tabs & multiplayer controls
 const tabSolo = document.getElementById('tab-solo') as HTMLButtonElement;
@@ -303,6 +321,7 @@ const mpVoiceChannel = document.getElementById('mp-voice-channel') as HTMLSelect
 const mpVoiceDevice = document.getElementById('mp-voice-device') as HTMLSelectElement | null;
 const mpVoiceEnableMicBtn = document.getElementById('mp-voice-enable-mic') as HTMLButtonElement | null;
 const mpVoiceMicStatus = document.getElementById('mp-voice-mic-status') as HTMLElement | null;
+const mpVoiceRelayStatus = document.getElementById('mp-voice-relay-status') as HTMLElement | null;
 
 const pauseMpVoicePanel = document.getElementById('pause-mp-voice-panel') as HTMLElement | null;
 const pauseVoiceEnabled = document.getElementById('pause-voice-enabled') as HTMLInputElement | null;
@@ -313,6 +332,7 @@ const pauseVoiceChannel = document.getElementById('pause-voice-channel') as HTML
 const pauseVoiceDevice = document.getElementById('pause-voice-device') as HTMLSelectElement | null;
 const pauseVoiceEnableMicBtn = document.getElementById('pause-voice-enable-mic') as HTMLButtonElement | null;
 const pauseVoiceMicStatus = document.getElementById('pause-voice-mic-status') as HTMLElement | null;
+const pauseVoiceRelayStatus = document.getElementById('pause-voice-relay-status') as HTMLElement | null;
 const pauseVoiceMeterFill = document.getElementById('pause-voice-meter-fill') as HTMLElement | null;
 const pauseVoiceRosterEl = document.getElementById('pause-voice-roster') as HTMLElement | null;
 
@@ -432,14 +452,230 @@ let currentAudio: AudioSettings = loadStoredAudioSettings();
 let currentLeadIndicator = loadStoredLeadIndicator();
 let currentController: ControllerSettings = loadStoredControllerSettings();
 
-// Deep-link `?room=CODE` support
-const urlParams = new URLSearchParams(window.location.search);
-const deepLinkRoomCode = sanitizeRoomCode(urlParams.get('room') ?? '').slice(0, 4);
+// Deep-link `?room=CODE` (&spectate=1 / &auto=1) support (STARCREST-166)
+const inviteParams = parseInviteParams(window.location.search);
+const deepLinkRoomCode = inviteParams.roomCode ?? '';
+let activeInviteCode: string | null = deepLinkRoomCode.length === 4 ? deepLinkRoomCode : null;
+let activeInviteRoom: RoomSummary | null = null;
+let activeInviteNotFound = false;
+let lastOnlineHumans = 0;
+let lastPublicRoomCount = 0;
+let lobbyVoiceTurnConfigured = false;
+let healthVoiceChecked = false;
+
+const copyFeedbackTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+const copyFeedbackBaseLabels = new WeakMap<HTMLButtonElement, string>();
+
+function triggerCopyInvite(
+  btn: HTMLButtonElement,
+  code: string,
+  statusTarget?: HTMLElement | null,
+  opts?: { spectate?: boolean }
+): void {
+  const cleanCode = sanitizeRoomCode(code).slice(0, 4);
+  if (cleanCode.length !== 4) return;
+  const inviteUrl = buildRoomInviteUrl(window.location.href, cleanCode, opts);
+  const origLabel = copyFeedbackBaseLabels.get(btn) ?? (btn.textContent || 'INVITE');
+  copyFeedbackBaseLabels.set(btn, origLabel);
+  void copyTextToClipboard(inviteUrl).then((copied) => {
+    if (copied) {
+      btn.textContent = 'COPIED ✓';
+      btn.classList.add('copied');
+      const prevTimer = copyFeedbackTimers.get(btn);
+      if (prevTimer) clearTimeout(prevTimer);
+      copyFeedbackTimers.set(
+        btn,
+        setTimeout(() => {
+          btn.textContent = origLabel;
+          btn.classList.remove('copied');
+          copyFeedbackTimers.delete(btn);
+        }, 1600)
+      );
+      if (statusTarget) {
+        statusTarget.textContent = `Invite link copied: ?room=${cleanCode}`;
+        if (statusTarget === mpStatusEl) statusTarget.className = 'mp-status';
+      }
+    } else if (statusTarget) {
+      statusTarget.textContent = `Invite code: ${cleanCode}`;
+      if (statusTarget === mpStatusEl) statusTarget.className = 'mp-status';
+    }
+  });
+}
+
+function updatePlayNowButtonLabel(): void {
+  if (!assetsReady) {
+    lobbyPlayNowBtn.textContent = 'LOADING...';
+    return;
+  }
+  if (lastOnlineHumans > 0) {
+    lobbyPlayNowBtn.textContent = `PLAY NOW (${lastOnlineHumans} ONLINE)`;
+  } else if (lastPublicRoomCount > 0) {
+    lobbyPlayNowBtn.textContent = `PLAY NOW (${lastPublicRoomCount} ROOM${lastPublicRoomCount === 1 ? '' : 'S'})`;
+  } else {
+    lobbyPlayNowBtn.textContent = 'PLAY NOW • QUICK MATCH';
+  }
+}
+
+function updateQuickPlayButtonLabel(): void {
+  mpQuickPlayBtn.textContent =
+    activeBrowserModeFilter === 'all'
+      ? 'QUICK PLAY (BEST ACTIVE)'
+      : `QUICK PLAY (${MODE_META[activeBrowserModeFilter].shortName})`;
+}
+
+function syncJoinCopyButtonState(): void {
+  const code = sanitizeRoomCode(mpJoinCodeInput.value).slice(0, 4);
+  mpJoinCopyBtn.disabled = code.length !== 4;
+}
+
+function syncInviteCardButtons(): void {
+  const full = Boolean(activeInviteRoom && activeInviteRoom.humanCount >= activeInviteRoom.maxHumans);
+  const unavailable = !activeInviteCode || activeInviteNotFound || !activeInviteRoom;
+  mpInviteJoinBtn.disabled = unavailable || full || mpBusy || !assetsReady;
+  mpInviteJoinBtn.textContent = full ? 'ROOM FULL' : 'JOIN ROOM';
+  mpInviteSpectateBtn.disabled = unavailable || mpBusy || !assetsReady;
+  mpInviteCopyBtn.disabled = !activeInviteCode;
+}
+
+function hideInviteCard(clearUrl = false): void {
+  activeInviteCode = null;
+  activeInviteRoom = null;
+  activeInviteNotFound = false;
+  mpInviteCard.classList.add('hidden');
+  if (clearUrl) {
+    updateUrlRoomParam(null);
+  }
+}
+
+function renderInviteCardMeta(room: RoomSummary | null, errorMsg?: string): void {
+  if (errorMsg || !room) {
+    const errEl = document.createElement('span');
+    errEl.className = 'mp-invite-error';
+    errEl.textContent = errorMsg ?? 'Loading room details...';
+    mpInviteMetaEl.replaceChildren(errEl);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  const titleEl = document.createElement('strong');
+  titleEl.className = 'mp-invite-room-name';
+  titleEl.textContent = room.name;
+
+  const mapName = room.mapId ? getMapDefinition(room.mapId).name : 'Mistfall Valley';
+  const modeShort = room.mode ? MODE_META[room.mode].shortName : 'CTF';
+  const specCount = room.spectatorCount ?? 0;
+  const popStr =
+    specCount > 0
+      ? `${room.humanCount}/${room.maxHumans} (+${specCount}S)`
+      : `${room.humanCount}/${room.maxHumans}`;
+  const scoreStr = `${room.score.crimson_talon}-${room.score.azure_spire}`;
+
+  const detailsEl = document.createElement('span');
+  detailsEl.className = 'mp-invite-details';
+  detailsEl.textContent = `${mapName} • ${modeShort} • Players ${popStr} • Score ${scoreStr}`;
+
+  frag.append(titleEl, detailsEl);
+  mpInviteMetaEl.replaceChildren(frag);
+}
+
+async function loadInvitePreview(code: string): Promise<void> {
+  const cleanCode = sanitizeRoomCode(code).slice(0, 4);
+  if (cleanCode.length !== 4) return;
+  activeInviteCode = cleanCode;
+  activeInviteRoom = null;
+  activeInviteNotFound = false;
+  mpInviteCodeEl.textContent = cleanCode;
+  mpInvitePrivacyEl.textContent = 'LOOKUP';
+  mpInvitePrivacyEl.className = 'mp-room-badge map';
+  mpInviteCard.classList.remove('hidden');
+
+  if (inviteParams.spectate) {
+    mpInviteSpectateBtn.className = 'primary-btn mp-invite-btn';
+    mpInviteJoinBtn.className = 'secondary-btn mp-invite-btn';
+  } else {
+    mpInviteJoinBtn.className = 'primary-btn mp-invite-btn';
+    mpInviteSpectateBtn.className = 'secondary-btn mp-invite-btn';
+  }
+
+  renderInviteCardMeta(null, 'Loading room details...');
+  syncInviteCardButtons();
+
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanCode)}`, { cache: 'no-store' });
+    if (activeInviteCode !== cleanCode) return;
+    if (!res.ok) {
+      activeInviteNotFound = true;
+      mpInvitePrivacyEl.textContent = 'CLOSED';
+      mpInvitePrivacyEl.className = 'mp-room-badge ff';
+      renderInviteCardMeta(null, `Room ${cleanCode} was not found or has closed.`);
+      syncInviteCardButtons();
+      return;
+    }
+    const data = (await res.json()) as { room?: RoomSummary };
+    if (!data.room) {
+      activeInviteNotFound = true;
+      mpInvitePrivacyEl.textContent = 'CLOSED';
+      mpInvitePrivacyEl.className = 'mp-room-badge ff';
+      renderInviteCardMeta(null, `Room ${cleanCode} was not found or has closed.`);
+      syncInviteCardButtons();
+      return;
+    }
+    activeInviteRoom = data.room;
+    activeInviteNotFound = false;
+    mpInvitePrivacyEl.textContent = data.room.privacy === 'private' ? 'PRIVATE' : 'PUBLIC';
+    mpInvitePrivacyEl.className =
+      data.room.privacy === 'private' ? 'mp-room-badge ff' : 'mp-room-badge map';
+    renderInviteCardMeta(data.room);
+    syncInviteCardButtons();
+  } catch {
+    if (activeInviteCode !== cleanCode) return;
+    activeInviteNotFound = true;
+    mpInvitePrivacyEl.textContent = 'OFFLINE';
+    mpInvitePrivacyEl.className = 'mp-room-badge ff';
+    renderInviteCardMeta(null, `Unable to reach server for room ${cleanCode}.`);
+    syncInviteCardButtons();
+  }
+}
+
+function syncVoiceRelayPills(turnActive: boolean): void {
+  const label = turnActive ? 'TURN RELAY' : 'STUN P2P';
+  const cls = turnActive ? 'voice-relay-pill relay-turn' : 'voice-relay-pill relay-stun';
+  const title = turnActive
+    ? 'Cloudflare TURN NAT traversal active'
+    : 'Direct STUN peer-to-peer (no TURN relay configured)';
+  if (mpVoiceRelayStatus) {
+    mpVoiceRelayStatus.textContent = label;
+    mpVoiceRelayStatus.className = cls;
+    mpVoiceRelayStatus.title = title;
+  }
+  if (pauseVoiceRelayStatus) {
+    pauseVoiceRelayStatus.textContent = label;
+    pauseVoiceRelayStatus.className = cls;
+    pauseVoiceRelayStatus.title = title;
+  }
+}
+
+async function refreshServerHealthForVoice(force = false): Promise<void> {
+  if (healthVoiceChecked && !force) return;
+  healthVoiceChecked = true;
+  try {
+    const res = await fetch('/health', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = (await res.json()) as { voiceTurnConfigured?: boolean };
+    lobbyVoiceTurnConfigured = Boolean(data.voiceTurnConfigured);
+    if (engine?.getMode() !== 'multiplayer') {
+      syncVoiceRelayPills(lobbyVoiceTurnConfigured);
+    }
+  } catch {
+    healthVoiceChecked = false;
+  }
+}
 
 mpCallsignInput.value = loadStoredCallsign();
 if (deepLinkRoomCode) {
   mpJoinCodeInput.value = deepLinkRoomCode;
 }
+syncJoinCopyButtonState();
+updatePlayNowButtonLabel();
 
 playBtn.disabled = true;
 playBtn.textContent = 'LOADING MODELS 0%...';
@@ -450,13 +686,16 @@ function setMpStatus(text: string, isError = false): void {
 }
 
 function setMpControlsDisabled(disabled: boolean): void {
+  lobbyPlayNowBtn.disabled = disabled || !assetsReady;
   mpQuickPlayBtn.disabled = disabled || !assetsReady;
   mpCreateBtn.disabled = disabled || !assetsReady;
   mpJoinBtn.disabled = disabled || !assetsReady;
   mpSpectateBtn.disabled = disabled || !assetsReady;
+  syncInviteCardButtons();
 }
 
 let activeBrowserModeFilter: 'all' | GameModeId = 'all';
+updateQuickPlayButtonLabel();
 let lastFetchedPublicRooms: RoomSummary[] = [];
 let browserRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let activeMapVoteState: MapVoteState | null = null;
@@ -844,6 +1083,12 @@ function renderMyAdminRooms(): void {
       }, `Rejoining ${r.code}...`);
     });
 
+    const inviteBtn = document.createElement('button');
+    inviteBtn.type = 'button';
+    inviteBtn.className = 'mini-btn';
+    inviteBtn.textContent = 'INVITE';
+    inviteBtn.addEventListener('click', () => triggerCopyInvite(inviteBtn, r.code, mpStatusEl));
+
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'mini-btn';
@@ -856,7 +1101,7 @@ function renderMyAdminRooms(): void {
     delBtn.textContent = pendingLobbyDeleteCode === r.code ? 'CONFIRM?' : 'DELETE';
     delBtn.addEventListener('click', () => handleLobbyDeleteClick(r.code));
 
-    actionsWrap.append(rejoinBtn, editBtn, delBtn);
+    actionsWrap.append(rejoinBtn, inviteBtn, editBtn, delBtn);
     row.append(nameEl, codeEl, popEl, scoreEl, actionsWrap);
     frag.appendChild(row);
   }
@@ -1168,6 +1413,7 @@ function setActiveTab(tab: 'solo' | 'mp'): void {
   if (isMp) {
     void refreshPublicRooms();
     void refreshAdminRooms();
+    void refreshServerHealthForVoice();
   }
   syncBrowserAutoRefresh();
 }
@@ -1276,7 +1522,13 @@ function renderRoomList(rooms: RoomSummary[]): void {
       }, `Spectating ${r.code}...`);
     });
 
-    actionsWrap.append(joinBtn, specBtn);
+    const inviteBtn = document.createElement('button');
+    inviteBtn.type = 'button';
+    inviteBtn.className = 'mini-btn';
+    inviteBtn.textContent = 'INVITE';
+    inviteBtn.addEventListener('click', () => triggerCopyInvite(inviteBtn, r.code, mpStatusEl));
+
+    actionsWrap.append(joinBtn, specBtn, inviteBtn);
     if (getStoredAdminToken(r.code)) {
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
@@ -1303,9 +1555,24 @@ async function refreshPublicRooms(): Promise<void> {
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    const data = (await res.json()) as { rooms?: RoomSummary[] };
-    renderRoomList(Array.isArray(data.rooms) ? data.rooms : []);
+    const data = (await res.json()) as {
+      rooms?: RoomSummary[];
+      totalHumans?: number;
+      onlinePlayers?: number;
+    };
+    const roomList = Array.isArray(data.rooms) ? data.rooms : [];
+    const computedHumans = roomList.reduce((acc, r) => acc + r.humanCount, 0);
+    lastOnlineHumans =
+      typeof data.totalHumans === 'number' && Number.isFinite(data.totalHumans)
+        ? data.totalHumans
+        : computedHumans;
+    lastPublicRoomCount = roomList.length;
+    updatePlayNowButtonLabel();
+    renderRoomList(roomList);
   } catch {
+    lastOnlineHumans = 0;
+    lastPublicRoomCount = 0;
+    updatePlayNowButtonLabel();
     const empty = document.createElement('div');
     empty.className = 'mp-room-empty';
     empty.textContent = 'Multiplayer server offline (run `npm run dev:mp` for local play).';
@@ -1381,6 +1648,8 @@ function updatePauseOverlayForMode(): void {
 function updateUrlRoomParam(code: string | null): void {
   try {
     const url = new URL(window.location.href);
+    url.searchParams.delete('auto');
+    url.searchParams.delete('spectate');
     if (code) {
       url.searchParams.set('room', code);
     } else {
@@ -1422,8 +1691,10 @@ async function launchMultiplayerAction(
     endOverlay.classList.remove('visible');
     renderMapVoteOverlay(null);
     setMpStatus('');
+    hideInviteCard(false);
     updateUrlRoomParam(joined.room.code);
     engine.startMultiplayer(netClient, joined);
+    syncVoiceRelayPills(engine.isVoiceTurnRelayActive());
     updatePauseOverlayForMode();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1644,6 +1915,7 @@ function refreshPauseVoicePanel(): void {
   const pill = formatMicStatePill(vHud.micState, vHud.enabled, vHud.deafened);
   if (pauseVoiceMicStatus) pauseVoiceMicStatus.textContent = pill;
   if (mpVoiceMicStatus) mpVoiceMicStatus.textContent = pill;
+  syncVoiceRelayPills(engine.isVoiceTurnRelayActive());
   if (pauseVoiceMeterFill) {
     const pct = Math.min(100, Math.max(0, Math.round(vHud.localLevel * 100)));
     pauseVoiceMeterFill.style.width = `${pct}%`;
@@ -1938,8 +2210,13 @@ syncLeadIndicator(currentLeadIndicator, false);
 syncVisor(currentVisorEnabled, false);
 syncController(currentController, false);
 syncPrivacyUi();
-if (deepLinkRoomCode) {
+if (deepLinkRoomCode.length === 4) {
   setActiveTab('mp');
+  void loadInvitePreview(deepLinkRoomCode);
+} else {
+  // Fetch initial public room counts & voice TURN config on landing so PLAY NOW populates immediately
+  void refreshPublicRooms();
+  void refreshServerHealthForVoice();
 }
 
 tabSolo.addEventListener('click', () => setActiveTab('solo'));
@@ -1952,10 +2229,46 @@ mpCallsignInput.addEventListener('change', () => {
 });
 mpJoinCodeInput.addEventListener('input', () => {
   mpJoinCodeInput.value = sanitizeRoomCode(mpJoinCodeInput.value).slice(0, 4);
+  syncJoinCopyButtonState();
+});
+mpJoinCopyBtn.addEventListener('click', () => {
+  const code = sanitizeRoomCode(mpJoinCodeInput.value).slice(0, 4);
+  if (code.length === 4) {
+    triggerCopyInvite(mpJoinCopyBtn, code, mpStatusEl);
+  }
 });
 mpRefreshBtn.addEventListener('click', () => {
   void refreshPublicRooms();
   void refreshAdminRooms();
+  void refreshServerHealthForVoice(true);
+});
+
+mpInviteDismissBtn.addEventListener('click', () => {
+  hideInviteCard(true);
+});
+mpInviteCopyBtn.addEventListener('click', () => {
+  if (!activeInviteCode) return;
+  triggerCopyInvite(mpInviteCopyBtn, activeInviteCode, mpStatusEl, {
+    spectate: inviteParams.spectate,
+  });
+});
+mpInviteJoinBtn.addEventListener('click', () => {
+  if (!activeInviteCode) return;
+  const code = activeInviteCode;
+  maybeAutoEnterFullscreen();
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.joinRoom({ code });
+  }, `Joining invite room ${code}...`);
+});
+mpInviteSpectateBtn.addEventListener('click', () => {
+  if (!activeInviteCode) return;
+  const code = activeInviteCode;
+  maybeAutoEnterFullscreen();
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.joinRoom({ code, spectator: true });
+  }, `Spectating invite room ${code}...`);
 });
 
 mpModeFiltersEl.addEventListener('click', (ev) => {
@@ -1966,7 +2279,23 @@ mpModeFiltersEl.addEventListener('click', (ev) => {
   for (const el of Array.from(mpModeFiltersEl.querySelectorAll('.mp-filter-chip'))) {
     el.classList.toggle('active', el === btn);
   }
+  updateQuickPlayButtonLabel();
   renderRoomList(lastFetchedPublicRooms);
+});
+
+lobbyPlayNowBtn.addEventListener('click', () => {
+  maybeAutoEnterFullscreen();
+  const preferredMode =
+    panelMp.classList.contains('visible') && activeBrowserModeFilter !== 'all'
+      ? activeBrowserModeFilter
+      : undefined;
+  if (!panelMp.classList.contains('visible')) {
+    setActiveTab('mp');
+  }
+  void launchMultiplayerAction(() => {
+    if (!netClient) throw new Error('Not connected');
+    return netClient.joinRoom({ quickPlay: true, preferredMode });
+  }, 'Finding best active room...');
 });
 
 mpQuickPlayBtn.addEventListener('click', () => {
@@ -2265,21 +2594,13 @@ mpSwitchTeamBtn.addEventListener('click', () => {
 mpCopyInviteBtn.addEventListener('click', () => {
   const room = engine?.getRoomInfo();
   if (!room) return;
-  const inviteUrl = new URL(window.location.href);
-  inviteUrl.searchParams.set('room', room.code);
-  const urlStr = inviteUrl.toString();
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    navigator.clipboard
-      .writeText(urlStr)
-      .then(() => {
-        pauseMpToast.textContent = `Invite copied: ?room=${room.code}`;
-      })
-      .catch(() => {
-        pauseMpToast.textContent = `Invite code: ${room.code}`;
-      });
-  } else {
-    pauseMpToast.textContent = `Invite code: ${room.code}`;
-  }
+  triggerCopyInvite(mpCopyInviteBtn, room.code, pauseMpToast);
+});
+
+endCopyInviteBtn.addEventListener('click', () => {
+  const room = engine?.getRoomInfo();
+  if (!room) return;
+  triggerCopyInvite(endCopyInviteBtn, room.code);
 });
 
 const handleLeaveMatch = (notice?: string): void => {
@@ -2293,6 +2614,7 @@ const handleLeaveMatch = (notice?: string): void => {
   engine.leaveMultiplayer();
   engine.returnToLobby(mpMapSelect.value as MapId);
   netClient = null;
+  syncVoiceRelayPills(lobbyVoiceTurnConfigured);
   setActiveTab('mp');
   if (notice) {
     setMpStatus(notice, false);
@@ -2341,6 +2663,7 @@ void loadGameAssets(renderer, (pct) => {
       rematchBtn.classList.toggle('hidden', isMp);
       rematchBtn.textContent =
         engine?.getMatchSettings().mode === 'time_trial' ? 'RUN AGAIN' : 'PLAY REMATCH';
+      endCopyInviteBtn.classList.toggle('hidden', !isMp);
       endLeaveBtn.classList.toggle('hidden', !isMp);
       if (isMp && rematchCountdownSec !== undefined) {
         endSummary.textContent = `${summary}`;
@@ -2428,14 +2751,21 @@ void loadGameAssets(renderer, (pct) => {
   assetsReady = true;
   playBtn.disabled = false;
   updateSoloSetupUi();
+  updatePlayNowButtonLabel();
   setMpControlsDisabled(false);
 
-  if (deepLinkRoomCode.length === 4) {
+  if (activeInviteCode && inviteParams.autoJoin) {
+    const autoCode = activeInviteCode;
     setActiveTab('mp');
     void launchMultiplayerAction(() => {
       if (!netClient) throw new Error('Not connected');
-      return netClient.joinRoom({ code: deepLinkRoomCode });
-    }, `Joining invite room ${deepLinkRoomCode}...`);
+      return netClient.joinRoom({
+        code: autoCode,
+        spectator: inviteParams.spectate,
+      });
+    }, inviteParams.spectate
+      ? `Spectating invite room ${autoCode}...`
+      : `Joining invite room ${autoCode}...`);
   }
 });
 

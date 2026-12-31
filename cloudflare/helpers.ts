@@ -5,9 +5,12 @@ export const BACKEND_PATHS: ReadonlySet<string> = new Set([
   '/health',
   '/ready',
   '/api/rooms',
+  '/api/voice/ice',
   '/api/telemetry',
   '/api/telemetry/summary',
 ]);
+
+const ROOM_PREVIEW_PATH_RE = /^\/api\/rooms\/[A-Za-z0-9]{4}$/;
 
 export const DEFAULT_CONTAINER_ENV_VARS: Readonly<Record<string, string>> = {
   NODE_ENV: 'production',
@@ -23,6 +26,9 @@ export const FORWARDED_CONTAINER_ENV_KEYS = [
   'TURN_URL',
   'TURN_USERNAME',
   'TURN_CREDENTIAL',
+  'CF_TURN_KEY_ID',
+  'CF_TURN_API_TOKEN',
+  'CF_TURN_TTL_SEC',
   'MAX_ROOMS',
   'MAX_TOTAL_CLIENTS',
   'MAX_WS_PER_IP',
@@ -30,7 +36,7 @@ export const FORWARDED_CONTAINER_ENV_KEYS = [
 ] as const;
 
 export function isBackendPath(pathname: string): boolean {
-  return BACKEND_PATHS.has(pathname);
+  return BACKEND_PATHS.has(pathname) || ROOM_PREVIEW_PATH_RE.test(pathname);
 }
 
 export function buildForwardedContainerRequest(request: Request): Request {

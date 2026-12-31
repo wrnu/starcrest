@@ -5346,3 +5346,220 @@ body.touch-controls-active .hud-voice-speakers {
 .mp-my-rooms .mp-room-row {
   grid-template-columns: minmax(0, 1fr) 50px 46px 38px auto;
 }
+
+/* ===== v20.1 Invite Links, PLAY NOW Matchmaking & Voice TURN Relay (STARCREST-166..167) ===== */
+.lobby-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.lobby-play-now-btn {
+  width: auto;
+  min-height: 32px;
+  padding: 6px 14px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.mp-invite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, rgba(10, 32, 42, 0.92), rgba(7, 22, 30, 0.92));
+  border: 1px solid rgba(69, 255, 154, 0.52);
+  box-shadow: 0 0 18px rgba(69, 255, 154, 0.12);
+}
+
+.mp-invite-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mp-invite-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--hud-green);
+}
+
+.mp-invite-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(82, 229, 255, 0.16);
+  border: 1px solid rgba(82, 229, 255, 0.45);
+  color: #dffeff;
+}
+
+.mp-invite-dismiss-btn {
+  margin-left: auto;
+  padding: 2px 7px;
+  line-height: 1.2;
+}
+
+.mp-invite-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: #d4f4ea;
+}
+
+.mp-invite-room-name {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.mp-invite-details {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #9ed7cf;
+}
+
+.mp-invite-error {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #ff9ba5;
+}
+
+.mp-invite-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mp-invite-btn {
+  width: auto;
+  min-height: 32px;
+  padding: 6px 14px;
+  font-size: 11px;
+}
+
+.mini-btn.copied,
+.secondary-btn.copied,
+.primary-btn.copied {
+  border-color: rgba(69, 255, 154, 0.85) !important;
+  background: rgba(69, 255, 154, 0.22) !important;
+  color: #d6ffea !important;
+}
+
+.mp-room-actions .mini-btn {
+  padding: 3px 7px;
+  font-size: 10px;
+}
+
+.mp-join-row {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mp-join-row .mp-code-input {
+  min-width: 60px;
+  flex: 1 1 64px;
+  padding: 7px 6px;
+  letter-spacing: 0.16em;
+}
+
+.mp-join-row .secondary-btn {
+  width: auto;
+  padding: 7px 11px;
+  font-size: 11px;
+}
+
+.voice-status-pills {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.voice-status-pills .voice-mic-pill {
+  margin-left: 0;
+}
+
+.voice-relay-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.voice-relay-pill.relay-turn {
+  background: rgba(69, 255, 154, 0.18);
+  border: 1px solid rgba(69, 255, 154, 0.55);
+  color: #8fffc4;
+}
+
+.voice-relay-pill.relay-stun {
+  background: rgba(148, 179, 198, 0.14);
+  border: 1px solid rgba(148, 179, 198, 0.35);
+  color: #b4d0e0;
+}
+
+@media (max-width: 960px), (max-height: 560px) {
+  .lobby-header-bar {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .lobby-header-actions {
+    gap: 6px;
+  }
+
+  .lobby-play-now-btn {
+    min-height: 30px;
+    padding: 5px 10px;
+    font-size: 10px;
+  }
+
+  .mp-invite-card {
+    padding: 8px 10px;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .mp-invite-btn {
+    min-height: 30px;
+    padding: 5px 10px;
+    font-size: 10px;
+  }
+
+  .mp-room-head,
+  .mp-room-row,
+  .mp-my-rooms .mp-room-row {
+    grid-template-columns: minmax(0, 1fr) 44px 48px 34px auto;
+    gap: 4px;
+    font-size: 10px;
+  }
+
+  .mp-room-actions {
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+
+  .mp-room-actions .mini-btn {
+    padding: 2px 5px;
+    font-size: 9px;
+  }
+}

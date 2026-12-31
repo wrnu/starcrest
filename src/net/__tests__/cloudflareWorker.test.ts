@@ -91,6 +91,7 @@ describe('Cloudflare Worker helpers (v18.4)', () => {
       '/health',
       '/ready',
       '/api/rooms',
+      '/api/voice/ice',
       '/api/telemetry',
       '/api/telemetry/summary',
     ];
@@ -98,6 +99,12 @@ describe('Cloudflare Worker helpers (v18.4)', () => {
     for (const p of expectedBackend) {
       expect(isBackendPath(p)).toBe(true);
     }
+
+    // Strict 4-char room preview routes (STARCREST-166)
+    expect(isBackendPath('/api/rooms/K7MP')).toBe(true);
+    expect(isBackendPath('/api/rooms/ab12')).toBe(true);
+    expect(isBackendPath('/api/rooms/INVALID_LONG')).toBe(false);
+    expect(isBackendPath('/api/rooms/A12')).toBe(false);
 
     // URL.pathname strips query strings cleanly
     expect(isBackendPath(new URL('https://starcrest.wrnu.dev/ws?room=ABCD').pathname)).toBe(true);
@@ -226,6 +233,9 @@ describe('Cloudflare Worker helpers (v18.4)', () => {
       TURN_URL: ' turns:turn.wrnu.dev:5349 ',
       TURN_USERNAME: 'starcrest',
       TURN_CREDENTIAL: 'secret-token',
+      CF_TURN_KEY_ID: ' cf-key-999 ',
+      CF_TURN_API_TOKEN: ' cf-secret-token ',
+      CF_TURN_TTL_SEC: ' 1800 ',
       ALLOWED_ORIGINS: 'https://starcrest.wrnu.dev',
       MAX_ROOMS: '16',
       EMPTY_BLANK: '   ',
@@ -234,6 +244,9 @@ describe('Cloudflare Worker helpers (v18.4)', () => {
     expect(withSecrets.TURN_URL).toBe('turns:turn.wrnu.dev:5349');
     expect(withSecrets.TURN_USERNAME).toBe('starcrest');
     expect(withSecrets.TURN_CREDENTIAL).toBe('secret-token');
+    expect(withSecrets.CF_TURN_KEY_ID).toBe('cf-key-999');
+    expect(withSecrets.CF_TURN_API_TOKEN).toBe('cf-secret-token');
+    expect(withSecrets.CF_TURN_TTL_SEC).toBe('1800');
     expect(withSecrets.MAX_ROOMS).toBe('16');
     expect(withSecrets.UNLISTED_BINDING).toBeUndefined();
     expect(DEFAULT_CONTAINER_ENV_VARS.TURN_URL).toBeUndefined();
