@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { PHYSICS } from '../../src/game/config';
 import { getMapDefinition, MAP_ORDER } from '../../src/game/maps';
 import { getModeDefaults, MODE_META } from '../../src/game/modes';
@@ -9,13 +10,18 @@ import type {
   BotDifficulty,
   GameModeId,
   MapId,
+  MapRotationMode,
   MapVoteCandidate,
   MapVoteState,
+  MatchSettings,
   PackId,
   PlayerCommand,
   QuickCommKey,
+  RoomAdminRole,
+  RoomMemberInfo,
   RoomPrivacy,
   RoomSummary,
+  RoomUpdatePatch,
   RosterEntry,
   Team,
   TeamOrderKind,
@@ -29,8 +35,11 @@ import type {
 } from '../../src/game/types';
 import {
   canPeerHearVoice,
+  deduplicateCallsign,
   encodeServerSnapshot,
   sanitizeChatText,
+  sanitizeMapPool,
+  sanitizeRoomName,
   type ServerControlMessage,
   type ServerSnapshot,
   type SnapshotActor,
@@ -47,18 +56,15 @@ const MP_VOTE_MODE_CYCLE: readonly GameModeId[] = ['ctf', 'cnh', 'rabbit', 'dnd'
 
 export function buildMapVoteCandidates(
   currentMapId: MapId,
-  currentMode: GameModeId
+  currentMode: GameModeId,
+  mapPool?: readonly MapId[],
+  mapRotation: MapRotationMode = 'rotate'
 ): MapVoteCandidate[] {
-  const curIdx = Math.max(0, MAP_ORDER.indexOf(currentMapId));
-  const map0 = MAP_ORDER[(curIdx + 1) % MAP_ORDER.length];
-  const map1 = MAP_ORDER[(curIdx + 2) % MAP_ORDER.length];
-  const map2 = MAP_ORDER[(curIdx + 3) % MAP_ORDER.length];
+  if (mapRotation === 'static') return [];
+  const pool = mapPool && mapPool.length > 0 ? sanitizeMapPool(mapPool) : [...MAP_ORDER];
+  if (pool.length <= 1) return [];
 
   const baseMode: GameModeId = currentMode === 'time_trial' ? 'ctf' : currentMode;
-  const modeIdx = MP_VOTE_MODE_CYCLE.indexOf(baseMode);
-  const altMode: GameModeId =
-    MP_VOTE_MODE_CYCLE[(modeIdx >= 0 ? modeIdx + 1 : 1) % MP_VOTE_MODE_CYCLE.length];
-
   const mk = (mapId: MapId, mode: GameModeId): MapVoteCandidate => ({
     mapId,
     mode,
@@ -66,7 +72,20 @@ export function buildMapVoteCandidates(
     modeShortName: MODE_META[mode].shortName,
   });
 
-  return [mk(map0, baseMode), mk(map1, baseMode), mk(map2, altMode)];
+  if (pool.length === MAP_ORDER.length) {
+    const curIdx = Math.max(0, MAP_ORDER.indexOf(currentMapId));
+    const map0 = MAP_ORDER[(curIdx + 1) % MAP_ORDER.length];
+    const map1 = MAP_ORDER[(curIdx + 2) % MAP_ORDER.length];
+    const map2 = MAP_ORDER[(curIdx + 3) % MAP_ORDER.length];
+    const modeIdx = MP_VOTE_MODE_CYCLE.indexOf(baseMode);
+    const altMode: GameModeId =
+      MP_VOTE_MODE_CYCLE[(modeIdx >= 0 ? modeIdx + 1 : 1) % MP_VOTE_MODE_CYCLE.length];
+    return [mk(map0, baseMode), mk(map1, baseMode), mk(map2, altMode)];
+  }
+
+  const others = pool.filter((m) => m !== currentMapId);
+  const ordered = [...others, ...(pool.includes(currentMapId) ? [currentMapId] : [])].slice(0, 3);
+  return ordered.map((m) => mk(m, baseMode));
 }
 
 export function computeMapVoteTallies(
@@ -129,6 +148,7 @@ interface ConnectedPlayer {
   socket: RoomClientSocket;
   actorId: string;
   slotId: number;
+  displayCallsign: string;
   lastAckSeq: number;
   lastQueuedSeq: number;
   cmdQueue: PlayerCommand[];
@@ -146,6 +166,7 @@ interface ConnectedPlayer {
 
 interface ConnectedSpectator {
   socket: RoomClientSocket;
+  displayCallsign: string;
   chatTokens: number;
   lastChatRefillMs: number;
   voice: ClientVoiceState;
@@ -156,9 +177,13 @@ export interface MatchRoomOptions {
   name: string;
   privacy: RoomPrivacy;
   botBackfill: boolean;
+  persistent?: boolean;
+  creatorIp?: string;
   seed?: number;
   teamSize?: number;
   mapId?: MapId;
+  mapRotation?: MapRotationMode;
+  mapPool?: MapId[];
   mode?: GameModeId;
   botDifficulty?: BotDifficulty;
   scoreLimit?: number;
@@ -168,16 +193,29 @@ export interface MatchRoomOptions {
   telemetryStore?: TelemetryStore;
 }
 
+export interface AddClientOptions {
+  preservedDisplayCallsign?: string;
+  adminToken?: string;
+  isInitialCreator?: boolean;
+}
+
 export class MatchRoom {
   readonly code: string;
-  readonly name: string;
-  readonly privacy: RoomPrivacy;
-  readonly botBackfill: boolean;
-  readonly maxHumans: number;
+  name: string;
+  privacy: RoomPrivacy;
+  botBackfill: boolean;
+  maxHumans: number;
+  readonly persistent: boolean;
+  readonly creatorIp?: string;
+  mapRotation: MapRotationMode;
+  mapPool: MapId[];
   readonly sim: MatchSimulation;
 
   private readonly clients = new Map<string, ConnectedPlayer>();
   private readonly spectators = new Map<string, ConnectedSpectator>();
+  private readonly validAdminTokens = new Map<string, RoomAdminRole>();
+  private readonly clientAdminRole = new Map<string, RoomAdminRole>();
+  private readonly clientAdminToken = new Map<string, string>();
   private readonly slotByActorId = new Map<string, number>();
   private readonly usedSlots = new Set<number>();
   private readonly snapshotScratch = new ArrayBuffer(8192);
@@ -204,14 +242,33 @@ export class MatchRoom {
     this.privacy = opts.privacy;
     // Enforce spec invariant: botBackfill=false only honored for private rooms
     this.botBackfill = opts.privacy === 'private' ? opts.botBackfill : true;
+    this.persistent = Boolean(opts.persistent);
+    this.creatorIp = opts.creatorIp;
+    this.mapRotation = opts.mapRotation === 'static' ? 'static' : 'rotate';
     this.telemetryStore = opts.telemetryStore;
     const teamSize = opts.mode === 'time_trial' ? 1 : Math.max(1, Math.min(8, opts.teamSize ?? 5));
     this.maxHumans = opts.mode === 'time_trial' ? 1 : teamSize * 2;
+    const initialPool =
+      this.mapRotation === 'static'
+        ? [opts.mapId ?? 'mistfall_valley']
+        : opts.mapPool && opts.mapPool.length > 0
+          ? sanitizeMapPool(opts.mapPool)
+          : [...MAP_ORDER];
+    const resolvedMapId =
+      opts.mapId && (this.mapRotation === 'static' || initialPool.includes(opts.mapId))
+        ? opts.mapId
+        : (opts.mapId ?? initialPool[0]);
+    this.mapPool =
+      this.mapRotation === 'static'
+        ? [resolvedMapId]
+        : initialPool.includes(resolvedMapId)
+          ? initialPool
+          : [resolvedMapId, ...initialPool].slice(0, MAP_ORDER.length);
     this.sim = new MatchSimulation({
       seed: opts.seed ?? Math.floor(Math.random() * 0x7fffffff),
       teamSize,
       botBackfill: this.botBackfill,
-      mapId: opts.mapId,
+      mapId: resolvedMapId,
       mode: opts.mode,
       botDifficulty: opts.botDifficulty,
       scoreLimit: opts.scoreLimit,
@@ -250,6 +307,76 @@ export class MatchRoom {
     return this.emptySinceMs;
   }
 
+  issueCreatorToken(): string {
+    const token = crypto.randomBytes(24).toString('base64url');
+    this.validAdminTokens.set(token, 'creator');
+    return token;
+  }
+
+  verifyAdminToken(candidate?: string): RoomAdminRole | null {
+    if (!candidate || typeof candidate !== 'string') return null;
+    const candBuf = Buffer.from(candidate, 'utf8');
+    let matchedRole: RoomAdminRole | null = null;
+    for (const [stored, role] of this.validAdminTokens) {
+      const storedBuf = Buffer.from(stored, 'utf8');
+      if (candBuf.length === storedBuf.length && crypto.timingSafeEqual(candBuf, storedBuf)) {
+        matchedRole = role;
+      }
+    }
+    return matchedRole;
+  }
+
+  getClientAdminRole(clientId: string): RoomAdminRole | null {
+    return this.clientAdminRole.get(clientId) ?? null;
+  }
+
+  isClientAdmin(clientId: string, candidateToken?: string): boolean {
+    if (this.clientAdminRole.has(clientId)) return true;
+    return this.verifyAdminToken(candidateToken) !== null;
+  }
+
+  private collectActiveCallsigns(excludeClientId?: string, excludeActorId?: string): string[] {
+    const names: string[] = [];
+    for (let i = 0; i < this.sim.actors.length; i++) {
+      const a = this.sim.actors[i];
+      if (a.id === excludeActorId) continue;
+      names.push(a.name);
+    }
+    for (const [id, p] of this.clients) {
+      if (id === excludeClientId) continue;
+      names.push(p.displayCallsign);
+    }
+    for (const [id, s] of this.spectators) {
+      if (id === excludeClientId) continue;
+      names.push(s.displayCallsign);
+    }
+    return names;
+  }
+
+  getMembers(): RoomMemberInfo[] {
+    const members: RoomMemberInfo[] = [];
+    for (const [clientId, p] of this.clients) {
+      const actor = this.sim.getActorById(p.actorId);
+      members.push({
+        clientId,
+        actorId: p.actorId,
+        callsign: p.displayCallsign,
+        team: actor?.team ?? 'crimson_talon',
+        adminRole: this.clientAdminRole.get(clientId) ?? null,
+      });
+    }
+    for (const [clientId, s] of this.spectators) {
+      members.push({
+        clientId,
+        actorId: null,
+        callsign: s.displayCallsign,
+        team: 'spectator',
+        adminRole: this.clientAdminRole.get(clientId) ?? null,
+      });
+    }
+    return members;
+  }
+
   resendRoomJoined(clientId: string): boolean {
     const player = this.clients.get(clientId);
     if (player) {
@@ -263,6 +390,8 @@ export class MatchRoom {
         settings: this.sim.settings,
         roster: this.getRoster(),
         seed: this.sim.config.seed,
+        adminRole: this.getClientAdminRole(clientId),
+        members: this.getMembers(),
       });
       this.sendSnapshotToClient(player);
       this.sendLateJoinMatchState(player.socket, clientId);
@@ -281,6 +410,8 @@ export class MatchRoom {
         settings: this.sim.settings,
         roster: this.getRoster(),
         seed: this.sim.config.seed,
+        adminRole: this.getClientAdminRole(clientId),
+        members: this.getMembers(),
       });
       this.sendSnapshotToSpectator(spec);
       this.sendLateJoinMatchState(spec.socket, clientId);
@@ -304,6 +435,10 @@ export class MatchRoom {
       },
       matchTimeRemaining: this.sim.ctf.matchTimeRemaining,
       mapId: this.sim.settings.mapId,
+      mapRotation: this.mapRotation,
+      mapPool: [...this.mapPool],
+      persistent: this.persistent,
+      teamSize: this.sim.settings.teamSize,
       mode: this.sim.settings.mode,
       botDifficulty: this.sim.settings.botDifficulty,
       scoreLimit: this.sim.settings.scoreLimit,
@@ -347,38 +482,66 @@ export class MatchRoom {
 
   getRoster(): RosterEntry[] {
     this.syncSlotAssignments();
-    return this.sim.actors.map((a) => ({
-      slotId: this.slotByActorId.get(a.id) ?? 0,
-      actorId: a.id,
-      name: a.name,
-      team: a.team,
-      controller: a.controller,
-      role: a.role,
-      ...(a.voicePersona ? { voicePersona: a.voicePersona } : {}),
-      armorClass: a.armorClass,
-      pack: a.pack,
-      loadoutSlots: [...a.loadoutSlots],
-      score: Math.round(a.score ?? 0),
-      flagCaps: a.flagCaps ?? a.caps,
-      flagReturns: a.flagReturns ?? 0,
-      bluePlates: a.bluePlates ?? 0,
-      midairHits: a.midairHits ?? 0,
-      genKills: a.genKills ?? 0,
-      topSpeedMs: Math.round((a.topSpeedMs ?? 0) * 10) / 10,
-    }));
+    const clientByActor = new Map<string, string>();
+    for (const [cid, p] of this.clients) {
+      clientByActor.set(p.actorId, cid);
+    }
+    return this.sim.actors.map((a) => {
+      const cid = clientByActor.get(a.id);
+      const adminRole = cid ? this.clientAdminRole.get(cid) : undefined;
+      return {
+        slotId: this.slotByActorId.get(a.id) ?? 0,
+        actorId: a.id,
+        name: a.name,
+        team: a.team,
+        controller: a.controller,
+        role: a.role,
+        ...(a.voicePersona ? { voicePersona: a.voicePersona } : {}),
+        armorClass: a.armorClass,
+        pack: a.pack,
+        loadoutSlots: [...a.loadoutSlots],
+        score: Math.round(a.score ?? 0),
+        flagCaps: a.flagCaps ?? a.caps,
+        flagReturns: a.flagReturns ?? 0,
+        bluePlates: a.bluePlates ?? 0,
+        midairHits: a.midairHits ?? 0,
+        genKills: a.genKills ?? 0,
+        topSpeedMs: Math.round((a.topSpeedMs ?? 0) * 10) / 10,
+        ...(cid ? { clientId: cid } : {}),
+        ...(adminRole ? { adminRole } : {}),
+      };
+    });
+  }
+
+  private bindClientAdminToken(clientId: string, adminToken?: string): RoomAdminRole | null {
+    if (adminToken) {
+      const verified = this.verifyAdminToken(adminToken);
+      if (verified) {
+        this.clientAdminRole.set(clientId, verified);
+        this.clientAdminToken.set(clientId, adminToken);
+        return verified;
+      }
+    }
+    return this.clientAdminRole.get(clientId) ?? null;
   }
 
   addSpectator(
     socket: RoomClientSocket,
-    preservedVoice?: ClientVoiceState
+    preservedVoice?: ClientVoiceState,
+    opts?: AddClientOptions
   ): { ok: true } | { ok: false; code: string; message: string } {
     if (this.spectators.has(socket.clientId)) return { ok: true };
     if (this.isSpectatorsFull()) {
       return { ok: false, code: 'SPECTATORS_FULL', message: 'Spectator slots are full (8/8).' };
     }
     const nowMs = Date.now();
+    const displayCallsign =
+      opts?.preservedDisplayCallsign ??
+      deduplicateCallsign(socket.callsign, this.collectActiveCallsigns(socket.clientId));
+    const adminRole = this.bindClientAdminToken(socket.clientId, opts?.adminToken);
     const spec: ConnectedSpectator = {
       socket,
+      displayCallsign,
       chatTokens: CHAT_RATE_MAX_BURST,
       lastChatRefillMs: nowMs,
       voice: preservedVoice ? { ...preservedVoice, speaking: false } : this.createDefaultVoiceState(nowMs),
@@ -395,6 +558,9 @@ export class MatchRoom {
       settings: this.sim.settings,
       roster: this.getRoster(),
       seed: this.sim.config.seed,
+      adminRole,
+      ...(opts?.isInitialCreator && opts.adminToken ? { adminToken: opts.adminToken } : {}),
+      members: this.getMembers(),
     });
     this.broadcastRoster(socket.clientId);
     this.sendSnapshotToSpectator(spec);
@@ -407,10 +573,11 @@ export class MatchRoom {
     socket: RoomClientSocket,
     preferredTeam?: Team,
     spectator = false,
-    preservedVoice?: ClientVoiceState
+    preservedVoice?: ClientVoiceState,
+    opts?: AddClientOptions
   ): { ok: true; actorId: string | null; slotId: number } | { ok: false; code: string; message: string } {
     if (spectator) {
-      const res = this.addSpectator(socket, preservedVoice);
+      const res = this.addSpectator(socket, preservedVoice, opts);
       if (!res.ok) return res;
       return { ok: true, actorId: null, slotId: -1 };
     }
@@ -429,18 +596,25 @@ export class MatchRoom {
     } catch {
       return { ok: false, code: 'ROOM_FULL', message: 'Room is full.' };
     }
+    // Deduplicate AFTER addHumanPlayer so any evicted backfill bot does not cause false numbering
+    const displayCallsign =
+      opts?.preservedDisplayCallsign ??
+      deduplicateCallsign(socket.callsign, this.collectActiveCallsigns(socket.clientId, actor.id));
+    actor.name = displayCallsign;
     if (socket.voicePersona) {
       actor.voicePersona = sanitizeVoicePersona(socket.voicePersona);
     }
 
     this.syncSlotAssignments();
     const slotId = this.slotByActorId.get(actor.id) ?? 0;
+    const adminRole = this.bindClientAdminToken(socket.clientId, opts?.adminToken);
 
     const nowMs = Date.now();
     this.clients.set(socket.clientId, {
       socket,
       actorId: actor.id,
       slotId,
+      displayCallsign,
       lastAckSeq: 0,
       lastQueuedSeq: 0,
       cmdQueue: [],
@@ -469,6 +643,9 @@ export class MatchRoom {
       settings: this.sim.settings,
       roster,
       seed: this.sim.config.seed,
+      adminRole,
+      ...(opts?.isInitialCreator && opts.adminToken ? { adminToken: opts.adminToken } : {}),
+      members: this.getMembers(),
     });
 
     // Notify everyone else of updated roster + send immediate snapshot to newcomer
@@ -482,6 +659,10 @@ export class MatchRoom {
   }
 
   removeClient(clientId: string): boolean {
+    // Session ends, but validAdminTokens keeps the token intact so admin can rejoin/manage from Lobby
+    this.clientAdminRole.delete(clientId);
+    this.clientAdminToken.delete(clientId);
+
     const spec = this.spectators.get(clientId);
     if (spec) {
       this.spectators.delete(clientId);
@@ -547,12 +728,13 @@ export class MatchRoom {
       }
       const sock = player.socket;
       const preservedVoice: ClientVoiceState = { ...player.voice, speaking: false };
+      const preservedDisplayCallsign = player.displayCallsign;
       this.clients.delete(clientId);
       const removedVote = this.mapVotes.delete(clientId);
       this.sim.removeHumanPlayer(player.actorId);
       this.syncSlotAssignments();
       this.flushImmediateEvents(this.sim.drainPendingEvents());
-      this.addSpectator(sock, preservedVoice);
+      this.addSpectator(sock, preservedVoice, { preservedDisplayCallsign });
       if (removedVote && this.mapVoteCandidates.length > 0) {
         this.broadcastMapVoteState();
       }
@@ -570,8 +752,11 @@ export class MatchRoom {
       }
       const sock = spec.socket;
       const preservedVoice: ClientVoiceState = { ...spec.voice, speaking: false };
+      const preservedDisplayCallsign = spec.displayCallsign;
       this.spectators.delete(clientId);
-      const joined = this.addClient(sock, undefined, false, preservedVoice);
+      const joined = this.addClient(sock, undefined, false, preservedVoice, {
+        preservedDisplayCallsign,
+      });
       if (!joined.ok) {
         this.spectators.set(clientId, spec);
         sock.sendJson({
@@ -610,7 +795,7 @@ export class MatchRoom {
     const msg: ServerControlMessage = {
       type: 'chat',
       senderId: clientId,
-      senderName: holder.socket.callsign,
+      senderName: holder.displayCallsign,
       senderTeam,
       scope,
       text,
@@ -675,7 +860,7 @@ export class MatchRoom {
       peers.push({
         clientId,
         actorId: p.actorId,
-        callsign: p.socket.callsign,
+        callsign: p.displayCallsign,
         team: actor?.team ?? 'crimson_talon',
         enabled: p.voice.enabled,
         channel: p.voice.channel,
@@ -687,7 +872,7 @@ export class MatchRoom {
       peers.push({
         clientId,
         actorId: null,
-        callsign: s.socket.callsign,
+        callsign: s.displayCallsign,
         team: 'spectator',
         enabled: s.voice.enabled,
         channel: s.voice.channel,
@@ -992,6 +1177,7 @@ export class MatchRoom {
       type: 'roster_update',
       roster: this.getRoster(),
       room: this.getSummary(),
+      members: this.getMembers(),
     };
     for (const [id, p] of this.clients) {
       if (id === excludeClientId) continue;
@@ -1104,9 +1290,15 @@ export class MatchRoom {
   private startMapVote(): void {
     this.mapVoteCandidates = buildMapVoteCandidates(
       this.sim.settings.mapId,
-      this.sim.settings.mode
+      this.sim.settings.mode,
+      this.mapPool,
+      this.mapRotation
     );
     this.mapVotes.clear();
+    if (this.mapVoteCandidates.length === 0) {
+      this.mapVoteEndsAtMs = 0;
+      return;
+    }
     this.mapVoteEndsAtMs = Date.now() + REMATCH_DELAY_SEC * 1000;
     this.broadcastMapVoteState();
   }
@@ -1181,15 +1373,22 @@ export class MatchRoom {
 
           const nextSeed = (this.sim.config.seed + 1013904223) >>> 0;
           if (pick) {
+            const modeChanged = pick.mode !== this.sim.settings.mode;
             const modeDefs = getModeDefaults(pick.mode);
             this.sim.resetForRematch(nextSeed, {
               mapId: pick.mapId,
               mode: pick.mode,
-              scoreLimit: modeDefs.scoreLimit,
-              timeLimitSec: modeDefs.timeLimitSec,
+              scoreLimit: modeChanged ? modeDefs.scoreLimit : this.sim.settings.scoreLimit,
+              timeLimitSec: modeChanged ? modeDefs.timeLimitSec : this.sim.settings.timeLimitSec,
             });
           } else {
-            this.sim.resetForRematch(nextSeed);
+            const lockedMap = this.mapPool[0] ?? this.sim.settings.mapId;
+            this.sim.resetForRematch(nextSeed, {
+              mapId: lockedMap,
+              mode: this.sim.settings.mode,
+              scoreLimit: this.sim.settings.scoreLimit,
+              timeLimitSec: this.sim.settings.timeLimitSec,
+            });
           }
 
           this.matchStartTick = this.sim.tick;
@@ -1198,6 +1397,8 @@ export class MatchRoom {
           this.genTotalTicks = 0;
           this.syncSlotAssignments();
           for (const [cid, p] of this.clients.entries()) {
+            const actor = this.sim.getActorById(p.actorId);
+            if (actor) actor.name = p.displayCallsign;
             if (p.socket.voicePersona) {
               this.sim.setActorVoicePersona(p.actorId, p.socket.voicePersona);
             }
@@ -1642,6 +1843,221 @@ export class MatchRoom {
     for (const spec of this.spectators.values()) {
       this.sendSnapshotToSpectator(spec, base);
     }
+  }
+
+  setAdminRole(
+    callerClientId: string,
+    callerToken: string | undefined,
+    targetClientId: string,
+    makeAdmin: boolean
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    if (!this.isClientAdmin(callerClientId, callerToken)) {
+      return { ok: false, code: 'NOT_ADMIN', message: 'Admin privileges required.' };
+    }
+    const targetPlayer = this.clients.get(targetClientId);
+    const targetSpec = !targetPlayer ? this.spectators.get(targetClientId) : undefined;
+    const targetSocket = targetPlayer?.socket ?? targetSpec?.socket;
+    if (!targetSocket) {
+      return { ok: false, code: 'PLAYER_NOT_FOUND', message: 'Target player is not in this room.' };
+    }
+
+    const currentRole = this.clientAdminRole.get(targetClientId) ?? null;
+    if (!makeAdmin) {
+      if (currentRole === 'creator') {
+        return {
+          ok: false,
+          code: 'CANNOT_DEMOTE_CREATOR',
+          message: 'The original room creator cannot be demoted.',
+        };
+      }
+      const boundToken = this.clientAdminToken.get(targetClientId);
+      if (boundToken) {
+        this.validAdminTokens.delete(boundToken);
+      }
+      this.clientAdminRole.delete(targetClientId);
+      this.clientAdminToken.delete(targetClientId);
+      targetSocket.sendJson({ type: 'room_admin_revoked', code: this.code });
+      this.broadcastRoster();
+      return { ok: true };
+    }
+
+    if (currentRole === 'creator' || currentRole === 'admin') {
+      return { ok: true };
+    }
+    const coToken = crypto.randomBytes(24).toString('base64url');
+    this.validAdminTokens.set(coToken, 'admin');
+    this.clientAdminRole.set(targetClientId, 'admin');
+    this.clientAdminToken.set(targetClientId, coToken);
+    targetSocket.sendJson({
+      type: 'room_admin_grant',
+      code: this.code,
+      role: 'admin',
+      adminToken: coToken,
+    });
+    this.broadcastRoster();
+    return { ok: true };
+  }
+
+  applyAdminUpdate(
+    patch: RoomUpdatePatch
+  ):
+    | { ok: true; restarted: boolean; summary: RoomSummary; settings: MatchSettings }
+    | { ok: false; code: string; message: string } {
+    const nextMode = patch.mode ?? this.sim.settings.mode;
+    if (nextMode === 'time_trial') {
+      return { ok: false, code: 'INVALID_MODE', message: 'Time Trial is not supported in multiplayer rooms.' };
+    }
+    const nextTeamSize =
+      patch.teamSize !== undefined
+        ? Math.max(1, Math.min(8, Math.floor(patch.teamSize)))
+        : this.sim.settings.teamSize;
+    const nextMaxHumans = nextTeamSize * 2;
+    if (patch.teamSize !== undefined) {
+      let ctHumans = 0;
+      let asHumans = 0;
+      for (const p of this.clients.values()) {
+        const a = this.sim.getActorById(p.actorId);
+        if (a?.team === 'azure_spire') asHumans++;
+        else ctHumans++;
+      }
+      if (this.clients.size > nextMaxHumans || ctHumans > nextTeamSize || asHumans > nextTeamSize) {
+        return {
+          ok: false,
+          code: 'TEAM_SIZE_TOO_SMALL',
+          message: `Cannot shrink team size below active player count (${this.clients.size}).`,
+        };
+      }
+    }
+
+    const nextPrivacy: RoomPrivacy = patch.privacy ?? this.privacy;
+    const nextBotBackfill: boolean =
+      nextPrivacy === 'private'
+        ? (patch.botBackfill ?? this.botBackfill)
+        : true;
+    const nextRotation: MapRotationMode = patch.mapRotation ?? this.mapRotation;
+    let nextMapId: MapId = patch.mapId ?? this.sim.settings.mapId;
+    let nextMapPool: MapId[];
+    if (nextRotation === 'static') {
+      nextMapPool = [nextMapId];
+    } else if (patch.mapPool && patch.mapPool.length > 0) {
+      nextMapPool = sanitizeMapPool(patch.mapPool);
+      if (patch.mapId === undefined && !nextMapPool.includes(nextMapId)) {
+        nextMapId = nextMapPool[0];
+      } else if (!nextMapPool.includes(nextMapId)) {
+        nextMapPool = [nextMapId, ...nextMapPool].slice(0, MAP_ORDER.length);
+      }
+    } else if (this.mapRotation === 'static' && nextRotation === 'rotate') {
+      nextMapPool = [...MAP_ORDER];
+    } else {
+      nextMapPool = [...this.mapPool];
+      if (!nextMapPool.includes(nextMapId)) {
+        nextMapPool = [nextMapId, ...nextMapPool].slice(0, MAP_ORDER.length);
+      }
+    }
+
+    const nextName = patch.name !== undefined ? sanitizeRoomName(patch.name) : this.name;
+    const nextBotDiff = patch.botDifficulty ?? this.sim.settings.botDifficulty;
+    const nextScoreLimit =
+      patch.scoreLimit !== undefined
+        ? Math.max(1, Math.min(1000, Math.floor(patch.scoreLimit)))
+        : this.sim.settings.scoreLimit;
+    const nextTimeLimitSec =
+      patch.timeLimitSec !== undefined
+        ? Math.max(60, Math.min(3600, Math.floor(patch.timeLimitSec)))
+        : this.sim.settings.timeLimitSec;
+    const nextFriendlyFire = patch.friendlyFire ?? this.sim.settings.friendlyFire;
+
+    const restarted =
+      nextMapId !== this.sim.settings.mapId ||
+      nextMode !== this.sim.settings.mode ||
+      nextTeamSize !== this.sim.settings.teamSize ||
+      nextBotBackfill !== this.botBackfill;
+
+    this.name = nextName;
+    this.privacy = nextPrivacy;
+    this.botBackfill = nextBotBackfill;
+    this.maxHumans = nextMaxHumans;
+    this.mapRotation = nextRotation;
+    this.mapPool = nextMapPool;
+
+    if (restarted) {
+      this.rematchCountdownSec = 0;
+      this.mapVoteCandidates = [];
+      this.mapVotes.clear();
+      this.mapVoteEndsAtMs = 0;
+      const nextSeed = (this.sim.config.seed + 1013904223) >>> 0;
+      this.sim.resetForRematch(
+        nextSeed,
+        {
+          mapId: nextMapId,
+          mode: nextMode,
+          teamSize: nextTeamSize,
+          botDifficulty: nextBotDiff,
+          scoreLimit: nextScoreLimit,
+          timeLimitSec: nextTimeLimitSec,
+          friendlyFire: nextFriendlyFire,
+        },
+        nextBotBackfill
+      );
+      this.matchStartTick = this.sim.tick;
+      this.tickDurationsMs.length = 0;
+      this.genOnlineTicks = 0;
+      this.genTotalTicks = 0;
+      this.syncSlotAssignments();
+      for (const [cid, p] of this.clients.entries()) {
+        const actor = this.sim.getActorById(p.actorId);
+        if (actor) actor.name = p.displayCallsign;
+        if (p.socket.voicePersona) {
+          this.sim.setActorVoicePersona(p.actorId, p.socket.voicePersona);
+        }
+        this.resendRoomJoined(cid);
+      }
+      for (const sid of this.spectators.keys()) {
+        this.resendRoomJoined(sid);
+      }
+    } else {
+      const prevTimeLimit = this.sim.settings.timeLimitSec;
+      this.sim.settings.botDifficulty = nextBotDiff;
+      this.sim.settings.scoreLimit = nextScoreLimit;
+      this.sim.settings.timeLimitSec = nextTimeLimitSec;
+      this.sim.settings.friendlyFire = nextFriendlyFire;
+      this.sim.config.botDifficulty = nextBotDiff;
+      this.sim.config.scoreLimit = nextScoreLimit;
+      this.sim.config.timeLimitSec = nextTimeLimitSec;
+      this.sim.config.friendlyFire = nextFriendlyFire;
+      if (nextTimeLimitSec !== prevTimeLimit && this.sim.ctf.winner === null) {
+        const delta = nextTimeLimitSec - prevTimeLimit;
+        this.sim.ctf.matchTimeRemaining = Math.max(
+          5,
+          Math.min(nextTimeLimitSec, this.sim.ctf.matchTimeRemaining + delta)
+        );
+      }
+    }
+
+    const summary = this.getSummary();
+    const updateMsg: ServerControlMessage = {
+      type: 'room_updated',
+      room: summary,
+      restarted,
+      settings: this.sim.settings,
+    };
+    for (const p of this.clients.values()) p.socket.sendJson(updateMsg);
+    for (const s of this.spectators.values()) s.socket.sendJson(updateMsg);
+    this.broadcastRoster();
+    return { ok: true, restarted, summary, settings: this.sim.settings };
+  }
+
+  closeByAdmin(reason = 'Room closed by admin.'): string[] {
+    const affectedIds = [...this.clients.keys(), ...this.spectators.keys()];
+    const msg: ServerControlMessage = {
+      type: 'room_closed',
+      code: this.code,
+      reason,
+    };
+    for (const p of this.clients.values()) p.socket.sendJson(msg);
+    for (const s of this.spectators.values()) s.socket.sendJson(msg);
+    this.dispose();
+    return affectedIds;
   }
 
   dispose(): void {

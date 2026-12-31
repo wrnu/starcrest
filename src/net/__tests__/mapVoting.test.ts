@@ -403,4 +403,82 @@ describe('MP Post-Match Map & Mode Voting + Seamless Rotation (STARCREST-112)', 
     expect(gotVote).toEqual(votePayload);
     client.disconnect();
   });
+
+  it('supports static mapRotation and custom mapPool subsets in buildMapVoteCandidates & MatchRoom rematch (STARCREST-165)', () => {
+    // Static rotation returns empty candidate list
+    expect(buildMapVoteCandidates('skybridge_canyon', 'ctf', ['skybridge_canyon', 'mistfall_valley'], 'static')).toEqual([]);
+    // 1-map pool returns empty candidate list
+    expect(buildMapVoteCandidates('skybridge_canyon', 'ctf', ['skybridge_canyon'], 'rotate')).toEqual([]);
+    // 2-map pool constrains vote strictly to those 2 maps in the current mode
+    const twoPool = buildMapVoteCandidates('skybridge_canyon', 'ctf', ['skybridge_canyon', 'sunscorch_basin'], 'rotate');
+    expect(twoPool.map((c) => c.mapId)).toEqual(['sunscorch_basin', 'skybridge_canyon']);
+    expect(twoPool.every((c) => c.mode === 'ctf')).toBe(true);
+    // 3-map pool constrains vote strictly to those 3 maps
+    const threePool = buildMapVoteCandidates(
+      'mistfall_valley',
+      'cnh',
+      ['mistfall_valley', 'skybridge_canyon', 'starfall_caldera'],
+      'rotate'
+    );
+    expect(threePool.map((c) => c.mapId)).toEqual(['skybridge_canyon', 'starfall_caldera', 'mistfall_valley']);
+    expect(threePool.every((c) => c.mode === 'cnh')).toBe(true);
+
+    // MatchRoom with static rotation skips map vote and rematches on locked map+mode preserving custom scoreLimit/timeLimitSec
+    const staticRoom = new MatchRoom({
+      code: 'STAT',
+      name: 'Locked Skybridge',
+      privacy: 'public',
+      botBackfill: true,
+      mapId: 'skybridge_canyon',
+      mapRotation: 'static',
+      mode: 'ctf',
+      scoreLimit: 9,
+      timeLimitSec: 420,
+      autoStart: false,
+      seed: 101,
+    });
+    const received: ServerControlMessage[] = [];
+    const sock: RoomClientSocket = {
+      clientId: 's1',
+      callsign: 'LockHost',
+      pingMs: 10,
+      sendBinary: () => {},
+      sendJson: (m) => received.push(m),
+    };
+    staticRoom.addClient(sock);
+    staticRoom.sim.ctf.winner = 'crimson_talon';
+    staticRoom.stepOneTick();
+    expect(staticRoom.getMapVoteState('s1')).toBeNull();
+    expect(received.some((m) => m.type === 'map_vote_state')).toBe(false);
+    // Advance full 12s rematch countdown (720 ticks + margin)
+    for (let i = 0; i < 725; i++) {
+      staticRoom.stepOneTick();
+    }
+    expect(staticRoom.sim.settings.mapId).toBe('skybridge_canyon');
+    expect(staticRoom.sim.settings.mode).toBe('ctf');
+    expect(staticRoom.sim.settings.scoreLimit).toBe(9);
+    expect(staticRoom.sim.settings.timeLimitSec).toBe(420);
+    staticRoom.dispose();
+
+    // MatchRoom with 2-map rotate pool only votes within those 2 maps
+    const poolRoom = new MatchRoom({
+      code: 'POOL',
+      name: 'Two Map Pool',
+      privacy: 'public',
+      botBackfill: true,
+      mapId: 'skybridge_canyon',
+      mapRotation: 'rotate',
+      mapPool: ['skybridge_canyon', 'starfall_caldera'],
+      mode: 'ctf',
+      autoStart: false,
+      seed: 202,
+    });
+    poolRoom.addClient(sock);
+    poolRoom.sim.ctf.winner = 'crimson_talon';
+    poolRoom.stepOneTick();
+    const voteState = poolRoom.getMapVoteState('s1');
+    expect(voteState).not.toBeNull();
+    expect(voteState!.candidates.map((c) => c.mapId)).toEqual(['starfall_caldera', 'skybridge_canyon']);
+    poolRoom.dispose();
+  });
 });

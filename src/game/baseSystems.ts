@@ -24,7 +24,7 @@ import type {
   WeaponId,
   WorldColliders,
 } from './types';
-import type { VehicleState } from './vehicles';
+import { VEHICLE_CONFIGS, type VehicleState } from './vehicles';
 import {
   hasBlastLineOfSight,
   segmentSingleBoxHit,
@@ -1812,9 +1812,11 @@ export function stepBaseSystems(
     }
   }
 
-  // 3b. Step Generator-Powered Outdoor Nanite Repair Pads (STARCREST-154 / v19.3)
-  // Repairs friendly troopers & parked/hovering vehicles ONLY while the team's Base Generator is online!
+  // 3b. Step Generator-Powered Outdoor Nanite Repair Pads (STARCREST-154 / STARCREST-163)
+  // Repairs friendly troopers, parked/hovering vehicles, AND seated pilots/passengers ONLY while Base Generator is online!
   if (MODE_META[mode].usesBaseSystems) {
+    const troopRadiusSq = REPAIR_PAD_TROOPER_RADIUS * REPAIR_PAD_TROOPER_RADIUS;
+    const vehRadiusSq = REPAIR_PAD_VEHICLE_RADIUS * REPAIR_PAD_VEHICLE_RADIUS;
     for (let t = 0; t < teamIds.length; t++) {
       const team = teamIds[t];
       if (!state.teams[team].generator.online) continue;
@@ -1824,7 +1826,7 @@ export function stepBaseSystems(
         if (!actor.alive || actor.team !== team || actor.vehicleId != null) continue;
         const dx = actor.pos.x - pad.x;
         const dz = actor.pos.z - pad.z;
-        if (dx * dx + dz * dz <= CTF.REPAIR_PAD_RADIUS * CTF.REPAIR_PAD_RADIUS && Math.abs(actor.pos.y - pad.y) <= 3.0) {
+        if (dx * dx + dz * dz <= troopRadiusSq && Math.abs(actor.pos.y - pad.y) <= REPAIR_PAD_TROOPER_DY) {
           if (actor.health < actor.maxHealth) {
             actor.health = Math.min(actor.maxHealth, actor.health + CTF.REPAIR_HP_PER_SEC * dt);
           }
@@ -1833,19 +1835,43 @@ export function stepBaseSystems(
               ? actor.maxEnergy
               : getActorMaxEnergy(actor.armorClass ?? 'medium', actor.pack ?? 'shield');
           if (actor.energy < maxEn) {
-            actor.energy = Math.min(maxEn, actor.energy + 24 * dt);
+            actor.energy = Math.min(maxEn, actor.energy + REPAIR_PAD_ENERGY_PER_SEC * dt);
           }
         }
       }
       if (vehicles) {
-        const vehRadiusSq = 5.5 * 5.5;
         for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
           const v = vehicles[vIdx];
-          if (!v.active || v.health <= 0 || v.health >= v.maxHealth || v.team !== team) continue;
+          if (!v.active || v.health <= 0 || v.team !== team) continue;
           const dx = v.pos.x - pad.x;
           const dz = v.pos.z - pad.z;
-          if (dx * dx + dz * dz <= vehRadiusSq && Math.abs(v.pos.y - pad.y) <= 4.5) {
-            v.health = Math.min(v.maxHealth, v.health + 32 * dt);
+          if (dx * dx + dz * dz <= vehRadiusSq && Math.abs(v.pos.y - pad.y) <= REPAIR_PAD_VEHICLE_DY) {
+            if (v.health < v.maxHealth) {
+              v.health = Math.min(v.maxHealth, v.health + REPAIR_PAD_VEHICLE_HP_PER_SEC * dt);
+            }
+            // Also heal friendly seated pilot & passengers inside the vehicle on the powered pad
+            const occupantIds: Array<string | null> = [v.pilotId, ...v.passengerIds];
+            for (let o = 0; o < occupantIds.length; o++) {
+              const occId = occupantIds[o];
+              if (!occId) continue;
+              for (let aIdx = 0; aIdx < actors.length; aIdx++) {
+                const occ = actors[aIdx];
+                if (occ.id !== occId) continue;
+                if (occ.alive && occ.team === team) {
+                  if (occ.health < occ.maxHealth) {
+                    occ.health = Math.min(occ.maxHealth, occ.health + CTF.REPAIR_HP_PER_SEC * dt);
+                  }
+                  const maxEn =
+                    occ.maxEnergy > 0
+                      ? occ.maxEnergy
+                      : getActorMaxEnergy(occ.armorClass ?? 'medium', occ.pack ?? 'shield');
+                  if (occ.energy < maxEn) {
+                    occ.energy = Math.min(maxEn, occ.energy + REPAIR_PAD_ENERGY_PER_SEC * dt);
+                  }
+                }
+                break;
+              }
+            }
           }
         }
       }
@@ -2053,5 +2079,87 @@ export function raycastAllBaseStructures(
     targetKind: bestKind,
     team: bestTeam,
     healthPct: bestHpPct,
+  };
+}
+
+export const REPAIR_PAD_TROOPER_RADIUS = CTF.REPAIR_PAD_RADIUS;
+export const REPAIR_PAD_TROOPER_DY = 3.0;
+export const REPAIR_PAD_VEHICLE_RADIUS = 5.5;
+export const REPAIR_PAD_VEHICLE_DY = 4.5;
+export const REPAIR_PAD_VEHICLE_HP_PER_SEC = 32;
+export const REPAIR_PAD_ENERGY_PER_SEC = 24;
+export const REPAIR_PAD_PROMPT_RADIUS_FOOT = 6.2;
+export const REPAIR_PAD_PROMPT_RADIUS_VEHICLE = 7.5;
+
+export interface RepairPadProximityState {
+  visible: boolean;
+  online: boolean;
+  repairing: boolean;
+  target: 'trooper' | 'vehicle';
+  vehicleName?: string;
+}
+
+export function getLocalRepairPadState(
+  actor: ActorState,
+  map: MapDefinition,
+  baseSystems: BaseSystemsState,
+  mode: GameModeId,
+  vehicles: readonly VehicleState[]
+): RepairPadProximityState | null {
+  if (!MODE_META[mode].usesBaseSystems || !actor.alive) return null;
+  const pad = map.bases[actor.team].repairPad;
+  const online = baseSystems.teams[actor.team].generator.online;
+  const actorMaxEn =
+    actor.maxEnergy > 0
+      ? actor.maxEnergy
+      : getActorMaxEnergy(actor.armorClass ?? 'medium', actor.pack ?? 'shield');
+
+  if (actor.vehicleId != null) {
+    let veh: VehicleState | undefined;
+    for (let i = 0; i < vehicles.length; i++) {
+      if (vehicles[i].id === actor.vehicleId && vehicles[i].active) {
+        veh = vehicles[i];
+        break;
+      }
+    }
+    if (!veh || veh.team !== actor.team || veh.health <= 0) return null;
+    const dx = veh.pos.x - pad.x;
+    const dz = veh.pos.z - pad.z;
+    const distSq = dx * dx + dz * dz;
+    const dy = Math.abs(veh.pos.y - pad.y);
+    if (distSq > REPAIR_PAD_PROMPT_RADIUS_VEHICLE * REPAIR_PAD_PROMPT_RADIUS_VEHICLE || dy > 5.5) {
+      return null;
+    }
+    const inRepairRange =
+      distSq <= REPAIR_PAD_VEHICLE_RADIUS * REPAIR_PAD_VEHICLE_RADIUS && dy <= REPAIR_PAD_VEHICLE_DY;
+    const needsRepair =
+      veh.health < veh.maxHealth - 0.01 ||
+      actor.health < actor.maxHealth - 0.01 ||
+      actor.energy < actorMaxEn - 0.01;
+    return {
+      visible: true,
+      online,
+      repairing: online && inRepairRange && needsRepair,
+      target: 'vehicle',
+      vehicleName: VEHICLE_CONFIGS[veh.kind].name.toUpperCase(),
+    };
+  }
+
+  const dx = actor.pos.x - pad.x;
+  const dz = actor.pos.z - pad.z;
+  const distSq = dx * dx + dz * dz;
+  const dy = Math.abs(actor.pos.y - pad.y);
+  if (distSq > REPAIR_PAD_PROMPT_RADIUS_FOOT * REPAIR_PAD_PROMPT_RADIUS_FOOT || dy > 3.5) {
+    return null;
+  }
+  const inRepairRange =
+    distSq <= REPAIR_PAD_TROOPER_RADIUS * REPAIR_PAD_TROOPER_RADIUS && dy <= REPAIR_PAD_TROOPER_DY;
+  const needsRepair =
+    actor.health < actor.maxHealth - 0.01 || actor.energy < actorMaxEn - 0.01;
+  return {
+    visible: true,
+    online,
+    repairing: online && inRepairRange && needsRepair,
+    target: 'trooper',
   };
 }

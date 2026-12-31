@@ -4,7 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#081217" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -21,8 +24,15 @@
       <!-- Start / Title Overlay -->
       <div id="start-overlay" class="overlay visible">
         <div class="overlay-card lobby-card">
-          <div class="eyebrow">HIGH-VELOCITY SKI-JET ARENA &bull; 4 MAPS &bull; 6 MODES &bull; MP</div>
-          <h1 class="title">STAR<span class="accent">CREST</span></h1>
+          <div class="lobby-header-bar">
+            <div>
+              <div class="eyebrow">HIGH-VELOCITY SKI-JET ARENA &bull; 4 MAPS &bull; 6 MODES &bull; MP</div>
+              <h1 class="title">STAR<span class="accent">CREST</span></h1>
+            </div>
+            <button id="start-fullscreen-btn" class="mini-btn fs-toggle-btn" type="button" aria-pressed="false" title="Toggle Fullscreen (Alt+Enter)">
+              ⛶ FULLSCREEN
+            </button>
+          </div>
 
           <div class="lobby-tabs" role="tablist">
             <button id="tab-solo" class="lobby-tab active" type="button" role="tab" aria-selected="true">
@@ -189,6 +199,11 @@
                 Helmet Visor HUD
               </label>
               <span id="start-visor-val">ON</span>
+              <label for="start-auto-fs" style="margin-left:14px">
+                <input id="start-auto-fs" type="checkbox" />
+                Auto Fullscreen
+              </label>
+              <span id="start-auto-fs-val">OFF</span>
               <button id="start-keybinds-btn" class="mini-btn" type="button" style="margin-left:auto">KEYBINDS...</button>
             </div>
             <div class="controller-settings-block">
@@ -331,6 +346,21 @@
                     <input id="mp-bot-backfill" type="checkbox" checked />
                     <span>AI Bot Backfill <small>(uncheck for No-Bots Duel)</small></span>
                   </label>
+                  <div class="mp-rotation-block">
+                    <label class="mp-field">
+                      <span>MAP ROTATION</span>
+                      <select id="mp-map-rotation" class="quality-select">
+                        <option value="rotate" selected>Rotate Pool</option>
+                        <option value="static">Static (Locked)</option>
+                      </select>
+                    </label>
+                    <div id="mp-map-pool" class="mp-map-pool-chips" role="group" aria-label="Map rotation pool">
+                      <label class="mp-map-chip"><input type="checkbox" value="mistfall_valley" checked /><span>Mistfall</span></label>
+                      <label class="mp-map-chip"><input type="checkbox" value="skybridge_canyon" checked /><span>Skybridge</span></label>
+                      <label class="mp-map-chip"><input type="checkbox" value="sunscorch_basin" checked /><span>Sunscorch</span></label>
+                      <label class="mp-map-chip"><input type="checkbox" value="starfall_caldera" checked /><span>Starfall</span></label>
+                    </div>
+                  </div>
                 </div>
                 <button id="mp-create-btn" class="secondary-btn mp-full-btn" type="button" disabled>
                   CREATE &amp; DEPLOY
@@ -360,6 +390,15 @@
                   </button>
                 </div>
               </div>
+            </div>
+
+            <!-- Persistent Admin Rooms ("YOUR ROOMS") -->
+            <div id="mp-my-rooms-wrap" class="mp-my-rooms hidden">
+              <div class="mp-browser-header">
+                <span class="mp-box-title">YOUR ROOMS (ADMIN)</span>
+                <span class="mp-my-rooms-note">Persistent &bull; Survives Leaving</span>
+              </div>
+              <div id="mp-my-rooms-list" class="mp-room-list mp-my-rooms-list"></div>
             </div>
 
             <!-- Public Room Browser -->
@@ -517,7 +556,13 @@
               Helmet Visor HUD
             </label>
             <span id="pause-visor-val">ON</span>
-            <button id="pause-keybinds-btn" class="mini-btn" type="button" style="margin-left:auto">KEYBINDS...</button>
+            <label for="pause-auto-fs" style="margin-left:14px">
+              <input id="pause-auto-fs" type="checkbox" />
+              Auto FS
+            </label>
+            <span id="pause-auto-fs-val">OFF</span>
+            <button id="pause-fullscreen-btn" class="mini-btn fs-toggle-btn" type="button" aria-pressed="false" style="margin-left:auto">⛶ FULLSCREEN</button>
+            <button id="pause-keybinds-btn" class="mini-btn" type="button">KEYBINDS...</button>
           </div>
           <div class="controller-settings-block">
             <div class="settings-row settings-row-4 settings-row-ctrl">
@@ -603,6 +648,118 @@
             </div>
             <div id="pause-voice-roster" class="pause-voice-roster"></div>
           </div>
+          <div id="pause-mp-admin-panel" class="pause-admin-panel hidden">
+            <div class="pause-admin-header">
+              <span class="mp-box-title">ROOM ADMIN</span>
+              <span id="pause-admin-role-badge" class="admin-role-badge creator">CREATOR</span>
+              <button id="pause-admin-toggle-btn" class="mini-btn" type="button" style="margin-left:auto">HIDE</button>
+            </div>
+            <div id="pause-admin-body" class="pause-admin-body">
+              <div class="mp-create-grid-2">
+                <label class="mp-field">
+                  <span>ROOM NAME</span>
+                  <input id="pause-admin-name" class="text-input" type="text" maxlength="24" />
+                </label>
+                <label class="mp-field">
+                  <span>PRIVACY</span>
+                  <select id="pause-admin-privacy" class="quality-select">
+                    <option value="public">Public (Backfill)</option>
+                    <option value="private">Private (Code)</option>
+                  </select>
+                </label>
+              </div>
+              <label id="pause-admin-backfill-wrap" class="mp-toggle hidden">
+                <input id="pause-admin-backfill" type="checkbox" checked />
+                <span>AI Bot Backfill</span>
+              </label>
+              <div class="mp-create-grid-2">
+                <label class="mp-field">
+                  <span>MAP</span>
+                  <select id="pause-admin-map" class="quality-select">
+                    <option value="mistfall_valley">Mistfall Valley</option>
+                    <option value="skybridge_canyon">Skybridge Canyon</option>
+                    <option value="sunscorch_basin">Sunscorch Basin</option>
+                    <option value="starfall_caldera">Starfall Caldera</option>
+                  </select>
+                </label>
+                <label class="mp-field">
+                  <span>MODE</span>
+                  <select id="pause-admin-mode" class="quality-select">
+                    <option value="ctf">CTF</option>
+                    <option value="rabbit">Rabbit</option>
+                    <option value="cnh">Capture &amp; Hold</option>
+                    <option value="dnd">Defend &amp; Destroy</option>
+                    <option value="dm">Deathmatch FFA</option>
+                  </select>
+                </label>
+              </div>
+              <div class="mp-create-grid-4">
+                <label class="mp-field">
+                  <span>TEAM</span>
+                  <select id="pause-admin-team-size" class="quality-select">
+                    <option value="1">1v1</option>
+                    <option value="2">2v2</option>
+                    <option value="4">4v4</option>
+                    <option value="5">5v5</option>
+                    <option value="6">6v6</option>
+                    <option value="8">8v8</option>
+                  </select>
+                </label>
+                <label class="mp-field">
+                  <span>BOTS</span>
+                  <select id="pause-admin-diff" class="quality-select">
+                    <option value="rookie">Rookie</option>
+                    <option value="veteran">Veteran</option>
+                    <option value="ace">Ace</option>
+                  </select>
+                </label>
+                <label class="mp-field">
+                  <span>SCORE</span>
+                  <input id="pause-admin-score" class="text-input compact-num" type="number" min="1" max="1000" value="5" />
+                </label>
+                <label class="mp-field">
+                  <span>TIME (M)</span>
+                  <input id="pause-admin-time" class="text-input compact-num" type="number" min="1" max="60" value="10" />
+                </label>
+              </div>
+              <div class="mp-create-grid-2">
+                <label class="mp-field">
+                  <span>MAP ROTATION</span>
+                  <select id="pause-admin-rotation" class="quality-select">
+                    <option value="rotate">Rotate Pool</option>
+                    <option value="static">Static (Locked)</option>
+                  </select>
+                </label>
+                <label class="mp-toggle" style="margin-top:14px">
+                  <input id="pause-admin-ff" type="checkbox" />
+                  <span>Friendly Fire</span>
+                </label>
+              </div>
+              <div id="pause-admin-pool" class="mp-map-pool-chips" role="group" aria-label="Room map pool">
+                <label class="mp-map-chip"><input type="checkbox" value="mistfall_valley" checked /><span>Mistfall</span></label>
+                <label class="mp-map-chip"><input type="checkbox" value="skybridge_canyon" checked /><span>Skybridge</span></label>
+                <label class="mp-map-chip"><input type="checkbox" value="sunscorch_basin" checked /><span>Sunscorch</span></label>
+                <label class="mp-map-chip"><input type="checkbox" value="starfall_caldera" checked /><span>Starfall</span></label>
+              </div>
+              <div class="pause-admin-apply-row">
+                <span id="pause-admin-restart-hint" class="pause-admin-hint">Live changes apply immediately.</span>
+                <button id="pause-admin-apply-btn" class="mini-btn primary-mini" type="button">APPLY CHANGES</button>
+              </div>
+              <div class="pause-admin-roster-wrap">
+                <div class="pause-admin-subhead">CONNECTED PLAYERS &amp; SPECTATORS</div>
+                <div id="pause-admin-roster" class="pause-admin-roster"></div>
+              </div>
+              <div class="pause-admin-danger-row">
+                <button id="pause-admin-delete-btn" class="mini-btn danger-btn" type="button">DELETE ROOM</button>
+                <div id="pause-admin-delete-confirm" class="danger-confirm-bar hidden">
+                  <span>Close room for all players?</span>
+                  <button id="pause-admin-delete-yes" class="mini-btn danger-btn" type="button">CONFIRM DELETE</button>
+                  <button id="pause-admin-delete-no" class="mini-btn" type="button">CANCEL</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div id="pause-offline-actions" class="btn-row">
             <button id="resume-btn" class="primary-btn">RESUME</button>
             <button id="solo-spectate-toggle-btn" class="secondary-btn" type="button">SPECTATE</button>
@@ -622,6 +779,107 @@
             <button id="pause-clear-telemetry-btn" class="mini-btn" type="button">CLEAR TELEMETRY</button>
           </div>
           <div id="pause-mp-toast" class="mp-status"></div>
+        </div>
+      </div>
+
+      <!-- Lobby Edit Persistent Room Modal -->
+      <div id="mp-edit-room-overlay" class="overlay">
+        <div class="overlay-card mp-edit-card">
+          <div class="eyebrow">ROOM ADMIN // REMOTE CONFIG</div>
+          <h2 id="mp-edit-room-title" class="title small">EDIT ROOM</h2>
+          <div class="mp-create-opts">
+            <div class="mp-create-grid-2">
+              <label class="mp-field">
+                <span>ROOM NAME</span>
+                <input id="edit-room-name" class="text-input" type="text" maxlength="24" />
+              </label>
+              <label class="mp-field">
+                <span>PRIVACY</span>
+                <select id="edit-room-privacy" class="quality-select">
+                  <option value="public">Public (Backfill)</option>
+                  <option value="private">Private (Code)</option>
+                </select>
+              </label>
+            </div>
+            <label id="edit-room-backfill-wrap" class="mp-toggle hidden">
+              <input id="edit-room-backfill" type="checkbox" checked />
+              <span>AI Bot Backfill</span>
+            </label>
+            <div class="mp-create-grid-2">
+              <label class="mp-field">
+                <span>MAP</span>
+                <select id="edit-room-map" class="quality-select">
+                  <option value="mistfall_valley">Mistfall Valley</option>
+                  <option value="skybridge_canyon">Skybridge Canyon</option>
+                  <option value="sunscorch_basin">Sunscorch Basin</option>
+                  <option value="starfall_caldera">Starfall Caldera</option>
+                </select>
+              </label>
+              <label class="mp-field">
+                <span>MODE</span>
+                <select id="edit-room-mode" class="quality-select">
+                  <option value="ctf">CTF</option>
+                  <option value="rabbit">Rabbit</option>
+                  <option value="cnh">Capture &amp; Hold</option>
+                  <option value="dnd">Defend &amp; Destroy</option>
+                  <option value="dm">Deathmatch FFA</option>
+                </select>
+              </label>
+            </div>
+            <div class="mp-create-grid-4">
+              <label class="mp-field">
+                <span>TEAM</span>
+                <select id="edit-room-team-size" class="quality-select">
+                  <option value="1">1v1</option>
+                  <option value="2">2v2</option>
+                  <option value="4">4v4</option>
+                  <option value="5">5v5</option>
+                  <option value="6">6v6</option>
+                  <option value="8">8v8</option>
+                </select>
+              </label>
+              <label class="mp-field">
+                <span>BOTS</span>
+                <select id="edit-room-diff" class="quality-select">
+                  <option value="rookie">Rookie</option>
+                  <option value="veteran">Veteran</option>
+                  <option value="ace">Ace</option>
+                </select>
+              </label>
+              <label class="mp-field">
+                <span>SCORE</span>
+                <input id="edit-room-score" class="text-input compact-num" type="number" min="1" max="1000" value="5" />
+              </label>
+              <label class="mp-field">
+                <span>TIME (M)</span>
+                <input id="edit-room-time" class="text-input compact-num" type="number" min="1" max="60" value="10" />
+              </label>
+            </div>
+            <div class="mp-create-grid-2">
+              <label class="mp-field">
+                <span>MAP ROTATION</span>
+                <select id="edit-room-rotation" class="quality-select">
+                  <option value="rotate">Rotate Pool</option>
+                  <option value="static">Static (Locked)</option>
+                </select>
+              </label>
+              <label class="mp-toggle" style="margin-top:14px">
+                <input id="edit-room-ff" type="checkbox" />
+                <span>Friendly Fire</span>
+              </label>
+            </div>
+            <div id="edit-room-pool" class="mp-map-pool-chips" role="group" aria-label="Edit room map pool">
+              <label class="mp-map-chip"><input type="checkbox" value="mistfall_valley" checked /><span>Mistfall</span></label>
+              <label class="mp-map-chip"><input type="checkbox" value="skybridge_canyon" checked /><span>Skybridge</span></label>
+              <label class="mp-map-chip"><input type="checkbox" value="sunscorch_basin" checked /><span>Sunscorch</span></label>
+              <label class="mp-map-chip"><input type="checkbox" value="starfall_caldera" checked /><span>Starfall</span></label>
+            </div>
+          </div>
+          <div id="edit-room-status" class="mp-status"></div>
+          <div class="btn-row">
+            <button id="edit-room-cancel-btn" class="secondary-btn" type="button">CANCEL</button>
+            <button id="edit-room-save-btn" class="primary-btn" type="button">SAVE CHANGES</button>
+          </div>
         </div>
       </div>
 

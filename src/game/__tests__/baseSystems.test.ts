@@ -9,6 +9,7 @@ import {
   damageTurret,
   GENERATOR_BACKUP_DELAY_SEC,
   GENERATOR_MAX_HP,
+  getLocalRepairPadState,
   getTeamRadarRange,
   INDOOR_TURRET_RANGE,
   RADAR_MAX_HP,
@@ -540,5 +541,131 @@ describe('STARCREST-050 Inventory Terminals, Base Power Grid & Turrets', () => {
     stepBaseSystems(state, [trooper], [], nextProjId, colliders, 1.0, [], [], undefined, undefined, undefined, [], [veh]);
     expect(trooper.health).toBe(hpAfterOnline);
     expect(veh.health).toBe(vehHpAfterOnline);
+  });
+
+  it('heals seated pilots/passengers on powered outdoor Repair Pad even at full vehicle hull, respects non-base modes, and reports accurate getLocalRepairPadState (STARCREST-163)', () => {
+    const colliders = createBaseColliders();
+    const sim = new MatchSimulation();
+    const state = createBaseSystemsState();
+    const pad = BASES.crimson_talon.repairPad;
+
+    const pilot = sim.actors[0];
+    pilot.team = 'crimson_talon';
+    pilot.alive = true;
+    pilot.vehicleId = 7;
+    pilot.vehicleSeat = 0;
+    pilot.health = 45;
+    pilot.energy = 20;
+    pilot.pos = { x: pad.x, y: pad.y + 1.0, z: pad.z };
+
+    const passenger = sim.actors[1];
+    passenger.team = 'crimson_talon';
+    passenger.alive = true;
+    passenger.vehicleId = 7;
+    passenger.vehicleSeat = 1;
+    passenger.health = 60;
+    passenger.energy = 30;
+    passenger.pos = { x: pad.x, y: pad.y + 1.0, z: pad.z };
+
+    const fullHullVeh = {
+      id: 7,
+      kind: 'lpc' as const,
+      team: 'crimson_talon' as const,
+      active: true,
+      pos: { x: pad.x + 0.8, y: pad.y + 0.8, z: pad.z },
+      vel: { x: 0, y: 0, z: 0 },
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      health: 520,
+      maxHealth: 520,
+      energy: 100,
+      maxEnergy: 100,
+      weaponCooldown: 0,
+      pilotId: pilot.id,
+      passengerIds: [passenger.id, null, null, null] as (string | null)[],
+      abandonTimer: 0,
+    };
+
+    // Proximity helper reports repairing for full-hull vehicle with injured pilot
+    const inVehRepairing = getLocalRepairPadState(pilot, sim.map, state, 'ctf', [fullHullVeh]);
+    expect(inVehRepairing).toEqual({
+      visible: true,
+      online: true,
+      repairing: true,
+      target: 'vehicle',
+      vehicleName: 'VALKYRIE LPC',
+    });
+
+    // Stepping baseSystems heals BOTH seated pilot and passenger even though vehicle hull is full!
+    const nextProjId = { value: 1 };
+    stepBaseSystems(
+      state,
+      [pilot, passenger],
+      [],
+      nextProjId,
+      colliders,
+      1.0,
+      [],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      [],
+      [fullHullVeh]
+    );
+    expect(pilot.health).toBeGreaterThan(45);
+    expect(pilot.energy).toBeGreaterThan(20);
+    expect(passenger.health).toBeGreaterThan(60);
+    expect(passenger.energy).toBeGreaterThan(30);
+
+    // Non-base mode (DM) stays completely dormant
+    const hpBeforeDm = pilot.health;
+    expect(getLocalRepairPadState(pilot, sim.map, state, 'dm', [fullHullVeh])).toBeNull();
+    stepBaseSystems(
+      state,
+      [pilot, passenger],
+      [],
+      nextProjId,
+      colliders,
+      1.0,
+      [],
+      [],
+      undefined,
+      undefined,
+      { mode: 'dm', friendlyFire: false },
+      [],
+      [fullHullVeh]
+    );
+    expect(pilot.health).toBe(hpBeforeDm);
+
+    // On-foot ready vs repairing vs offline vs out-of-range
+    pilot.vehicleId = null;
+    pilot.vehicleSeat = undefined;
+    pilot.health = pilot.maxHealth;
+    pilot.energy = pilot.maxEnergy;
+    const onFootReady = getLocalRepairPadState(pilot, sim.map, state, 'ctf', []);
+    expect(onFootReady).toEqual({
+      visible: true,
+      online: true,
+      repairing: false,
+      target: 'trooper',
+    });
+
+    pilot.health = pilot.maxHealth - 20;
+    const onFootRepairing = getLocalRepairPadState(pilot, sim.map, state, 'ctf', []);
+    expect(onFootRepairing?.repairing).toBe(true);
+
+    state.teams.crimson_talon.generator.online = false;
+    const onFootOffline = getLocalRepairPadState(pilot, sim.map, state, 'ctf', []);
+    expect(onFootOffline).toEqual({
+      visible: true,
+      online: false,
+      repairing: false,
+      target: 'trooper',
+    });
+
+    pilot.pos = { x: pad.x + 25, y: pad.y, z: pad.z };
+    expect(getLocalRepairPadState(pilot, sim.map, state, 'ctf', [])).toBeNull();
   });
 });

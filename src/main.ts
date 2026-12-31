@@ -19,7 +19,7 @@ import {
   type KeyAction,
   type KeybindMap,
 } from './game/keybinds';
-import { getMapDefinition } from './game/maps';
+import { getMapDefinition, MAP_ORDER } from './game/maps';
 import { getModeDefaults, MODE_META } from './game/modes';
 import type {
   AudioSettings,
@@ -28,11 +28,15 @@ import type {
   GameModeId,
   GraphicsQuality,
   MapId,
+  MapRotationMode,
   MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
+  RoomAdminRole,
+  RoomMemberInfo,
   RoomPrivacy,
   RoomSummary,
+  RoomUpdatePatch,
   SpatialAudioMode,
   TouchControlsMode,
   VoiceChannelMode,
@@ -43,6 +47,20 @@ import type {
 } from './game/types';
 import { sanitizeVoicePersona } from './game/types';
 import { GameWorld } from './game/world';
+import {
+  getStoredAdminEntry,
+  getStoredAdminToken,
+  listStoredAdminEntries,
+  removeStoredAdminToken,
+} from './net/roomAdminStore';
+import {
+  enterFullscreen,
+  isFullscreenActive,
+  loadAutoFullscreenPref,
+  saveAutoFullscreenPref,
+  subscribeFullscreenChange,
+  toggleFullscreen,
+} from './ui/fullscreen';
 import { NetClient } from './net/client';
 import { loadStoredVoiceSettings, saveVoiceSettings, sanitizeVoiceSettings } from './net/voiceChat';
 import { sanitizeCallsign, sanitizeRoomCode, sanitizeRoomName } from './net/protocol';
@@ -513,6 +531,632 @@ function renderMapVoteOverlay(vote: MapVoteState | null): void {
   endMapVoteGridEl.replaceChildren(frag);
 }
 
+
+// ===== v19.6 Fullscreen Controller (STARCREST-162) =====
+const appEl = document.getElementById('app') as HTMLElement;
+const startFullscreenBtn = document.getElementById('start-fullscreen-btn') as HTMLButtonElement;
+const pauseFullscreenBtn = document.getElementById('pause-fullscreen-btn') as HTMLButtonElement;
+const startAutoFs = document.getElementById('start-auto-fs') as HTMLInputElement;
+const startAutoFsVal = document.getElementById('start-auto-fs-val') as HTMLElement;
+const pauseAutoFs = document.getElementById('pause-auto-fs') as HTMLInputElement;
+const pauseAutoFsVal = document.getElementById('pause-auto-fs-val') as HTMLElement;
+
+let autoFullscreenEnabled = loadAutoFullscreenPref();
+
+function isCoarsePointerDevice(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+}
+
+function showFullscreenNotice(msg: string): void {
+  if (pauseOverlay.classList.contains('visible')) {
+    pauseMpToast.textContent = msg;
+  } else {
+    setMpStatus(msg, false);
+  }
+}
+
+function syncAutoFullscreenUi(enabled: boolean, persist = false): void {
+  autoFullscreenEnabled = enabled;
+  startAutoFs.checked = enabled;
+  pauseAutoFs.checked = enabled;
+  startAutoFsVal.textContent = enabled ? 'ON' : 'OFF';
+  pauseAutoFsVal.textContent = enabled ? 'ON' : 'OFF';
+  if (persist) saveAutoFullscreenPref(enabled);
+}
+
+function syncFullscreenUi(active: boolean): void {
+  const lbl = active ? '⛶ EXIT FULLSCREEN' : '⛶ FULLSCREEN';
+  for (const btn of [startFullscreenBtn, pauseFullscreenBtn]) {
+    if (!btn) continue;
+    btn.textContent = lbl;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  engine?.setTouchFullscreenActive(active);
+}
+
+function handleToggleFullscreen(): void {
+  if (!appEl) return;
+  void toggleFullscreen(appEl, isCoarsePointerDevice()).then((res) => {
+    syncFullscreenUi(isFullscreenActive());
+    if (!res.ok && res.reason) {
+      showFullscreenNotice(res.reason);
+    }
+  });
+}
+
+function maybeAutoEnterFullscreen(): void {
+  if (!autoFullscreenEnabled || !appEl || isFullscreenActive()) return;
+  void enterFullscreen(appEl, isCoarsePointerDevice()).then((res) => {
+    syncFullscreenUi(isFullscreenActive());
+    if (!res.ok && res.reason) {
+      showFullscreenNotice(res.reason);
+    }
+  });
+}
+
+syncAutoFullscreenUi(autoFullscreenEnabled, false);
+syncFullscreenUi(isFullscreenActive());
+subscribeFullscreenChange((active) => syncFullscreenUi(active));
+startFullscreenBtn?.addEventListener('click', handleToggleFullscreen);
+pauseFullscreenBtn?.addEventListener('click', handleToggleFullscreen);
+startAutoFs?.addEventListener('change', () => syncAutoFullscreenUi(startAutoFs.checked, true));
+pauseAutoFs?.addEventListener('change', () => syncAutoFullscreenUi(pauseAutoFs.checked, true));
+
+// ===== v19.6 Map Rotation, Persistent Admin Rooms & Pause Room Admin (STARCREST-165) =====
+const mpMapRotationSelect = document.getElementById('mp-map-rotation') as HTMLSelectElement;
+const mpMapPoolEl = document.getElementById('mp-map-pool') as HTMLElement;
+const mpMyRoomsWrap = document.getElementById('mp-my-rooms-wrap') as HTMLElement;
+const mpMyRoomsListEl = document.getElementById('mp-my-rooms-list') as HTMLElement;
+
+const pauseMpAdminPanel = document.getElementById('pause-mp-admin-panel') as HTMLElement;
+const pauseAdminRoleBadge = document.getElementById('pause-admin-role-badge') as HTMLElement;
+const pauseAdminToggleBtn = document.getElementById('pause-admin-toggle-btn') as HTMLButtonElement;
+const pauseAdminBody = document.getElementById('pause-admin-body') as HTMLElement;
+const pauseAdminName = document.getElementById('pause-admin-name') as HTMLInputElement;
+const pauseAdminPrivacy = document.getElementById('pause-admin-privacy') as HTMLSelectElement;
+const pauseAdminBackfillWrap = document.getElementById('pause-admin-backfill-wrap') as HTMLElement;
+const pauseAdminBackfill = document.getElementById('pause-admin-backfill') as HTMLInputElement;
+const pauseAdminMap = document.getElementById('pause-admin-map') as HTMLSelectElement;
+const pauseAdminMode = document.getElementById('pause-admin-mode') as HTMLSelectElement;
+const pauseAdminTeamSize = document.getElementById('pause-admin-team-size') as HTMLSelectElement;
+const pauseAdminDiff = document.getElementById('pause-admin-diff') as HTMLSelectElement;
+const pauseAdminScore = document.getElementById('pause-admin-score') as HTMLInputElement;
+const pauseAdminTime = document.getElementById('pause-admin-time') as HTMLInputElement;
+const pauseAdminRotation = document.getElementById('pause-admin-rotation') as HTMLSelectElement;
+const pauseAdminFf = document.getElementById('pause-admin-ff') as HTMLInputElement;
+const pauseAdminPoolEl = document.getElementById('pause-admin-pool') as HTMLElement;
+const pauseAdminRestartHint = document.getElementById('pause-admin-restart-hint') as HTMLElement;
+const pauseAdminApplyBtn = document.getElementById('pause-admin-apply-btn') as HTMLButtonElement;
+const pauseAdminRosterEl = document.getElementById('pause-admin-roster') as HTMLElement;
+const pauseAdminDeleteBtn = document.getElementById('pause-admin-delete-btn') as HTMLButtonElement;
+const pauseAdminDeleteConfirm = document.getElementById('pause-admin-delete-confirm') as HTMLElement;
+const pauseAdminDeleteYes = document.getElementById('pause-admin-delete-yes') as HTMLButtonElement;
+const pauseAdminDeleteNo = document.getElementById('pause-admin-delete-no') as HTMLButtonElement;
+
+const mpEditRoomOverlay = document.getElementById('mp-edit-room-overlay') as HTMLElement;
+const mpEditRoomTitle = document.getElementById('mp-edit-room-title') as HTMLElement;
+const editRoomName = document.getElementById('edit-room-name') as HTMLInputElement;
+const editRoomPrivacy = document.getElementById('edit-room-privacy') as HTMLSelectElement;
+const editRoomBackfillWrap = document.getElementById('edit-room-backfill-wrap') as HTMLElement;
+const editRoomBackfill = document.getElementById('edit-room-backfill') as HTMLInputElement;
+const editRoomMap = document.getElementById('edit-room-map') as HTMLSelectElement;
+const editRoomMode = document.getElementById('edit-room-mode') as HTMLSelectElement;
+const editRoomTeamSize = document.getElementById('edit-room-team-size') as HTMLSelectElement;
+const editRoomDiff = document.getElementById('edit-room-diff') as HTMLSelectElement;
+const editRoomScore = document.getElementById('edit-room-score') as HTMLInputElement;
+const editRoomTime = document.getElementById('edit-room-time') as HTMLInputElement;
+const editRoomRotation = document.getElementById('edit-room-rotation') as HTMLSelectElement;
+const editRoomFf = document.getElementById('edit-room-ff') as HTMLInputElement;
+const editRoomPoolEl = document.getElementById('edit-room-pool') as HTMLElement;
+const editRoomStatus = document.getElementById('edit-room-status') as HTMLElement;
+const editRoomCancelBtn = document.getElementById('edit-room-cancel-btn') as HTMLButtonElement;
+const editRoomSaveBtn = document.getElementById('edit-room-save-btn') as HTMLButtonElement;
+
+let verifiedAdminRooms: RoomSummary[] = [];
+let pendingLobbyDeleteCode: string | null = null;
+let pendingLobbyDeleteTimer: ReturnType<typeof setTimeout> | null = null;
+let editingLobbyRoomCode: string | null = null;
+let editingLobbyRoomMapId: MapId | null = null;
+let lobbyAdminClient: NetClient | null = null;
+
+function disconnectLobbyAdminClient(): void {
+  if (!lobbyAdminClient) return;
+  lobbyAdminClient.disconnect();
+  lobbyAdminClient = null;
+}
+let pauseAdminCollapsed = false;
+
+function readMapPoolFromContainer(container: HTMLElement, fallbackMapId: MapId): MapId[] {
+  const checked: MapId[] = [];
+  const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+  for (const box of boxes) {
+    if (box.checked) {
+      checked.push(box.value as MapId);
+    }
+  }
+  return checked.length > 0 ? checked : [fallbackMapId];
+}
+
+function syncMapPoolContainer(
+  container: HTMLElement,
+  rotation: MapRotationMode,
+  selectedMapId: MapId,
+  pool?: MapId[]
+): void {
+  const isStatic = rotation === 'static';
+  const activeSet = new Set<MapId>(
+    isStatic ? [selectedMapId] : pool && pool.length > 0 ? pool : [...MAP_ORDER]
+  );
+  const labels = Array.from(container.querySelectorAll<HTMLLabelElement>('.mp-map-chip'));
+  for (const lbl of labels) {
+    const box = lbl.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (!box) continue;
+    box.checked = activeSet.has(box.value as MapId);
+    box.disabled = isStatic;
+    lbl.classList.toggle('disabled', isStatic);
+  }
+}
+
+function bindMapPoolGuard(
+  container: HTMLElement,
+  rotationSelect: HTMLSelectElement,
+  mapSelect: HTMLSelectElement,
+  onChange?: () => void
+): void {
+  rotationSelect.addEventListener('change', () => {
+    const rot: MapRotationMode = rotationSelect.value === 'static' ? 'static' : 'rotate';
+    syncMapPoolContainer(container, rot, mapSelect.value as MapId);
+    onChange?.();
+  });
+  mapSelect.addEventListener('change', () => {
+    if (rotationSelect.value === 'static') {
+      syncMapPoolContainer(container, 'static', mapSelect.value as MapId);
+    }
+    onChange?.();
+  });
+  container.addEventListener('change', (ev) => {
+    const input = ev.target as HTMLInputElement | null;
+    if (!input || input.type !== 'checkbox') return;
+    const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    if (!boxes.some((b) => b.checked)) {
+      input.checked = true;
+    }
+    onChange?.();
+  });
+}
+
+bindMapPoolGuard(mpMapPoolEl, mpMapRotationSelect, mpMapSelect);
+bindMapPoolGuard(pauseAdminPoolEl, pauseAdminRotation, pauseAdminMap, () => updatePauseAdminRestartHint());
+bindMapPoolGuard(editRoomPoolEl, editRoomRotation, editRoomMap);
+
+async function ensureLobbyAdminClient(): Promise<NetClient> {
+  if (!lobbyAdminClient) {
+    lobbyAdminClient = new NetClient({
+      onRoomUpdated: (room) => {
+        const idx = verifiedAdminRooms.findIndex((r) => r.code === room.code);
+        if (idx >= 0) verifiedAdminRooms[idx] = room;
+        else verifiedAdminRooms.push(room);
+        if (editingLobbyRoomCode === room.code) {
+          mpEditRoomOverlay.classList.remove('visible');
+          editingLobbyRoomCode = null;
+          editingLobbyRoomMapId = null;
+          editRoomStatus.textContent = '';
+        }
+        renderMyAdminRooms();
+        void refreshPublicRooms();
+      },
+      onRoomDeleted: (code) => {
+        removeStoredAdminToken(code);
+        verifiedAdminRooms = verifiedAdminRooms.filter((r) => r.code !== code);
+        renderMyAdminRooms();
+        void refreshPublicRooms();
+      },
+      onError: (_code, message) => {
+        if (mpEditRoomOverlay.classList.contains('visible')) {
+          editRoomStatus.textContent = message;
+          editRoomStatus.className = 'mp-status error';
+        } else {
+          setMpStatus(message, true);
+        }
+      },
+    });
+  }
+  const callsign = sanitizeCallsign(mpCallsignInput.value || 'Pilot');
+  await lobbyAdminClient.connect(callsign);
+  return lobbyAdminClient;
+}
+
+function renderMyAdminRooms(): void {
+  if (verifiedAdminRooms.length === 0) {
+    mpMyRoomsWrap.classList.add('hidden');
+    mpMyRoomsListEl.replaceChildren();
+    return;
+  }
+  mpMyRoomsWrap.classList.remove('hidden');
+  const frag = document.createDocumentFragment();
+  for (const r of verifiedAdminRooms) {
+    const row = document.createElement('div');
+    row.className = 'mp-room-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'mp-room-name';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'mp-room-title';
+    titleSpan.textContent = r.name;
+
+    const badgesWrap = document.createElement('span');
+    badgesWrap.className = 'mp-room-badges';
+    const entry = getStoredAdminEntry(r.code);
+    const roleBadge = document.createElement('span');
+    roleBadge.className = entry?.role === 'creator' ? 'admin-role-badge creator' : 'admin-role-badge';
+    roleBadge.textContent = entry?.role === 'creator' ? 'CREATOR' : 'ADMIN';
+    const mapBadge = document.createElement('span');
+    mapBadge.className = 'mp-room-badge map';
+    mapBadge.textContent = r.mapId ? getMapDefinition(r.mapId).name : 'Mistfall Valley';
+    const modeBadge = document.createElement('span');
+    modeBadge.className = 'mp-room-badge mode';
+    modeBadge.textContent = r.mode ? MODE_META[r.mode].shortName : 'CTF';
+    badgesWrap.append(roleBadge, mapBadge, modeBadge);
+    if (r.privacy === 'private') {
+      const privBadge = document.createElement('span');
+      privBadge.className = 'mp-room-badge ff';
+      privBadge.textContent = 'PRIVATE';
+      badgesWrap.appendChild(privBadge);
+    }
+    if (r.mapRotation === 'static') {
+      const rotBadge = document.createElement('span');
+      rotBadge.className = 'mp-room-badge rot';
+      rotBadge.textContent = 'STATIC';
+      badgesWrap.appendChild(rotBadge);
+    } else if (r.mapPool && r.mapPool.length > 0 && r.mapPool.length < MAP_ORDER.length) {
+      const rotBadge = document.createElement('span');
+      rotBadge.className = 'mp-room-badge rot';
+      rotBadge.textContent = `${r.mapPool.length}-MAP`;
+      badgesWrap.appendChild(rotBadge);
+    }
+    nameEl.append(titleSpan, badgesWrap);
+
+    const codeEl = document.createElement('span');
+    codeEl.className = 'mp-room-code';
+    codeEl.textContent = r.code;
+
+    const popEl = document.createElement('span');
+    popEl.className = 'mp-room-pop';
+    popEl.textContent = `${r.humanCount}/${r.maxHumans}`;
+
+    const scoreEl = document.createElement('span');
+    scoreEl.textContent = `${r.score.crimson_talon}-${r.score.azure_spire}`;
+
+    const actionsWrap = document.createElement('span');
+    actionsWrap.className = 'mp-room-actions';
+
+    const rejoinBtn = document.createElement('button');
+    rejoinBtn.type = 'button';
+    rejoinBtn.className = 'mini-btn primary-mini';
+    rejoinBtn.textContent = 'REJOIN';
+    rejoinBtn.disabled = !assetsReady || mpBusy;
+    rejoinBtn.addEventListener('click', () => {
+      maybeAutoEnterFullscreen();
+      void launchMultiplayerAction(() => {
+        if (!netClient) throw new Error('Not connected');
+        return netClient.joinRoom({ code: r.code });
+      }, `Rejoining ${r.code}...`);
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'mini-btn';
+    editBtn.textContent = 'EDIT';
+    editBtn.addEventListener('click', () => openLobbyEditRoomModal(r));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'mini-btn danger-btn';
+    delBtn.textContent = pendingLobbyDeleteCode === r.code ? 'CONFIRM?' : 'DELETE';
+    delBtn.addEventListener('click', () => handleLobbyDeleteClick(r.code));
+
+    actionsWrap.append(rejoinBtn, editBtn, delBtn);
+    row.append(nameEl, codeEl, popEl, scoreEl, actionsWrap);
+    frag.appendChild(row);
+  }
+  mpMyRoomsListEl.replaceChildren(frag);
+}
+
+function handleLobbyDeleteClick(code: string): void {
+  if (pendingLobbyDeleteCode !== code) {
+    pendingLobbyDeleteCode = code;
+    if (pendingLobbyDeleteTimer) clearTimeout(pendingLobbyDeleteTimer);
+    pendingLobbyDeleteTimer = setTimeout(() => {
+      pendingLobbyDeleteCode = null;
+      renderMyAdminRooms();
+      renderRoomList(lastFetchedPublicRooms);
+    }, 5000);
+    renderMyAdminRooms();
+    renderRoomList(lastFetchedPublicRooms);
+    return;
+  }
+  pendingLobbyDeleteCode = null;
+  if (pendingLobbyDeleteTimer) {
+    clearTimeout(pendingLobbyDeleteTimer);
+    pendingLobbyDeleteTimer = null;
+  }
+  const tok = getStoredAdminToken(code);
+  if (!tok) return;
+  setMpStatus(`Deleting room ${code}...`, false);
+  void ensureLobbyAdminClient()
+    .then((client) => {
+      client.deleteRoom(code, tok);
+      setTimeout(() => {
+        void refreshAdminRooms();
+        void refreshPublicRooms();
+      }, 350);
+    })
+    .catch((err) => {
+      setMpStatus(err instanceof Error ? err.message : String(err), true);
+    });
+}
+
+async function refreshAdminRooms(): Promise<void> {
+  const stored = listStoredAdminEntries();
+  if (stored.length === 0) {
+    verifiedAdminRooms = [];
+    renderMyAdminRooms();
+    return;
+  }
+  try {
+    const client = await ensureLobbyAdminClient();
+    const res = await client.checkAdminRooms(
+      stored.map((s) => ({ code: s.code, adminToken: s.token }))
+    );
+    verifiedAdminRooms = res.rooms;
+    renderMyAdminRooms();
+    renderRoomList(lastFetchedPublicRooms);
+  } catch {
+    // Offline server — keep existing state quietly
+  }
+}
+
+function openLobbyEditRoomModal(room: RoomSummary): void {
+  editingLobbyRoomCode = room.code;
+  editingLobbyRoomMapId = (room.mapId ?? 'mistfall_valley') as MapId;
+  mpEditRoomTitle.textContent = `EDIT ROOM [${room.code}]`;
+  editRoomName.value = room.name;
+  editRoomPrivacy.value = room.privacy;
+  editRoomBackfill.checked = room.botBackfill;
+  editRoomBackfillWrap.classList.toggle('hidden', room.privacy !== 'private');
+  editRoomMap.value = room.mapId ?? 'mistfall_valley';
+  editRoomMode.value = room.mode && room.mode !== 'time_trial' ? room.mode : 'ctf';
+  editRoomTeamSize.value = String(room.teamSize ?? Math.max(1, Math.round(room.maxHumans / 2)));
+  editRoomDiff.value = room.botDifficulty ?? 'veteran';
+  editRoomScore.value = String(room.scoreLimit ?? 5);
+  editRoomTime.value = String(Math.max(1, Math.round((room.timeLimitSec ?? 600) / 60)));
+  const rot: MapRotationMode = room.mapRotation === 'static' ? 'static' : 'rotate';
+  editRoomRotation.value = rot;
+  editRoomFf.checked = Boolean(room.friendlyFire);
+  syncMapPoolContainer(editRoomPoolEl, rot, (room.mapId ?? 'mistfall_valley') as MapId, room.mapPool);
+  editRoomStatus.textContent = '';
+  mpEditRoomOverlay.classList.add('visible');
+}
+
+editRoomPrivacy?.addEventListener('change', () => {
+  const isPriv = editRoomPrivacy.value === 'private';
+  editRoomBackfillWrap.classList.toggle('hidden', !isPriv);
+  if (!isPriv) editRoomBackfill.checked = true;
+});
+
+editRoomCancelBtn?.addEventListener('click', () => {
+  editingLobbyRoomCode = null;
+  editingLobbyRoomMapId = null;
+  mpEditRoomOverlay.classList.remove('visible');
+});
+
+editRoomSaveBtn?.addEventListener('click', () => {
+  const code = editingLobbyRoomCode;
+  if (!code) return;
+  const tok = getStoredAdminToken(code);
+  if (!tok) {
+    editRoomStatus.textContent = 'Missing admin token for this room.';
+    editRoomStatus.className = 'mp-status error';
+    return;
+  }
+  const mapId = editRoomMap.value as MapId;
+  const mapRotation: MapRotationMode = editRoomRotation.value === 'static' ? 'static' : 'rotate';
+  const mapPool = mapRotation === 'static' ? [mapId] : readMapPoolFromContainer(editRoomPoolEl, mapId);
+  const includeMapId = mapRotation === 'static' || mapId !== editingLobbyRoomMapId;
+  const patch: RoomUpdatePatch = {
+    name: sanitizeRoomName(editRoomName.value),
+    privacy: editRoomPrivacy.value === 'private' ? 'private' : 'public',
+    botBackfill: editRoomPrivacy.value === 'private' ? editRoomBackfill.checked : true,
+    ...(includeMapId ? { mapId } : {}),
+    mapRotation,
+    mapPool,
+    mode: editRoomMode.value as GameModeId,
+    teamSize: Number(editRoomTeamSize.value) || 5,
+    botDifficulty: editRoomDiff.value as BotDifficulty,
+    scoreLimit: Number(editRoomScore.value) || 5,
+    timeLimitSec: Math.max(60, Math.round((Number(editRoomTime.value) || 10) * 60)),
+    friendlyFire: editRoomFf.checked,
+  };
+  editRoomStatus.textContent = 'Saving changes...';
+  editRoomStatus.className = 'mp-status';
+  void ensureLobbyAdminClient()
+    .then((client) => {
+      client.updateRoom(code, patch, tok);
+    })
+    .catch((err) => {
+      editRoomStatus.textContent = err instanceof Error ? err.message : String(err);
+      editRoomStatus.className = 'mp-status error';
+    });
+});
+
+function updatePauseAdminRestartHint(): void {
+  if (!engine || !engine.isRoomAdmin()) return;
+  const room = engine.getRoomInfo();
+  const cur = engine.getMatchSettings();
+  if (!room) return;
+  const nextPriv: RoomPrivacy = pauseAdminPrivacy.value === 'private' ? 'private' : 'public';
+  const nextBackfill = nextPriv === 'private' ? pauseAdminBackfill.checked : true;
+  const poolExcludesCurrent =
+    pauseAdminRotation.value === 'rotate' &&
+    !readMapPoolFromContainer(pauseAdminPoolEl, cur.mapId).includes(cur.mapId);
+  const willRestart =
+    pauseAdminMap.value !== cur.mapId ||
+    poolExcludesCurrent ||
+    pauseAdminMode.value !== cur.mode ||
+    Number(pauseAdminTeamSize.value) !== cur.teamSize ||
+    nextBackfill !== room.botBackfill;
+  pauseAdminRestartHint.textContent = willRestart
+    ? 'Map / mode / team size / bot backfill change will restart the match.'
+    : 'Live changes apply immediately without restarting.';
+  pauseAdminRestartHint.classList.toggle('restart-warn', willRestart);
+}
+
+function renderPauseAdminRoster(members: RoomMemberInfo[], myRole: RoomAdminRole | null): void {
+  const myCid = engine?.getNetClientId() ?? '';
+  const frag = document.createDocumentFragment();
+  for (const m of members) {
+    const row = document.createElement('div');
+    row.className = 'pause-admin-roster-row';
+
+    const left = document.createElement('span');
+    left.className = 'pause-admin-roster-left';
+
+    const teamTag = document.createElement('span');
+    teamTag.className =
+      m.team === 'crimson_talon'
+        ? 'pause-admin-team-tag crimson'
+        : m.team === 'azure_spire'
+          ? 'pause-admin-team-tag azure'
+          : 'pause-admin-team-tag';
+    teamTag.textContent = m.team === 'crimson_talon' ? 'CT' : m.team === 'azure_spire' ? 'AS' : 'SPEC';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = m.clientId === myCid ? `${m.callsign} (YOU)` : m.callsign;
+    left.append(teamTag, nameSpan);
+
+    if (m.adminRole) {
+      const badge = document.createElement('span');
+      badge.className = m.adminRole === 'creator' ? 'admin-role-badge creator' : 'admin-role-badge';
+      badge.textContent = m.adminRole === 'creator' ? 'CREATOR' : 'ADMIN';
+      left.appendChild(badge);
+    }
+
+    row.appendChild(left);
+
+    if (myRole && m.adminRole !== 'creator') {
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = m.adminRole === 'admin' ? 'mini-btn danger-btn' : 'mini-btn';
+      toggleBtn.textContent = m.adminRole === 'admin' ? 'REVOKE' : 'MAKE ADMIN';
+      toggleBtn.addEventListener('click', () => {
+        engine?.setRoomMemberAdmin(m.clientId, m.adminRole !== 'admin');
+      });
+      row.appendChild(toggleBtn);
+    }
+    frag.appendChild(row);
+  }
+  if (members.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'pause-admin-hint';
+    empty.textContent = 'No connected players yet.';
+    frag.appendChild(empty);
+  }
+  pauseAdminRosterEl.replaceChildren(frag);
+}
+
+function refreshPauseAdminPanel(): void {
+  const isAdmin = Boolean(engine && engine.isRoomAdmin());
+  pauseMpAdminPanel?.classList.toggle('hidden', !isAdmin);
+  if (!isAdmin || !engine) return;
+  const role = engine.getRoomAdminRole();
+  const room = engine.getRoomInfo();
+  const settings = engine.getMatchSettings();
+  if (!room) return;
+
+  pauseAdminRoleBadge.textContent = role === 'creator' ? 'CREATOR' : 'ADMIN';
+  pauseAdminRoleBadge.className = role === 'creator' ? 'admin-role-badge creator' : 'admin-role-badge';
+  pauseAdminBody.classList.toggle('hidden', pauseAdminCollapsed);
+  pauseAdminToggleBtn.textContent = pauseAdminCollapsed ? 'EXPAND' : 'HIDE';
+
+  pauseAdminName.value = room.name;
+  pauseAdminPrivacy.value = room.privacy;
+  pauseAdminBackfill.checked = room.botBackfill;
+  pauseAdminBackfillWrap.classList.toggle('hidden', room.privacy !== 'private');
+  pauseAdminMap.value = settings.mapId;
+  pauseAdminMode.value = settings.mode === 'time_trial' ? 'ctf' : settings.mode;
+  pauseAdminTeamSize.value = String(settings.teamSize);
+  pauseAdminDiff.value = settings.botDifficulty;
+  pauseAdminScore.value = String(settings.scoreLimit);
+  pauseAdminTime.value = String(Math.max(1, Math.round(settings.timeLimitSec / 60)));
+  const rot: MapRotationMode = room.mapRotation === 'static' ? 'static' : 'rotate';
+  pauseAdminRotation.value = rot;
+  pauseAdminFf.checked = Boolean(settings.friendlyFire);
+  syncMapPoolContainer(pauseAdminPoolEl, rot, settings.mapId, room.mapPool);
+  pauseAdminDeleteConfirm.classList.add('hidden');
+  pauseAdminDeleteBtn.classList.remove('hidden');
+  updatePauseAdminRestartHint();
+  renderPauseAdminRoster(engine.getRoomMembers(), role);
+}
+
+pauseAdminToggleBtn?.addEventListener('click', () => {
+  pauseAdminCollapsed = !pauseAdminCollapsed;
+  pauseAdminBody.classList.toggle('hidden', pauseAdminCollapsed);
+  pauseAdminToggleBtn.textContent = pauseAdminCollapsed ? 'EXPAND' : 'HIDE';
+});
+
+pauseAdminPrivacy?.addEventListener('change', () => {
+  const isPriv = pauseAdminPrivacy.value === 'private';
+  pauseAdminBackfillWrap.classList.toggle('hidden', !isPriv);
+  if (!isPriv) pauseAdminBackfill.checked = true;
+  updatePauseAdminRestartHint();
+});
+
+for (const el of [pauseAdminMode, pauseAdminTeamSize, pauseAdminBackfill]) {
+  el?.addEventListener('change', updatePauseAdminRestartHint);
+}
+
+pauseAdminApplyBtn?.addEventListener('click', () => {
+  if (!engine || !engine.isRoomAdmin()) return;
+  const cur = engine.getMatchSettings();
+  const mapId = pauseAdminMap.value as MapId;
+  const mapRotation: MapRotationMode = pauseAdminRotation.value === 'static' ? 'static' : 'rotate';
+  const mapPool = mapRotation === 'static' ? [mapId] : readMapPoolFromContainer(pauseAdminPoolEl, mapId);
+  const includeMapId = mapRotation === 'static' || mapId !== cur.mapId;
+  const patch: RoomUpdatePatch = {
+    name: sanitizeRoomName(pauseAdminName.value),
+    privacy: pauseAdminPrivacy.value === 'private' ? 'private' : 'public',
+    botBackfill: pauseAdminPrivacy.value === 'private' ? pauseAdminBackfill.checked : true,
+    ...(includeMapId ? { mapId } : {}),
+    mapRotation,
+    mapPool,
+    mode: pauseAdminMode.value as GameModeId,
+    teamSize: Number(pauseAdminTeamSize.value) || 5,
+    botDifficulty: pauseAdminDiff.value as BotDifficulty,
+    scoreLimit: Number(pauseAdminScore.value) || 5,
+    timeLimitSec: Math.max(60, Math.round((Number(pauseAdminTime.value) || 10) * 60)),
+    friendlyFire: pauseAdminFf.checked,
+  };
+  engine.updateRoomConfig(patch);
+  pauseMpToast.textContent = 'Applying room changes...';
+});
+
+pauseAdminDeleteBtn?.addEventListener('click', () => {
+  pauseAdminDeleteBtn.classList.add('hidden');
+  pauseAdminDeleteConfirm.classList.remove('hidden');
+});
+
+pauseAdminDeleteNo?.addEventListener('click', () => {
+  pauseAdminDeleteConfirm.classList.add('hidden');
+  pauseAdminDeleteBtn.classList.remove('hidden');
+});
+
+pauseAdminDeleteYes?.addEventListener('click', () => {
+  pauseAdminDeleteConfirm.classList.add('hidden');
+  pauseAdminDeleteBtn.classList.remove('hidden');
+  engine?.deleteCurrentRoom();
+});
+
 function setActiveTab(tab: 'solo' | 'mp'): void {
   const isMp = tab === 'mp';
   tabSolo.classList.toggle('active', !isMp);
@@ -523,6 +1167,7 @@ function setActiveTab(tab: 'solo' | 'mp'): void {
   panelMp.classList.toggle('visible', isMp);
   if (isMp) {
     void refreshPublicRooms();
+    void refreshAdminRooms();
   }
   syncBrowserAutoRefresh();
 }
@@ -571,6 +1216,17 @@ function renderRoomList(rooms: RoomSummary[]): void {
     modeBadge.className = 'mp-room-badge mode';
     modeBadge.textContent = r.mode ? MODE_META[r.mode].shortName : 'CTF';
     badgesWrap.append(mapBadge, modeBadge);
+    if (r.mapRotation === 'static') {
+      const rotBadge = document.createElement('span');
+      rotBadge.className = 'mp-room-badge rot';
+      rotBadge.textContent = 'STATIC';
+      badgesWrap.appendChild(rotBadge);
+    } else if (r.mapPool && r.mapPool.length > 0 && r.mapPool.length < MAP_ORDER.length) {
+      const rotBadge = document.createElement('span');
+      rotBadge.className = 'mp-room-badge rot';
+      rotBadge.textContent = `${r.mapPool.length}-MAP`;
+      badgesWrap.appendChild(rotBadge);
+    }
     if (r.friendlyFire) {
       const ffBadge = document.createElement('span');
       ffBadge.className = 'mp-room-badge ff';
@@ -600,6 +1256,7 @@ function renderRoomList(rooms: RoomSummary[]): void {
     joinBtn.textContent = r.humanCount >= r.maxHumans ? 'FULL' : 'JOIN';
     joinBtn.disabled = !assetsReady || mpBusy || r.humanCount >= r.maxHumans;
     joinBtn.addEventListener('click', () => {
+      maybeAutoEnterFullscreen();
       void launchMultiplayerAction(() => {
         if (!netClient) throw new Error('Not connected');
         return netClient.joinRoom({ code: r.code });
@@ -612,6 +1269,7 @@ function renderRoomList(rooms: RoomSummary[]): void {
     specBtn.textContent = 'SPEC';
     specBtn.disabled = !assetsReady || mpBusy;
     specBtn.addEventListener('click', () => {
+      maybeAutoEnterFullscreen();
       void launchMultiplayerAction(() => {
         if (!netClient) throw new Error('Not connected');
         return netClient.joinRoom({ code: r.code, spectator: true });
@@ -619,6 +1277,20 @@ function renderRoomList(rooms: RoomSummary[]): void {
     });
 
     actionsWrap.append(joinBtn, specBtn);
+    if (getStoredAdminToken(r.code)) {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'mini-btn';
+      editBtn.textContent = 'EDIT';
+      editBtn.addEventListener('click', () => openLobbyEditRoomModal(r));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mini-btn danger-btn';
+      delBtn.textContent = pendingLobbyDeleteCode === r.code ? 'CONFIRM?' : 'DEL';
+      delBtn.addEventListener('click', () => handleLobbyDeleteClick(r.code));
+      actionsWrap.append(editBtn, delBtn);
+    }
     row.append(nameEl, codeEl, popEl, scoreEl, actionsWrap);
     frag.appendChild(row);
   }
@@ -693,10 +1365,17 @@ function updatePauseOverlayForMode(): void {
     const room = engine?.getRoomInfo();
     const mapNm = room?.mapId ? getMapDefinition(room.mapId).name : 'Mistfall Valley';
     const modeNm = room?.mode ? MODE_META[room.mode].shortName : 'CTF';
+    const rotTag =
+      room?.mapRotation === 'static'
+        ? ' • STATIC'
+        : room?.mapPool && room.mapPool.length > 0 && room.mapPool.length < MAP_ORDER.length
+          ? ` • ${room.mapPool.length}-MAP`
+          : '';
     const ffTag = room?.friendlyFire ? ' • FF' : '';
     pauseMpRoomLabel.textContent = `ROOM ${room?.code ?? '----'}`;
-    pauseMpModeLabel.textContent = `${mapNm} • ${modeNm}${ffTag}`;
+    pauseMpModeLabel.textContent = `${mapNm} • ${modeNm}${rotTag}${ffTag}`;
   }
+  refreshPauseAdminPanel();
 }
 
 function updateUrlRoomParam(code: string | null): void {
@@ -727,6 +1406,7 @@ async function launchMultiplayerAction(
     mpCallsignInput.value = callsign;
     saveCallsign(callsign);
 
+    disconnectLobbyAdminClient();
     if (!netClient) {
       netClient = new NetClient();
     }
@@ -1275,6 +1955,7 @@ mpJoinCodeInput.addEventListener('input', () => {
 });
 mpRefreshBtn.addEventListener('click', () => {
   void refreshPublicRooms();
+  void refreshAdminRooms();
 });
 
 mpModeFiltersEl.addEventListener('click', (ev) => {
@@ -1289,6 +1970,7 @@ mpModeFiltersEl.addEventListener('click', (ev) => {
 });
 
 mpQuickPlayBtn.addEventListener('click', () => {
+  maybeAutoEnterFullscreen();
   void launchMultiplayerAction(() => {
     if (!netClient) throw new Error('Not connected');
     const preferredMode = activeBrowserModeFilter !== 'all' ? activeBrowserModeFilter : undefined;
@@ -1312,11 +1994,14 @@ window.addEventListener('keydown', (ev) => {
 });
 
 mpCreateBtn.addEventListener('click', () => {
+  maybeAutoEnterFullscreen();
   const privacy: RoomPrivacy = mpPrivacySelect.value === 'private' ? 'private' : 'public';
   const botBackfill = privacy === 'private' ? mpBotBackfillCheck.checked : true;
   const rawName = mpRoomNameInput.value.trim();
   const name = rawName ? sanitizeRoomName(rawName) : undefined;
   const mapId = mpMapSelect.value as MapId;
+  const mapRotation: MapRotationMode = mpMapRotationSelect.value === 'static' ? 'static' : 'rotate';
+  const mapPool = mapRotation === 'static' ? [mapId] : readMapPoolFromContainer(mpMapPoolEl, mapId);
   const mode = mpModeSelect.value as GameModeId;
   const teamSize = Number(mpTeamSizeSelect.value) || 5;
   const botDifficulty = mpDiffSelect.value as BotDifficulty;
@@ -1330,6 +2015,8 @@ mpCreateBtn.addEventListener('click', () => {
       privacy,
       botBackfill,
       mapId,
+      mapRotation,
+      mapPool,
       mode,
       teamSize,
       botDifficulty,
@@ -1347,6 +2034,7 @@ const handleJoinByCode = (): void => {
     setMpStatus('Enter a 4-character room code.', true);
     return;
   }
+  maybeAutoEnterFullscreen();
   void launchMultiplayerAction(() => {
     if (!netClient) throw new Error('Not connected');
     return netClient.joinRoom({ code });
@@ -1361,6 +2049,7 @@ mpSpectateBtn.addEventListener('click', () => {
     setMpStatus('Enter a 4-character room code to spectate.', true);
     return;
   }
+  maybeAutoEnterFullscreen();
   void launchMultiplayerAction(() => {
     if (!netClient) throw new Error('Not connected');
     return netClient.joinRoom({ code, spectator: true });
@@ -1516,6 +2205,8 @@ pauseRumble.addEventListener('change', () =>
 
 playBtn.addEventListener('click', () => {
   if (!engine) return;
+  disconnectLobbyAdminClient();
+  maybeAutoEnterFullscreen();
   started = true;
   matchEnded = false;
   startOverlay.classList.remove('visible');
@@ -1591,7 +2282,7 @@ mpCopyInviteBtn.addEventListener('click', () => {
   }
 });
 
-const handleLeaveMatch = (): void => {
+const handleLeaveMatch = (notice?: string): void => {
   if (!engine) return;
   started = false;
   matchEnded = false;
@@ -1603,10 +2294,13 @@ const handleLeaveMatch = (): void => {
   engine.returnToLobby(mpMapSelect.value as MapId);
   netClient = null;
   setActiveTab('mp');
+  if (notice) {
+    setMpStatus(notice, false);
+  }
 };
 
-mpLeaveBtn.addEventListener('click', handleLeaveMatch);
-endLeaveBtn.addEventListener('click', handleLeaveMatch);
+mpLeaveBtn.addEventListener('click', () => handleLeaveMatch());
+endLeaveBtn.addEventListener('click', () => handleLeaveMatch());
 
 restartBtn.addEventListener('click', () => {
   if (!engine) return;
@@ -1688,6 +2382,34 @@ void loadGameAssets(renderer, (pct) => {
     onGamepadStatusChange: (status) => {
       updateGamepadStatusUi(status);
     },
+    onToggleFullscreen: () => {
+      handleToggleFullscreen();
+    },
+    onRoomAdminChange: (role, members) => {
+      const isAdmin = Boolean(engine && engine.isRoomAdmin());
+      const wasHidden = pauseMpAdminPanel.classList.contains('hidden');
+      pauseMpAdminPanel.classList.toggle('hidden', !isAdmin);
+      if (!isAdmin) return;
+      if (wasHidden) {
+        refreshPauseAdminPanel();
+      } else {
+        pauseAdminRoleBadge.textContent = role === 'creator' ? 'CREATOR' : 'ADMIN';
+        pauseAdminRoleBadge.className = role === 'creator' ? 'admin-role-badge creator' : 'admin-role-badge';
+        renderPauseAdminRoster(members, role);
+      }
+    },
+    onRoomUpdated: (room, restarted) => {
+      updatePauseOverlayForMode();
+      if (pauseOverlay.classList.contains('visible')) {
+        pauseMpToast.textContent = restarted
+          ? `Room ${room.code} updated & restarted.`
+          : `Room ${room.code} settings saved.`;
+      }
+    },
+    onRoomClosed: (code, reason) => {
+      removeStoredAdminToken(code);
+      handleLeaveMatch(reason || `Room [${code}] closed by admin.`);
+    },
   });
   engine.setSensitivity(currentSens);
   engine.setFov(currentFov);
@@ -1701,6 +2423,7 @@ void loadGameAssets(renderer, (pct) => {
   engine.setKeybinds(currentKeybinds);
   engine.setControllerSettings(currentController);
   updateGamepadStatusUi(engine.getGamepadStatus());
+  syncFullscreenUi(isFullscreenActive());
 
   assetsReady = true;
   playBtn.disabled = false;

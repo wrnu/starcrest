@@ -1,0 +1,19 @@
+{
+  "name": "STARCREST — High-Velocity Ski-Jet Combat",
+  "short_name": "STARCREST",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "landscape",
+  "background_color": "#081217",
+  "theme_color": "#081217",
+  "icons": [
+    {
+      "src": "/icons/starcrest-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

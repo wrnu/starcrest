@@ -1,5 +1,9 @@
 import type { ControllerSettings, PackId, TouchControlsMode } from '../game/types';
 
+export interface TouchControlCallbacks {
+  onToggleFullscreen?: () => void;
+}
+
 export interface TouchEnvironmentInfo {
   maxTouchPoints: number;
   coarsePointer: boolean;
@@ -252,7 +256,9 @@ export class TouchControlsOverlay {
   private readonly camBtn: HTMLButtonElement;
   private readonly camLabelEl: HTMLSpanElement;
   private readonly micBtn: HTMLButtonElement;
+  private readonly fsBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
+  private callbacks: TouchControlCallbacks;
   private readonly termPillBtn: HTMLButtonElement;
   private readonly passFlagPillBtn: HTMLButtonElement;
   private readonly portraitHintEl: HTMLElement;
@@ -309,8 +315,9 @@ export class TouchControlsOverlay {
 
   private lastStateSig = '';
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, callbacks: TouchControlCallbacks = {}) {
     this.root = root;
+    this.callbacks = callbacks;
 
     this.container = document.createElement('div');
     this.container.className = 'touch-controls';
@@ -413,6 +420,11 @@ export class TouchControlsOverlay {
     this.camLabelEl.textContent = '1P';
     this.camBtn.appendChild(this.camLabelEl);
 
+    this.fsBtn = this.makeBtn('tc-util-btn tc-util-fs', '⛶', 'fullscreen');
+    this.fsBtn.setAttribute('aria-label', 'Enter Fullscreen');
+    this.fsBtn.setAttribute('aria-pressed', 'false');
+    this.fsBtn.title = 'Enter Fullscreen';
+
     this.pauseBtn = this.makeBtn('tc-util-btn tc-util-pause', '☰', 'pause');
     this.pauseBtn.setAttribute('aria-label', 'Pause');
 
@@ -424,6 +436,7 @@ export class TouchControlsOverlay {
       this.radioBtn,
       this.micBtn,
       this.camBtn,
+      this.fsBtn,
       this.pauseBtn
     );
 
@@ -875,6 +888,10 @@ export class TouchControlsOverlay {
     this.bindTapButton(this.camBtn, () => {
       this.cameraPressed = true;
     });
+    this.bindTapButton(this.fsBtn, () => {
+      // Invoke synchronously inside pointerdown gesture to preserve browser Fullscreen user-activation
+      this.callbacks.onToggleFullscreen?.();
+    });
     this.bindTapButton(this.pauseBtn, () => {
       this.pausePressed = true;
     });
@@ -911,6 +928,14 @@ export class TouchControlsOverlay {
     this.micBtn.addEventListener('pointerup', endMic);
     this.micBtn.addEventListener('pointercancel', endMic);
     this.micBtn.addEventListener('lostpointercapture', endMic);
+  }
+
+  setFullscreenActive(active: boolean): void {
+    this.fsBtn.classList.toggle('active', active);
+    this.fsBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    const label = active ? 'Exit Fullscreen' : 'Enter Fullscreen';
+    this.fsBtn.setAttribute('aria-label', label);
+    this.fsBtn.title = label;
   }
 
   private resetStickVisual(): void {

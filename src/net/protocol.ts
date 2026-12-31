@@ -5,7 +5,7 @@ import {
   sanitizeLoadoutWeapons,
 } from '../game/config';
 import type { SimEvent } from '../game/sim';
-import { isMapId } from '../game/maps';
+import { isMapId, MAP_ORDER } from '../game/maps';
 import { GAME_MODE_ORDER, isBotDifficulty, isGameModeId } from '../game/modes';
 import { isVoicePersona } from '../game/types';
 import type {
@@ -17,14 +17,18 @@ import type {
   FlagStatus,
   GameModeId,
   MapId,
+  MapRotationMode,
   MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
   PackId,
   PlayerCommand,
   QuickCommKey,
+  RoomAdminRole,
+  RoomMemberInfo,
   RoomPrivacy,
   RoomSummary,
+  RoomUpdatePatch,
   RosterEntry,
   Team,
   TeamOrderKind,
@@ -346,6 +350,8 @@ export type ClientControlMessage =
       privacy: RoomPrivacy;
       botBackfill: boolean;
       mapId?: MapId;
+      mapRotation?: MapRotationMode;
+      mapPool?: MapId[];
       mode?: GameModeId;
       teamSize?: number;
       botDifficulty?: BotDifficulty;
@@ -360,6 +366,29 @@ export type ClientControlMessage =
       preferredTeam?: Team;
       preferredMode?: GameModeId;
       spectator?: boolean;
+      adminToken?: string;
+    }
+  | {
+      type: 'room_update';
+      code: string;
+      adminToken?: string;
+      patch: RoomUpdatePatch;
+    }
+  | {
+      type: 'room_delete';
+      code: string;
+      adminToken?: string;
+    }
+  | {
+      type: 'room_admin_set';
+      code?: string;
+      targetClientId: string;
+      isAdmin: boolean;
+      adminToken?: string;
+    }
+  | {
+      type: 'room_admin_check';
+      tokens: Array<{ code: string; adminToken: string }>;
     }
   | { type: 'map_vote'; candidateIndex: number }
   | { type: 'room_leave' }
@@ -390,8 +419,17 @@ export type ServerControlMessage =
       settings?: MatchSettings;
       roster: RosterEntry[];
       seed: number;
+      adminRole?: RoomAdminRole | null;
+      adminToken?: string;
+      members?: RoomMemberInfo[];
     }
-  | { type: 'roster_update'; roster: RosterEntry[]; room?: RoomSummary }
+  | { type: 'roster_update'; roster: RosterEntry[]; room?: RoomSummary; members?: RoomMemberInfo[] }
+  | { type: 'room_updated'; room: RoomSummary; restarted: boolean; settings?: MatchSettings }
+  | { type: 'room_closed'; code: string; reason: string }
+  | { type: 'room_deleted'; code: string }
+  | { type: 'room_admin_grant'; code: string; role: RoomAdminRole; adminToken: string }
+  | { type: 'room_admin_revoked'; code: string }
+  | { type: 'room_admin_rooms'; rooms: RoomSummary[]; staleCodes: string[] }
   | { type: 'sim_events'; events: SimEvent[] }
   | {
       type: 'chat';
@@ -1512,6 +1550,61 @@ export function sanitizeCallsign(raw: unknown): string {
   return cleaned.length > 0 ? cleaned : 'Pilot';
 }
 
+export function deduplicateCallsign(
+  requested: string,
+  existingNames: Iterable<string>,
+  maxLen = 16
+): string {
+  const safeMax = Math.max(2, Math.floor(maxLen));
+  const base = sanitizeCallsign(requested).slice(0, safeMax).trim() || 'Pilot';
+  const taken = new Set<string>();
+  for (const name of existingNames) {
+    const norm = typeof name === 'string' ? name.trim().toLowerCase() : '';
+    if (norm) taken.add(norm);
+  }
+  if (!taken.has(base.toLowerCase())) {
+    return base;
+  }
+  for (let n = 2; n < 10_000; n++) {
+    const suffix = ` ${n}`;
+    const maxBaseLen = Math.max(1, safeMax - suffix.length);
+    const prefix = base.slice(0, maxBaseLen).trimEnd() || 'P';
+    const candidate = `${prefix}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return base;
+}
+
+const ADMIN_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+export function isMapRotationMode(raw: unknown): raw is MapRotationMode {
+  return raw === 'static' || raw === 'rotate';
+}
+
+export function sanitizeAdminToken(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  return ADMIN_TOKEN_RE.test(raw) ? raw : undefined;
+}
+
+export function sanitizeMapPool(raw: unknown, fallbackMapId?: MapId): MapId[] {
+  if (Array.isArray(raw)) {
+    const seen = new Set<MapId>();
+    const out: MapId[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const m = raw[i];
+      if (isMapId(m) && !seen.has(m)) {
+        seen.add(m);
+        out.push(m);
+        if (out.length >= MAP_ORDER.length) break;
+      }
+    }
+    if (out.length > 0) return out;
+  }
+  return fallbackMapId ? [fallbackMapId] : [...MAP_ORDER];
+}
+
 export function sanitizeRoomName(raw: unknown): string {
   if (typeof raw !== 'string') return 'Mistfall Arena';
   const cleaned = raw.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 24);
@@ -1582,6 +1675,14 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
       const botBackfill = privacy === 'private' ? Boolean(rec.botBackfill) : true;
       const name = typeof rec.name === 'string' ? sanitizeRoomName(rec.name) : undefined;
       const mapId = isMapId(rec.mapId) ? rec.mapId : undefined;
+      const mapRotation = isMapRotationMode(rec.mapRotation) ? rec.mapRotation : undefined;
+      let mapPool: MapId[] | undefined;
+      if (rec.mapPool !== undefined) {
+        if (!Array.isArray(rec.mapPool) || rec.mapPool.length === 0) return null;
+        const valid = rec.mapPool.filter((m): m is MapId => isMapId(m));
+        if (valid.length !== rec.mapPool.length) return null;
+        mapPool = sanitizeMapPool(valid);
+      }
       const mode = isGameModeId(rec.mode) ? rec.mode : undefined;
       const teamSize =
         typeof rec.teamSize === 'number' && Number.isFinite(rec.teamSize)
@@ -1604,6 +1705,8 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
         privacy,
         botBackfill,
         mapId,
+        ...(mapRotation !== undefined ? { mapRotation } : {}),
+        ...(mapPool !== undefined ? { mapPool } : {}),
         mode,
         teamSize,
         botDifficulty,
@@ -1618,6 +1721,11 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
           ? rec.preferredTeam
           : undefined;
       const preferredMode = isGameModeId(rec.preferredMode) ? rec.preferredMode : undefined;
+      let adminToken: string | undefined;
+      if (rec.adminToken !== undefined) {
+        adminToken = sanitizeAdminToken(rec.adminToken);
+        if (!adminToken) return null;
+      }
       return {
         type: 'room_join',
         code: typeof rec.code === 'string' ? sanitizeRoomCode(rec.code) : undefined,
@@ -1625,7 +1733,133 @@ export function parseClientControlMessage(raw: string): ClientControlMessage | n
         preferredTeam,
         preferredMode,
         spectator: Boolean(rec.spectator),
+        ...(adminToken !== undefined ? { adminToken } : {}),
       };
+    }
+    case 'room_update': {
+      const code = sanitizeRoomCode(rec.code);
+      if (!code || code.length < 4) return null;
+      let adminToken: string | undefined;
+      if (rec.adminToken !== undefined) {
+        adminToken = sanitizeAdminToken(rec.adminToken);
+        if (!adminToken) return null;
+      }
+      if (!rec.patch || typeof rec.patch !== 'object' || Array.isArray(rec.patch)) return null;
+      const rawPatch = rec.patch as Record<string, unknown>;
+      const patch: RoomUpdatePatch = {};
+      if (rawPatch.name !== undefined) {
+        if (typeof rawPatch.name !== 'string') return null;
+        patch.name = sanitizeRoomName(rawPatch.name);
+      }
+      if (rawPatch.privacy !== undefined) {
+        if (rawPatch.privacy !== 'public' && rawPatch.privacy !== 'private') return null;
+        patch.privacy = rawPatch.privacy;
+      }
+      if (rawPatch.botBackfill !== undefined) {
+        if (typeof rawPatch.botBackfill !== 'boolean') return null;
+        patch.botBackfill = rawPatch.botBackfill;
+      }
+      if (rawPatch.mapId !== undefined) {
+        if (!isMapId(rawPatch.mapId)) return null;
+        patch.mapId = rawPatch.mapId;
+      }
+      if (rawPatch.mapRotation !== undefined) {
+        if (!isMapRotationMode(rawPatch.mapRotation)) return null;
+        patch.mapRotation = rawPatch.mapRotation;
+      }
+      if (rawPatch.mapPool !== undefined) {
+        if (!Array.isArray(rawPatch.mapPool) || rawPatch.mapPool.length === 0) return null;
+        const valid = rawPatch.mapPool.filter((m): m is MapId => isMapId(m));
+        if (valid.length !== rawPatch.mapPool.length) return null;
+        patch.mapPool = sanitizeMapPool(valid);
+      }
+      if (rawPatch.mode !== undefined) {
+        if (!isGameModeId(rawPatch.mode) || rawPatch.mode === 'time_trial') return null;
+        patch.mode = rawPatch.mode;
+      }
+      if (rawPatch.teamSize !== undefined) {
+        if (typeof rawPatch.teamSize !== 'number' || !Number.isFinite(rawPatch.teamSize)) return null;
+        patch.teamSize = Math.max(1, Math.min(8, Math.floor(rawPatch.teamSize)));
+      }
+      if (rawPatch.botDifficulty !== undefined) {
+        if (!isBotDifficulty(rawPatch.botDifficulty)) return null;
+        patch.botDifficulty = rawPatch.botDifficulty;
+      }
+      if (rawPatch.scoreLimit !== undefined) {
+        if (typeof rawPatch.scoreLimit !== 'number' || !Number.isFinite(rawPatch.scoreLimit)) return null;
+        patch.scoreLimit = Math.max(1, Math.min(1000, Math.floor(rawPatch.scoreLimit)));
+      }
+      if (rawPatch.timeLimitSec !== undefined) {
+        if (typeof rawPatch.timeLimitSec !== 'number' || !Number.isFinite(rawPatch.timeLimitSec)) return null;
+        patch.timeLimitSec = Math.max(60, Math.min(3600, Math.floor(rawPatch.timeLimitSec)));
+      }
+      if (rawPatch.friendlyFire !== undefined) {
+        if (typeof rawPatch.friendlyFire !== 'boolean') return null;
+        patch.friendlyFire = rawPatch.friendlyFire;
+      }
+      if (Object.keys(patch).length === 0) return null;
+      return {
+        type: 'room_update',
+        code,
+        ...(adminToken !== undefined ? { adminToken } : {}),
+        patch,
+      };
+    }
+    case 'room_delete': {
+      const code = sanitizeRoomCode(rec.code);
+      if (!code || code.length < 4) return null;
+      let adminToken: string | undefined;
+      if (rec.adminToken !== undefined) {
+        adminToken = sanitizeAdminToken(rec.adminToken);
+        if (!adminToken) return null;
+      }
+      return {
+        type: 'room_delete',
+        code,
+        ...(adminToken !== undefined ? { adminToken } : {}),
+      };
+    }
+    case 'room_admin_set': {
+      let code: string | undefined;
+      if (rec.code !== undefined) {
+        code = sanitizeRoomCode(rec.code);
+        if (!code || code.length < 4) return null;
+      }
+      if (
+        typeof rec.targetClientId !== 'string' ||
+        rec.targetClientId.length === 0 ||
+        rec.targetClientId.length > VOICE_CLIENT_ID_MAX_CHARS ||
+        !VOICE_CLIENT_ID_RE.test(rec.targetClientId)
+      ) {
+        return null;
+      }
+      if (typeof rec.isAdmin !== 'boolean') return null;
+      let adminToken: string | undefined;
+      if (rec.adminToken !== undefined) {
+        adminToken = sanitizeAdminToken(rec.adminToken);
+        if (!adminToken) return null;
+      }
+      return {
+        type: 'room_admin_set',
+        ...(code !== undefined ? { code } : {}),
+        targetClientId: rec.targetClientId,
+        isAdmin: rec.isAdmin,
+        ...(adminToken !== undefined ? { adminToken } : {}),
+      };
+    }
+    case 'room_admin_check': {
+      if (!Array.isArray(rec.tokens) || rec.tokens.length > 24) return null;
+      const tokens: Array<{ code: string; adminToken: string }> = [];
+      for (let i = 0; i < rec.tokens.length; i++) {
+        const entry = rec.tokens[i];
+        if (!entry || typeof entry !== 'object') return null;
+        const e = entry as Record<string, unknown>;
+        const code = sanitizeRoomCode(e.code);
+        const adminToken = sanitizeAdminToken(e.adminToken);
+        if (!code || code.length < 4 || !adminToken) return null;
+        tokens.push({ code, adminToken });
+      }
+      return { type: 'room_admin_check', tokens };
     }
     case 'map_vote': {
       if (
@@ -1817,6 +2051,12 @@ export function isServerControlMessage(raw: unknown): raw is ServerControlMessag
     t === 'room_list' ||
     t === 'room_joined' ||
     t === 'roster_update' ||
+    t === 'room_updated' ||
+    t === 'room_closed' ||
+    t === 'room_deleted' ||
+    t === 'room_admin_grant' ||
+    t === 'room_admin_revoked' ||
+    t === 'room_admin_rooms' ||
     t === 'sim_events' ||
     t === 'chat' ||
     t === 'match_summary' ||

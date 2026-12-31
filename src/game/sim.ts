@@ -554,7 +554,7 @@ export class MatchSimulation {
     return true;
   }
 
-  resetForRematch(seed?: number, nextSettings?: Partial<MatchSettings>): void {
+  resetForRematch(seed?: number, nextSettings?: Partial<MatchSettings>, nextBotBackfill?: boolean): void {
     const humans = this.actors
       .filter((a) => a.controller === 'human')
       .map((a) => ({
@@ -584,11 +584,17 @@ export class MatchSimulation {
       this.config.scoreLimit = merged.scoreLimit;
       this.config.timeLimitSec = merged.timeLimitSec;
       this.config.friendlyFire = merged.friendlyFire;
+      if (typeof nextBotBackfill === 'boolean') {
+        this.config.botBackfill = merged.mode === 'time_trial' ? false : nextBotBackfill;
+      }
       this.map = getMapDefinition(merged.mapId);
       this.colliders = this.map.createColliders();
       this.staticColliderBoxCount = this.colliders.boxes.length;
     }
 
+    if (!nextSettings && typeof nextBotBackfill === 'boolean') {
+      this.config.botBackfill = this.settings.mode === 'time_trial' ? false : nextBotBackfill;
+    }
     this.reset(seed);
     for (const h of humans) {
       const created = this.addHumanPlayer(h.id, h.name, h.team);

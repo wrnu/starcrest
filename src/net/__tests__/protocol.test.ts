@@ -7,9 +7,13 @@ import {
   encodeServerSnapshot,
   PACKET_CLIENT_INPUT,
   PACKET_SERVER_SNAPSHOT,
+  deduplicateCallsign,
+  isServerControlMessage,
   parseClientControlMessage,
   PROTOCOL_VERSION,
+  sanitizeAdminToken,
   sanitizeCallsign,
+  sanitizeMapPool,
   SNAPSHOT_BASE_SYSTEM_BYTES,
   SNAPSHOT_FLAG_BYTES,
   SNAPSHOT_HEADER_BYTES,
@@ -810,5 +814,130 @@ describe('Binary Wire Protocol & Defensive Parsing (STARCREST-033)', () => {
     expect(
       parseClientControlMessage(JSON.stringify({ type: 'set_voice_persona', voicePersona: 42 }))
     ).toBeNull();
+  });
+
+  it('deduplicates duplicate callsigns cleanly (STARCREST-164)', () => {
+    expect(deduplicateCallsign('Pilot', [])).toBe('Pilot');
+    expect(deduplicateCallsign('Pilot', ['Pilot'])).toBe('Pilot 2');
+    expect(deduplicateCallsign('pilot', ['PILOT', 'Pilot 2'])).toBe('pilot 3');
+    expect(deduplicateCallsign('Warren', ['warren'])).toBe('Warren 2');
+    // Reclaims gap when Pilot 2 leaves
+    expect(deduplicateCallsign('Pilot', ['Pilot', 'Pilot 3'])).toBe('Pilot 2');
+    // 16-char boundary truncation stays <= 16 chars
+    const maxName = 'StarcrestAce1234';
+    expect(maxName.length).toBe(16);
+    const dedup = deduplicateCallsign(maxName, [maxName]);
+    expect(dedup.length).toBeLessThanOrEqual(16);
+    expect(dedup).toBe('StarcrestAce12 2');
+    // Trailing whitespace trimmed cleanly before suffix
+    expect(deduplicateCallsign('AlphaBetaGamma  ', ['AlphaBetaGamma'])).toBe('AlphaBetaGamma 2');
+  });
+
+  it('validates additive v19.6 room admin, rotation & mapPool control messages on PROTOCOL_VERSION=5 (STARCREST-165)', () => {
+    expect(PROTOCOL_VERSION).toBe(5);
+    const goodTok = 'AbCdEfGhIjKlMnOpQrStUvWx';
+    expect(sanitizeAdminToken(goodTok)).toBe(goodTok);
+    expect(sanitizeAdminToken('short')).toBeUndefined();
+    expect(sanitizeAdminToken('bad token with spaces!!')).toBeUndefined();
+
+    expect(sanitizeMapPool(['skybridge_canyon', 'skybridge_canyon', 'sunscorch_basin'])).toEqual([
+      'skybridge_canyon',
+      'sunscorch_basin',
+    ]);
+
+    // room_create with mapRotation & mapPool
+    const rc = parseClientControlMessage(
+      JSON.stringify({
+        type: 'room_create',
+        privacy: 'public',
+        botBackfill: true,
+        mapId: 'skybridge_canyon',
+        mapRotation: 'rotate',
+        mapPool: ['skybridge_canyon', 'starfall_caldera'],
+      })
+    );
+    expect(rc).toMatchObject({
+      type: 'room_create',
+      mapRotation: 'rotate',
+      mapPool: ['skybridge_canyon', 'starfall_caldera'],
+    });
+    // Reject empty or invalid mapPool on room_create
+    expect(
+      parseClientControlMessage(
+        JSON.stringify({ type: 'room_create', privacy: 'public', botBackfill: true, mapPool: [] })
+      )
+    ).toBeNull();
+    expect(
+      parseClientControlMessage(
+        JSON.stringify({ type: 'room_create', privacy: 'public', botBackfill: true, mapPool: ['invalid_map'] })
+      )
+    ).toBeNull();
+
+    // room_join with valid vs malformed adminToken
+    const rj = parseClientControlMessage(
+      JSON.stringify({ type: 'room_join', code: 'K7MP', adminToken: goodTok })
+    );
+    expect(rj).toEqual({
+      type: 'room_join',
+      code: 'K7MP',
+      quickPlay: false,
+      preferredTeam: undefined,
+      preferredMode: undefined,
+      spectator: false,
+      adminToken: goodTok,
+    });
+    expect(
+      parseClientControlMessage(JSON.stringify({ type: 'room_join', code: 'K7MP', adminToken: 'bad!' }))
+    ).toBeNull();
+
+    // room_update validation
+    const ru = parseClientControlMessage(
+      JSON.stringify({
+        type: 'room_update',
+        code: 'k7mp',
+        adminToken: goodTok,
+        patch: { name: 'Night Ops', mapRotation: 'static', scoreLimit: 7, friendlyFire: true },
+      })
+    );
+    expect(ru).toEqual({
+      type: 'room_update',
+      code: 'K7MP',
+      adminToken: goodTok,
+      patch: { name: 'Night Ops', mapRotation: 'static', scoreLimit: 7, friendlyFire: true },
+    });
+    // Reject empty patch or time_trial in room_update
+    expect(parseClientControlMessage(JSON.stringify({ type: 'room_update', code: 'K7MP', patch: {} }))).toBeNull();
+    expect(
+      parseClientControlMessage(JSON.stringify({ type: 'room_update', code: 'K7MP', patch: { mode: 'time_trial' } }))
+    ).toBeNull();
+
+    // room_delete & room_admin_set & room_admin_check
+    expect(
+      parseClientControlMessage(JSON.stringify({ type: 'room_delete', code: 'K7MP', adminToken: goodTok }))
+    ).toEqual({ type: 'room_delete', code: 'K7MP', adminToken: goodTok });
+    expect(
+      parseClientControlMessage(
+        JSON.stringify({ type: 'room_admin_set', code: 'K7MP', targetClientId: 'c2', isAdmin: true })
+      )
+    ).toEqual({ type: 'room_admin_set', code: 'K7MP', targetClientId: 'c2', isAdmin: true });
+    expect(
+      parseClientControlMessage(
+        JSON.stringify({ type: 'room_admin_check', tokens: [{ code: 'K7MP', adminToken: goodTok }] })
+      )
+    ).toEqual({ type: 'room_admin_check', tokens: [{ code: 'K7MP', adminToken: goodTok }] });
+    // Reject >24 entries in room_admin_check
+    const tooMany = Array.from({ length: 25 }, () => ({ code: 'K7MP', adminToken: goodTok }));
+    expect(parseClientControlMessage(JSON.stringify({ type: 'room_admin_check', tokens: tooMany }))).toBeNull();
+
+    for (const t of [
+      'room_updated',
+      'room_closed',
+      'room_deleted',
+      'room_admin_grant',
+      'room_admin_revoked',
+      'room_admin_rooms',
+    ]) {
+      expect(isServerControlMessage({ type: t })).toBe(true);
+    }
   });
 });

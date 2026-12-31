@@ -22,10 +22,19 @@ body,
 #app {
   width: 100%;
   height: 100%;
+  height: 100dvh;
+  min-height: 100svh;
   overflow: hidden;
   background: #081217;
   color: #e7fff3;
   font-family: var(--font-ui);
+}
+
+#app:fullscreen,
+#app:-webkit-full-screen {
+  width: 100vw;
+  height: 100dvh;
+  background: #081217;
 }
 
 #game-canvas {
@@ -1160,7 +1169,7 @@ kbd {
 .mp-room-head,
 .mp-room-row {
   display: grid;
-  grid-template-columns: 1.5fr 66px 70px 64px 62px;
+  grid-template-columns: minmax(0, 1fr) 52px 58px 42px auto;
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
@@ -1184,9 +1193,13 @@ kbd {
 }
 
 .mp-room-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
 }
 
 .mp-room-code {
@@ -3334,19 +3347,45 @@ body,
  */
 body.touch-controls-active .hud-top-bar {
   top: calc(6px + env(safe-area-inset-top, 0px));
-  padding: 4px 10px;
-  gap: 10px;
-  font-size: 11px;
+  padding: 3px 8px;
+  gap: 7px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+body.touch-controls-active .team-score {
+  gap: 5px;
+  white-space: nowrap;
+}
+
+body.touch-controls-active .flag-pill,
+body.touch-controls-active .gen-pill {
+  font-size: 8.5px;
+  padding: 1px 4px;
+  white-space: nowrap;
 }
 
 body.touch-controls-active .score-num {
-  font-size: 15px;
-  min-width: 16px;
+  font-size: 14px;
+  min-width: 14px;
 }
 
 body.touch-controls-active .match-timer {
-  font-size: 12px;
-  padding: 0 6px;
+  font-size: 11px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+
+body.touch-controls-active .tc-utility-top {
+  top: calc(42px + env(safe-area-inset-top, 0px));
+  gap: 4px;
+}
+
+body.touch-controls-active .tc-util-btn {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 5px;
+  font-size: 9px;
 }
 
 body.touch-controls-active .hud-net-pill {
@@ -3543,6 +3582,9 @@ body.touch-controls-active .terminal-prompt {
     right: auto;
     transform: translateX(-50%);
     gap: 4px;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: calc(100vw - 12px);
   }
 
   body.touch-controls-active .tc-portrait-hint {
@@ -4576,7 +4618,11 @@ body.touch-controls-active .terminal-prompt {
 }
 .mp-room-title {
   font-weight: 700;
-  margin-right: 6px;
+  margin-right: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mp-room-badges {
   display: inline-flex;
@@ -5022,4 +5068,281 @@ body.touch-controls-active .hud-voice-speakers {
   padding: 5px 10px;
   font-size: 11px;
   letter-spacing: 0.06em;
+}
+
+/* ===== v19.6 UX & Platform Polish (STARCREST-162..165) ===== */
+.lobby-header-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fs-toggle-btn {
+  flex-shrink: 0;
+  border-color: rgba(82, 229, 255, 0.45);
+  color: #b7f5ff;
+  font-family: var(--font-mono);
+  letter-spacing: 0.05em;
+}
+
+.fs-toggle-btn.active {
+  border-color: rgba(69, 255, 154, 0.78);
+  background: rgba(69, 255, 154, 0.18);
+  color: #eafff4;
+}
+
+.tc-util-fs.active {
+  border-color: rgba(69, 255, 154, 0.85);
+  background: rgba(69, 255, 154, 0.25);
+  color: #eafff4;
+}
+
+/* Repair Pad HUD status pill */
+.terminal-prompt.passive {
+  cursor: default;
+  pointer-events: none;
+}
+
+.terminal-prompt.repairing {
+  border-color: rgba(69, 255, 154, 0.92);
+  background: rgba(9, 44, 30, 0.92);
+  color: #b8ffdc;
+  box-shadow: 0 0 18px rgba(69, 255, 154, 0.36);
+  animation: repairPadPulse 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes repairPadPulse {
+  from {
+    box-shadow: 0 0 12px rgba(69, 255, 154, 0.28);
+  }
+  to {
+    box-shadow: 0 0 24px rgba(69, 255, 154, 0.56);
+  }
+}
+
+/* Scoreboard & Roster ADMIN badge */
+.sb-admin-pill,
+.admin-role-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  background: rgba(82, 229, 255, 0.18);
+  border: 1px solid rgba(82, 229, 255, 0.58);
+  color: #8bf1ff;
+  vertical-align: middle;
+}
+
+.sb-admin-pill.creator,
+.admin-role-badge.creator {
+  background: rgba(255, 190, 69, 0.18);
+  border-color: rgba(255, 190, 69, 0.72);
+  color: #ffd88a;
+}
+
+/* Map rotation & pool selector */
+.mp-rotation-block {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mp-map-pool-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.mp-map-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(82, 229, 255, 0.28);
+  background: rgba(9, 22, 29, 0.72);
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #c8f3ff;
+  cursor: pointer;
+}
+
+.mp-map-chip.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mp-map-chip input {
+  accent-color: #45ff9a;
+}
+
+.mp-room-badge.rot {
+  background: rgba(255, 190, 69, 0.16);
+  border-color: rgba(255, 190, 69, 0.42);
+  color: #ffdc96;
+}
+
+/* Persistent YOUR ROOMS strip */
+.mp-my-rooms {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 190, 69, 0.42);
+  background: rgba(24, 19, 10, 0.56);
+}
+
+.mp-my-rooms-note {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #ffd88a;
+  letter-spacing: 0.04em;
+}
+
+.mp-my-rooms-list {
+  max-height: 120px;
+}
+
+/* Pause Room Admin Panel */
+.pause-admin-panel {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 190, 69, 0.42);
+  background: rgba(16, 18, 22, 0.84);
+  text-align: left;
+}
+
+.pause-admin-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pause-admin-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pause-admin-apply-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.pause-admin-hint {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: #9dd4c2;
+}
+
+.pause-admin-hint.restart-warn {
+  color: #ffcb6b;
+}
+
+.primary-mini {
+  border-color: rgba(69, 255, 154, 0.65);
+  background: rgba(69, 255, 154, 0.16);
+  color: #caffea;
+}
+
+.pause-admin-roster-wrap {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 6px;
+}
+
+.pause-admin-subhead {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #88bcc8;
+  letter-spacing: 0.08em;
+  margin-bottom: 4px;
+}
+
+.pause-admin-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.pause-admin-roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.pause-admin-roster-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pause-admin-team-tag {
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.pause-admin-team-tag.crimson {
+  color: #ff8c97;
+  background: rgba(255, 77, 94, 0.18);
+}
+
+.pause-admin-team-tag.azure {
+  color: #8bc8ff;
+  background: rgba(74, 168, 255, 0.18);
+}
+
+.pause-admin-danger-row {
+  border-top: 1px solid rgba(255, 77, 94, 0.25);
+  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.danger-confirm-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: #ff9ba5;
+}
+
+.mp-edit-card {
+  width: min(560px, 94vw);
+}
+
+.mp-room-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+.mp-my-rooms .mp-room-row {
+  grid-template-columns: minmax(0, 1fr) 50px 46px 38px auto;
 }

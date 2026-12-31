@@ -4162,7 +4162,8 @@ export class GameWorld {
     state: BaseSystemsState,
     dt: number,
     pilotedTurretId?: string | null,
-    mode?: GameModeId
+    mode?: GameModeId,
+    activeRepair?: Record<Team, boolean>
   ): void {
     const usesBase = mode ? MODE_META[mode].usesBaseSystems : true;
     const t = performance.now() * 0.006;
@@ -4303,15 +4304,18 @@ export class GameWorld {
       if (repVis) {
         repVis.root.visible = true;
         const powered = usesBase && sys.generator.online;
+        const isRepairing = powered && Boolean(activeRepair?.[team]);
         if (powered && repVis.emitterRing) {
-          repVis.emitterRing.rotation.y += dt * 1.25;
+          repVis.emitterRing.rotation.y += dt * (isRepairing ? 2.4 : 0.9);
         }
         for (let m = 0; m < repVis.glowMats.length; m++) {
           const gm = repVis.glowMats[m];
           if (powered) {
             gm.color.setHex(0x28f294);
             gm.emissive.setHex(0x22e88a);
-            gm.emissiveIntensity = 2.0 + 0.55 * Math.sin(t * 1.6);
+            gm.emissiveIntensity = isRepairing
+              ? 2.6 + 0.6 * Math.sin(t * 7.0)
+              : 1.35 + 0.25 * Math.sin(t * 2.5);
           } else {
             gm.color.setHex(0x262c30);
             gm.emissive.setHex(0x681418);

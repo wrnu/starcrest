@@ -559,6 +559,32 @@ export interface IffMarker {
   speaking?: boolean;
 }
 
+export type MapRotationMode = 'static' | 'rotate';
+export type RoomAdminRole = 'creator' | 'admin';
+
+export interface RoomMemberInfo {
+  clientId: string;
+  actorId: string | null;
+  callsign: string;
+  team: Team | 'spectator';
+  adminRole: RoomAdminRole | null;
+}
+
+export interface RoomUpdatePatch {
+  name?: string;
+  privacy?: RoomPrivacy;
+  botBackfill?: boolean;
+  mapId?: MapId;
+  mapRotation?: MapRotationMode;
+  mapPool?: MapId[];
+  mode?: GameModeId;
+  teamSize?: number;
+  botDifficulty?: BotDifficulty;
+  scoreLimit?: number;
+  timeLimitSec?: number;
+  friendlyFire?: boolean;
+}
+
 export interface ScoreRow {
   id: string;
   name: string;
@@ -576,6 +602,7 @@ export interface ScoreRow {
   voiceClientId?: string;
   voiceSpeaking?: boolean;
   voiceMutedByLocal?: boolean;
+  adminRole?: RoomAdminRole;
 }
 
 export interface RoomSummary {
@@ -588,6 +615,10 @@ export interface RoomSummary {
   score: Record<Team, number>;
   matchTimeRemaining: number;
   mapId?: MapId;
+  mapRotation?: MapRotationMode;
+  mapPool?: MapId[];
+  persistent?: boolean;
+  teamSize?: number;
   mode?: GameModeId;
   botDifficulty?: BotDifficulty;
   scoreLimit?: number;
@@ -615,6 +646,8 @@ export interface RosterEntry {
   midairHits?: number;
   genKills?: number;
   topSpeedMs?: number;
+  clientId?: string;
+  adminRole?: RoomAdminRole;
 }
 
 export interface NetHudStatus {
@@ -666,6 +699,7 @@ export interface MinimapBlip {
     | 'vehicle_azure'
     | 'vehicle_neutral'
     | 'vehicle_pad'
+    | 'repair_pad'
     | 'outpost_switch';
   online?: boolean;
   team?: Team;
@@ -793,9 +827,10 @@ export interface HudSnapshot {
   terminalPrompt?: { visible: boolean; powered: boolean; menuOpen: boolean };
   interactPrompt?: {
     visible: boolean;
-    kind: 'terminal' | 'vehicle_pad' | 'vehicle_board' | 'outpost_switch';
+    kind: 'terminal' | 'vehicle_pad' | 'vehicle_board' | 'outpost_switch' | 'repair_pad';
     label: string;
     powered: boolean;
+    active?: boolean;
     menuOpen: boolean;
   } | null;
   vehicleHud?: {

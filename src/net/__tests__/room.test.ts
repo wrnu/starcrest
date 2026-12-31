@@ -9,7 +9,12 @@ import {
   type ServerSnapshot,
 } from '../protocol';
 import { MatchRoom, type RoomClientSocket } from '../../../server/src/room';
-import { RoomManager } from '../../../server/src/roomManager';
+import {
+  EMPTY_GC_MS,
+  MAX_PERSISTENT_ROOMS_PER_IP,
+  PERSISTENT_EMPTY_GC_MS,
+  RoomManager,
+} from '../../../server/src/roomManager';
 import { createStarcrestServer, type StarcrestServerHandle } from '../../../server/src/index';
 
 function makeCmd(seq: number, overrides: Partial<PlayerCommand> = {}): PlayerCommand {
@@ -819,6 +824,266 @@ describe('MatchRoom & Server Lifecycle (STARCREST-033)', () => {
     } finally {
       clientA.ws.close();
       clientB.ws.close();
+    }
+  });
+
+  it('auto-numbers duplicate callsigns per room across roster, chat, voice, spectate toggle, rematch & leave (STARCREST-164)', () => {
+    const room = new MatchRoom({
+      code: 'DDUP',
+      name: 'Dedup Arena',
+      privacy: 'private',
+      botBackfill: true,
+      teamSize: 4,
+      autoStart: false,
+      seed: 42,
+    });
+    const msgsA: ServerControlMessage[] = [];
+    const msgsB: ServerControlMessage[] = [];
+    const msgsC: ServerControlMessage[] = [];
+    const msgsSpec: ServerControlMessage[] = [];
+    const mkSock = (clientId: string, callsign: string, sink: ServerControlMessage[]): RoomClientSocket => ({
+      clientId,
+      callsign,
+      pingMs: 12,
+      sendBinary: () => {},
+      sendJson: (m) => sink.push(m),
+    });
+
+    const sockA = mkSock('c1', 'Pilot', msgsA);
+    const sockB = mkSock('c2', 'pilot', msgsB);
+    const sockC = mkSock('c3', 'Pilot', msgsC);
+    const sockSpec = mkSock('c4', 'Pilot', msgsSpec);
+
+    const jA = room.addClient(sockA);
+    const jB = room.addClient(sockB);
+    const jC = room.addClient(sockC);
+    const jS = room.addClient(sockSpec, undefined, true);
+    expect(jA.ok && jB.ok && jC.ok && jS.ok).toBe(true);
+
+    // Original socket.callsign is NEVER mutated
+    expect(sockA.callsign).toBe('Pilot');
+    expect(sockB.callsign).toBe('pilot');
+    expect(sockC.callsign).toBe('Pilot');
+    expect(sockSpec.callsign).toBe('Pilot');
+
+    const roster = room.getRoster();
+    expect(roster.find((r) => r.actorId === 'human_c1')?.name).toBe('Pilot');
+    expect(roster.find((r) => r.actorId === 'human_c2')?.name).toBe('pilot 2');
+    expect(roster.find((r) => r.actorId === 'human_c3')?.name).toBe('Pilot 3');
+
+    // Voice peers & spectator displayCallsign match
+    const peers = room.getVoicePeers();
+    expect(peers.find((p) => p.clientId === 'c2')?.callsign).toBe('pilot 2');
+    expect(peers.find((p) => p.clientId === 'c4')?.callsign).toBe('Pilot 4');
+
+    // Chat senderName uses assigned displayCallsign
+    room.handleChat('c2', 'all', 'Inbound!');
+    const chatMsg = msgsA.find((m) => m.type === 'chat' && m.text === 'Inbound!');
+    expect(chatMsg?.type === 'chat' && chatMsg.senderName).toBe('pilot 2');
+
+    // Player <-> Spectator toggle preserves assigned displayCallsign
+    room.handleSpectateToggle('c2', true);
+    expect(room.getVoicePeers().find((p) => p.clientId === 'c2')?.callsign).toBe('pilot 2');
+    room.handleSpectateToggle('c2', false);
+    expect(room.getRoster().find((r) => r.actorId === 'human_c2')?.name).toBe('pilot 2');
+
+    // Leaving releases the number for reuse, and joining a fresh room restores unnumbered callsign
+    room.removeClient('c2');
+    const sockD = mkSock('c5', 'Pilot', []);
+    room.addClient(sockD);
+    expect(room.getRoster().find((r) => r.actorId === 'human_c5')?.name).toBe('Pilot 2');
+
+    const freshRoom = new MatchRoom({
+      code: 'FRSH',
+      name: 'Fresh Arena',
+      privacy: 'public',
+      botBackfill: true,
+      autoStart: false,
+      seed: 99,
+    });
+    freshRoom.addClient(sockB);
+    expect(freshRoom.getRoster().find((r) => r.actorId === 'human_c2')?.name).toBe('pilot');
+
+    room.dispose();
+    freshRoom.dispose();
+  });
+
+  it('enforces Room Admin roles, co-admin grant/revoke, creator protection, live/restart updates, explicit delete & persistent room lifecycle (STARCREST-165)', async () => {
+    const srv = await createStarcrestServer({ port: 0, host: '127.0.0.1', roomCreateCooldownMs: 0 });
+    handles.push(srv);
+    const url = `ws://127.0.0.1:${srv.port}/ws`;
+    const connectHello = async (callsign: string) => {
+      const c = await connectWs(url);
+      c.sendJson({ type: 'hello', protocolVersion: PROTOCOL_VERSION, callsign });
+      await c.nextJson((m) => m.type === 'welcome');
+      return c;
+    };
+    const c1 = await connectHello('CreatorOne');
+    const c2 = await connectHello('CoAdminTwo');
+    const c3 = await connectHello('GuestThree');
+
+    try {
+      // 1. Creator creates persistent room -> receives creator role + adminToken (not leaked in room summary/roster/members)
+      c1.sendJson({
+        type: 'room_create',
+        name: 'Admin HQ',
+        privacy: 'public',
+        botBackfill: true,
+        mapId: 'mistfall_valley',
+        mapRotation: 'rotate',
+        mapPool: ['mistfall_valley', 'skybridge_canyon'],
+        teamSize: 2,
+      });
+      const joined1 = await c1.nextJson((m) => m.type === 'room_joined');
+      expect(joined1.type).toBe('room_joined');
+      if (joined1.type !== 'room_joined') throw new Error('expected room_joined');
+      const code = joined1.room.code;
+      const creatorToken = joined1.adminToken!;
+      expect(joined1.adminRole).toBe('creator');
+      expect(typeof creatorToken).toBe('string');
+      expect(creatorToken.length).toBeGreaterThanOrEqual(24);
+      expect(joined1.room.persistent).toBe(true);
+      expect(joined1.room.mapPool).toEqual(['mistfall_valley', 'skybridge_canyon']);
+      // Token must NEVER appear in summary, roster, members, or /api/rooms
+      expect(JSON.stringify(joined1.room)).not.toContain(creatorToken);
+      expect(JSON.stringify(joined1.roster)).not.toContain(creatorToken);
+      expect(JSON.stringify(joined1.members)).not.toContain(creatorToken);
+
+      // c2 and c3 join
+      c2.sendJson({ type: 'room_join', code });
+      const joined2 = await c2.nextJson((m) => m.type === 'room_joined');
+      expect(joined2.type === 'room_joined' && joined2.adminRole).toBeNull();
+      expect(joined2.type === 'room_joined' && joined2.adminToken).toBeUndefined();
+
+      c3.sendJson({ type: 'room_join', code });
+      await c3.nextJson((m) => m.type === 'room_joined');
+
+      // Non-admin room_update & room_delete rejected with NOT_ADMIN
+      c3.sendJson({ type: 'room_update', code, patch: { name: 'Hacked' } });
+      const errNotAdmin = await c3.nextJson((m) => m.type === 'error' && m.code === 'NOT_ADMIN');
+      expect(errNotAdmin.type).toBe('error');
+      await new Promise((r) => setTimeout(r, 420));
+      c3.sendJson({ type: 'room_delete', code });
+      const errDelNotAdmin = await c3.nextJson((m) => m.type === 'error' && m.code === 'NOT_ADMIN');
+      expect(errDelNotAdmin.type).toBe('error');
+
+      // 2. Promote c2 to Co-Admin -> receives room_admin_grant with fresh token & ADMIN badge in roster
+      const c2Id = srv.rooms.getRoom(code)!.getMembers().find((m) => m.callsign === 'CoAdminTwo')!.clientId;
+      const c1Id = srv.rooms.getRoom(code)!.getMembers().find((m) => m.callsign === 'CreatorOne')!.clientId;
+      c1.sendJson({ type: 'room_admin_set', code, targetClientId: c2Id, isAdmin: true });
+      const grant2 = await c2.nextJson((m) => m.type === 'room_admin_grant');
+      if (grant2.type !== 'room_admin_grant') throw new Error('expected grant');
+      const coToken = grant2.adminToken;
+      expect(grant2.role).toBe('admin');
+      expect(coToken).not.toBe(creatorToken);
+      expect(srv.rooms.getRoom(code)!.getRoster().find((r) => r.clientId === c2Id)?.adminRole).toBe('admin');
+
+      // Co-admin CANNOT demote original Creator
+      c2.sendJson({ type: 'room_admin_set', code, targetClientId: c1Id, isAdmin: false });
+      const errCreator = await c2.nextJson((m) => m.type === 'error' && m.code === 'CANNOT_DEMOTE_CREATOR');
+      expect(errCreator.type).toBe('error');
+
+      // 3. Co-admin live-safe room_update applies without restarting scores
+      await new Promise((r) => setTimeout(r, 420));
+      const roomObj = srv.rooms.getRoom(code)!;
+      roomObj.sim.ctf.score.crimson_talon = 2;
+      c2.sendJson({
+        type: 'room_update',
+        code,
+        patch: { name: 'Admin HQ Live', friendlyFire: true, scoreLimit: 8 },
+      });
+      const updLive = await c1.nextJson((m) => m.type === 'room_updated');
+      if (updLive.type !== 'room_updated') throw new Error('expected room_updated');
+      expect(updLive.restarted).toBe(false);
+      expect(updLive.room.name).toBe('Admin HQ Live');
+      expect(updLive.room.friendlyFire).toBe(true);
+      expect(roomObj.sim.ctf.score.crimson_talon).toBe(2);
+
+      // 4. Shrinking teamSize below active humans (3 humans > 1v1 max 2) rejected with TEAM_SIZE_TOO_SMALL
+      await new Promise((r) => setTimeout(r, 420));
+      c1.sendJson({ type: 'room_update', code, patch: { teamSize: 1 } });
+      const errShrink = await c1.nextJson((m) => m.type === 'error' && m.code === 'TEAM_SIZE_TOO_SMALL');
+      expect(errShrink.type).toBe('error');
+
+      // 5. Restart-requiring update (mapId change) resets match cleanly & resends room_joined
+      await new Promise((r) => setTimeout(r, 420));
+      c1.sendJson({ type: 'room_update', code, patch: { mapId: 'skybridge_canyon', mapRotation: 'static' } });
+      const updRestart = await c1.nextJson((m) => m.type === 'room_updated');
+      if (updRestart.type !== 'room_updated') throw new Error('expected restart update');
+      expect(updRestart.restarted).toBe(true);
+      expect(updRestart.room.mapId).toBe('skybridge_canyon');
+      expect(updRestart.room.mapRotation).toBe('static');
+
+      // 6. Creator revokes co-admin -> immediate room_admin_revoked & old coToken rejected with NOT_ADMIN
+      await new Promise((r) => setTimeout(r, 420));
+      c1.sendJson({ type: 'room_admin_set', code, targetClientId: c2Id, isAdmin: false });
+      const revoked2 = await c2.nextJson((m) => m.type === 'room_admin_revoked');
+      expect(revoked2.type).toBe('room_admin_revoked');
+      await new Promise((r) => setTimeout(r, 420));
+      c2.sendJson({ type: 'room_update', code, adminToken: coToken, patch: { name: 'Replay' } });
+      const errReplay = await c2.nextJson((m) => m.type === 'error' && m.code === 'NOT_ADMIN');
+      expect(errReplay.type).toBe('error');
+
+      // 7. Creator leaves room -> room persists & creatorToken still verifies in room_admin_check, then deletes from Lobby!
+      c1.sendJson({ type: 'room_leave' });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(srv.rooms.getRoom(code)).toBeDefined();
+      c1.sendJson({ type: 'room_admin_check', tokens: [{ code, adminToken: creatorToken }] });
+      const checkBefore = await c1.nextJson((m) => m.type === 'room_admin_rooms');
+      if (checkBefore.type !== 'room_admin_rooms') throw new Error('expected room_admin_rooms');
+      expect(checkBefore.rooms.map((r) => r.code)).toEqual([code]);
+      expect(checkBefore.staleCodes).toEqual([]);
+
+      await new Promise((r) => setTimeout(r, 420));
+      c1.sendJson({ type: 'room_delete', code, adminToken: creatorToken });
+      const closed2 = await c2.nextJson((m) => m.type === 'room_closed');
+      const deleted1 = await c1.nextJson((m) => m.type === 'room_deleted');
+      expect(closed2.type === 'room_closed' && closed2.code).toBe(code);
+      expect(deleted1.type === 'room_deleted' && deleted1.code).toBe(code);
+      expect(srv.rooms.getRoom(code)).toBeUndefined();
+
+      c1.sendJson({ type: 'room_admin_check', tokens: [{ code, adminToken: creatorToken }] });
+      const checkAfter = await c1.nextJson((m) => m.type === 'room_admin_rooms');
+      if (checkAfter.type !== 'room_admin_rooms') throw new Error('expected room_admin_rooms');
+      expect(checkAfter.rooms).toEqual([]);
+      expect(checkAfter.staleCodes).toEqual([code]);
+    } finally {
+      c1.ws.close();
+      c2.ws.close();
+      c3.ws.close();
+    }
+
+    // 8. RoomManager persistent TTL, per-IP quota & two-pass eviction order
+    const mgr = new RoomManager(3, undefined, {
+      persistentEmptyGcMs: PERSISTENT_EMPTY_GC_MS,
+      maxPersistentRoomsPerIp: 2,
+    });
+    try {
+      const p1 = mgr.createRoom({ privacy: 'public', botBackfill: true, persistent: true, creatorIp: '10.0.0.1' });
+      const p2 = mgr.createRoom({ privacy: 'public', botBackfill: true, persistent: true, creatorIp: '10.0.0.1' });
+      const p3 = mgr.createRoom({ privacy: 'public', botBackfill: true, persistent: true, creatorIp: '10.0.0.1' });
+      expect(p1.ok && p2.ok).toBe(true);
+      expect(p3.ok).toBe(false);
+      if (!p3.ok) expect(p3.code).toBe('MAX_ROOMS_PER_IP');
+      expect(MAX_PERSISTENT_ROOMS_PER_IP).toBe(4);
+
+      const eph = mgr.createRoom({ privacy: 'public', botBackfill: true, persistent: false });
+      expect(eph.ok).toBe(true);
+      // Room capacity = 3 (2 persistent + 1 ephemeral). Adding a 4th evicts ephemeral FIRST!
+      const pOther = mgr.createRoom({ privacy: 'public', botBackfill: true, persistent: true, creatorIp: '10.0.0.2' });
+      expect(pOther.ok).toBe(true);
+      if (eph.ok) expect(mgr.getRoom(eph.room.code)).toBeUndefined();
+      if (p1.ok) expect(mgr.getRoom(p1.room.code)).toBeDefined();
+      if (p2.ok) expect(mgr.getRoom(p2.room.code)).toBeDefined();
+
+      // Persistent rooms survive EMPTY_GC_MS (60s) and expire after PERSISTENT_EMPTY_GC_MS (24h)
+      const now = Date.now();
+      mgr.sweepEmptyRooms(now + EMPTY_GC_MS + 5000);
+      expect(mgr.getRoomCount()).toBe(3);
+      mgr.sweepEmptyRooms(now + PERSISTENT_EMPTY_GC_MS + 5000);
+      expect(mgr.getRoomCount()).toBe(0);
+    } finally {
+      mgr.dispose();
     }
   });
 });

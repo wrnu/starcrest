@@ -5,6 +5,7 @@ import type {
   BotDifficulty,
   GameModeId,
   MapId,
+  MapRotationMode,
   MapVoteState,
   MatchSettings,
   MatchSummaryPayload,
@@ -12,8 +13,11 @@ import type {
   PackId,
   PlayerCommand,
   QuickCommKey,
+  RoomAdminRole,
+  RoomMemberInfo,
   RoomPrivacy,
   RoomSummary,
+  RoomUpdatePatch,
   RosterEntry,
   Team,
   TeamOrderKind,
@@ -36,6 +40,12 @@ import {
   type ServerControlMessage,
   type ServerSnapshot,
 } from './protocol';
+import {
+  getStoredAdminEntry,
+  getStoredAdminToken,
+  removeStoredAdminToken,
+  saveStoredAdminToken,
+} from './roomAdminStore';
 import { BrowserWebSocketTransport, type INetTransport } from './transport';
 
 export interface RoomJoinedPayload {
@@ -46,6 +56,9 @@ export interface RoomJoinedPayload {
   settings?: MatchSettings;
   roster: RosterEntry[];
   seed: number;
+  adminRole?: RoomAdminRole | null;
+  adminToken?: string;
+  members?: RoomMemberInfo[];
 }
 
 export type NetChatPayload = Extract<ServerControlMessage, { type: 'chat' }>;
@@ -54,9 +67,15 @@ export interface NetClientCallbacks {
   onStateChange?: (state: NetConnectionState, reason?: string) => void;
   onSnapshot?: (snapshot: ServerSnapshot, recvTimeMs: number) => void;
   onSimEvents?: (events: SimEvent[]) => void;
-  onRosterUpdate?: (roster: RosterEntry[], room?: RoomSummary) => void;
+  onRosterUpdate?: (roster: RosterEntry[], room?: RoomSummary, members?: RoomMemberInfo[]) => void;
   onRejoined?: (payload: RoomJoinedPayload) => void;
   onRoomList?: (rooms: RoomSummary[]) => void;
+  onRoomUpdated?: (room: RoomSummary, restarted: boolean, settings?: MatchSettings) => void;
+  onRoomClosed?: (code: string, reason: string) => void;
+  onRoomDeleted?: (code: string) => void;
+  onRoomAdminGrant?: (code: string, role: RoomAdminRole, adminToken: string) => void;
+  onRoomAdminRevoked?: (code: string) => void;
+  onRoomAdminRooms?: (rooms: RoomSummary[], staleCodes: string[]) => void;
   onChat?: (msg: NetChatPayload) => void;
   onMatchSummary?: (summary: MatchSummaryPayload) => void;
   onMapVoteState?: (vote: MapVoteState) => void;
@@ -119,6 +138,12 @@ export class NetClient {
 
   private pendingRoomList: {
     resolve: (rooms: RoomSummary[]) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  private pendingAdminCheck: {
+    resolve: (res: { rooms: RoomSummary[]; staleCodes: string[] }) => void;
     reject: (err: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
@@ -304,6 +329,12 @@ export class NetClient {
         clearTimeout(pr.timer);
         pr.reject(new Error('Disconnected while fetching rooms.'));
       }
+      if (this.pendingAdminCheck) {
+        const pa = this.pendingAdminCheck;
+        this.pendingAdminCheck = null;
+        clearTimeout(pa.timer);
+        pa.reject(new Error('Disconnected while checking admin rooms.'));
+      }
 
       if (!this.manualDisconnect && this.activeRoomCode) {
         this.scheduleReconnect();
@@ -347,6 +378,9 @@ export class NetClient {
         this.pendingMapVoteState = null;
         this.pendingVoicePeers = null;
         this.pendingVoiceSignals = [];
+        if (msg.adminToken && msg.adminRole) {
+          saveStoredAdminToken(msg.room.code, msg.adminToken, msg.adminRole, msg.room.name);
+        }
         const payload: RoomJoinedPayload = {
           room: msg.room,
           localActorId: msg.localActorId,
@@ -355,6 +389,9 @@ export class NetClient {
           settings: msg.settings,
           roster: msg.roster,
           seed: msg.seed,
+          adminRole: msg.adminRole,
+          adminToken: msg.adminToken,
+          members: msg.members,
         };
         if (this.pendingJoin) {
           const pj = this.pendingJoin;
@@ -368,7 +405,54 @@ export class NetClient {
         break;
       }
       case 'roster_update': {
-        this.callbacks.onRosterUpdate?.(msg.roster, msg.room);
+        this.callbacks.onRosterUpdate?.(msg.roster, msg.room, msg.members);
+        break;
+      }
+      case 'room_updated': {
+        const existing = getStoredAdminEntry(msg.room.code);
+        if (existing) {
+          saveStoredAdminToken(msg.room.code, existing.token, existing.role, msg.room.name);
+        }
+        this.callbacks.onRoomUpdated?.(msg.room, msg.restarted, msg.settings);
+        break;
+      }
+      case 'room_closed': {
+        if (this.activeRoomCode === msg.code) {
+          this.activeRoomCode = '';
+        }
+        removeStoredAdminToken(msg.code);
+        this.callbacks.onRoomClosed?.(msg.code, msg.reason);
+        break;
+      }
+      case 'room_deleted': {
+        if (this.activeRoomCode === msg.code) {
+          this.activeRoomCode = '';
+        }
+        removeStoredAdminToken(msg.code);
+        this.callbacks.onRoomDeleted?.(msg.code);
+        break;
+      }
+      case 'room_admin_grant': {
+        saveStoredAdminToken(msg.code, msg.adminToken, msg.role, msg.code);
+        this.callbacks.onRoomAdminGrant?.(msg.code, msg.role, msg.adminToken);
+        break;
+      }
+      case 'room_admin_revoked': {
+        removeStoredAdminToken(msg.code);
+        this.callbacks.onRoomAdminRevoked?.(msg.code);
+        break;
+      }
+      case 'room_admin_rooms': {
+        for (let i = 0; i < msg.staleCodes.length; i++) {
+          removeStoredAdminToken(msg.staleCodes[i]);
+        }
+        if (this.pendingAdminCheck) {
+          const pa = this.pendingAdminCheck;
+          this.pendingAdminCheck = null;
+          clearTimeout(pa.timer);
+          pa.resolve({ rooms: msg.rooms, staleCodes: msg.staleCodes });
+        }
+        this.callbacks.onRoomAdminRooms?.(msg.rooms, msg.staleCodes);
         break;
       }
       case 'sim_events': {
@@ -448,7 +532,12 @@ export class NetClient {
       this.connect(this.callsign)
         .then(() => {
           if (!this.manualDisconnect && code) {
-            this.sendControl({ type: 'room_join', code });
+            const adminToken = getStoredAdminToken(code);
+            this.sendControl({
+              type: 'room_join',
+              code,
+              ...(adminToken ? { adminToken } : {}),
+            });
           }
         })
         .catch(() => {
@@ -506,6 +595,8 @@ export class NetClient {
     privacy: RoomPrivacy;
     botBackfill: boolean;
     mapId?: MapId;
+    mapRotation?: MapRotationMode;
+    mapPool?: MapId[];
     mode?: GameModeId;
     teamSize?: number;
     botDifficulty?: BotDifficulty;
@@ -528,6 +619,8 @@ export class NetClient {
         privacy: opts.privacy,
         botBackfill: opts.botBackfill,
         mapId: opts.mapId,
+        ...(opts.mapRotation ? { mapRotation: opts.mapRotation } : {}),
+        ...(opts.mapPool && opts.mapPool.length > 0 ? { mapPool: opts.mapPool } : {}),
         mode: opts.mode,
         teamSize: opts.teamSize,
         botDifficulty: opts.botDifficulty,
@@ -544,10 +637,12 @@ export class NetClient {
     preferredTeam?: Team;
     preferredMode?: GameModeId;
     spectator?: boolean;
+    adminToken?: string;
   }): Promise<RoomJoinedPayload> {
     if (!this.transport || this.transport.readyState !== 'open') {
       throw new Error('Not connected');
     }
+    const adminToken = opts.adminToken ?? (opts.code ? getStoredAdminToken(opts.code) : undefined);
     return new Promise<RoomJoinedPayload>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingJoin = null;
@@ -561,6 +656,58 @@ export class NetClient {
         preferredTeam: opts.preferredTeam,
         preferredMode: opts.preferredMode,
         spectator: opts.spectator,
+        ...(adminToken ? { adminToken } : {}),
+      });
+    });
+  }
+
+  updateRoom(code: string, patch: RoomUpdatePatch, adminToken?: string): void {
+    const tok = adminToken ?? getStoredAdminToken(code);
+    this.sendControl({
+      type: 'room_update',
+      code,
+      ...(tok ? { adminToken: tok } : {}),
+      patch,
+    });
+  }
+
+  deleteRoom(code: string, adminToken?: string): void {
+    const tok = adminToken ?? getStoredAdminToken(code);
+    this.sendControl({
+      type: 'room_delete',
+      code,
+      ...(tok ? { adminToken: tok } : {}),
+    });
+  }
+
+  setRoomAdmin(targetClientId: string, isAdmin: boolean, code?: string, adminToken?: string): void {
+    const targetCode = code ?? (this.activeRoomCode || undefined);
+    const tok = adminToken ?? (targetCode ? getStoredAdminToken(targetCode) : undefined);
+    this.sendControl({
+      type: 'room_admin_set',
+      ...(targetCode ? { code: targetCode } : {}),
+      targetClientId,
+      isAdmin,
+      ...(tok ? { adminToken: tok } : {}),
+    });
+  }
+
+  async checkAdminRooms(
+    tokens: Array<{ code: string; adminToken: string }>
+  ): Promise<{ rooms: RoomSummary[]; staleCodes: string[] }> {
+    if (!this.transport || this.transport.readyState !== 'open') {
+      throw new Error('Not connected');
+    }
+    if (tokens.length === 0) return { rooms: [], staleCodes: [] };
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingAdminCheck = null;
+        reject(new Error('Admin room check timed out'));
+      }, 4000);
+      this.pendingAdminCheck = { resolve, reject, timer };
+      this.sendControl({
+        type: 'room_admin_check',
+        tokens: tokens.slice(0, 24),
       });
     });
   }

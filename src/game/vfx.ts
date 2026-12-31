@@ -1552,9 +1552,9 @@ export class VfxSystem {
     });
   }
 
-  spawnRepairMote(pos: Vec3): void {
+  spawnRepairMote(pos: Vec3, radiusScale = 1.0): void {
     const th = Math.random() * Math.PI * 2;
-    const rad = 0.6 + Math.random() * 2.4;
+    const rad = (0.6 + Math.random() * 2.4) * radiusScale;
     this.emitParticle(this.additiveBatch, {
       x: pos.x + Math.cos(th) * rad,
       y: pos.y + 0.35,

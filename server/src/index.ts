@@ -19,6 +19,8 @@ import { MAX_TELEMETRY_BODY_BYTES, TelemetryStore } from './telemetryStore';
 const HEARTBEAT_MS = 15_000;
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
 const ROOM_CREATE_COOLDOWN_MS = 3_000;
+const ADMIN_OP_COOLDOWN_MS = 400;
+const ADMIN_CHECK_COOLDOWN_MS = 250;
 const DEFAULT_MAX_TOTAL_CLIENTS = 256;
 const DEFAULT_MAX_WS_PER_IP = 16;
 
@@ -28,6 +30,7 @@ const MIME_TYPES: Record<string, string> = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -48,6 +51,7 @@ const COMPRESSIBLE_EXTS = new Set([
   '.mjs',
   '.css',
   '.json',
+  '.webmanifest',
   '.svg',
   '.wasm',
   '.hdr',
@@ -73,6 +77,8 @@ interface ClientSession extends RoomClientSocket {
   isAlive: boolean;
   lastPingSentMs: number;
   lastRoomCreateMs: number;
+  lastAdminOpMs: number;
+  lastAdminCheckMs: number;
   lastVoicePersonaMs: number;
   room: MatchRoom | null;
 }
@@ -617,6 +623,8 @@ export function createStarcrestServer(
       isAlive: true,
       lastPingSentMs: 0,
       lastRoomCreateMs: 0,
+      lastAdminOpMs: 0,
+      lastAdminCheckMs: 0,
       room: null,
       sendBinary(data: Uint8Array) {
         if (ws.readyState === WebSocket.OPEN) {
@@ -745,7 +753,11 @@ export function createStarcrestServer(
             name: msg.name,
             privacy: msg.privacy,
             botBackfill: msg.botBackfill,
+            persistent: true,
+            creatorIp: session.clientIp,
             mapId: msg.mapId,
+            mapRotation: msg.mapRotation,
+            mapPool: msg.mapPool,
             mode: msg.mode,
             teamSize: msg.teamSize,
             botDifficulty: msg.botDifficulty,
@@ -763,7 +775,10 @@ export function createStarcrestServer(
           }
           session.lastRoomCreateMs = nowMs;
           leaveCurrentRoom();
-          const joined = created.room.addClient(session);
+          const joined = created.room.addClient(session, undefined, false, undefined, {
+            adminToken: created.creatorToken,
+            isInitialCreator: true,
+          });
           if (!joined.ok) {
             rooms.removeRoom(created.room.code);
             session.sendJson({
@@ -824,7 +839,9 @@ export function createStarcrestServer(
           }
 
           leaveCurrentRoom();
-          const joined = target.addClient(session, msg.preferredTeam, Boolean(msg.spectator));
+          const joined = target.addClient(session, msg.preferredTeam, Boolean(msg.spectator), undefined, {
+            adminToken: msg.adminToken,
+          });
           if (!joined.ok) {
             session.sendJson({
               type: 'error',
@@ -838,6 +855,111 @@ export function createStarcrestServer(
         }
         case 'room_leave': {
           leaveCurrentRoom();
+          break;
+        }
+        case 'room_update': {
+          const nowMs = Date.now();
+          if (session.lastAdminOpMs > 0 && nowMs - session.lastAdminOpMs < ADMIN_OP_COOLDOWN_MS) {
+            session.sendJson({ type: 'error', code: 'RATE_LIMITED', message: 'Please wait a moment before updating room settings again.' });
+            return;
+          }
+          session.lastAdminOpMs = nowMs;
+          const target = rooms.getRoom(msg.code);
+          if (!target) {
+            session.sendJson({ type: 'error', code: 'ROOM_NOT_FOUND', message: `Room "${msg.code}" was not found.` });
+            return;
+          }
+          const isInTarget = session.room === target;
+          const hasAuth = (isInTarget && target.isClientAdmin(session.clientId)) || target.verifyAdminToken(msg.adminToken) !== null;
+          if (!hasAuth) {
+            session.sendJson({ type: 'error', code: 'NOT_ADMIN', message: 'Admin privileges required to update this room.' });
+            return;
+          }
+          const updated = target.applyAdminUpdate(msg.patch);
+          if (!updated.ok) {
+            session.sendJson({ type: 'error', code: updated.code, message: updated.message });
+            return;
+          }
+          if (!isInTarget) {
+            session.sendJson({
+              type: 'room_updated',
+              room: updated.summary,
+              restarted: updated.restarted,
+              settings: updated.settings,
+            });
+          }
+          break;
+        }
+        case 'room_delete': {
+          const nowMs = Date.now();
+          if (session.lastAdminOpMs > 0 && nowMs - session.lastAdminOpMs < ADMIN_OP_COOLDOWN_MS) {
+            session.sendJson({ type: 'error', code: 'RATE_LIMITED', message: 'Please wait a moment before deleting another room.' });
+            return;
+          }
+          session.lastAdminOpMs = nowMs;
+          const target = rooms.getRoom(msg.code);
+          if (!target) {
+            session.sendJson({ type: 'error', code: 'ROOM_NOT_FOUND', message: `Room "${msg.code}" was not found.` });
+            return;
+          }
+          const isInTarget = session.room === target;
+          const hasAuth = (isInTarget && target.isClientAdmin(session.clientId)) || target.verifyAdminToken(msg.adminToken) !== null;
+          if (!hasAuth) {
+            session.sendJson({ type: 'error', code: 'NOT_ADMIN', message: 'Admin privileges required to delete this room.' });
+            return;
+          }
+          const code = target.code;
+          target.closeByAdmin(`Room [${code}] closed by admin.`);
+          for (const s of sessions) {
+            if (s.room === target) {
+              s.room = null;
+            }
+          }
+          rooms.removeRoom(code);
+          session.sendJson({ type: 'room_deleted', code });
+          break;
+        }
+        case 'room_admin_set': {
+          const nowMs = Date.now();
+          if (session.lastAdminOpMs > 0 && nowMs - session.lastAdminOpMs < ADMIN_OP_COOLDOWN_MS) {
+            session.sendJson({ type: 'error', code: 'RATE_LIMITED', message: 'Please wait a moment before changing admin roles.' });
+            return;
+          }
+          session.lastAdminOpMs = nowMs;
+          const target = msg.code ? rooms.getRoom(msg.code) : session.room ?? undefined;
+          if (!target) {
+            session.sendJson({ type: 'error', code: 'ROOM_NOT_FOUND', message: 'Room not found.' });
+            return;
+          }
+          const res = target.setAdminRole(session.clientId, msg.adminToken, msg.targetClientId, msg.isAdmin);
+          if (!res.ok) {
+            session.sendJson({ type: 'error', code: res.code, message: res.message });
+          }
+          break;
+        }
+        case 'room_admin_check': {
+          const nowMs = Date.now();
+          if (session.lastAdminCheckMs > 0 && nowMs - session.lastAdminCheckMs < ADMIN_CHECK_COOLDOWN_MS) {
+            session.sendJson({ type: 'error', code: 'RATE_LIMITED', message: 'Please wait a moment before refreshing admin rooms.' });
+            return;
+          }
+          session.lastAdminCheckMs = nowMs;
+          const foundRooms = [];
+          const staleCodes = [];
+          for (let i = 0; i < msg.tokens.length; i++) {
+            const entry = msg.tokens[i];
+            const r = rooms.getRoom(entry.code);
+            if (!r || r.verifyAdminToken(entry.adminToken) === null) {
+              staleCodes.push(entry.code);
+            } else {
+              foundRooms.push(r.getSummary());
+            }
+          }
+          session.sendJson({
+            type: 'room_admin_rooms',
+            rooms: foundRooms,
+            staleCodes,
+          });
           break;
         }
         case 'team_switch': {

@@ -1,22 +1,43 @@
-import type { BotDifficulty, GameModeId, MapId, RoomPrivacy, RoomSummary } from '../../src/game/types';
+import type { BotDifficulty, GameModeId, MapId, MapRotationMode, RoomPrivacy, RoomSummary } from '../../src/game/types';
 import { sanitizeRoomCode, sanitizeRoomName } from '../../src/net/protocol';
 import { MatchRoom } from './room';
 import type { TelemetryStore } from './telemetryStore';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const EMPTY_GC_MS = 60_000;
+export const EMPTY_GC_MS = 60_000;
+export const PERSISTENT_EMPTY_GC_MS = 24 * 60 * 60 * 1000;
+export const MAX_PERSISTENT_ROOMS_PER_IP = 4;
+
+export interface RoomManagerOptions {
+  persistentEmptyGcMs?: number;
+  maxPersistentRoomsPerIp?: number;
+}
 
 export class RoomManager {
   private readonly rooms = new Map<string, MatchRoom>();
   private readonly maxRooms: number;
+  private readonly persistentEmptyGcMs: number;
+  private readonly maxPersistentRoomsPerIp: number;
   private readonly telemetryStore?: TelemetryStore;
   private gcTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(maxRooms?: number, telemetryStore?: TelemetryStore) {
+  constructor(maxRooms?: number, telemetryStore?: TelemetryStore, opts?: RoomManagerOptions) {
     this.telemetryStore = telemetryStore;
     const envMax = Number(process.env.MAX_ROOMS);
     this.maxRooms =
       maxRooms ?? (Number.isFinite(envMax) && envMax > 0 ? Math.floor(envMax) : 24);
+    const envPersistTtl = Number(process.env.PERSISTENT_ROOM_TTL_MS);
+    this.persistentEmptyGcMs =
+      opts?.persistentEmptyGcMs ??
+      (Number.isFinite(envPersistTtl) && envPersistTtl > 0
+        ? Math.floor(envPersistTtl)
+        : PERSISTENT_EMPTY_GC_MS);
+    const envPerIp = Number(process.env.MAX_PERSISTENT_ROOMS_PER_IP);
+    this.maxPersistentRoomsPerIp =
+      opts?.maxPersistentRoomsPerIp ??
+      (Number.isFinite(envPerIp) && envPerIp > 0
+        ? Math.floor(envPerIp)
+        : MAX_PERSISTENT_ROOMS_PER_IP);
     this.gcTimer = setInterval(() => this.sweepEmptyRooms(), 5000);
     this.gcTimer.unref?.();
   }
@@ -73,15 +94,32 @@ export class RoomManager {
     name?: string;
     privacy: RoomPrivacy;
     botBackfill: boolean;
+    persistent?: boolean;
+    creatorIp?: string;
     mapId?: MapId;
+    mapRotation?: MapRotationMode;
+    mapPool?: MapId[];
     mode?: GameModeId;
     teamSize?: number;
     botDifficulty?: BotDifficulty;
     scoreLimit?: number;
     timeLimitSec?: number;
     friendlyFire?: boolean;
-  }): { ok: true; room: MatchRoom } | { ok: false; code: string; message: string } {
+  }): { ok: true; room: MatchRoom; creatorToken?: string } | { ok: false; code: string; message: string } {
     this.sweepEmptyRooms();
+    if (opts.persistent && opts.creatorIp) {
+      let existingForIp = 0;
+      for (const r of this.rooms.values()) {
+        if (r.persistent && r.creatorIp === opts.creatorIp) existingForIp++;
+      }
+      if (existingForIp >= this.maxPersistentRoomsPerIp) {
+        return {
+          ok: false,
+          code: 'MAX_ROOMS_PER_IP',
+          message: `You already have ${this.maxPersistentRoomsPerIp} active rooms. Delete an existing room before creating another.`,
+        };
+      }
+    }
     if (this.rooms.size >= this.maxRooms) {
       this.evictOldestEmptyRoom();
     }
@@ -103,7 +141,11 @@ export class RoomManager {
       name,
       privacy,
       botBackfill,
+      persistent: Boolean(opts.persistent),
+      creatorIp: opts.creatorIp,
       mapId: opts.mapId,
+      mapRotation: opts.mapRotation,
+      mapPool: opts.mapPool,
       mode: opts.mode,
       teamSize: opts.teamSize,
       botDifficulty: opts.botDifficulty,
@@ -112,8 +154,9 @@ export class RoomManager {
       friendlyFire: opts.friendlyFire,
       telemetryStore: this.telemetryStore,
     });
+    const creatorToken = opts.persistent ? room.issueCreatorToken() : undefined;
     this.rooms.set(code, room);
-    return { ok: true, room };
+    return { ok: true, room, creatorToken };
   }
 
   findOrCreateQuickPlayRoom(preferredMode?: GameModeId):
@@ -144,22 +187,27 @@ export class RoomManager {
   }
 
   evictOldestEmptyRoom(): boolean {
-    let oldestCode: string | null = null;
-    let oldestEmptySince = Infinity;
-    for (const [code, room] of this.rooms) {
-      if (room.humanCount > 0 || room.spectatorCount > 0) continue;
-      const emptySince = room.getEmptySinceMs() ?? 0;
-      if (emptySince < oldestEmptySince) {
-        oldestEmptySince = emptySince;
-        oldestCode = code;
+    // Two-pass eviction: ALWAYS evict ephemeral Quick Play empty rooms before persistent admin rooms
+    for (const allowPersistent of [false, true]) {
+      let oldestCode: string | null = null;
+      let oldestEmptySince = Infinity;
+      for (const [code, room] of this.rooms) {
+        if (room.humanCount > 0 || room.spectatorCount > 0) continue;
+        if (room.persistent !== allowPersistent) continue;
+        const emptySince = room.getEmptySinceMs() ?? 0;
+        if (emptySince < oldestEmptySince) {
+          oldestEmptySince = emptySince;
+          oldestCode = code;
+        }
       }
-    }
-    if (oldestCode === null) return false;
-    const victim = this.rooms.get(oldestCode);
-    if (victim) {
-      victim.dispose();
-      this.rooms.delete(oldestCode);
-      return true;
+      if (oldestCode !== null) {
+        const victim = this.rooms.get(oldestCode);
+        if (victim) {
+          victim.dispose();
+          this.rooms.delete(oldestCode);
+          return true;
+        }
+      }
     }
     return false;
   }
@@ -174,7 +222,8 @@ export class RoomManager {
 
   sweepEmptyRooms(nowMs = Date.now()): void {
     for (const [code, room] of this.rooms) {
-      if (room.getEmptyDurationMs(nowMs) >= EMPTY_GC_MS) {
+      const ttl = room.persistent ? this.persistentEmptyGcMs : EMPTY_GC_MS;
+      if (room.getEmptyDurationMs(nowMs) >= ttl) {
         room.dispose();
         this.rooms.delete(code);
       }

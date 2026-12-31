@@ -868,7 +868,11 @@ export class HudRenderer {
 
     this.terminalPromptEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this.terminalPromptEl.classList.contains('powered')) {
+      if (
+        this.terminalPromptEl.classList.contains('powered') &&
+        !this.terminalPromptEl.classList.contains('passive') &&
+        !this.terminalPromptEl.classList.contains('repairing')
+      ) {
         this.callbacks.onOpenTerminal?.();
       }
     });
@@ -1691,6 +1695,20 @@ export class HudRenderer {
         ctx.strokeStyle = b.online ? '#52e5ff' : '#803038';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(sx - 2.8, sy - 2.8, 5.6, 5.6);
+      } else if (b.kind === 'repair_pad') {
+        const col = b.online ? '#45ff9a' : '#803038';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(sx - 2.2, sy);
+        ctx.lineTo(sx + 2.2, sy);
+        ctx.moveTo(sx, sy - 2.2);
+        ctx.lineTo(sx, sy + 2.2);
+        ctx.stroke();
       } else if (b.kind === 'outpost_switch') {
         ctx.fillStyle = b.team === 'crimson_talon' ? '#ff4d5e' : b.team === 'azure_spire' ? '#4aa8ff' : '#98f5ff';
         ctx.beginPath();
@@ -1752,16 +1770,24 @@ export class HudRenderer {
         botPill.className = 'sb-bot-pill';
         botPill.textContent = 'BOT';
         nameCell.appendChild(botPill);
-      } else if (showPing && r.voiceSpeaking) {
-        const vPill = document.createElement('span');
-        vPill.className = 'sb-voice-pill speaking';
-        vPill.textContent = 'TX';
-        nameCell.appendChild(vPill);
-      } else if (showPing && r.voiceMutedByLocal) {
-        const vPill = document.createElement('span');
-        vPill.className = 'sb-voice-pill muted';
-        vPill.textContent = 'MUTED';
-        nameCell.appendChild(vPill);
+      } else {
+        if (r.adminRole) {
+          const admPill = document.createElement('span');
+          admPill.className = r.adminRole === 'creator' ? 'sb-admin-pill creator' : 'sb-admin-pill';
+          admPill.textContent = 'ADMIN';
+          nameCell.appendChild(admPill);
+        }
+        if (showPing && r.voiceSpeaking) {
+          const vPill = document.createElement('span');
+          vPill.className = 'sb-voice-pill speaking';
+          vPill.textContent = 'TX';
+          nameCell.appendChild(vPill);
+        } else if (showPing && r.voiceMutedByLocal) {
+          const vPill = document.createElement('span');
+          vPill.className = 'sb-voice-pill muted';
+          vPill.textContent = 'MUTED';
+          nameCell.appendChild(vPill);
+        }
       }
 
       const capCell = document.createElement('span');
@@ -2441,13 +2467,20 @@ export class HudRenderer {
     this.setText(this.mineRowEl, `[${formatKeyCode(kb.mine)}] MINE x${snap.mines}`);
     this.setText(this.beaconRowEl, `[${formatKeyCode(kb.beacon)}] BCN x${snap.beacons}`);
 
-    // Contextual [E] Interact Prompt (Vehicle Board / Vehicle Pad / Outpost Switch / Inventory Terminal)
+    // Contextual [E] Interact Prompt (Vehicle Board / Vehicle Pad / Outpost Switch / Repair Bay / Inventory Terminal)
     const ip = snap.interactPrompt;
     if (ip && ip.visible && !ip.menuOpen) {
-      this.setClass(
-        this.terminalPromptEl,
-        ip.powered ? 'terminal-prompt visible powered' : 'terminal-prompt visible offline'
-      );
+      const cls =
+        ip.kind === 'repair_pad'
+          ? !ip.powered
+            ? 'terminal-prompt visible offline passive'
+            : ip.active
+              ? 'terminal-prompt visible repairing passive'
+              : 'terminal-prompt visible powered passive'
+          : ip.powered
+            ? 'terminal-prompt visible powered'
+            : 'terminal-prompt visible offline';
+      this.setClass(this.terminalPromptEl, cls);
       this.setText(this.terminalPromptEl, ip.label);
     } else if (snap.terminalPrompt?.visible && !snap.terminalPrompt.menuOpen) {
       this.setClass(

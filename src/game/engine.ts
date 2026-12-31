@@ -21,7 +21,12 @@ import {
   createBaseSystemsState,
   findActorTerminal,
   getActiveForceFields,
+  getLocalRepairPadState,
   getTeamRadarRange,
+  REPAIR_PAD_TROOPER_DY,
+  REPAIR_PAD_TROOPER_RADIUS,
+  REPAIR_PAD_VEHICLE_DY,
+  REPAIR_PAD_VEHICLE_RADIUS,
   isActorNearMidfieldSwitch,
   isActorSensorJammed,
   isEnemyVisibleOnRadar,
@@ -119,7 +124,10 @@ import type {
   PlayerCommand,
   ProjectileState,
   QuickCommKey,
+  RoomAdminRole,
+  RoomMemberInfo,
   RoomSummary,
+  RoomUpdatePatch,
   RosterEntry,
   ScopeTelemetry,
   SpectatorCameraMode,
@@ -195,6 +203,10 @@ export interface EngineCallbacks {
   onNetError?: (message: string) => void;
   onLeaveMultiplayer?: () => void;
   onGamepadStatusChange?: (status: GamepadStatus) => void;
+  onToggleFullscreen?: () => void;
+  onRoomAdminChange?: (role: RoomAdminRole | null, members: RoomMemberInfo[]) => void;
+  onRoomUpdated?: (room: RoomSummary, restarted: boolean, settings?: MatchSettings) => void;
+  onRoomClosed?: (code: string, reason: string) => void;
 }
 
 const KEY_CODE_TO_COMM: Record<string, QuickCommKey> = {
@@ -245,6 +257,21 @@ export class GameEngine {
     ...DEFAULT_MAP.bases.azure_spire.inventoryStations,
     DEFAULT_MAP.midfieldStation,
   ];
+  private activeOutdoorRepairPads: Array<{ team: Team; pos: Vec3 }> = [
+    { team: 'crimson_talon', pos: DEFAULT_MAP.bases.crimson_talon.repairPad },
+    { team: 'azure_spire', pos: DEFAULT_MAP.bases.azure_spire.repairPad },
+  ];
+  private readonly audioRepairPadsScratch: Vec3[] = [];
+  private outdoorRepairIdleMoteAccum = 0;
+  private outdoorRepairActiveMoteAccum = 0;
+  private readonly activeOutdoorRepairByTeam: Record<Team, boolean> = {
+    crimson_talon: false,
+    azure_spire: false,
+  };
+  private roomAdminRole: RoomAdminRole | null = null;
+  private roomMembers: RoomMemberInfo[] = [];
+  private readonly adminRoleByActorId = new Map<string, RoomAdminRole>();
+  private resizeRafId = 0;
   private modeState: ModeRuntimeState = createModeRuntimeState('ctf', DEFAULT_MAP);
   private lastMatchSummary: MatchSummaryPayload | null = null;
   private lastSplitDeltaSec: number | null = null;
@@ -497,7 +524,11 @@ export class GameEngine {
     });
     const touchRoot =
       typeof document !== 'undefined' ? document.getElementById('touch-controls-root') : null;
-    this.touchControls = touchRoot ? new TouchControlsOverlay(touchRoot) : null;
+    this.touchControls = touchRoot
+      ? new TouchControlsOverlay(touchRoot, {
+          onToggleFullscreen: () => this.callbacks.onToggleFullscreen?.(),
+        })
+      : null;
     this.sound = new SoundEngine();
     this.sound.prefetchSfx();
     this.voice = new VoiceCommsEngine(this.sound);
@@ -579,6 +610,10 @@ export class GameEngine {
       ...map.bases.crimson_talon.inventoryStations,
       ...map.bases.azure_spire.inventoryStations,
       map.midfieldStation,
+    ];
+    this.activeOutdoorRepairPads = [
+      { team: 'crimson_talon', pos: map.bases.crimson_talon.repairPad },
+      { team: 'azure_spire', pos: map.bases.azure_spire.repairPad },
     ];
     this.lastSkiTrackPosByActor.clear();
     this.world.rebuildForMap(map);
@@ -1455,16 +1490,31 @@ export class GameEngine {
     };
   }
 
-  private applyRoster(roster: RosterEntry[], room?: RoomSummary): void {
+  private applyRoster(roster: RosterEntry[], room?: RoomSummary, members?: RoomMemberInfo[]): void {
     if (room) {
       this.roomInfo = room;
     }
+    if (members) {
+      this.roomMembers = members;
+      const myCid = this.netClient?.getClientId();
+      if (myCid) {
+        const me = members.find((m) => m.clientId === myCid);
+        if (me) {
+          this.roomAdminRole = me.adminRole;
+        }
+      }
+      this.callbacks.onRoomAdminChange?.(this.roomAdminRole, this.roomMembers);
+    }
     this.rosterBySlot.clear();
+    this.adminRoleByActorId.clear();
     const activeIds = new Set<string>();
 
     for (let i = 0; i < roster.length; i++) {
       const r = roster[i];
       this.rosterBySlot.set(r.slotId, r);
+      if (r.adminRole) {
+        this.adminRoleByActorId.set(r.actorId, r.adminRole);
+      }
       activeIds.add(r.actorId);
       if (r.actorId === this.localPlayerId) {
         this.localSlotId = r.slotId;
@@ -1565,7 +1615,9 @@ export class GameEngine {
     this.modeState = createModeRuntimeState(this.activeSettings.mode, this.activeMap);
     this.projectiles = [];
 
-    this.applyRoster(joined.roster, joined.room);
+    this.roomAdminRole = joined.adminRole ?? null;
+    this.roomMembers = joined.members ?? [];
+    this.applyRoster(joined.roster, joined.room, joined.members);
     if (this.localSpectating) {
       this.player = this.createActorShellFromRoster({
         slotId: -1,
@@ -1628,8 +1680,35 @@ export class GameEngine {
       onSimEvents: (events) => {
         this.handleSimEvents(events, true);
       },
-      onRosterUpdate: (roster, room) => {
-        this.applyRoster(roster, room);
+      onRosterUpdate: (roster, room, members) => {
+        this.applyRoster(roster, room, members);
+      },
+      onRoomUpdated: (room, restarted, settings) => {
+        this.roomInfo = room;
+        if (settings) {
+          this.activeSettings = sanitizeMatchSettings(settings);
+        }
+        this.pushFeed(
+          restarted
+            ? `Room updated by admin — restarting on ${getMapDefinition(this.activeSettings.mapId).name} (${MODE_META[this.activeSettings.mode].shortName})`
+            : `Room settings updated by admin (${room.name})`,
+          'alert'
+        );
+        this.callbacks.onRoomUpdated?.(room, restarted, settings);
+      },
+      onRoomClosed: (code, reason) => {
+        this.pushFeed(reason || `Room [${code}] closed by admin.`, 'alert');
+        this.callbacks.onRoomClosed?.(code, reason);
+      },
+      onRoomAdminGrant: (_code, role) => {
+        this.roomAdminRole = role;
+        this.pushFeed('You have been granted Room Admin privileges.', 'alert');
+        this.callbacks.onRoomAdminChange?.(this.roomAdminRole, this.roomMembers);
+      },
+      onRoomAdminRevoked: () => {
+        this.roomAdminRole = null;
+        this.pushFeed('Your Room Admin privileges were revoked.', 'alert');
+        this.callbacks.onRoomAdminChange?.(this.roomAdminRole, this.roomMembers);
       },
       onChat: (msg) => {
         this.pushChatMessage(msg.senderId, msg.senderName, msg.senderTeam, msg.scope, msg.text);
@@ -1715,7 +1794,10 @@ export class GameEngine {
         this.interpolator.reset();
         this.actorPool.clear();
         this.world.clearActors();
-        this.applyRoster(payload.roster, payload.room);
+        if (payload.adminRole !== undefined) {
+          this.roomAdminRole = payload.adminRole;
+        }
+        this.applyRoster(payload.roster, payload.room, payload.members);
         if (this.localSpectating) {
           if (this.terminalMenuOpen) this.closeTerminalMenu();
           if (this.vehiclePadMenuOpen) this.closeVehiclePadMenu();
@@ -1770,8 +1852,9 @@ export class GameEngine {
       ? `${this.activeSettings.teamSize}v${this.activeSettings.teamSize} ${modeMeta.shortName}`
       : modeMeta.shortName;
     const modeTag = joined.room.botBackfill ? teamTag : `NO BOTS ${modeMeta.shortName}`;
+    const asSuffix = !this.localSpectating && this.player.name ? ` as ${this.player.name}` : '';
     this.pushFeed(
-      `Joined ${joined.room.name} [${joined.room.code}] (${modeTag})`,
+      `Joined ${joined.room.name} [${joined.room.code}] (${modeTag})${asSuffix}`,
       'alert'
     );
 
@@ -1803,6 +1886,41 @@ export class GameEngine {
     if (this.mode !== 'multiplayer' || !this.netClient) return;
     const target = getEnemyTeam(this.player.team);
     this.netClient.switchTeam(target);
+  }
+
+  isRoomAdmin(): boolean {
+    return this.mode === 'multiplayer' && this.roomAdminRole !== null;
+  }
+
+  getRoomAdminRole(): RoomAdminRole | null {
+    return this.roomAdminRole;
+  }
+
+  getRoomMembers(): RoomMemberInfo[] {
+    return this.roomMembers.map((m) => ({ ...m }));
+  }
+
+  getNetClientId(): string {
+    return this.netClient?.getClientId() ?? '';
+  }
+
+  updateRoomConfig(patch: RoomUpdatePatch): void {
+    if (this.mode !== 'multiplayer' || !this.netClient || !this.roomInfo) return;
+    this.netClient.updateRoom(this.roomInfo.code, patch);
+  }
+
+  deleteCurrentRoom(): void {
+    if (this.mode !== 'multiplayer' || !this.netClient || !this.roomInfo) return;
+    this.netClient.deleteRoom(this.roomInfo.code);
+  }
+
+  setRoomMemberAdmin(targetClientId: string, isAdmin: boolean): void {
+    if (this.mode !== 'multiplayer' || !this.netClient || !this.roomInfo) return;
+    this.netClient.setRoomAdmin(targetClientId, isAdmin, this.roomInfo.code);
+  }
+
+  setTouchFullscreenActive(active: boolean): void {
+    this.touchControls?.setFullscreenActive(active);
   }
 
   setVoiceSettings(partial: Partial<VoiceSettings>): void {
@@ -1846,6 +1964,9 @@ export class GameEngine {
     this.pendingMpLoadout = null;
     this.lastSyncedTacticalRefs = {};
     this.touchVoicePttHeld = false;
+    this.roomAdminRole = null;
+    this.roomMembers = [];
+    this.adminRoleByActorId.clear();
     if (this.netClient || leaveAndDisconnect) {
       this.voiceChat.leaveRoom();
     }
@@ -2390,6 +2511,10 @@ export class GameEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleViewportTransition);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
+    document.addEventListener('fullscreenchange', this.handleViewportTransition);
+    document.addEventListener('webkitfullscreenchange', this.handleViewportTransition);
     window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -2415,6 +2540,17 @@ export class GameEngine {
       window.innerHeight
     );
     this.refreshTouchControlsMode();
+  };
+
+  private readonly handleViewportTransition = (): void => {
+    this.handleResize();
+    if (this.resizeRafId) {
+      cancelAnimationFrame(this.resizeRafId);
+    }
+    this.resizeRafId = requestAnimationFrame(() => {
+      this.resizeRafId = 0;
+      this.handleResize();
+    });
   };
 
   private readonly handlePageHide = (): void => {
@@ -3020,7 +3156,12 @@ export class GameEngine {
       if (gp.interactOrPassPressed) {
         const termHit = findActorTerminal(this.baseSystems, this.player, this.deployables);
         const interactPrompt = this.buildInteractPrompt();
-        if (this.player.vehicleId != null || interactPrompt?.visible || !this.player.alive || termHit) {
+        if (
+          this.player.vehicleId != null ||
+          (interactPrompt?.visible && interactPrompt.kind !== 'repair_pad') ||
+          !this.player.alive ||
+          termHit
+        ) {
           this.handleInteract();
         } else if (this.isCarryingEnemyFlag()) {
           this.triggerPassFlag();
@@ -3085,6 +3226,11 @@ export class GameEngine {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+      return;
+    }
+    if (!e.repeat && e.altKey && e.code === 'Enter') {
+      e.preventDefault();
+      this.callbacks.onToggleFullscreen?.();
       return;
     }
     if (!e.repeat && (e.code === 'F3' || e.code === 'Backquote')) {
@@ -3559,6 +3705,14 @@ export class GameEngine {
     cancelAnimationFrame(this.rafId);
     this.detachNetClient(true);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleViewportTransition);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
+    document.removeEventListener('fullscreenchange', this.handleViewportTransition);
+    document.removeEventListener('webkitfullscreenchange', this.handleViewportTransition);
+    if (this.resizeRafId) {
+      cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = 0;
+    }
     window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
@@ -4558,7 +4712,8 @@ export class GameEngine {
     playerWasJetting: boolean,
     playerPrevSkiChain: number,
     playerPrevDiscusCd: number,
-    playerPrevHealth: number
+    playerPrevHealth: number,
+    playerPrevVehicleHealth = 0
   ): void {
     this.enforceScopeZoomInvariant();
     if (!playerWasAlive && this.player.alive) {
@@ -4689,7 +4844,27 @@ export class GameEngine {
         }
       }
 
-      this.playerHealing = this.player.health > playerPrevHealth + 0.01;
+      const curLocalVeh =
+        this.player.vehicleId != null
+          ? getVehicleById(this.vehicles, this.player.vehicleId)
+          : null;
+      const vehRepaired = Boolean(
+        curLocalVeh &&
+          curLocalVeh.active &&
+          curLocalVeh.team === this.player.team &&
+          curLocalVeh.health > playerPrevVehicleHealth + 0.01
+      );
+      const localPadState = getLocalRepairPadState(
+        this.player,
+        this.activeMap,
+        this.baseSystems,
+        this.activeSettings.mode,
+        this.vehicles
+      );
+      this.playerHealing =
+        this.player.health > playerPrevHealth + 0.01 ||
+        vehRepaired ||
+        Boolean(localPadState?.repairing);
     } else {
       this.playerHealing = false;
     }
@@ -4707,6 +4882,95 @@ export class GameEngine {
             this.world.vfx.spawnRepairMote(pad);
             break;
           }
+        }
+      }
+    }
+
+    // Outdoor Nanite Repair Pads (STARCREST-163): generator-gated idle + active trooper/vehicle emerald nanite motes
+    const usesBase = MODE_META[this.activeSettings.mode].usesBaseSystems;
+    this.activeOutdoorRepairByTeam.crimson_talon = false;
+    this.activeOutdoorRepairByTeam.azure_spire = false;
+    if (usesBase) {
+      this.outdoorRepairIdleMoteAccum += dt;
+      this.outdoorRepairActiveMoteAccum += dt;
+      const emitIdle = this.outdoorRepairIdleMoteAccum >= 0.55;
+      const emitActive = this.outdoorRepairActiveMoteAccum >= 0.09;
+      if (emitIdle) this.outdoorRepairIdleMoteAccum = 0;
+      if (emitActive) this.outdoorRepairActiveMoteAccum = 0;
+
+      const troopRSq = REPAIR_PAD_TROOPER_RADIUS * REPAIR_PAD_TROOPER_RADIUS;
+      const vehRSq = REPAIR_PAD_VEHICLE_RADIUS * REPAIR_PAD_VEHICLE_RADIUS;
+
+      for (let i = 0; i < this.activeOutdoorRepairPads.length; i++) {
+        const entry = this.activeOutdoorRepairPads[i];
+        if (!this.baseSystems.teams[entry.team].generator.online) continue;
+        const pad = entry.pos;
+        const camDistSq =
+          (pad.x - this.player.pos.x) * (pad.x - this.player.pos.x) +
+          (pad.z - this.player.pos.z) * (pad.z - this.player.pos.z);
+
+        let repairingTrooper = false;
+        let repairingVehPos: Vec3 | null = null;
+
+        for (let aIdx = 0; aIdx < this.actors.length; aIdx++) {
+          const a = this.actors[aIdx];
+          if (!a.alive || a.team !== entry.team || a.vehicleId != null) continue;
+          const dx = a.pos.x - pad.x;
+          const dz = a.pos.z - pad.z;
+          if (dx * dx + dz * dz <= troopRSq && Math.abs(a.pos.y - pad.y) <= REPAIR_PAD_TROOPER_DY) {
+            const maxEn =
+              a.maxEnergy > 0
+                ? a.maxEnergy
+                : getActorMaxEnergy(a.armorClass ?? 'medium', a.pack ?? 'shield');
+            if (a.health < a.maxHealth - 0.01 || a.energy < maxEn - 0.01) {
+              repairingTrooper = true;
+              break;
+            }
+          }
+        }
+        for (let vIdx = 0; vIdx < this.vehicles.length; vIdx++) {
+          const v = this.vehicles[vIdx];
+          if (!v.active || v.health <= 0 || v.team !== entry.team) continue;
+          const dx = v.pos.x - pad.x;
+          const dz = v.pos.z - pad.z;
+          if (dx * dx + dz * dz <= vehRSq && Math.abs(v.pos.y - pad.y) <= REPAIR_PAD_VEHICLE_DY) {
+            let needs = v.health < v.maxHealth - 0.01;
+            if (!needs) {
+              const occIds: Array<string | null> = [v.pilotId, ...v.passengerIds];
+              for (let o = 0; o < occIds.length && !needs; o++) {
+                const oid = occIds[o];
+                if (!oid) continue;
+                const occ = this.actors.find((a) => a.id === oid);
+                if (occ && occ.alive && occ.team === entry.team) {
+                  const maxEn =
+                    occ.maxEnergy > 0
+                      ? occ.maxEnergy
+                      : getActorMaxEnergy(occ.armorClass ?? 'medium', occ.pack ?? 'shield');
+                  if (occ.health < occ.maxHealth - 0.01 || occ.energy < maxEn - 0.01) {
+                    needs = true;
+                  }
+                }
+              }
+            }
+            if (needs) {
+              repairingVehPos = v.pos;
+              break;
+            }
+          }
+        }
+
+        const isRepairing = repairingTrooper || repairingVehPos !== null;
+        this.activeOutdoorRepairByTeam[entry.team] = isRepairing;
+
+        if (isRepairing && emitActive && camDistSq <= 140 * 140) {
+          if (repairingVehPos) {
+            this.world.vfx.spawnRepairMote(repairingVehPos, 1.35);
+            this.world.vfx.spawnRepairMote(pad, 1.25);
+          } else {
+            this.world.vfx.spawnRepairMote(pad, 1.0);
+          }
+        } else if (emitIdle && camDistSq <= 90 * 90) {
+          this.world.vfx.spawnRepairMote(pad, 0.9);
         }
       }
     }
@@ -4741,6 +5005,9 @@ export class GameEngine {
     const playerPrevDiscusCd = this.player.weapon === 'discus' ? this.player.weaponCooldown : 0;
     const playerPrevHealth = this.player.health;
     const playerPrevMaxHealth = this.player.maxHealth;
+    const playerPrevVeh =
+      this.player.vehicleId != null ? getVehicleById(this.vehicles, this.player.vehicleId) : null;
+    const playerPrevVehicleHealth = playerPrevVeh ? playerPrevVeh.health : 0;
 
     const input = this.getPlayerInput();
     if (input.fire && this.player.alive && !this.player.controlledTurretId) {
@@ -4863,7 +5130,8 @@ export class GameEngine {
       playerWasJetting,
       playerPrevSkiChain,
       playerPrevDiscusCd,
-      playerPrevHealth
+      playerPrevHealth,
+      playerPrevVehicleHealth
     );
   }
 
@@ -5066,11 +5334,23 @@ export class GameEngine {
       this.repairBeamIsLocal ? undefined : this.repairBeamPos
     );
 
+    this.audioRepairPadsScratch.length = 0;
+    for (let i = 0; i < this.activeRepairPads.length; i++) {
+      this.audioRepairPadsScratch.push(this.activeRepairPads[i]);
+    }
+    if (MODE_META[this.activeSettings.mode].usesBaseSystems) {
+      for (let i = 0; i < this.activeOutdoorRepairPads.length; i++) {
+        const entry = this.activeOutdoorRepairPads[i];
+        if (this.baseSystems.teams[entry.team].generator.online) {
+          this.audioRepairPadsScratch.push(entry.pos);
+        }
+      }
+    }
     this.sound.updateWorldEmitters(
       this.projectiles,
       this.actors,
       this.ctf.flags,
-      this.activeRepairPads,
+      this.audioRepairPadsScratch,
       this.localPlayerId,
       this.player.team,
       this.resolveAudioSurface
@@ -5147,7 +5427,8 @@ export class GameEngine {
       this.baseSystems,
       dt,
       this.player.controlledTurretId,
-      this.activeSettings.mode
+      this.activeSettings.mode,
+      this.activeOutdoorRepairByTeam
     );
     const hideVehId =
       this.player.alive && this.player.vehicleId != null && this.player.vehicleSeat === 0 && this.cameraMode === '1p'
@@ -5240,7 +5521,10 @@ export class GameEngine {
           cameraMode: hudSnap.cameraMode,
           pilotingTurret: Boolean(hudSnap.controlledTurretLabel),
           showTerminalPill: Boolean(
-            (hudSnap.interactPrompt?.visible && hudSnap.interactPrompt.powered && !hudSnap.interactPrompt.menuOpen) ||
+            (hudSnap.interactPrompt?.visible &&
+              hudSnap.interactPrompt.kind !== 'repair_pad' &&
+              hudSnap.interactPrompt.powered &&
+              !hudSnap.interactPrompt.menuOpen) ||
               Boolean(hudSnap.vehicleHud) ||
               (hudSnap.terminalPrompt?.visible && hudSnap.terminalPrompt.powered && !hudSnap.terminalPrompt.menuOpen) ||
               !hudSnap.alive
@@ -6032,6 +6316,12 @@ export class GameEngine {
         online: ownSys.vehiclePad.online,
       });
       blips.push({
+        x: this.activeMap.bases[this.player.team].repairPad.x,
+        z: this.activeMap.bases[this.player.team].repairPad.z,
+        kind: 'repair_pad',
+        online: ownSys.generator.online,
+      });
+      blips.push({
         x: this.baseSystems.midfieldOutpost.switchPos.x,
         z: this.baseSystems.midfieldOutpost.switchPos.z,
         kind: 'outpost_switch',
@@ -6062,43 +6352,93 @@ export class GameEngine {
 
   private buildInteractPrompt(): HudSnapshot['interactPrompt'] {
     if (this.localSpectating || this.commandCircuitOpen) return null;
-    if (this.player.vehicleId != null) return null;
     const usesBase = MODE_META[this.activeSettings.mode].usesBaseSystems;
     if (this.player.alive && usesBase) {
-      const nearestVeh = findNearestBoardableVehicle(this.player, this.vehicles);
-      if (nearestVeh) {
-        const cfg = VEHICLE_CONFIGS[nearestVeh.kind];
-        const occ = (nearestVeh.pilotId ? 1 : 0) + nearestVeh.passengerIds.filter((p) => p !== null).length;
-        return {
-          visible: true,
-          kind: 'vehicle_board',
-          label: `[E] BOARD ${cfg.name.toUpperCase()} (${occ}/${cfg.maxSeats})`,
-          powered: true,
-          menuOpen: false,
-        };
+      if (this.player.vehicleId == null) {
+        const nearestVeh = findNearestBoardableVehicle(this.player, this.vehicles);
+        if (nearestVeh) {
+          const cfg = VEHICLE_CONFIGS[nearestVeh.kind];
+          const occ = (nearestVeh.pilotId ? 1 : 0) + nearestVeh.passengerIds.filter((p) => p !== null).length;
+          return {
+            visible: true,
+            kind: 'vehicle_board',
+            label: `[E] BOARD ${cfg.name.toUpperCase()} (${occ}/${cfg.maxSeats})`,
+            powered: true,
+            menuOpen: false,
+          };
+        }
+        const pad = this.baseSystems.teams[this.player.team].vehiclePad;
+        if (isActorNearVehiclePad(this.player, pad.pos)) {
+          return {
+            visible: true,
+            kind: 'vehicle_pad',
+            label: pad.online
+              ? '[E] VEHICLE PAD — LAUNCH SCOUT / LPC / HPC'
+              : 'VEHICLE PAD OFFLINE — REPAIR GENERATOR',
+            powered: pad.online,
+            menuOpen: this.vehiclePadMenuOpen,
+          };
+        }
+        if (
+          this.activeSettings.mode !== 'cnh' &&
+          this.baseSystems.midfieldOutpost.owner !== this.player.team &&
+          isActorNearMidfieldSwitch(this.baseSystems, this.player)
+        ) {
+          return {
+            visible: true,
+            kind: 'outpost_switch',
+            label: '[E] CLAIM MIDFIELD OUTPOST (SPAWN + RADAR + MORTAR)',
+            powered: true,
+            menuOpen: false,
+          };
+        }
       }
-      const pad = this.baseSystems.teams[this.player.team].vehiclePad;
-      if (isActorNearVehiclePad(this.player, pad.pos)) {
+
+      // Outdoor Nanite Repair Pad status pill (works BOTH on foot AND inside friendly vehicles)
+      const repairState = getLocalRepairPadState(
+        this.player,
+        this.activeMap,
+        this.baseSystems,
+        this.activeSettings.mode,
+        this.vehicles
+      );
+      if (repairState && repairState.visible) {
+        if (!repairState.online) {
+          return {
+            visible: true,
+            kind: 'repair_pad',
+            label: 'NANITE REPAIR BAY OFFLINE — REPAIR BASE GENERATOR',
+            powered: false,
+            active: false,
+            menuOpen: false,
+          };
+        }
+        if (repairState.repairing && repairState.target === 'vehicle') {
+          return {
+            visible: true,
+            kind: 'repair_pad',
+            label: `NANITE REPAIR BAY — REPAIRING ${repairState.vehicleName ?? 'VEHICLE'} (+32 HP/S)`,
+            powered: true,
+            active: true,
+            menuOpen: false,
+          };
+        }
+        if (repairState.repairing && repairState.target === 'trooper') {
+          return {
+            visible: true,
+            kind: 'repair_pad',
+            label: 'NANITE REPAIR BAY — REPAIRING SUIT (+35 HP/S • +24 EN/S)',
+            powered: true,
+            active: true,
+            menuOpen: false,
+          };
+        }
         return {
           visible: true,
-          kind: 'vehicle_pad',
-          label: pad.online
-            ? '[E] VEHICLE PAD — LAUNCH SCOUT / LPC / HPC'
-            : 'VEHICLE PAD OFFLINE — REPAIR GENERATOR',
-          powered: pad.online,
-          menuOpen: this.vehiclePadMenuOpen,
-        };
-      }
-      if (
-        this.activeSettings.mode !== 'cnh' &&
-        this.baseSystems.midfieldOutpost.owner !== this.player.team &&
-        isActorNearMidfieldSwitch(this.baseSystems, this.player)
-      ) {
-        return {
-          visible: true,
-          kind: 'outpost_switch',
-          label: '[E] CLAIM MIDFIELD OUTPOST (SPAWN + RADAR + MORTAR)',
+          kind: 'repair_pad',
+          label: 'NANITE REPAIR BAY — STAND OR PARK VEHICLE TO REPAIR (READY)',
           powered: true,
+          active: false,
           menuOpen: false,
         };
       }
@@ -6318,6 +6658,7 @@ export class GameEngine {
           voiceClientId: vRow?.clientId,
           voiceSpeaking: isLocal ? Boolean(voiceHud?.transmitting) : Boolean(vRow?.speaking),
           voiceMutedByLocal: Boolean(vRow?.mutedByLocal),
+          adminRole: this.adminRoleByActorId.get(a.id),
         };
       }),
       commsOpen: this.commsOpen,
