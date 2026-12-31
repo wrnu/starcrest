@@ -671,7 +671,7 @@ export class GameWorld {
     // Initialize GPU-instanced VFX engine & pooled projectile meshes
     this.vfx = new VfxSystem(this.scene, this.camera);
     this.vfx.setMap(this.currentMap);
-    this.tacticalVisuals = new TacticalObjectsRenderer(this.scene, this.assets.sharedTextures);
+    this.tacticalVisuals = new TacticalObjectsRenderer(this.scene, this.assets.sharedTextures, this.assets.models);
     this.initPools();
 
     // Post-Processing: HalfFloat MSAA4 -> N8AOPostPass -> Viewmodel Pass (depth-clear only) -> HdrSanitize + Bloom + AgX + FilmicGrade

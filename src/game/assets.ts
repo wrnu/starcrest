@@ -43,7 +43,13 @@ export type ModelKey =
   | 'alpine_pine_lod1'
   | 'alpine_rock_0'
   | 'alpine_rock_1'
-  | 'alpine_rock_2';
+  | 'alpine_rock_2'
+  | 'deployable_turret'
+  | 'deployable_inv'
+  | 'deployable_sensor'
+  | 'deployable_crate'
+  | 'tactical_mine'
+  | 'tactical_beacon';
 
 export interface TerrainKtx2Set {
   albedo: THREE.CompressedArrayTexture | null;
@@ -117,6 +123,12 @@ const MODEL_KEYS: ModelKey[] = [
   'alpine_rock_0',
   'alpine_rock_1',
   'alpine_rock_2',
+  'deployable_turret',
+  'deployable_inv',
+  'deployable_sensor',
+  'deployable_crate',
+  'tactical_mine',
+  'tactical_beacon',
 ];
 
 const TEAM_PALETTE: Record<
@@ -323,6 +335,127 @@ export function createFallbackModel(key: ModelKey): THREE.Group {
     const crown = new THREE.Mesh(new THREE.ConeGeometry(2.1, 7.2, 8), mat);
     crown.position.y = 5.4;
     group.add(trunk, crown);
+  } else if (key === 'deployable_turret') {
+    const chassisMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalChassis',
+      color: 0xffffff,
+      roughness: 0.48,
+      metalness: 0.80,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalAccent',
+      color: 0xffffff,
+      roughness: 0.34,
+      metalness: 0.50,
+    });
+    const baseGrp = new THREE.Group();
+    baseGrp.name = 'DeployTurretBase';
+    const baseMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.54, 1.15, 8), chassisMat);
+    baseMesh.position.y = 0.575;
+    baseGrp.add(baseMesh);
+    const headGrp = new THREE.Group();
+    headGrp.name = 'DeployTurretHead';
+    const headCore = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.38, 0.86), chassisMat);
+    const headBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 1.15, 8), accentMat);
+    headBarrel.rotation.x = Math.PI * 0.5;
+    headBarrel.position.set(0, 0.02, -0.68);
+    headGrp.add(headCore, headBarrel);
+    group.add(baseGrp, headGrp);
+  } else if (key === 'deployable_inv') {
+    const chassisMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalChassis',
+      color: 0xffffff,
+      roughness: 0.42,
+      metalness: 0.76,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalAccent',
+      color: 0xffffff,
+      roughness: 0.28,
+      metalness: 0.35,
+    });
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.40, 1.45, 0.18, 8), chassisMat);
+    pad.position.y = 0.09;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.45, 2.20, 0.36), chassisMat);
+    back.position.set(0, 1.20, 0.78);
+    const arch = new THREE.Mesh(new THREE.BoxGeometry(1.80, 0.18, 0.30), accentMat);
+    arch.position.set(0, 2.22, 0.40);
+    group.add(pad, back, arch);
+  } else if (key === 'deployable_sensor') {
+    const chassisMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalChassis',
+      color: 0xffffff,
+      roughness: 0.44,
+      metalness: 0.80,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalAccent',
+      color: 0xffffff,
+      roughness: 0.30,
+      metalness: 0.45,
+    });
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.36, 1.55, 6), chassisMat);
+    mast.position.y = 0.775;
+    const dish = new THREE.Mesh(new THREE.ConeGeometry(0.48, 0.36, 10), accentMat);
+    dish.rotation.x = Math.PI * 0.65;
+    dish.position.set(0, 1.78, 0);
+    group.add(mast, dish);
+  } else if (key === 'deployable_crate') {
+    const chassisMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalChassis',
+      color: 0xffffff,
+      roughness: 0.44,
+      metalness: 0.68,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalAccent',
+      color: 0xffffff,
+      roughness: 0.28,
+      metalness: 0.40,
+    });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.56, 0.62), chassisMat);
+    body.position.y = 0.28;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.10, 0.64), accentMat);
+    stripe.position.y = 0.46;
+    group.add(body, stripe);
+  } else if (key === 'tactical_mine') {
+    const chassisMat = new THREE.MeshStandardMaterial({
+      name: 'DarkStructuralSteel',
+      color: 0x323a44,
+      roughness: 0.46,
+      metalness: 0.78,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalAccent',
+      color: 0xffffff,
+      roughness: 0.24,
+      metalness: 0.25,
+    });
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.48, 0.18, 8), chassisMat);
+    disc.position.y = 0.09;
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.035, 6, 12), accentMat);
+    halo.rotation.x = Math.PI * 0.5;
+    halo.position.y = 0.19;
+    group.add(disc, halo);
+  } else if (key === 'tactical_beacon') {
+    const chassisMat = new THREE.MeshStandardMaterial({
+      name: 'DarkStructuralSteel',
+      color: 0x323a44,
+      roughness: 0.46,
+      metalness: 0.78,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      name: 'TacticalAccent',
+      color: 0xffffff,
+      roughness: 0.24,
+      metalness: 0.25,
+    });
+    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, 1.32, 8), chassisMat);
+    pylon.position.y = 0.66;
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.035, 6, 12), accentMat);
+    crown.rotation.x = Math.PI * 0.5;
+    crown.position.y = 1.44;
+    group.add(pylon, crown);
   } else {
     group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat));
   }
@@ -517,6 +650,20 @@ function bindSharedEnvironmentMaterials(
         m.depthWrite = false;
         m.needsUpdate = true;
 
+      } else if (name.includes('tacticalchassis')) {
+        // Preserve embedded KTX2 PBR maps on Meshy/kitbash tactical deployables
+        m.color.setHex(0xffffff);
+        m.envMapIntensity = Math.max(1.15, m.envMapIntensity || 1.15);
+        m.needsUpdate = true;
+      } else if (name.includes('tacticalaccent')) {
+        // Preserve embedded KTX2 maps when present; give crisp defaults when untextured (mine/beacon)
+        m.color.setHex(0xffffff);
+        if (!m.normalMap && !m.roughnessMap) {
+          m.roughness = 0.26;
+          m.metalness = 0.28;
+        }
+        m.envMapIntensity = Math.max(1.25, m.envMapIntensity || 1.25);
+        m.needsUpdate = true;
       } else if (name.includes('teamaccent')) {
         applySharedPbrMaps(m, shared.mechSteel, {
           normalScale: 0.85,

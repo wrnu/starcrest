@@ -59,10 +59,16 @@ const HERO_MODELS = [
   'base_turret.glb',
   'vehicle_pad.glb',
   'outpost_switch.glb',
+  'deployable_turret.glb',
+  'deployable_inv.glb',
+  'deployable_sensor.glb',
+  'deployable_crate.glb',
 ];
 
 const V16_SHARED_ARM_MODELS = [
   'viewmodel_arms.glb',
+  'tactical_mine.glb',
+  'tactical_beacon.glb',
 ];
 
 describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/014)', () => {
@@ -786,5 +792,270 @@ describe('GLB asset UV integrity & CSM shadow classification (STARCREST-011/012/
 
     const scoutFb = createFallbackModel('vehicle_shrike');
     expect(scoutFb.getObjectByName('VehicleFallbackHull')).toBeDefined();
+  });
+
+  it('enforces v19.4 viewmodel_arms.glb & 6 tactical deployable GLB contracts including DeployTurretHead post-quantize pivot & -Z barrels (STARCREST-156)', async () => {
+    await MeshoptDecoder.ready;
+    const io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
+
+    const countDocTris = (doc: Awaited<ReturnType<typeof io.read>>): number => {
+      let tris = 0;
+      for (const mesh of doc.getRoot().listMeshes()) {
+        for (const prim of mesh.listPrimitives()) {
+          const idx = prim.getIndices();
+          if (idx) tris += idx.getCount() / 3;
+          else tris += (prim.getAttribute('POSITION')?.getCount() ?? 0) / 3;
+        }
+      }
+      return Math.round(tris);
+    };
+
+    const collectSubtreeVerts = (
+      node: ReturnType<Awaited<ReturnType<typeof io.read>>['getRoot']>['listNodes'] extends () => Array<infer N> ? N : never,
+      parentMat: THREE.Matrix4
+    ): Array<[number, number, number]> => {
+      const pts: Array<[number, number, number]> = [];
+      const t = node.getTranslation();
+      const r = node.getRotation();
+      const s = node.getScale();
+      const localM = new THREE.Matrix4().compose(
+        new THREE.Vector3(t[0], t[1], t[2]),
+        new THREE.Quaternion(r[0], r[1], r[2], r[3]),
+        new THREE.Vector3(s[0], s[1], s[2])
+      );
+      const worldM = new THREE.Matrix4().multiplyMatrices(parentMat, localM);
+      const mesh = node.getMesh();
+      if (mesh) {
+        const v = new THREE.Vector3();
+        const elem = [0, 0, 0];
+        for (const prim of mesh.listPrimitives()) {
+          const pos = prim.getAttribute('POSITION');
+          if (!pos) continue;
+          for (let i = 0; i < pos.getCount(); i++) {
+            pos.getElement(i, elem);
+            v.set(elem[0], elem[1], elem[2]).applyMatrix4(worldM);
+            pts.push([v.x, v.y, v.z]);
+          }
+        }
+      }
+      for (const ch of node.listChildren()) {
+        pts.push(...collectSubtreeVerts(ch, worldM));
+      }
+      return pts;
+    };
+
+    const collectDocVerts = (doc: Awaited<ReturnType<typeof io.read>>): Array<[number, number, number]> => {
+      const pts: Array<[number, number, number]> = [];
+      const id = new THREE.Matrix4();
+      for (const sc of doc.getRoot().listScenes()) {
+        for (const ch of sc.listChildren()) {
+          pts.push(...collectSubtreeVerts(ch, id));
+        }
+      }
+      return pts;
+    };
+
+    // 1. viewmodel_arms.glb: <= 650 KB, <= 14,000 tris, <= 5 prims, 3 KTX2, 0 PNG/JPEG, 5 required materials + sightline safety
+    const armsPath = path.join(MODELS_DIR, 'viewmodel_arms.glb');
+    expect(fs.statSync(armsPath).size).toBeLessThanOrEqual(650 * 1024);
+    const armsDoc = await io.read(armsPath);
+    expect(countDocTris(armsDoc)).toBeLessThanOrEqual(14_000);
+    const armsPrims = armsDoc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+    expect(armsPrims.length).toBeLessThanOrEqual(5);
+    for (const p of armsPrims) {
+      expect(p.getAttribute('TEXCOORD_0')).not.toBeNull();
+    }
+    const armsTexs = armsDoc.getRoot().listTextures();
+    expect(armsTexs).toHaveLength(3);
+    for (const tx of armsTexs) expect(tx.getMimeType()).toBe('image/ktx2');
+    const armsNodes = new Set(armsDoc.getRoot().listNodes().map((n) => n.getName()));
+    expect(armsNodes.has('ViewmodelArmsRoot')).toBe(true);
+    const armsMats = new Set(armsDoc.getRoot().listMaterials().map((m) => m.getName()));
+    for (const reqMat of ['ArmorPrimary', 'ArmorFaction', 'ArmorTrim', 'CarbonUndersuit', 'VisorGlow']) {
+      expect(armsMats.has(reqMat), `viewmodel_arms.glb missing material ${reqMat}`).toBe(true);
+    }
+    const armsVerts = collectDocVerts(armsDoc);
+    expect(armsVerts.length).toBeGreaterThan(500);
+    for (const [gx, gy, gz] of armsVerts) {
+      expect(gx).toBeGreaterThanOrEqual(-0.37);
+      expect(gx).toBeLessThanOrEqual(0.23);
+      expect(gy).toBeGreaterThanOrEqual(-0.33);
+      expect(gy).toBeLessThanOrEqual(-0.015);
+      expect(gz).toBeGreaterThanOrEqual(-0.31);
+      expect(gz).toBeLessThanOrEqual(0.45);
+      if (gx >= -0.04 && gx <= 0.04 && gz < -0.25) {
+        expect(gy, `viewmodel_arms vertex (${gx.toFixed(3)},${gy.toFixed(3)},${gz.toFixed(3)}) occludes sightline`).toBeLessThanOrEqual(-0.02);
+      }
+    }
+
+    // 2. All 6 tactical deployable GLB budgets, primitives, KTX2 counts & required nodes/materials
+    const tacticalContracts: Array<{
+      file: string;
+      maxBytes: number;
+      maxTris: number;
+      maxPrims: number;
+      expectedKtx2: number;
+      requiredNodes: string[];
+      requiredMats: string[];
+    }> = [
+      {
+        file: 'deployable_turret.glb',
+        maxBytes: 320 * 1024,
+        maxTris: 6500,
+        maxPrims: 4,
+        expectedKtx2: 3,
+        requiredNodes: ['DeployTurretBase', 'DeployTurretHead'],
+        requiredMats: ['TacticalChassis', 'TacticalAccent'],
+      },
+      {
+        file: 'deployable_inv.glb',
+        maxBytes: 300 * 1024,
+        maxTris: 6500,
+        maxPrims: 2,
+        expectedKtx2: 3,
+        requiredNodes: ['DeployableInvRoot'],
+        requiredMats: ['TacticalChassis', 'TacticalAccent'],
+      },
+      {
+        file: 'deployable_sensor.glb',
+        maxBytes: 260 * 1024,
+        maxTris: 5000,
+        maxPrims: 2,
+        expectedKtx2: 3,
+        requiredNodes: ['DeployableSensorRoot'],
+        requiredMats: ['TacticalChassis', 'TacticalAccent'],
+      },
+      {
+        file: 'deployable_crate.glb',
+        maxBytes: 220 * 1024,
+        maxTris: 4000,
+        maxPrims: 2,
+        expectedKtx2: 3,
+        requiredNodes: ['DeployableCrateRoot'],
+        requiredMats: ['TacticalChassis', 'TacticalAccent'],
+      },
+      {
+        file: 'tactical_mine.glb',
+        maxBytes: 35 * 1024,
+        maxTris: 1400,
+        maxPrims: 2,
+        expectedKtx2: 0,
+        requiredNodes: ['TacticalMineRoot'],
+        requiredMats: ['DarkStructuralSteel', 'TacticalAccent'],
+      },
+      {
+        file: 'tactical_beacon.glb',
+        maxBytes: 40 * 1024,
+        maxTris: 1600,
+        maxPrims: 2,
+        expectedKtx2: 0,
+        requiredNodes: ['TacticalBeaconRoot'],
+        requiredMats: ['DarkStructuralSteel', 'TacticalAccent'],
+      },
+    ];
+
+    for (const c of tacticalContracts) {
+      const fullPath = path.join(MODELS_DIR, c.file);
+      expect(fs.existsSync(fullPath), `missing ${c.file}`).toBe(true);
+      expect(fs.statSync(fullPath).size, `${c.file} exceeds byte cap`).toBeLessThanOrEqual(c.maxBytes);
+      const doc = await io.read(fullPath);
+      expect(countDocTris(doc), `${c.file} exceeds tri cap`).toBeLessThanOrEqual(c.maxTris);
+      const prims = doc.getRoot().listMeshes().flatMap((m) => m.listPrimitives());
+      expect(prims.length, `${c.file} exceeds prim cap`).toBeLessThanOrEqual(c.maxPrims);
+      for (const p of prims) {
+        expect(p.getAttribute('TEXCOORD_0'), `${c.file} missing TEXCOORD_0`).not.toBeNull();
+      }
+      const texs = doc.getRoot().listTextures();
+      expect(texs.length, `${c.file} embedded texture count`).toBe(c.expectedKtx2);
+      for (const tx of texs) expect(tx.getMimeType(), `${c.file} mime`).toBe('image/ktx2');
+      const nodeNames = new Set(doc.getRoot().listNodes().map((n) => n.getName()));
+      for (const rn of c.requiredNodes) {
+        expect(nodeNames.has(rn), `${c.file} missing node ${rn}`).toBe(true);
+      }
+      const matNames = new Set(doc.getRoot().listMaterials().map((m) => m.getName()));
+      for (const rm of c.requiredMats) {
+        expect(matNames.has(rm), `${c.file} missing material ${rm}`).toBe(true);
+      }
+    }
+
+    // 3. DeployTurretBase & DeployTurretHead post-quantize local pivot & -Z barrel bounds check
+    const turretDoc = await io.read(path.join(MODELS_DIR, 'deployable_turret.glb'));
+    const turretBase = turretDoc.getRoot().listNodes().find((n) => n.getName() === 'DeployTurretBase')!;
+    const turretHead = turretDoc.getRoot().listNodes().find((n) => n.getName() === 'DeployTurretHead')!;
+    const baseVerts = collectSubtreeVerts(turretBase, new THREE.Matrix4());
+    const headVerts = collectSubtreeVerts(turretHead, new THREE.Matrix4());
+    expect(baseVerts.length).toBeGreaterThan(50);
+    expect(headVerts.length).toBeGreaterThan(50);
+
+    let bMinY = Infinity, bMaxY = -Infinity, bMaxAbsX = 0, bMaxAbsZ = 0;
+    for (const [x, y, z] of baseVerts) {
+      if (y < bMinY) bMinY = y;
+      if (y > bMaxY) bMaxY = y;
+      if (Math.abs(x) > bMaxAbsX) bMaxAbsX = Math.abs(x);
+      if (Math.abs(z) > bMaxAbsZ) bMaxAbsZ = Math.abs(z);
+    }
+    expect(bMinY).toBeGreaterThanOrEqual(-0.03);
+    expect(bMinY).toBeLessThanOrEqual(0.05);
+    expect(bMaxY).toBeGreaterThanOrEqual(1.05);
+    expect(bMaxY).toBeLessThanOrEqual(1.24);
+    expect(bMaxAbsX).toBeLessThanOrEqual(0.65);
+    expect(bMaxAbsZ).toBeLessThanOrEqual(0.65);
+
+    let hMinX = Infinity, hMaxX = -Infinity, hMinY = Infinity, hMaxY = -Infinity, hMinZ = Infinity, hMaxZ = -Infinity;
+    for (const [x, y, z] of headVerts) {
+      if (x < hMinX) hMinX = x;
+      if (x > hMaxX) hMaxX = x;
+      if (y < hMinY) hMinY = y;
+      if (y > hMaxY) hMaxY = y;
+      if (z < hMinZ) hMinZ = z;
+      if (z > hMaxZ) hMaxZ = z;
+    }
+    // Gimbal pivot centered around local (0,0,0), twin barrels extending strictly along -Z to ~-1.24m
+    expect(hMinX).toBeLessThan(-0.15);
+    expect(hMaxX).toBeGreaterThan(0.15);
+    expect(hMinY).toBeGreaterThanOrEqual(-0.20);
+    expect(hMinY).toBeLessThanOrEqual(0.05);
+    expect(hMaxY).toBeGreaterThanOrEqual(0.35);
+    expect(hMinZ).toBeLessThanOrEqual(-0.95);
+    expect(Math.abs(hMinZ)).toBeGreaterThan(Math.abs(hMaxZ));
+
+    // 4. deployable_inv.glb open front -Z walk-in bay & grounded pad clearance
+    const invDoc = await io.read(path.join(MODELS_DIR, 'deployable_inv.glb'));
+    const invVerts = collectDocVerts(invDoc);
+    let invMaxAbsX = 0, invMaxAbsZ = 0, invMaxY = -Infinity;
+    for (const [x, y, z] of invVerts) {
+      if (Math.abs(x) > invMaxAbsX) invMaxAbsX = Math.abs(x);
+      if (Math.abs(z) > invMaxAbsZ) invMaxAbsZ = Math.abs(z);
+      if (y > invMaxY) invMaxY = y;
+      const obstructsFrontBay = x > -0.74 && x < 0.74 && y > 0.22 && y < 1.95 && z < -0.05;
+      expect(obstructsFrontBay, `deployable_inv vertex (${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}) blocks front walk-in bay`).toBe(false);
+    }
+    expect(invMaxAbsX).toBeLessThanOrEqual(1.45);
+    expect(invMaxAbsZ).toBeLessThanOrEqual(1.45);
+    expect(invMaxY).toBeLessThanOrEqual(2.40);
+
+    // 5. Fallback models exist and carry TacticalAccent for all 6 new ModelKeys
+    for (const key of [
+      'deployable_turret',
+      'deployable_inv',
+      'deployable_sensor',
+      'deployable_crate',
+      'tactical_mine',
+      'tactical_beacon',
+    ] as const) {
+      const fb = createFallbackModel(key);
+      let hasAccent = false;
+      fb.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+          if (o.material.name.toLowerCase().includes('tacticalaccent')) hasAccent = true;
+        }
+      });
+      expect(hasAccent, `fallback ${key} missing TacticalAccent`).toBe(true);
+    }
+    const turretFb = createFallbackModel('deployable_turret');
+    expect(turretFb.getObjectByName('DeployTurretBase')).toBeDefined();
+    expect(turretFb.getObjectByName('DeployTurretHead')).toBeDefined();
   });
 });

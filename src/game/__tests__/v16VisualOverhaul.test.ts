@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { disposeGameAssets, type GameAssets, type ModelKey } from '../assets';
+import { createFallbackModel, disposeGameAssets, type GameAssets, type ModelKey } from '../assets';
+import { TacticalObjectsRenderer } from '../tacticalVisuals';
 import { DEFAULT_KEYBINDS, KEYBIND_ORDER, rebindAction } from '../keybinds';
 import { MAPS } from '../maps';
 import { VEHICLE_CONFIGS } from '../vehicles';
@@ -46,6 +47,12 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
       'base_generator.glb',
       'base_turret.glb',
       'inventory_terminal.glb',
+      'deployable_turret.glb',
+      'deployable_inv.glb',
+      'deployable_sensor.glb',
+      'deployable_crate.glb',
+      'tactical_mine.glb',
+      'tactical_beacon.glb',
     ];
     for (const file of requiredModels) {
       const p = path.join(PUBLIC_DIR, 'models', file);
@@ -213,5 +220,129 @@ describe('Starcrest v16 AAA Visual Overhaul & Polish (STARCREST-100..104)', () =
     expect(worldSrc).toContain('SkybridgeSteelArches');
     expect(worldSrc).toContain('steelMesh.castShadow = false');
     expect(worldSrc).toContain('new THREE.InstancedMesh(thrusterGeo, thrusterMat, thrusterAnchors.length)');
+  });
+
+  it('renders TacticalObjectsRenderer via GLB layers and fallback geometry with quantized turret pivot, 0-visible empty pools, and safe dispose() (STARCREST-156)', () => {
+    const emptyPainted = {
+      crimson_talon: { team: 'crimson_talon' as const, painterId: '', pos: { x: 0, y: 0, z: 0 }, active: false, timer: 0 },
+      azure_spire: { team: 'azure_spire' as const, painterId: '', pos: { x: 0, y: 0, z: 0 }, active: false, timer: 0 },
+    };
+
+    const getInstanced = (scene: THREE.Scene): THREE.InstancedMesh[] => {
+      const list: THREE.InstancedMesh[] = [];
+      scene.traverse((o) => {
+        if (o instanceof THREE.InstancedMesh) list.push(o);
+      });
+      return list;
+    };
+
+    // Build mock GLB models with a shared KTX2-like DataTexture (must NOT be disposed by TacticalObjectsRenderer!)
+    // and a simulated KHR_mesh_quantization T/S on DeployTurretHead to verify post-quantize local pivot preservation!
+    const sharedTex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+    const sharedTexDispose = vi.spyOn(sharedTex, 'dispose');
+
+    const mkTurretGlb = (): THREE.Group => {
+      const root = new THREE.Group();
+      const chassisMat = new THREE.MeshStandardMaterial({ name: 'TacticalChassis', map: sharedTex });
+      const accentMat = new THREE.MeshStandardMaterial({ name: 'TacticalAccent', map: sharedTex });
+
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), chassisMat);
+      base.name = 'DeployTurretBase';
+      base.position.set(0, 0.59, 0);
+      base.scale.set(0.59, 0.59, 0.59);
+
+      // Quantized head mesh in [-1, 1] with T=(0, 0.23, -0.395), S=0.845 -> post-quantize Z in [-1.24, +0.45]
+      const head = new THREE.Mesh(new THREE.BoxGeometry(1, 0.76, 2), accentMat);
+      head.name = 'DeployTurretHead';
+      head.position.set(0, 0.23, -0.395);
+      head.scale.set(0.845, 0.845, 0.845);
+
+      root.add(base, head);
+      return root;
+    };
+
+    const mockModels: Partial<Record<ModelKey, THREE.Group>> = {
+      deployable_turret: mkTurretGlb(),
+      deployable_inv: createFallbackModel('deployable_inv'),
+      deployable_sensor: createFallbackModel('deployable_sensor'),
+      deployable_crate: createFallbackModel('deployable_crate'),
+      tactical_mine: createFallbackModel('tactical_mine'),
+      tactical_beacon: createFallbackModel('tactical_beacon'),
+    };
+
+    const glbScene = new THREE.Scene();
+    const glbRenderer = new TacticalObjectsRenderer(glbScene, undefined, mockModels);
+    const glbMeshes = getInstanced(glbScene);
+    expect(glbMeshes.length).toBeGreaterThanOrEqual(10);
+
+    // 1. Verify post-quantize DeployTurretHead bounds preserved (-Z barrel tip <= -1.15)
+    const headInst = glbMeshes.find((m) => {
+      m.geometry.computeBoundingBox();
+      const bb = m.geometry.boundingBox;
+      return bb != null && bb.min.z <= -1.15 && bb.max.z <= 0.60;
+    });
+    expect(headInst, 'Quantized DeployTurretHead transform must be preserved in instanced geometry').toBeDefined();
+
+    // 2. Empty pools -> 0 visible InstancedMeshes (0 draw calls)
+    glbRenderer.sync([], [], [], [], emptyPainted, 0.016);
+    for (const m of glbMeshes) {
+      expect(m.visible).toBe(false);
+      expect(m.count).toBe(0);
+    }
+
+    // 3. Populated pools -> visible with exact instance counts
+    glbRenderer.sync(
+      [{ id: 1, ownerId: 'p1', team: 'crimson_talon', pos: { x: 1, y: 0, z: 2 }, vel: { x: 0, y: 0, z: 0 }, grounded: true, armed: true, age: 1, maxAge: 180, active: true }],
+      [{ id: 2, ownerId: 'p1', team: 'azure_spire', pos: { x: 3, y: 0, z: 4 }, normal: { x: 0, y: 1, z: 0 }, health: 80, maxHealth: 80, age: 1, maxAge: 240, active: true }],
+      [
+        { id: 't1', numId: 1, kind: 'turret', ownerId: 'p1', team: 'crimson_talon', pos: { x: 5, y: 0, z: 6 }, yaw: 0.5, pitch: 0.1, health: 220, maxHealth: 220, online: true, powered: true, cooldown: 0, usesLeft: 0, targetId: null, active: true },
+        { id: 't2', numId: 2, kind: 'turret', ownerId: 'p1', team: 'azure_spire', pos: { x: 7, y: 0, z: 8 }, yaw: 0, pitch: 0, health: 220, maxHealth: 220, online: false, powered: false, cooldown: 0, usesLeft: 0, targetId: null, active: true },
+        { id: 'inv1', numId: 3, kind: 'inv', ownerId: 'p1', team: 'crimson_talon', pos: { x: 9, y: 0, z: 10 }, yaw: 0, pitch: 0, health: 300, maxHealth: 300, online: true, powered: true, cooldown: 0, usesLeft: 0, targetId: null, active: true },
+        { id: 's1', numId: 4, kind: 'sensor', ownerId: 'p1', team: 'azure_spire', pos: { x: 11, y: 0, z: 12 }, yaw: 0, pitch: 0, health: 160, maxHealth: 160, online: true, powered: true, cooldown: 0, usesLeft: 0, targetId: null, active: true },
+        { id: 'c1', numId: 5, kind: 'ammo_crate', ownerId: 'p1', team: 'crimson_talon', pos: { x: 13, y: 0, z: 14 }, yaw: 0, pitch: 0, health: 100, maxHealth: 100, online: true, powered: true, cooldown: 0, usesLeft: 4, targetId: null, active: true },
+      ],
+      [{ id: 9, pos: { x: 15, y: 0.5, z: 16 }, weapon: 'discus', ammoAmount: 6, grenades: 1, mines: 1, repairKit: true, age: 1, maxAge: 30, active: true }],
+      {
+        crimson_talon: { team: 'crimson_talon', painterId: 'p1', pos: { x: 20, y: 0, z: 20 }, active: true, timer: 4 },
+        azure_spire: emptyPainted.azure_spire,
+      },
+      0.016
+    );
+    expect(glbMeshes.every((m) => m.visible && m.count > 0)).toBe(true);
+    expect(headInst!.count).toBe(2);
+
+    // 4. Clearing pools hides everything again
+    glbRenderer.sync([], [], [], [], emptyPainted, 0.016);
+    for (const m of glbMeshes) {
+      expect(m.visible).toBe(false);
+      expect(m.count).toBe(0);
+    }
+
+    // 5. dispose() detaches group and NEVER disposes shared textures owned by GameAssets
+    glbRenderer.dispose();
+    expect(glbRenderer.group.parent).toBeNull();
+    expect(sharedTexDispose).not.toHaveBeenCalled();
+
+    // 6. Fallback procedural path (no models passed) works cleanly with 0-visible empty pools & safe dispose()
+    const fbScene = new THREE.Scene();
+    const fbRenderer = new TacticalObjectsRenderer(fbScene);
+    const fbMeshes = getInstanced(fbScene);
+    expect(fbMeshes.length).toBeGreaterThanOrEqual(8);
+    fbRenderer.sync([], [], [], [], emptyPainted, 0.016);
+    for (const m of fbMeshes) {
+      expect(m.visible).toBe(false);
+      expect(m.count).toBe(0);
+    }
+    fbRenderer.sync(
+      [],
+      [],
+      [{ id: 't1', numId: 1, kind: 'turret', ownerId: 'p1', team: 'crimson_talon', pos: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, health: 220, maxHealth: 220, online: true, powered: true, cooldown: 0, usesLeft: 0, targetId: null, active: true }],
+      [],
+      emptyPainted,
+      0.016
+    );
+    expect(fbMeshes.filter((m) => m.visible).length).toBe(2);
+    fbRenderer.dispose();
+    expect(fbRenderer.group.parent).toBeNull();
   });
 });

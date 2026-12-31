@@ -1,0 +1,71 @@
+{
+  "version": "19.4",
+  "category": "gauntlets-deployables",
+  "milestone": "v19.4 gauntlets-deployables",
+  "meshyOptions": {
+    "aiModel": "latest",
+    "textureModel": "meshy-7",
+    "shouldTexture": true,
+    "enablePbr": true,
+    "removeLighting": true,
+    "shouldRemesh": true,
+    "topology": "triangle",
+    "textureResolution": "2k",
+    "targetFormats": [
+      "glb"
+    ]
+  },
+  "sharedSuffix": ", neutral pale brushed-titanium matte ceramic armor plates with dark charcoal carbon-fiber mechanical joints, crisp beveled hard-surface panel seams, no red blue or green paint, no text, no logos, watertight solid game asset",
+  "assets": [
+    {
+      "key": "gauntlet_right",
+      "assetKey": "gauntlet_right",
+      "category": "viewmodel",
+      "name": "Right Exo-Trooper Trigger Gauntlet",
+      "meshyOptions": {
+        "targetPolycount": 7000
+      },
+      "prompt": "Single right sci-fi exo-trooper armored gauntlet and forearm bracer isolated in mid-air, natural curved pistol-grip trigger pose with five articulated dark carbon-weave tactical glove fingers curled around an empty trigger grip space, chamfered titanium knuckle guard, reinforced armored backhand shell, ribbed wrist servo collar, and angular aerospace forearm bracer with raised outer armor vane, right arm only, no weapon held, no torso"
+    },
+    {
+      "key": "gauntlet_left",
+      "assetKey": "gauntlet_left",
+      "category": "viewmodel",
+      "name": "Left Exo-Trooper Foregrip Gauntlet",
+      "meshyOptions": {
+        "targetPolycount": 7000
+      },
+      "prompt": "Single left sci-fi exo-trooper armored gauntlet and forearm bracer isolated in mid-air, open cupped under-barrel foregrip support pose with five articulated dark carbon-weave fingers curved gently upward to cradle a rifle foregrip, reinforced outer backhand gauntlet shield plate, ribbed wrist flex collar, and angular aerospace forearm bracer with prominent recessed wrist telemetry display bezel on upper inner cuff, left arm only, no weapon held, no torso"
+    },
+    {
+      "key": "deployable_turret",
+      "assetKey": "deployable_turret",
+      "category": "deployable",
+      "name": "Field Deployable Sentry Turret",
+      "meshyOptions": {
+        "targetPolycount": 5500
+      },
+      "prompt": "Compact field-deployable Tribes sci-fi sentry turret standing upright on flat ground, heavy braced three-leg hydraulic armored tripod pedestal with wide foot pads topped by a distinct cylindrical rotating gimbal neck cleanly separating the tripod from an angular twin-barrel plasma accelerator turret head with twin parallel forward-pointing barrels, top optical targeting sensor housing, and beveled armored cheek plates, strict left-to-right bilateral symmetry"
+    },
+    {
+      "key": "deployable_sensor",
+      "assetKey": "deployable_sensor",
+      "category": "deployable",
+      "name": "Field Deployable Pulse Radar Sensor",
+      "meshyOptions": {
+        "targetPolycount": 4500
+      },
+      "prompt": "Field-deployable Tribes sci-fi pulse radar sensor pylon standing upright on flat ground, compact braced three-foot armored triangular ground base, fluted telescoping vertical sensor mast column with stabilizer struts, crowned by an angled ribbed parabolic hexagonal tactical radar reflector dish with central transceiver feed horn and rear armored electronics shroud, strict bilateral symmetry balanced over vertical center axis"
+    },
+    {
+      "key": "deployable_crate",
+      "assetKey": "deployable_crate",
+      "category": "deployable",
+      "name": "Tactical Armored Ammo Supply Crate",
+      "meshyOptions": {
+        "targetPolycount": 3500
+      },
+      "prompt": "Sci-fi military armored tactical ammo and field-repair supply crate sitting flat on ground, chamfered heavy-duty rectangular composite case with reinforced beveled corner bumpers, raised stepped armor lid, dual vertical metallic locking clasp straps, recessed twin top carry handles, and recessed front and side illuminated status indicator bar bezels, strict left-to-right and front-to-back symmetry, flat flush bottom"
+    }
+  ]
+}

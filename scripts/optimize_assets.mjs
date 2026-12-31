@@ -419,21 +419,24 @@ async function main() {
     const src = path.join(IN_DIR, file);
     const dst = path.join(OUT_DIR, file);
     // trooper*_lod1 shares its matching LOD0 runtime material textures in assets.ts
-    const stripAll = file.startsWith('trooper') && file.endsWith('_lod1.glb');
+    // tactical_mine / tactical_beacon bind shared mechSteel + untextured TacticalAccent
+    const isTacticalSmall = file === 'tactical_mine.glb' || file === 'tactical_beacon.glb';
+    const stripAll = (file.startsWith('trooper') && file.endsWith('_lod1.glb')) || isTacticalSmall;
     const isVehicle = file.startsWith('vehicle_') && file !== 'vehicle_pad.glb';
-    const isWeapon = file.startsWith('weapon_') || file === 'viewmodel_arms.glb';
+    const isViewmodelArms = file === 'viewmodel_arms.glb';
+    const isTacticalDeployable = ['deployable_turret.glb', 'deployable_inv.glb', 'deployable_sensor.glb', 'deployable_crate.glb'].includes(file);
     const isHeroBaseProp = ['base_generator.glb', 'base_turret.glb', 'inventory_terminal.glb', 'repair_pad.glb', 'flag_pole.glb'].includes(file);
     const isBaseHeroArch = ['base_bunker.glb', 'base_tower.glb', 'vehicle_pad.glb', 'outpost_switch.glb'].includes(file);
     const isMeshyTrooper = file.startsWith('trooper_') && !stripAll;
     const isMeshyWeapon = file.startsWith('weapon_');
     const res = await optimizeGlb(io, src, dst, {
-      simplifyRatio: isVehicle ? 0.72 : (file === 'base_generator.glb' ? 0.56 : (isHeroBaseProp ? 0.68 : (isMeshyWeapon ? 0.78 : null))),
-      maxTexSize: (isHeroBaseProp || isBaseHeroArch) ? 512 : 1024,
-      maxNormalSize: 512,
-      maxOrmSize: (isMeshyWeapon || isHeroBaseProp || isBaseHeroArch) ? 256 : 512,
-      normalRdo: file === 'base_generator.glb' ? 18.0 : ((isHeroBaseProp || isBaseHeroArch) ? 13.5 : (isMeshyWeapon ? 14.5 : ((isVehicle || isMeshyTrooper) ? 11.5 : (isWeapon ? 8.2 : 6.5)))),
-      ormRdo: (isHeroBaseProp || isBaseHeroArch || isMeshyWeapon || isVehicle || isMeshyTrooper) ? 9.0 : (isWeapon ? 10.0 : 8.5),
-      qlevel: isMeshyTrooper ? 215 : (isBaseHeroArch ? 155 : (isHeroBaseProp ? 145 : (isMeshyWeapon ? 120 : (isVehicle ? 145 : (isWeapon ? 140 : 195))))),
+      simplifyRatio: isTacticalSmall ? null : (file === 'deployable_inv.glb' ? 0.56 : (isViewmodelArms ? 0.62 : (isTacticalDeployable || isVehicle ? 0.72 : (file === 'base_generator.glb' ? 0.56 : (isHeroBaseProp ? 0.68 : (isMeshyWeapon ? 0.78 : null)))))),
+      maxTexSize: (isTacticalDeployable || isHeroBaseProp || isBaseHeroArch) ? 512 : 1024,
+      maxNormalSize: isTacticalDeployable ? 256 : 512,
+      maxOrmSize: (isTacticalDeployable || isMeshyWeapon || isViewmodelArms || isHeroBaseProp || isBaseHeroArch) ? 256 : 512,
+      normalRdo: file === 'base_generator.glb' ? 18.0 : (isViewmodelArms ? 16.5 : (file === 'deployable_crate.glb' ? 15.0 : ((isTacticalDeployable || isHeroBaseProp || isBaseHeroArch) ? 13.5 : (isMeshyWeapon ? 14.5 : ((isVehicle || isMeshyTrooper) ? 11.5 : 6.5))))),
+      ormRdo: isViewmodelArms ? 11.0 : ((isTacticalDeployable || isHeroBaseProp || isBaseHeroArch || isMeshyWeapon || isVehicle || isMeshyTrooper) ? 9.0 : 8.5),
+      qlevel: isMeshyTrooper ? 215 : (isBaseHeroArch ? 155 : (isHeroBaseProp ? 145 : (isViewmodelArms ? 118 : (file === 'deployable_crate.glb' ? 125 : (isTacticalDeployable ? 140 : (isMeshyWeapon ? 120 : (isVehicle ? 145 : 195))))))),
       stripAllTextures: stripAll,
     });
     console.log(
