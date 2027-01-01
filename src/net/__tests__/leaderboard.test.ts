@@ -20,6 +20,7 @@ import {
   validateCareerStatsSubmission,
   validateTimeTrialSubmission,
 } from '../leaderboard';
+import { MatchCareerSubmissionGuard } from '../leaderboardClient';
 
 const VALID_PLAYER_A = 'player_alpha_1234567890';
 const VALID_TOKEN_A = 'tok_alpha_secret_0123456789abcdef0123456789';
@@ -162,9 +163,41 @@ function createMockD1Database(): D1DatabaseLike {
       return { rows: [copy] };
     }
 
+    if (q.startsWith('INSERT INTO player_profiles (player_id, secret_hash, callsign, top_speed_ms, last_stats_at, last_tt_at, created_at, updated_at) VALUES (?, ?, ?, 0, 0, 0, ?, ?) ON CONFLICT(player_id) DO NOTHING')) {
+      const [player_id, secret_hash, callsign, created_at, updated_at] = params;
+      const key = String(player_id);
+      if (!profiles.has(key)) {
+        profiles.set(key, {
+          player_id,
+          secret_hash,
+          callsign,
+          matches_played: 0,
+          wins: 0,
+          kills: 0,
+          deaths: 0,
+          caps: 0,
+          flag_returns: 0,
+          blue_plates: 0,
+          midair_hits: 0,
+          gen_kills: 0,
+          top_speed_ms: 0,
+          total_score: 0,
+          last_stats_at: 0,
+          last_tt_at: 0,
+          created_at,
+          updated_at,
+        });
+      }
+      return { rows: [] };
+    }
+
     if (q.startsWith('INSERT INTO player_profiles (player_id, secret_hash, callsign, top_speed_ms, last_tt_at, created_at, updated_at)')) {
       const [player_id, secret_hash, callsign, top_speed_ms, last_tt_at, created_at, updated_at] = params;
-      profiles.set(String(player_id), {
+      const key = String(player_id);
+      if (profiles.has(key)) {
+        throw new Error('UNIQUE constraint failed: player_profiles.player_id');
+      }
+      profiles.set(key, {
         player_id,
         secret_hash,
         callsign,
@@ -187,12 +220,12 @@ function createMockD1Database(): D1DatabaseLike {
       return { rows: [] };
     }
 
-    if (q.startsWith('UPDATE player_profiles SET callsign = ?, top_speed_ms = ?, last_tt_at = ?, updated_at = ? WHERE player_id = ?')) {
-      const [callsign, top_speed_ms, last_tt_at, updated_at, player_id] = params;
+    if (q.startsWith('UPDATE player_profiles SET callsign = ?, top_speed_ms = MAX(top_speed_ms, ?), last_tt_at = ?, updated_at = ? WHERE player_id = ?')) {
+      const [callsign, peak_speed_ms, last_tt_at, updated_at, player_id] = params;
       const p = profiles.get(String(player_id));
       if (p) {
         p.callsign = callsign;
-        p.top_speed_ms = top_speed_ms;
+        p.top_speed_ms = Math.max(Number(p.top_speed_ms), Number(peak_speed_ms));
         p.last_tt_at = last_tt_at;
         p.updated_at = updated_at;
       }
@@ -303,7 +336,7 @@ function createMockD1Database(): D1DatabaseLike {
         p.blue_plates = Number(p.blue_plates) + Number(bluePlates);
         p.midair_hits = Number(p.midair_hits) + Number(midairHits);
         p.gen_kills = Number(p.gen_kills) + Number(genKills);
-        p.top_speed_ms = Number(nextTopSpeed);
+        p.top_speed_ms = Math.max(Number(p.top_speed_ms), Number(nextTopSpeed));
         p.total_score = Number(p.total_score) + Number(score);
         p.last_stats_at = Number(lastStatsAt);
         p.updated_at = Number(updatedAt);
@@ -313,7 +346,11 @@ function createMockD1Database(): D1DatabaseLike {
 
     if (q.startsWith('INSERT INTO player_profiles (player_id, secret_hash, callsign, matches_played')) {
       const [player_id, secret_hash, callsign, wins, kills, deaths, caps, flag_returns, blue_plates, midair_hits, gen_kills, top_speed_ms, total_score, last_stats_at, created_at, updated_at] = params;
-      profiles.set(String(player_id), {
+      const key = String(player_id);
+      if (profiles.has(key)) {
+        throw new Error('UNIQUE constraint failed: player_profiles.player_id');
+      }
+      profiles.set(key, {
         player_id,
         secret_hash,
         callsign,
@@ -352,14 +389,17 @@ function createMockD1Database(): D1DatabaseLike {
       return makeStmt(sql, values);
     },
     async first<T = unknown>(): Promise<T | null> {
+      await Promise.resolve();
       const res = execQuery(sql, bound);
       return (res.rows[0] as T | undefined) ?? null;
     },
     async all<T = unknown>(): Promise<{ results?: T[] }> {
+      await Promise.resolve();
       const res = execQuery(sql, bound);
       return { results: res.rows as T[] };
     },
     async run(): Promise<unknown> {
+      await Promise.resolve();
       execQuery(sql, bound);
       return { success: true };
     },
@@ -915,6 +955,205 @@ describe('Cloudflare Worker Edge D1 Leaderboard Handler (STARCREST-168)', () => 
     };
     expect(meJson.profile?.bluePlates).toBe(3);
     expect(meJson.timeTrials.mistfall_valley.rank).toBe(1);
+  });
+
+  it('handles concurrent first-time Time-Trial + Career Stats submissions without PRIMARY KEY races or orphaned submitted_matches', async () => {
+    const db = createMockD1Database();
+    const env = { STARCREST_DB: db };
+    const now = 2_000_000;
+    const freshPlayerId = 'player_fresh_race_9876543210';
+    const freshToken = 'tok_fresh_race_secret_0123456789abcdef0123456789';
+
+    const ttReq = new Request('https://starcrest.wrnu.dev/api/leaderboards/time-trial', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://starcrest.wrnu.dev',
+        'CF-Connecting-IP': '198.51.100.42',
+      },
+      body: JSON.stringify(
+        makeTimeTrialBody({
+          playerId: freshPlayerId,
+          playerToken: freshToken,
+          callsign: 'FirstFlight',
+          mapId: 'skybridge_canyon',
+          scale: 0.92,
+          peakSpeedMs: 88.4,
+        })
+      ),
+    });
+
+    const statsReq = new Request('https://starcrest.wrnu.dev/api/leaderboards/stats', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://starcrest.wrnu.dev',
+        'CF-Connecting-IP': '198.51.100.42',
+      },
+      body: JSON.stringify({
+        playerId: freshPlayerId,
+        playerToken: freshToken,
+        matchId: 'match-first-tt-race-0001',
+        callsign: 'FirstFlight',
+        mapId: 'skybridge_canyon',
+        mode: 'time_trial',
+        source: 'solo',
+        durationSec: 42,
+        won: true,
+        kills: 0,
+        deaths: 0,
+        caps: 0,
+        flagReturns: 0,
+        bluePlates: 0,
+        midairHits: 0,
+        genKills: 0,
+        topSpeedMs: 74.1,
+        score: 250,
+      }),
+    });
+
+    const [ttRes, statsRes] = await Promise.all([
+      handleLeaderboardRequest(ttReq, env, now),
+      handleLeaderboardRequest(statsReq, env, now),
+    ]);
+    expect(ttRes.status).toBe(200);
+    expect(statsRes.status).toBe(200);
+
+    const ttJson = (await ttRes.json()) as { ok: boolean; isNewWorldRecord: boolean; rank: number };
+    const statsJson = (await statsRes.json()) as {
+      ok: boolean;
+      duplicate?: boolean;
+      profile: { matchesPlayed: number; topSpeedMs: number };
+    };
+    expect(ttJson.ok).toBe(true);
+    expect(ttJson.isNewWorldRecord).toBe(true);
+    expect(ttJson.rank).toBe(1);
+    expect(statsJson.ok).toBe(true);
+    expect(statsJson.duplicate).toBeFalsy();
+    expect(statsJson.profile.matchesPlayed).toBe(1);
+
+    // Final profile preserves MAX(top_speed_ms) across both concurrent writes and the WR ghost exists
+    const meRes = await handleLeaderboardRequest(
+      new Request(`https://starcrest.wrnu.dev/api/leaderboards/me?playerId=${freshPlayerId}`),
+      env,
+      now + 100
+    );
+    expect(meRes.status).toBe(200);
+    const meJson = (await meRes.json()) as {
+      profile: { matchesPlayed: number; topSpeedMs: number } | null;
+      timeTrials: Record<string, { rank: number }>;
+    };
+    expect(meJson.profile?.matchesPlayed).toBe(1);
+    expect(meJson.profile?.topSpeedMs).toBeCloseTo(88.4, 2);
+    expect(meJson.timeTrials.skybridge_canyon?.rank).toBe(1);
+
+    // Token hijack attempt against the newly ensured profile still fails cleanly with 403 before touching submitted_matches
+    const spoofRes = await handleLeaderboardRequest(
+      new Request('https://starcrest.wrnu.dev/api/leaderboards/stats', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://starcrest.wrnu.dev',
+          'CF-Connecting-IP': '198.51.100.43',
+        },
+        body: JSON.stringify({
+          playerId: freshPlayerId,
+          playerToken: VALID_TOKEN_B,
+          matchId: 'match-spoof-attempt-0002',
+          callsign: 'Spoofer',
+          mapId: 'skybridge_canyon',
+          mode: 'ctf',
+          source: 'solo',
+          durationSec: 60,
+          won: true,
+          kills: 5,
+          deaths: 1,
+          caps: 1,
+          flagReturns: 0,
+          bluePlates: 2,
+          midairHits: 2,
+          genKills: 0,
+          topSpeedMs: 50,
+          score: 300,
+        }),
+      }),
+      env,
+      now + 20_000
+    );
+    expect(spoofRes.status).toBe(403);
+  });
+});
+
+describe('MatchCareerSubmissionGuard MP Deduplication (STARCREST-168)', () => {
+  it('defers provisional MP onMatchEnd until authoritative server MatchSummaryPayload arrives and records exactly once', () => {
+    const guard = new MatchCareerSubmissionGuard<{ bluePlates: number; source: string }>('mp-match-1');
+
+    // 1. Provisional snap.matchEnded fires before server MatchSummaryPayload arrives -> defer
+    const first = guard.onMatchEnd(
+      { bluePlates: 0, source: 'provisional' },
+      { isMp: true, authoritative: false }
+    );
+    expect(first).toEqual({ action: 'defer', matchId: 'mp-match-1' });
+    expect(guard.isRecordedForCurrentMatch()).toBe(false);
+
+    // 2. Authoritative server MatchSummaryPayload arrives -> record once with authoritative values
+    const second = guard.onMatchEnd(
+      { bluePlates: 4, source: 'authoritative' },
+      { isMp: true, authoritative: true }
+    );
+    expect(second).toEqual({
+      action: 'record',
+      matchId: 'mp-match-1',
+      payload: { bluePlates: 4, source: 'authoritative' },
+    });
+    expect(guard.isRecordedForCurrentMatch()).toBe(true);
+
+    // 3. Any duplicate callback or fallback flush for the same match is ignored
+    expect(
+      guard.onMatchEnd({ bluePlates: 4, source: 'duplicate' }, { isMp: true, authoritative: true })
+    ).toEqual({ action: 'ignore' });
+    expect(guard.flushPendingFallback('mp-match-1')).toBeNull();
+
+    // 4. Match resume / rematch resets guard with a new matchId
+    guard.reset('mp-match-2');
+    expect(guard.isRecordedForCurrentMatch()).toBe(false);
+    const nextMatch = guard.onMatchEnd(
+      { bluePlates: 2, source: 'authoritative' },
+      { isMp: true, authoritative: true }
+    );
+    expect(nextMatch).toEqual({
+      action: 'record',
+      matchId: 'mp-match-2',
+      payload: { bluePlates: 2, source: 'authoritative' },
+    });
+  });
+
+  it('flushes deferred provisional MP summary once on disconnect/timeout if server summary never arrives', () => {
+    const guard = new MatchCareerSubmissionGuard<{ kills: number }>('mp-match-dc');
+    expect(guard.onMatchEnd({ kills: 7 }, { isMp: true, authoritative: false })).toEqual({
+      action: 'defer',
+      matchId: 'mp-match-dc',
+    });
+
+    const flushed = guard.flushPendingFallback('mp-match-dc');
+    expect(flushed).toEqual({ matchId: 'mp-match-dc', payload: { kills: 7 } });
+    // Second flush or late authoritative packet for same match is ignored
+    expect(guard.flushPendingFallback('mp-match-dc')).toBeNull();
+    expect(guard.onMatchEnd({ kills: 7 }, { isMp: true, authoritative: true })).toEqual({
+      action: 'ignore',
+    });
+  });
+
+  it('records solo matches immediately and prevents duplicate local career increments', () => {
+    const guard = new MatchCareerSubmissionGuard<{ caps: number }>('solo-match-1');
+    expect(guard.onMatchEnd({ caps: 3 }, { isMp: false, authoritative: true })).toEqual({
+      action: 'record',
+      matchId: 'solo-match-1',
+      payload: { caps: 3 },
+    });
+    expect(guard.onMatchEnd({ caps: 3 }, { isMp: false, authoritative: true })).toEqual({
+      action: 'ignore',
+    });
   });
 });
 

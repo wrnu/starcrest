@@ -268,6 +268,39 @@ async function computeTimeTrialRank(
   return Number(ahead?.cnt ?? 0) + 1;
 }
 
+async function ensurePlayerProfile(
+  db: D1DatabaseLike,
+  playerId: string,
+  secretHash: string,
+  callsign: string,
+  nowMs: number
+): Promise<
+  | { ok: true; profile: ProfileRow }
+  | { ok: false; status: number; error: string }
+> {
+  await db
+    .prepare(
+      'INSERT INTO player_profiles (player_id, secret_hash, callsign, top_speed_ms, last_stats_at, last_tt_at, created_at, updated_at) VALUES (?, ?, ?, 0, 0, 0, ?, ?) ON CONFLICT(player_id) DO NOTHING'
+    )
+    .bind(playerId, secretHash, callsign, nowMs, nowMs)
+    .run();
+
+  const profile = await db
+    .prepare(
+      'SELECT player_id, secret_hash, callsign, matches_played, wins, kills, deaths, caps, flag_returns, blue_plates, midair_hits, gen_kills, top_speed_ms, total_score, last_stats_at, last_tt_at, created_at, updated_at FROM player_profiles WHERE player_id = ?'
+    )
+    .bind(playerId)
+    .first<ProfileRow>();
+
+  if (!profile) {
+    return { ok: false, status: 500, error: 'Failed to load player profile.' };
+  }
+  if (!profile.secret_hash || !constantTimeHexEqual(profile.secret_hash, secretHash)) {
+    return { ok: false, status: 403, error: 'Player profile token mismatch.' };
+  }
+  return { ok: true, profile };
+}
+
 async function computeCareerRankByBluePlates(
   db: D1DatabaseLike,
   row: ProfileRow
@@ -439,45 +472,28 @@ export async function handleLeaderboardRequest(
       const v = validated.value;
       const secretHash = await hashPlayerTokenHex(v.playerToken);
 
-      const existingProfile = await db
-        .prepare(
-          'SELECT player_id, secret_hash, callsign, top_speed_ms, last_tt_at FROM player_profiles WHERE player_id = ?'
-        )
-        .bind(v.playerId)
-        .first<ProfileRow>();
+      const ensured = await ensurePlayerProfile(db, v.playerId, secretHash, v.callsign, nowMs);
+      if (!ensured.ok) {
+        return jsonResponse(ensured.status, { error: ensured.error });
+      }
+      const existingProfile = ensured.profile;
+      if (
+        Number(existingProfile.last_tt_at) > 0 &&
+        nowMs - Number(existingProfile.last_tt_at) < LEADERBOARD_LIMITS.timeTrialCooldownMs
+      ) {
+        return jsonResponse(429, { error: 'Please wait before submitting another run.' });
+      }
 
-      if (existingProfile) {
-        if (
-          !existingProfile.secret_hash ||
-          !constantTimeHexEqual(existingProfile.secret_hash, secretHash)
-        ) {
-          return jsonResponse(403, { error: 'Player profile token mismatch.' });
-        }
-        if (
-          Number(existingProfile.last_tt_at) > 0 &&
-          nowMs - Number(existingProfile.last_tt_at) < LEADERBOARD_LIMITS.timeTrialCooldownMs
-        ) {
-          return jsonResponse(429, { error: 'Please wait before submitting another run.' });
-        }
-        const newTopSpeed = Math.max(Number(existingProfile.top_speed_ms), v.peakSpeedMs);
+      await db
+        .prepare(
+          'UPDATE player_profiles SET callsign = ?, top_speed_ms = MAX(top_speed_ms, ?), last_tt_at = ?, updated_at = ? WHERE player_id = ?'
+        )
+        .bind(v.callsign, v.peakSpeedMs, nowMs, nowMs, v.playerId)
+        .run();
+      if (existingProfile.callsign !== v.callsign) {
         await db
-          .prepare(
-            'UPDATE player_profiles SET callsign = ?, top_speed_ms = ?, last_tt_at = ?, updated_at = ? WHERE player_id = ?'
-          )
-          .bind(v.callsign, newTopSpeed, nowMs, nowMs, v.playerId)
-          .run();
-        if (existingProfile.callsign !== v.callsign) {
-          await db
-            .prepare('UPDATE time_trial_runs SET callsign = ? WHERE player_id = ?')
-            .bind(v.callsign, v.playerId)
-            .run();
-        }
-      } else {
-        await db
-          .prepare(
-            'INSERT INTO player_profiles (player_id, secret_hash, callsign, top_speed_ms, last_tt_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(v.playerId, secretHash, v.callsign, v.peakSpeedMs, nowMs, nowMs, nowMs)
+          .prepare('UPDATE time_trial_runs SET callsign = ? WHERE player_id = ?')
+          .bind(v.callsign, v.playerId)
           .run();
       }
 
@@ -597,28 +613,18 @@ export async function handleLeaderboardRequest(
       const v = validated.value;
       const secretHash = await hashPlayerTokenHex(v.playerToken);
 
-      const existingProfile = await db
-        .prepare(
-          'SELECT player_id, secret_hash, callsign, matches_played, wins, kills, deaths, caps, flag_returns, blue_plates, midair_hits, gen_kills, top_speed_ms, total_score, last_stats_at, last_tt_at, created_at, updated_at FROM player_profiles WHERE player_id = ?'
-        )
-        .bind(v.playerId)
-        .first<ProfileRow>();
-
-      if (existingProfile) {
-        if (
-          !existingProfile.secret_hash ||
-          !constantTimeHexEqual(existingProfile.secret_hash, secretHash)
-        ) {
-          return jsonResponse(403, { error: 'Player profile token mismatch.' });
-        }
+      const ensured = await ensurePlayerProfile(db, v.playerId, secretHash, v.callsign, nowMs);
+      if (!ensured.ok) {
+        return jsonResponse(ensured.status, { error: ensured.error });
       }
+      const existingProfile = ensured.profile;
 
       const existingMatch = await db
         .prepare('SELECT match_id FROM submitted_matches WHERE match_id = ?')
         .bind(v.matchId)
         .first<{ match_id: string }>();
 
-      if (existingMatch && existingProfile) {
+      if (existingMatch) {
         const rank = await computeCareerRankByBluePlates(db, existingProfile);
         return jsonResponse(200, {
           ok: true,
@@ -629,7 +635,6 @@ export async function handleLeaderboardRequest(
       }
 
       if (
-        existingProfile &&
         Number(existingProfile.last_stats_at) > 0 &&
         nowMs - Number(existingProfile.last_stats_at) < LEADERBOARD_LIMITS.statsCooldownMs
       ) {
@@ -643,71 +648,41 @@ export async function handleLeaderboardRequest(
           .run();
       } catch {
         // Concurrent duplicate submission race
-        if (existingProfile) {
-          const rank = await computeCareerRankByBluePlates(db, existingProfile);
-          return jsonResponse(200, {
-            ok: true,
-            backend: 'd1',
-            duplicate: true,
-            profile: toCareerEntry(existingProfile, rank),
-          });
-        }
-        return jsonResponse(409, { error: 'Duplicate matchId.' });
+        const rank = await computeCareerRankByBluePlates(db, existingProfile);
+        return jsonResponse(200, {
+          ok: true,
+          backend: 'd1',
+          duplicate: true,
+          profile: toCareerEntry(existingProfile, rank),
+        });
       }
 
       const winInc = v.won ? 1 : 0;
-      if (existingProfile) {
-        const nextTopSpeed = Math.max(Number(existingProfile.top_speed_ms), v.topSpeedMs);
+      await db
+        .prepare(
+          'UPDATE player_profiles SET callsign = ?, matches_played = matches_played + 1, wins = wins + ?, kills = kills + ?, deaths = deaths + ?, caps = caps + ?, flag_returns = flag_returns + ?, blue_plates = blue_plates + ?, midair_hits = midair_hits + ?, gen_kills = gen_kills + ?, top_speed_ms = MAX(top_speed_ms, ?), total_score = total_score + ?, last_stats_at = ?, updated_at = ? WHERE player_id = ?'
+        )
+        .bind(
+          v.callsign,
+          winInc,
+          v.kills,
+          v.deaths,
+          v.caps,
+          v.flagReturns,
+          v.bluePlates,
+          v.midairHits,
+          v.genKills,
+          v.topSpeedMs,
+          v.score,
+          nowMs,
+          nowMs,
+          v.playerId
+        )
+        .run();
+      if (existingProfile.callsign !== v.callsign) {
         await db
-          .prepare(
-            'UPDATE player_profiles SET callsign = ?, matches_played = matches_played + 1, wins = wins + ?, kills = kills + ?, deaths = deaths + ?, caps = caps + ?, flag_returns = flag_returns + ?, blue_plates = blue_plates + ?, midair_hits = midair_hits + ?, gen_kills = gen_kills + ?, top_speed_ms = ?, total_score = total_score + ?, last_stats_at = ?, updated_at = ? WHERE player_id = ?'
-          )
-          .bind(
-            v.callsign,
-            winInc,
-            v.kills,
-            v.deaths,
-            v.caps,
-            v.flagReturns,
-            v.bluePlates,
-            v.midairHits,
-            v.genKills,
-            nextTopSpeed,
-            v.score,
-            nowMs,
-            nowMs,
-            v.playerId
-          )
-          .run();
-        if (existingProfile.callsign !== v.callsign) {
-          await db
-            .prepare('UPDATE time_trial_runs SET callsign = ? WHERE player_id = ?')
-            .bind(v.callsign, v.playerId)
-            .run();
-        }
-      } else {
-        await db
-          .prepare(
-            'INSERT INTO player_profiles (player_id, secret_hash, callsign, matches_played, wins, kills, deaths, caps, flag_returns, blue_plates, midair_hits, gen_kills, top_speed_ms, total_score, last_stats_at, last_tt_at, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-          )
-          .bind(
-            v.playerId,
-            secretHash,
-            v.callsign,
-            winInc,
-            v.kills,
-            v.deaths,
-            v.caps,
-            v.flagReturns,
-            v.bluePlates,
-            v.midairHits,
-            v.genKills,
-            v.topSpeedMs,
-            v.score,
-            nowMs,
-            nowMs,
-            nowMs
-          )
+          .prepare('UPDATE time_trial_runs SET callsign = ? WHERE player_id = ?')
+          .bind(v.callsign, v.playerId)
           .run();
       }
 

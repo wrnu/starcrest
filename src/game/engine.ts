@@ -196,7 +196,7 @@ import {
 
 export interface EngineCallbacks {
   onPauseChange: (paused: boolean) => void;
-  onMatchEnd: (winner: string, summary: string, rematchCountdownSec?: number, payload?: MatchSummaryPayload) => void;
+  onMatchEnd: (winner: string, summary: string, rematchCountdownSec?: number, payload?: MatchSummaryPayload, authoritative?: boolean) => void;
   onMatchCountdown?: (rematchCountdownSec: number, summaryText: string) => void;
   onMatchResume?: () => void;
   onMapVoteState?: (vote: MapVoteState | null) => void;
@@ -1768,7 +1768,8 @@ export class GameEngine {
             title,
             subtitle,
             this.lastMpRematchSec >= 0 ? this.lastMpRematchSec : undefined,
-            summary
+            summary,
+            true
           );
         }
       },
@@ -2164,19 +2165,21 @@ export class GameEngine {
         this.sound.playMatchSting(snap.winner === this.player.team ? 'victory' : 'defeat');
         this.exitPointerLockSafe();
         this.flushTelemetry(false);
+        const isAuthoritative = Boolean(this.lastMatchSummary);
         const payload = this.getMatchSummary();
         const title = this.formatMatchEndTitle(payload, snap.winner ?? 'draw');
         const summary = `${payload.modeName} on ${payload.mapName} — Rematch in ${countdownSec}s`;
-        this.callbacks.onMatchEnd(title, summary, countdownSec, payload);
+        this.callbacks.onMatchEnd(title, summary, countdownSec, payload, isAuthoritative);
       } else if (countdownSec !== this.lastMpRematchSec) {
         this.lastMpRematchSec = countdownSec;
+        const isAuthoritative = Boolean(this.lastMatchSummary);
         const payload = this.getMatchSummary();
         const summary = `${payload.modeName} on ${payload.mapName} — Rematch in ${countdownSec}s`;
         if (this.callbacks.onMatchCountdown) {
           this.callbacks.onMatchCountdown(countdownSec, summary);
         } else {
           const title = this.formatMatchEndTitle(payload, snap.winner ?? 'draw');
-          this.callbacks.onMatchEnd(title, summary, countdownSec, payload);
+          this.callbacks.onMatchEnd(title, summary, countdownSec, payload, isAuthoritative);
         }
       }
     } else if (this.mpMatchEndNotified) {

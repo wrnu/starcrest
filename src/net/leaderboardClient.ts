@@ -343,3 +343,66 @@ export async function fetchMyLeaderboardProfile(): Promise<
   }
   return res;
 }
+
+export type CareerEndDecision<T> =
+  | { action: 'record'; matchId: string; payload: T }
+  | { action: 'defer'; matchId: string }
+  | { action: 'ignore' };
+
+/**
+ * Per-match deduplication & authoritative-summary guard for career stats recording.
+ * In multiplayer, GameEngine fires onMatchEnd once on snap.matchEnded (provisional local summary)
+ * and again milliseconds later when the server-authoritative MatchSummaryPayload arrives.
+ * This guard guarantees recordLocalCareerMatchDelta() and submitCareerStats() run at most once
+ * per match, preferring the authoritative server summary while retaining a clean disconnect fallback.
+ */
+export class MatchCareerSubmissionGuard<T> {
+  private matchId: string;
+  private recordedMatchId: string | null = null;
+  private pendingFallback: { matchId: string; payload: T } | null = null;
+
+  constructor(initialMatchId: string = generateMatchId()) {
+    this.matchId = initialMatchId;
+  }
+
+  getCurrentMatchId(): string {
+    return this.matchId;
+  }
+
+  isRecordedForCurrentMatch(): boolean {
+    return this.recordedMatchId === this.matchId;
+  }
+
+  reset(nextMatchId: string = generateMatchId()): string {
+    this.matchId = nextMatchId;
+    this.recordedMatchId = null;
+    this.pendingFallback = null;
+    return this.matchId;
+  }
+
+  onMatchEnd(
+    payload: T,
+    opts: { isMp: boolean; authoritative: boolean }
+  ): CareerEndDecision<T> {
+    if (this.recordedMatchId === this.matchId) {
+      return { action: 'ignore' };
+    }
+    if (opts.isMp && !opts.authoritative) {
+      this.pendingFallback = { matchId: this.matchId, payload };
+      return { action: 'defer', matchId: this.matchId };
+    }
+    this.recordedMatchId = this.matchId;
+    this.pendingFallback = null;
+    return { action: 'record', matchId: this.matchId, payload };
+  }
+
+  flushPendingFallback(expectedMatchId?: string): { matchId: string; payload: T } | null {
+    const pending = this.pendingFallback;
+    if (!pending) return null;
+    if (expectedMatchId && pending.matchId !== expectedMatchId) return null;
+    this.pendingFallback = null;
+    if (this.recordedMatchId === pending.matchId) return null;
+    this.recordedMatchId = pending.matchId;
+    return pending;
+  }
+}

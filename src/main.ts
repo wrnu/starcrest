@@ -72,6 +72,7 @@ import {
   getOrCreatePlayerIdentity,
   GHOST_PREF_STORAGE_KEY,
   loadLocalCareerCache,
+  MatchCareerSubmissionGuard,
   recordLocalCareerMatchDelta,
   submitCareerStats,
   submitTimeTrialRun,
@@ -1457,8 +1458,104 @@ let activeLbSubtab: 'tt' | 'career' = 'tt';
 let activeLbMapId: MapId = 'mistfall_valley';
 let activeLbSort: CareerSortMetric = 'bluePlates';
 let activeLbHasWr = false;
-let currentMatchId = generateMatchId();
+interface PendingCareerRecord {
+  summaryPayload: MatchSummaryPayload;
+  callsign: string;
+  localId: string;
+  isMp: boolean;
+}
+const matchCareerGuard = new MatchCareerSubmissionGuard<PendingCareerRecord>(generateMatchId());
+let pendingMpCareerTimer: number | null = null;
 let endBannerLockedByTt = false;
+
+function clearPendingMpCareerTimer(): void {
+  if (pendingMpCareerTimer !== null) {
+    window.clearTimeout(pendingMpCareerTimer);
+    pendingMpCareerTimer = null;
+  }
+}
+
+function resetMatchCareerTracking(): void {
+  clearPendingMpCareerTimer();
+  matchCareerGuard.reset(generateMatchId());
+  endBannerLockedByTt = false;
+}
+
+function commitCareerMatchRecord(matchIdToSubmit: string, rec: PendingCareerRecord): void {
+  clearPendingMpCareerTimer();
+  const { summaryPayload, callsign, localId, isMp } = rec;
+  const myRow =
+    summaryPayload.rows.find((r) => r.isPlayer) ??
+    summaryPayload.rows.find((r) => r.id === localId);
+  if (!myRow) return;
+  const won =
+    summaryPayload.mode === 'time_trial'
+      ? summaryPayload.timeTrial?.medal !== 'none'
+      : summaryPayload.winnerActorId
+        ? summaryPayload.winnerActorId === myRow.id
+        : summaryPayload.winnerTeam === myRow.team;
+  const durationSec = Math.max(
+    summaryPayload.mode === 'time_trial' ? 5 : 10,
+    Math.min(3600, Number(summaryPayload.durationSec) || 10)
+  );
+  const peakSpeed = Math.max(
+    Number(myRow.topSpeedMs) || 0,
+    summaryPayload.timeTrial?.peakSpeedMs ?? 0
+  );
+  const safeMidair = Math.max(myRow.midairHits, myRow.bluePlates);
+  recordLocalCareerMatchDelta(callsign, {
+    won,
+    kills: myRow.kills,
+    deaths: myRow.deaths,
+    caps: myRow.caps,
+    flagReturns: myRow.flagReturns,
+    bluePlates: myRow.bluePlates,
+    midairHits: safeMidair,
+    genKills: myRow.genKills,
+    topSpeedMs: peakSpeed,
+    score: myRow.score,
+  });
+  if (!endBannerLockedByTt && summaryPayload.mode !== 'time_trial') {
+    setEndLeaderboardBanner('Syncing career stats to global leaderboard...', 'sync');
+  }
+  void submitCareerStats({
+    matchId: matchIdToSubmit,
+    callsign,
+    mapId: summaryPayload.mapId,
+    mode: summaryPayload.mode,
+    source: isMp ? 'multiplayer' : 'solo',
+    durationSec,
+    won,
+    kills: Math.min(120, Math.max(0, Math.round(myRow.kills))),
+    deaths: Math.min(120, Math.max(0, Math.round(myRow.deaths))),
+    caps: Math.min(25, Math.max(0, Math.round(myRow.caps))),
+    flagReturns: Math.min(40, Math.max(0, Math.round(myRow.flagReturns))),
+    bluePlates: Math.min(60, Math.max(0, Math.round(myRow.bluePlates))),
+    midairHits: Math.min(120, Math.max(0, Math.round(safeMidair))),
+    genKills: Math.min(20, Math.max(0, Math.round(myRow.genKills))),
+    topSpeedMs: Math.min(140, Math.max(0, Math.round(peakSpeed * 100) / 100)),
+    score: Math.min(5000, Math.max(0, Math.round(myRow.score))),
+  }).then((res) => {
+    if (!matchEnded || endBannerLockedByTt) return;
+    if (res.ok) {
+      const p = res.data.profile;
+      setEndLeaderboardBanner(
+        `CAREER SYNCED (#${p.rank} BP) • Blue Plates: ${p.bluePlates} • Caps: ${p.caps} • Kills: ${p.kills} • Top Speed: ${Math.round(p.topSpeedMs)} m/s`,
+        'sync'
+      );
+    } else if (res.offline) {
+      setEndLeaderboardBanner('Career stats saved locally (offline).', 'offline');
+    }
+  });
+}
+
+function flushPendingMpCareerFallback(expectedMatchId?: string): void {
+  clearPendingMpCareerTimer();
+  const pending = matchCareerGuard.flushPendingFallback(expectedMatchId);
+  if (pending) {
+    commitCareerMatchRecord(pending.matchId, pending.payload);
+  }
+}
 
 function loadStoredGhostPref(): GhostSourceId {
   try {
@@ -2108,8 +2205,7 @@ async function launchMultiplayerAction(
 
     started = true;
     matchEnded = false;
-    currentMatchId = generateMatchId();
-    endBannerLockedByTt = false;
+    resetMatchCareerTracking();
     startOverlay.classList.remove('visible');
     stopBrowserAutoRefresh();
     pauseOverlay.classList.remove('visible');
@@ -2728,8 +2824,7 @@ lbRaceWrBtn.addEventListener('click', () => {
     maybeAutoEnterFullscreen();
     started = true;
     matchEnded = false;
-    currentMatchId = generateMatchId();
-    endBannerLockedByTt = false;
+    resetMatchCareerTracking();
     setEndLeaderboardBanner(null);
     startOverlay.classList.remove('visible');
     stopBrowserAutoRefresh();
@@ -3065,8 +3160,7 @@ playBtn.addEventListener('click', () => {
   maybeAutoEnterFullscreen();
   started = true;
   matchEnded = false;
-  currentMatchId = generateMatchId();
-  endBannerLockedByTt = false;
+  resetMatchCareerTracking();
   setEndLeaderboardBanner(null);
   startOverlay.classList.remove('visible');
   stopBrowserAutoRefresh();
@@ -3135,6 +3229,7 @@ endCopyInviteBtn.addEventListener('click', () => {
 
 const handleLeaveMatch = (notice?: string): void => {
   if (!engine) return;
+  flushPendingMpCareerFallback();
   started = false;
   matchEnded = false;
   pauseOverlay.classList.remove('visible');
@@ -3157,8 +3252,7 @@ endLeaveBtn.addEventListener('click', () => handleLeaveMatch());
 restartBtn.addEventListener('click', () => {
   if (!engine) return;
   matchEnded = false;
-  currentMatchId = generateMatchId();
-  endBannerLockedByTt = false;
+  resetMatchCareerTracking();
   setEndLeaderboardBanner(null);
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
@@ -3168,8 +3262,7 @@ restartBtn.addEventListener('click', () => {
 rematchBtn.addEventListener('click', () => {
   if (!engine) return;
   matchEnded = false;
-  currentMatchId = generateMatchId();
-  endBannerLockedByTt = false;
+  resetMatchCareerTracking();
   setEndLeaderboardBanner(null);
   endOverlay.classList.remove('visible');
   engine.restart();
@@ -3213,7 +3306,7 @@ void loadGameAssets(renderer, (pct) => {
       pauseOverlay.classList.toggle('visible', paused);
       setPauseVoicePolling(paused);
     },
-    onMatchEnd: (winner, summary, rematchCountdownSec, payload) => {
+    onMatchEnd: (winner, summary, rematchCountdownSec, payload, authoritative = true) => {
       matchEnded = true;
       setPauseVoicePolling(false);
       pauseOverlay.classList.remove('visible');
@@ -3233,72 +3326,26 @@ void loadGameAssets(renderer, (pct) => {
       endTelemetryStrip.textContent = formatTelemetryStrip();
       const summaryPayload = payload ?? engine?.getMatchSummary();
       if (summaryPayload && engine && !engine.isLocalSpectating()) {
-        const localId = engine.getLocalPlayerId();
-        const myRow =
-          summaryPayload.rows.find((r) => r.isPlayer) ??
-          summaryPayload.rows.find((r) => r.id === localId);
-        if (myRow) {
-          const callsign = getCurrentCallsign();
-          const won =
-            summaryPayload.mode === 'time_trial'
-              ? summaryPayload.timeTrial?.medal !== 'none'
-              : summaryPayload.winnerActorId
-                ? summaryPayload.winnerActorId === myRow.id
-                : summaryPayload.winnerTeam === myRow.team;
-          const durationSec = Math.max(
-            summaryPayload.mode === 'time_trial' ? 5 : 10,
-            Math.min(3600, Number(summaryPayload.durationSec) || 10)
-          );
-          const peakSpeed = Math.max(
-            Number(myRow.topSpeedMs) || 0,
-            summaryPayload.timeTrial?.peakSpeedMs ?? 0
-          );
-          const safeMidair = Math.max(myRow.midairHits, myRow.bluePlates);
-          recordLocalCareerMatchDelta(callsign, {
-            won,
-            kills: myRow.kills,
-            deaths: myRow.deaths,
-            caps: myRow.caps,
-            flagReturns: myRow.flagReturns,
-            bluePlates: myRow.bluePlates,
-            midairHits: safeMidair,
-            genKills: myRow.genKills,
-            topSpeedMs: peakSpeed,
-            score: myRow.score,
-          });
-          const matchIdToSubmit = currentMatchId;
+        const decision = matchCareerGuard.onMatchEnd(
+          {
+            summaryPayload,
+            callsign: getCurrentCallsign(),
+            localId: engine.getLocalPlayerId(),
+            isMp,
+          },
+          { isMp, authoritative: Boolean(authoritative && payload) }
+        );
+        if (decision.action === 'record') {
+          commitCareerMatchRecord(decision.matchId, decision.payload);
+        } else if (decision.action === 'defer') {
           if (!endBannerLockedByTt && summaryPayload.mode !== 'time_trial') {
             setEndLeaderboardBanner('Syncing career stats to global leaderboard...', 'sync');
           }
-          void submitCareerStats({
-            matchId: matchIdToSubmit,
-            callsign,
-            mapId: summaryPayload.mapId,
-            mode: summaryPayload.mode,
-            source: isMp ? 'multiplayer' : 'solo',
-            durationSec,
-            won,
-            kills: Math.min(120, Math.max(0, Math.round(myRow.kills))),
-            deaths: Math.min(120, Math.max(0, Math.round(myRow.deaths))),
-            caps: Math.min(25, Math.max(0, Math.round(myRow.caps))),
-            flagReturns: Math.min(40, Math.max(0, Math.round(myRow.flagReturns))),
-            bluePlates: Math.min(60, Math.max(0, Math.round(myRow.bluePlates))),
-            midairHits: Math.min(120, Math.max(0, Math.round(safeMidair))),
-            genKills: Math.min(20, Math.max(0, Math.round(myRow.genKills))),
-            topSpeedMs: Math.min(140, Math.max(0, Math.round(peakSpeed * 100) / 100)),
-            score: Math.min(5000, Math.max(0, Math.round(myRow.score))),
-          }).then((res) => {
-            if (!matchEnded || endBannerLockedByTt) return;
-            if (res.ok) {
-              const p = res.data.profile;
-              setEndLeaderboardBanner(
-                `CAREER SYNCED (#${p.rank} BP) • Blue Plates: ${p.bluePlates} • Caps: ${p.caps} • Kills: ${p.kills} • Top Speed: ${Math.round(p.topSpeedMs)} m/s`,
-                'sync'
-              );
-            } else if (res.offline) {
-              setEndLeaderboardBanner('Career stats saved locally (offline).', 'offline');
-            }
-          });
+          clearPendingMpCareerTimer();
+          const deferredMatchId = decision.matchId;
+          pendingMpCareerTimer = window.setTimeout(() => {
+            flushPendingMpCareerFallback(deferredMatchId);
+          }, 2500);
         }
       }
       endOverlay.classList.add('visible');
@@ -3310,8 +3357,7 @@ void loadGameAssets(renderer, (pct) => {
     },
     onMatchResume: () => {
       matchEnded = false;
-      currentMatchId = generateMatchId();
-      endBannerLockedByTt = false;
+      resetMatchCareerTracking();
       setEndLeaderboardBanner(null);
       renderMapVoteOverlay(null);
       endOverlay.classList.remove('visible');
@@ -3322,8 +3368,7 @@ void loadGameAssets(renderer, (pct) => {
     },
     onMultiplayerMatchRestarted: () => {
       matchEnded = false;
-      currentMatchId = generateMatchId();
-      endBannerLockedByTt = false;
+      resetMatchCareerTracking();
       setEndLeaderboardBanner(null);
       renderMapVoteOverlay(null);
       endOverlay.classList.remove('visible');
@@ -3336,6 +3381,7 @@ void loadGameAssets(renderer, (pct) => {
       }
     },
     onLeaveMultiplayer: () => {
+      flushPendingMpCareerFallback();
       setPauseVoicePolling(false);
       started = false;
       matchEnded = false;
