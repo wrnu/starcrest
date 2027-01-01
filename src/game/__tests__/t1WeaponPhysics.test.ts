@@ -99,14 +99,14 @@ function makeActor(id: string, team: 'crimson_talon' | 'azure_spire', overrides:
 }
 
 describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Ballistics', () => {
-  describe('1. Grenade Launcher (bounce_fuse, tangential skip, smooth rolling, high lob & direct hit)', () => {
-    it('bounces >= 3 times on shallow flat skip, retains > 75% tangential speed, settles into rolling without event spam, and detonates at firstBounceAge + 2.0s', () => {
+  describe('1. Grenade Launcher (bounce_fuse, heavy T1 bounce/roll, high lob, direct hit & exact maxAge)', () => {
+    it('flat -15 deg shot has controlled low hop (<0.8m), 0.45-0.65 tangential retention, <30m post-bounce travel, settles into rolling, and detonates at firstBounceAge + 2.0s', () => {
       const flatMap = createFlatMap(0);
       const colliders = createEmptyColliders();
       const shooter = makeActor('gl_shooter', 'crimson_talon', { weapon: 'grenade', pos: { x: 0, y: 0.4, z: 0 } });
 
-      // Shallow -10 deg shot forward along -Z
-      const pitch = -10 * (Math.PI / 180);
+      // Flat -15 deg shot forward along -Z
+      const pitch = -15 * (Math.PI / 180);
       const aimDir = { x: 0, y: Math.sin(pitch), z: -Math.cos(pitch) };
       const projs: ProjectileState[] = [];
       const nextId = { value: 1 };
@@ -118,37 +118,55 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
       const initialHorizSpeed = Math.hypot(p!.vel.x, p!.vel.z);
       let bounceEvents = 0;
       let firstBounceAge: number | undefined;
+      let firstBouncePos: { x: number; z: number } | undefined;
       let firstBounceRetention = 0;
+      let maxBounceHeight = 0;
       let everRolled = false;
       let explodedAtAge = -1;
+      let explodePos = { x: 0, y: 0, z: 0 };
 
       for (let tick = 0; tick < 600 && p!.active; tick++) {
         const preBounces = p!.bouncesLeft;
         const evs = stepProjectiles(projs, [], colliders, PHYSICS.FIXED_DT, undefined, undefined, flatMap);
         for (const ev of evs) {
           if (ev.type === 'bounce') bounceEvents++;
-          if (ev.type === 'explode') explodedAtAge = p!.age;
+          if (ev.type === 'explode') {
+            explodedAtAge = p!.age;
+            explodePos = { ...ev.pos };
+          }
         }
         if (firstBounceAge === undefined && p!.firstBounceAge !== undefined) {
           firstBounceAge = p!.firstBounceAge;
+          firstBouncePos = { x: p!.pos.x, z: p!.pos.z };
           if (p!.bouncesLeft < preBounces) {
             firstBounceRetention = Math.hypot(p!.vel.x, p!.vel.z) / initialHorizSpeed;
           }
+        }
+        if (firstBounceAge !== undefined) {
+          maxBounceHeight = Math.max(maxBounceHeight, p!.pos.y);
         }
         if (p!.rolling) everRolled = true;
       }
 
       const hardBounces = 24 - p!.bouncesLeft;
-      expect(hardBounces).toBeGreaterThanOrEqual(3);
-      expect(firstBounceRetention).toBeGreaterThan(0.75); // ~86% tangential retention
+      const postBounceTravel = firstBouncePos
+        ? Math.hypot(explodePos.x - firstBouncePos.x, explodePos.z - firstBouncePos.z)
+        : Infinity;
+
+      expect(hardBounces).toBeGreaterThanOrEqual(1);
+      expect(hardBounces).toBeLessThanOrEqual(3);
+      expect(maxBounceHeight).toBeLessThan(0.8);
+      expect(firstBounceRetention).toBeGreaterThanOrEqual(0.45);
+      expect(firstBounceRetention).toBeLessThanOrEqual(0.65);
       expect(everRolled).toBe(true);
-      expect(bounceEvents).toBeLessThanOrEqual(8);
+      expect(postBounceTravel).toBeLessThan(30);
+      expect(bounceEvents).toBeLessThanOrEqual(4);
       expect(firstBounceAge).toBeDefined();
       expect(explodedAtAge).toBeGreaterThan(0);
       expect(Math.abs(explodedAtAge - (firstBounceAge! + 2.0))).toBeLessThanOrEqual(0.1);
     });
 
-    it('high 45-deg Grenade Launcher lob stays airborne past 3.0s without exploding mid-air, then bounces and detonates ~2.0s after landing', () => {
+    it('high 45-deg Grenade Launcher lob stays airborne past 3.0s, has first-bounce apex <3.5m, and settles on ground before detonating ~2.0s after landing', () => {
       const flatMap = createFlatMap(0);
       const colliders = createEmptyColliders();
       const shooter = makeActor('gl_lob', 'crimson_talon', { weapon: 'grenade', pos: { x: 0, y: 0, z: 0 } });
@@ -159,7 +177,10 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
 
       let activeAt3s = false;
       let firstBounceAge: number | undefined;
+      let maxPostBounceY = 0;
+      let everRolled = false;
       let explodeAge = -1;
+      let explodeY = Infinity;
 
       for (let tick = 0; tick < 600 && p.active; tick++) {
         const evs = stepProjectiles(projs, [], colliders, PHYSICS.FIXED_DT, undefined, undefined, flatMap);
@@ -169,15 +190,48 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
         if (firstBounceAge === undefined && p.firstBounceAge !== undefined) {
           firstBounceAge = p.firstBounceAge;
         }
-        if (evs.some((e) => e.type === 'explode')) {
+        if (firstBounceAge !== undefined) {
+          maxPostBounceY = Math.max(maxPostBounceY, p.pos.y);
+        }
+        if (p.rolling) everRolled = true;
+        const exp = evs.find((e) => e.type === 'explode');
+        if (exp && exp.type === 'explode') {
           explodeAge = p.age;
+          explodeY = exp.pos.y;
         }
       }
 
       expect(activeAt3s).toBe(true);
       expect(firstBounceAge).toBeGreaterThan(3.5);
+      expect(maxPostBounceY).toBeLessThan(3.5);
+      expect(everRolled).toBe(true);
+      expect(explodeY).toBeLessThan(0.5);
       expect(explodeAge).toBeGreaterThan(5.5);
       expect(Math.abs(explodeAge - (firstBounceAge! + 2.0))).toBeLessThanOrEqual(0.1);
+    });
+
+    it('bounce_fuse landing on exact maxAge tick detonates cleanly with 0 spurious bounce events', () => {
+      const flatMap = createFlatMap(0);
+      const colliders = createEmptyColliders();
+      const dt = PHYSICS.FIXED_DT;
+      const p: ProjectileState = {
+        id: 175,
+        weapon: 'grenade',
+        ownerId: 'gl_maxage',
+        team: 'crimson_talon',
+        pos: { x: 0, y: 0.1, z: 0 },
+        prevPos: { x: 0, y: 0.1, z: 0 },
+        vel: { x: 0, y: -15, z: -10 },
+        age: WEAPONS.grenade.maxAge - dt,
+        maxAge: WEAPONS.grenade.maxAge,
+        bouncesLeft: 24,
+        active: true,
+      };
+
+      const evs = stepProjectiles([p], [], colliders, dt, undefined, undefined, flatMap);
+      expect(p.active).toBe(false);
+      expect(evs.filter((e) => e.type === 'bounce')).toHaveLength(0);
+      expect(evs.filter((e) => e.type === 'explode')).toHaveLength(1);
     });
 
     it('direct hit on an enemy actor before bounce detonates immediately', () => {
@@ -234,7 +288,50 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
       expect(explodeAge).toBeLessThan(5.4);
     });
 
-    it('close-range wall-to-floor mortar bank shot (<2.0s) bounces >= 2 times, retains > 75% floor skip speed, rolls, and detonates at age >= 2.0s', () => {
+    it('close-range flat -15 deg mortar shot has heavy T1 thud (<0.6m hop, <24m post-bounce travel), settles into rolling, and detonates at age >= 2.0s', () => {
+      const flatMap = createFlatMap(0);
+      const colliders = createEmptyColliders();
+      const shooter = makeActor('m_flat', 'crimson_talon', { weapon: 'mortar', pos: { x: 0, y: 0.4, z: 0 } });
+      const pitch = -15 * (Math.PI / 180);
+      const aimDir = { x: 0, y: Math.sin(pitch), z: -Math.cos(pitch) };
+      const projs: ProjectileState[] = [];
+      const p = tryFireWeapon(shooter, aimDir, projs, { value: 1 }, [], () => 0.5, [shooter], colliders, undefined, undefined, undefined, flatMap)!;
+
+      let firstBouncePos: { x: number; z: number } | undefined;
+      let maxBounceHeight = 0;
+      let everRolled = false;
+      let explodeAge = -1;
+      let explodePos = { x: 0, y: 0, z: 0 };
+
+      for (let tick = 0; tick < 300 && p.active; tick++) {
+        const evs = stepProjectiles(projs, [], colliders, PHYSICS.FIXED_DT, undefined, undefined, flatMap);
+        if (!firstBouncePos && p.firstBounceAge !== undefined) {
+          firstBouncePos = { x: p.pos.x, z: p.pos.z };
+        }
+        if (firstBouncePos) {
+          maxBounceHeight = Math.max(maxBounceHeight, p.pos.y);
+        }
+        if (p.rolling) everRolled = true;
+        const exp = evs.find((e) => e.type === 'explode');
+        if (exp && exp.type === 'explode') {
+          explodeAge = p.age;
+          explodePos = { ...exp.pos };
+        }
+      }
+
+      const postBounceTravel = firstBouncePos
+        ? Math.hypot(explodePos.x - firstBouncePos.x, explodePos.z - firstBouncePos.z)
+        : Infinity;
+
+      expect(firstBouncePos).toBeDefined();
+      expect(maxBounceHeight).toBeLessThan(0.6);
+      expect(postBounceTravel).toBeLessThan(24);
+      expect(everRolled).toBe(true);
+      expect(explodeAge).toBeGreaterThanOrEqual(2.0 - 0.02);
+      expect(explodeAge).toBeLessThanOrEqual(2.15);
+    });
+
+    it('close-range wall-to-floor mortar bank shot (<2.0s) rebounds with heavy damping (0.38-0.58 tangential retention), settles into rolling, and detonates at age >= 2.0s', () => {
       const flatMap = createFlatMap(0);
       const colliders = createEmptyColliders();
       // Vertical wall at z = -5 spanning x in [-20, 20], y in [0, 20]
@@ -282,7 +379,8 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
       const totalBounces = 24 - p.bouncesLeft;
       expect(sawWallBounce).toBe(true);
       expect(totalBounces).toBeGreaterThanOrEqual(2);
-      expect(floorSkipRetention).toBeGreaterThan(0.75); // ~82% tangential retention
+      expect(floorSkipRetention).toBeGreaterThanOrEqual(0.38);
+      expect(floorSkipRetention).toBeLessThanOrEqual(0.58); // ~48% heavy mortar tangential retention
       expect(everRolled).toBe(true);
       expect(explodeAge).toBeGreaterThanOrEqual(2.0 - 0.02);
       expect(explodeAge).toBeLessThanOrEqual(2.15);
@@ -327,8 +425,8 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
         weapon: 'mortar',
         ownerId: 'm_ledge',
         team: 'crimson_talon',
-        pos: { x: 0, y: 30.02, z: -2.0 },
-        prevPos: { x: 0, y: 30.02, z: -2.0 },
+        pos: { x: 0, y: 30.02, z: -3.5 },
+        prevPos: { x: 0, y: 30.02, z: -3.5 },
         vel: { x: 0, y: 0, z: -8 },
         age: 1.4,
         maxAge: WEAPONS.mortar.maxAge,
@@ -396,7 +494,7 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
       expect(tunneled).toBe(false);
       expect(rollingTicks).toBeGreaterThan(60);
       expect(bounceEvents).toBe(0);
-      expect(p.pos.z).toBeGreaterThan(4.0); // Accelerated smoothly downhill along +Z
+      expect(p.pos.z).toBeGreaterThan(2.5); // Accelerated smoothly downhill along +Z despite heavier rolling drag
     });
 
     it('glides smoothly on a flat static box floor collider without 20Hz micro-sawtooth and stops cleanly below 0.15 m/s', () => {
@@ -446,58 +544,80 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
   });
 
   describe('4. Belt Grenades (Frag & Impulse Nitron) & Outpost Mortar Turret', () => {
-    it('both Belt Frag (2.0s) and Belt Impulse Nitron (1.5s) bounce multiple times and retain > 75% tangential skip velocity', () => {
+    it('both Belt Frag (2.0s) and Belt Impulse Nitron (1.5s) on flat -15 deg throw have controlled low hop (<0.6m), <18m post-impact skid, and exact timed_fuse', () => {
       const flatMap = createFlatMap(0);
       const colliders = createEmptyColliders();
 
       expect(BELT_GRENADES.frag.gravity).toBe(PHYSICS.GRAVITY);
       expect(BELT_GRENADES.frag.fuseSec).toBe(2.0);
       expect(BELT_GRENADES.frag.bounces).toBe(24);
+      expect(BELT_GRENADES.frag.restitution).toBe(0.28);
+      expect(BELT_GRENADES.frag.bounceFriction).toBe(0.42);
+      expect(BELT_GRENADES.frag.rollingFriction).toBe(2.5);
       expect(BELT_GRENADES.impulse.gravity).toBe(PHYSICS.GRAVITY);
       expect(BELT_GRENADES.impulse.fuseSec).toBe(1.5);
       expect(BELT_GRENADES.impulse.bounces).toBe(24);
+      expect(BELT_GRENADES.impulse.restitution).toBe(0.22);
+      expect(BELT_GRENADES.impulse.bounceFriction).toBe(0.48);
+      expect(BELT_GRENADES.impulse.rollingFriction).toBe(2.8);
 
       for (const armorClass of ['light', 'medium'] as const) {
         const expectedFuse = armorClass === 'light' ? 1.5 : 2.0;
         const thrower = makeActor(`belt_${armorClass}`, 'crimson_talon', {
           armorClass,
-          pos: { x: 0, y: 1.5, z: 0 },
+          pos: { x: 0, y: 0.4, z: 0 },
           beltGrenades: 3,
         });
-        const pitch = -28 * (Math.PI / 180);
+        const pitch = -15 * (Math.PI / 180);
         const aimDir = { x: 0, y: Math.sin(pitch), z: -Math.cos(pitch) };
         const projs: ProjectileState[] = [];
         const p = tryThrowBeltGrenade(thrower, aimDir, projs, { value: 1 }, [])!;
         expect(p).not.toBeNull();
 
-        const initHoriz = Math.hypot(p.vel.x, p.vel.z);
-        let firstSkipRetention = 0;
+        let firstBouncePos: { x: number; z: number } | undefined;
+        let maxBounceH = 0;
+        let everRolled = false;
         let explodeAge = -1;
+        let explodePos = { x: 0, y: 0, z: 0 };
 
         for (let tick = 0; tick < 200 && p.active; tick++) {
-          const prevBounces = p.bouncesLeft;
           const evs = stepProjectiles(projs, [], colliders, PHYSICS.FIXED_DT, undefined, undefined, flatMap);
-          if (firstSkipRetention === 0 && p.bouncesLeft < prevBounces) {
-            firstSkipRetention = Math.hypot(p.vel.x, p.vel.z) / initHoriz;
+          if (!firstBouncePos && p.firstBounceAge !== undefined) {
+            firstBouncePos = { x: p.pos.x, z: p.pos.z };
           }
-          if (evs.some((e) => e.type === 'explode')) explodeAge = p.age;
+          if (firstBouncePos) {
+            maxBounceH = Math.max(maxBounceH, p.pos.y);
+          }
+          if (p.rolling) everRolled = true;
+          const exp = evs.find((e) => e.type === 'explode');
+          if (exp && exp.type === 'explode') {
+            explodeAge = p.age;
+            explodePos = { ...exp.pos };
+          }
         }
 
         const bounces = 24 - p.bouncesLeft;
-        expect(bounces).toBeGreaterThanOrEqual(2);
-        expect(firstSkipRetention).toBeGreaterThan(0.75);
+        const postImpactSkid = firstBouncePos
+          ? Math.hypot(explodePos.x - firstBouncePos.x, explodePos.z - firstBouncePos.z)
+          : Infinity;
+
+        expect(bounces).toBeGreaterThanOrEqual(1);
+        expect(bounces).toBeLessThanOrEqual(2);
+        expect(maxBounceH).toBeLessThan(0.6);
+        expect(postImpactSkid).toBeLessThan(18);
+        expect(everRolled).toBe(true);
         expect(Math.abs(explodeAge - expectedFuse)).toBeLessThanOrEqual(0.05);
       }
     });
 
-    it('Outpost Mortar Turret matches T1 specs (64 m/s, g=20, 16 bounces, 1.5s arming, 7.5s maxAge)', () => {
+    it('Outpost Mortar Turret matches heavy T1 mortar specs (64 m/s, g=20, 16 bounces, rest=0.20, 1.5s arming, 7.5s maxAge)', () => {
       expect(TURRET_SPECS.mortar.speed).toBe(64);
       expect(TURRET_SPECS.mortar.gravity).toBe(PHYSICS.GRAVITY);
       expect(TURRET_SPECS.mortar.bounces).toBe(16);
-      expect(TURRET_SPECS.mortar.restitution).toBe(0.45);
+      expect(TURRET_SPECS.mortar.restitution).toBe(0.2);
       expect(TURRET_SPECS.mortar.armTimeSec).toBe(1.5);
-      expect(TURRET_SPECS.mortar.bounceFriction).toBe(0.18);
-      expect(TURRET_SPECS.mortar.rollingFriction).toBe(1.75);
+      expect(TURRET_SPECS.mortar.bounceFriction).toBe(0.52);
+      expect(TURRET_SPECS.mortar.rollingFriction).toBe(3.2);
       expect(TURRET_SPECS.mortar.maxAge).toBe(7.5);
 
       const flatMap = createFlatMap(0);
@@ -526,13 +646,16 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
         active: true,
       };
       const projs = [shell];
+      let everRolled = false;
       let explodeAge = -1;
       for (let tick = 0; tick < 200 && shell.active; tick++) {
         const evs = stepProjectiles(projs, [], colliders, PHYSICS.FIXED_DT, undefined, undefined, flatMap);
+        if (shell.rolling) everRolled = true;
         if (evs.some((e) => e.type === 'explode')) explodeAge = shell.age;
       }
 
-      expect(16 - shell.bouncesLeft).toBeGreaterThanOrEqual(2);
+      expect(16 - shell.bouncesLeft).toBeGreaterThanOrEqual(1);
+      expect(everRolled).toBe(true);
       expect(explodeAge).toBeGreaterThanOrEqual(1.48);
       expect(explodeAge).toBeLessThanOrEqual(1.65);
     });
@@ -540,6 +663,14 @@ describe('STARCREST-174: Authentic 1998 Starsiege: Tribes Weapon Physics & Balli
 
   describe('5. Full 9-Weapon Parity, Chaingun Progressive Bloom, 280m Mortar HUD Arc & Protocol v5 Safety', () => {
     it('enforces exact 1998 T1 arsenal matrix across all weapons', () => {
+      // Grenade Launcher & Fusion Mortar heavy T1 elasticity/friction (STARCREST-175)
+      expect(WEAPONS.grenade.restitution).toBe(0.28);
+      expect(WEAPONS.grenade.bounceFriction).toBe(0.45);
+      expect(WEAPONS.grenade.rollingFriction).toBe(2.6);
+      expect(WEAPONS.mortar.restitution).toBe(0.2);
+      expect(WEAPONS.mortar.bounceFriction).toBe(0.52);
+      expect(WEAPONS.mortar.rollingFriction).toBe(3.2);
+
       // Discus
       expect(WEAPONS.discus.cooldown).toBe(1.0);
       expect(WEAPONS.discus.muzzleSpeed).toBe(85);

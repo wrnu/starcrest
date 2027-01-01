@@ -2475,7 +2475,7 @@ function isActorJammedForHoming(
   return false;
 }
 
-const BOUNCE_SETTLE_VN_THRESHOLD = 2.8; // m/s normal impact speed below which floor/ramp/terrain settles into rolling
+const BOUNCE_SETTLE_VN_THRESHOLD = 3.8; // m/s normal impact speed below which floor/ramp/terrain settles into rolling
 const BOUNCE_EVENT_MIN_INTERVAL = 0.07; // seconds between bounce SFX/spark events
 const ROLL_STOP_SPEED = 0.15;           // m/s flat-ground stop snap
 const ROLL_SUPPORT_PROBE_DIST = 0.06;   // m downward probe to stay glued on floors/ramps/terrain & detect ledge drop-offs
@@ -2745,7 +2745,8 @@ export function stepProjectiles(
           canBounce = true;
         } else if (fuseMode === 'bounce_fuse') {
           canBounce =
-            p.firstBounceAge === undefined || p.age - p.firstBounceAge < postBounceFuseSec;
+            p.age < p.maxAge &&
+            (p.firstBounceAge === undefined || p.age - p.firstBounceAge < postBounceFuseSec);
         } else if (fuseMode === 'timed_fuse') {
           canBounce = p.age < p.maxAge;
         } else if (fuseMode === 'arm_then_impact') {
@@ -2810,7 +2811,7 @@ export function stepProjectiles(
         p.vel.x = tx * tangKeep + refNormal * n.x;
         p.vel.y = ty * tangKeep + refNormal * n.y;
         p.vel.z = tz * tangKeep + refNormal * n.z;
-        const nudge = fuseMode === 'impact' ? 0.12 : 0.08;
+        const nudge = fuseMode === 'impact' ? 0.12 : 0.04;
         p.pos.x = bestWorldHit.point.x + n.x * nudge;
         p.pos.y = bestWorldHit.point.y + n.y * nudge;
         p.pos.z = bestWorldHit.point.z + n.z * nudge;
