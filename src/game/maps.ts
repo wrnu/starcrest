@@ -5,9 +5,11 @@ import {
 } from './config';
 import { appendMapSceneryColliders } from './scenery';
 import type {
+  AABBCollider,
   BaseLayoutConfig,
   MapBiome,
   MapId,
+  RampCollider,
   SurfaceType,
   Team,
   Vec3,
@@ -435,6 +437,255 @@ export function getSkybridgeHeight(x: number, z: number): number {
 const getSkybridgeNormal = makeNormalFn(getSkybridgeHeight);
 const skybridgeBases = createBaseLayoutForMap(SKYBRIDGE_BASE_Z, SKYBRIDGE_BASE_Y);
 
+export interface SkybridgeSteelStrutSpec {
+  id: string;
+  start: Vec3;
+  end: Vec3;
+  width: number;
+  height: number;
+  ramp: RampCollider;
+}
+
+export interface SkybridgeSteelSpecs {
+  thrustBlocks: AABBCollider[];
+  pierCaps: AABBCollider[];
+  undertrussChords: AABBCollider[];
+  undertrussDiagonals: SkybridgeSteelStrutSpec[];
+  arches: SkybridgeSteelStrutSpec[];
+  hangers: Array<{ collider: AABBCollider; visualMaxY: number }>;
+  archBraces: AABBCollider[];
+  apexBeacons: AABBCollider[];
+}
+
+let cachedSkybridgeSteelSpecs: SkybridgeSteelSpecs | null = null;
+
+/**
+ * Single source of truth for Skybridge Canyon's steel truss & overhead arch system
+ * (shared between createSkybridgeColliders() physics and buildSkybridgeStructure() 3D meshes).
+ */
+export function getSkybridgeSteelSpecs(): SkybridgeSteelSpecs {
+  if (cachedSkybridgeSteelSpecs) return cachedSkybridgeSteelSpecs;
+
+  const thrustBlocks: AABBCollider[] = [];
+  for (const sz of [-1, 1] as const) {
+    const zTag = sz < 0 ? 'n' : 's';
+    const tz = sz * 66.0;
+    thrustBlocks.push({
+      id: `skybridge_thrust_block_${zTag}_w`,
+      minX: -8.65,
+      maxX: -7.05,
+      minY: 25.0,
+      maxY: 28.4,
+      minZ: tz - 1.8,
+      maxZ: tz + 1.8,
+      surface: 'metal',
+    });
+    thrustBlocks.push({
+      id: `skybridge_thrust_block_${zTag}_e`,
+      minX: 7.05,
+      maxX: 8.65,
+      minY: 25.0,
+      maxY: 28.4,
+      minZ: tz - 1.8,
+      maxZ: tz + 1.8,
+      surface: 'metal',
+    });
+  }
+
+  const pierCaps: AABBCollider[] = [];
+  const pierZs = [-44, -18, 18, 44];
+  for (let i = 0; i < pierZs.length; i++) {
+    const pz = pierZs[i];
+    pierCaps.push({
+      id: `skybridge_pier_cap_w_${i}`,
+      minX: -8.3,
+      maxX: -4.8,
+      minY: 22.8,
+      maxY: 24.4,
+      minZ: pz - 2.0,
+      maxZ: pz + 2.0,
+      surface: 'metal',
+    });
+    pierCaps.push({
+      id: `skybridge_pier_cap_e_${i}`,
+      minX: 4.8,
+      maxX: 8.3,
+      minY: 22.8,
+      maxY: 24.4,
+      minZ: pz - 2.0,
+      maxZ: pz + 2.0,
+      surface: 'metal',
+    });
+  }
+
+  const undertrussChords: AABBCollider[] = [];
+  const undertrussDiagonals: SkybridgeSteelStrutSpec[] = [];
+  const trussBays = 16;
+  const bayLen = 132.0 / trussBays; // 8.25m
+  const halfBay = bayLen * 0.5; // 4.125m
+  const diagDrop = 2.2; // 24.3 -> 22.1
+  const diagHalfVert = 0.19 / (halfBay / Math.hypot(halfBay, diagDrop)); // ~0.21531m
+  const diagThickness = diagHalfVert * 2; // ~0.43062m
+
+  for (const sx of [-1, 1] as const) {
+    const side = sx < 0 ? 'w' : 'e';
+    const tx = sx * 7.25;
+    undertrussChords.push({
+      id: `skybridge_undertruss_chord_${side}`,
+      minX: tx - 0.36,
+      maxX: tx + 0.36,
+      minY: 21.8,
+      maxY: 22.45,
+      minZ: -66.0,
+      maxZ: 66.0,
+      surface: 'metal',
+    });
+    for (let b = 0; b < trussBays; b++) {
+      const zA = -66.0 + b * bayLen;
+      const zB = zA + bayLen;
+      const zM = (zA + zB) * 0.5;
+      const idA = `skybridge_undertruss_diag_${side}_${b}_a`;
+      const idB = `skybridge_undertruss_diag_${side}_${b}_b`;
+      undertrussDiagonals.push({
+        id: idA,
+        start: { x: tx, y: 24.3, z: zA },
+        end: { x: tx, y: 22.1, z: zM },
+        width: 0.38,
+        height: 0.38,
+        ramp: {
+          id: idA,
+          minX: tx - 0.19,
+          maxX: tx + 0.19,
+          minZ: zA,
+          maxZ: zM,
+          yStart: 24.3 + diagHalfVert,
+          yEnd: 22.1 + diagHalfVert,
+          axis: 'z',
+          thickness: diagThickness,
+          surface: 'metal',
+        },
+      });
+      undertrussDiagonals.push({
+        id: idB,
+        start: { x: tx, y: 22.1, z: zM },
+        end: { x: tx, y: 24.3, z: zB },
+        width: 0.38,
+        height: 0.38,
+        ramp: {
+          id: idB,
+          minX: tx - 0.19,
+          maxX: tx + 0.19,
+          minZ: zM,
+          maxZ: zB,
+          yStart: 22.1 + diagHalfVert,
+          yEnd: 24.3 + diagHalfVert,
+          axis: 'z',
+          thickness: diagThickness,
+          surface: 'metal',
+        },
+      });
+    }
+  }
+
+  const arches: SkybridgeSteelStrutSpec[] = [];
+  const hangers: Array<{ collider: AABBCollider; visualMaxY: number }> = [];
+  const archBraces: AABBCollider[] = [];
+  const archSteps = 16;
+  const archHalfVert = 0.48;
+  const archThickness = 0.96;
+
+  for (let i = 0; i < archSteps; i++) {
+    const t0 = i / archSteps;
+    const t1 = (i + 1) / archSteps;
+    const z0 = -66.0 + t0 * 132.0;
+    const z1 = -66.0 + t1 * 132.0;
+    const y0 = 26.4 + Math.sin(t0 * Math.PI) * 15.6;
+    const y1 = 26.4 + Math.sin(t1 * Math.PI) * 15.6;
+
+    for (const sx of [-1, 1] as const) {
+      const side = sx < 0 ? 'w' : 'e';
+      const ax = sx * 7.82;
+      const archId = `skybridge_arch_${side}_${i}`;
+      arches.push({
+        id: archId,
+        start: { x: ax, y: y0, z: z0 },
+        end: { x: ax, y: y1, z: z1 },
+        width: 0.78,
+        height: 0.94,
+        ramp: {
+          id: archId,
+          minX: ax - 0.39,
+          maxX: ax + 0.39,
+          minZ: z0,
+          maxZ: z1,
+          yStart: y0 + archHalfVert,
+          yEnd: y1 + archHalfVert,
+          axis: 'z',
+          thickness: archThickness,
+          surface: 'metal',
+        },
+      });
+
+      if (i > 0 && i < archSteps && Math.abs(z0) > 10.5) {
+        hangers.push({
+          collider: {
+            id: `skybridge_hanger_${side}_${i}`,
+            minX: ax - 0.15,
+            maxX: ax + 0.15,
+            minY: 26.9,
+            maxY: y0 - 0.30,
+            minZ: z0 - 0.15,
+            maxZ: z0 + 0.15,
+            surface: 'metal',
+          },
+          visualMaxY: y0,
+        });
+      }
+    }
+
+    if (y0 >= 35.0 && i % 2 === 0) {
+      archBraces.push({
+        id: `skybridge_arch_brace_${i}`,
+        minX: -7.85,
+        maxX: 7.85,
+        minY: y0 - 0.34,
+        maxY: y0 + 0.34,
+        minZ: z0 - 0.34,
+        maxZ: z0 + 0.34,
+        surface: 'metal',
+      });
+    }
+  }
+
+  const apexBeacons: AABBCollider[] = [];
+  for (const sx of [-1, 1] as const) {
+    const side = sx < 0 ? 'w' : 'e';
+    const ax = sx * 7.82;
+    apexBeacons.push({
+      id: `skybridge_arch_beacon_${side}`,
+      minX: ax - 0.45,
+      maxX: ax + 0.45,
+      minY: 42.0,
+      maxY: 42.75,
+      minZ: -0.48,
+      maxZ: 0.48,
+      surface: 'metal',
+    });
+  }
+
+  cachedSkybridgeSteelSpecs = {
+    thrustBlocks,
+    pierCaps,
+    undertrussChords,
+    undertrussDiagonals,
+    arches,
+    hangers,
+    archBraces,
+    apexBeacons,
+  };
+  return cachedSkybridgeSteelSpecs;
+}
+
 function createSkybridgeColliders(): WorldColliders {
   const colliders = createBaseCollidersForBases(skybridgeBases, { x: 0, y: SKYBRIDGE_DECK_Y, z: 0 }, true);
 
@@ -633,6 +884,17 @@ function createSkybridgeColliders(): WorldColliders {
       maxZ: z1,
     });
   }
+
+  // 8. Solid steel truss & overhead suspension arch system (STARCREST-171 single source of truth)
+  const steel = getSkybridgeSteelSpecs();
+  for (let i = 0; i < steel.thrustBlocks.length; i++) colliders.boxes.push(steel.thrustBlocks[i]);
+  for (let i = 0; i < steel.pierCaps.length; i++) colliders.boxes.push(steel.pierCaps[i]);
+  for (let i = 0; i < steel.undertrussChords.length; i++) colliders.boxes.push(steel.undertrussChords[i]);
+  for (let i = 0; i < steel.hangers.length; i++) colliders.boxes.push(steel.hangers[i].collider);
+  for (let i = 0; i < steel.archBraces.length; i++) colliders.boxes.push(steel.archBraces[i]);
+  for (let i = 0; i < steel.apexBeacons.length; i++) colliders.boxes.push(steel.apexBeacons[i]);
+  for (let i = 0; i < steel.undertrussDiagonals.length; i++) colliders.ramps.push(steel.undertrussDiagonals[i].ramp);
+  for (let i = 0; i < steel.arches.length; i++) colliders.ramps.push(steel.arches[i].ramp);
 
   return appendMapSceneryColliders(colliders, SKYBRIDGE_CANYON);
 }

@@ -325,6 +325,14 @@ export interface RampCollider {
   /** Height at maxZ (if axis === 'z') or maxX (if axis === 'x') */
   yEnd: number;
   axis: 'x' | 'z';
+  /**
+   * Optional vertical thickness (m) for elevated/hollow sloped steel beams
+   * (e.g. Skybridge overhead arches & under-deck Warren truss diagonals).
+   * When > 0, the beam spans [rampY - thickness, rampY] with open air below.
+   */
+  thickness?: number;
+  /** Audio/VFX surface material (defaults to 'metal'). */
+  surface?: SurfaceType;
 }
 
 export interface WorldColliders {

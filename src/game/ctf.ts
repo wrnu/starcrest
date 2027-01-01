@@ -105,7 +105,11 @@ function sampleFlagSupportHeight(
           ? Math.max(0, Math.min(1, (z - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
           : Math.max(0, Math.min(1, (x - r.minX) / Math.max(0.001, r.maxX - r.minX)));
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
-      if (prevY >= rampY - 0.85 && rampY > bestY) {
+      const minFlagY =
+        r.thickness !== undefined && r.thickness > 0
+          ? Math.max(rampY - 0.85, rampY - r.thickness)
+          : rampY - 0.85;
+      if (prevY >= minFlagY && rampY > bestY) {
         bestY = rampY;
       }
     }
@@ -266,8 +270,9 @@ function resolveFlagBoxSides(
   // Solid ramp side-wall collision for dropped flags
   for (let i = 0; i < colliders.ramps.length; i++) {
     const r = colliders.ramps[i];
-    const rampMinY = Math.min(r.yStart, r.yEnd);
-    if (flag.pos.y < rampMinY) continue;
+    const hasThickness = r.thickness !== undefined && r.thickness > 0;
+    const rampCoarseMinY = Math.min(r.yStart, r.yEnd) - (hasThickness ? r.thickness! : 0);
+    if (flag.pos.y + FLAG_RADIUS < rampCoarseMinY) continue;
     const overlapX1 = flag.pos.x + FLAG_RADIUS - r.minX;
     const overlapX2 = r.maxX - (flag.pos.x - FLAG_RADIUS);
     const overlapZ1 = flag.pos.z + FLAG_RADIUS - r.minZ;
@@ -280,7 +285,10 @@ function resolveFlagBoxSides(
           ? Math.max(0, Math.min(1, (cz - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
           : Math.max(0, Math.min(1, (cx - r.minX) / Math.max(0.001, r.maxX - r.minX)));
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
-      if (flag.pos.y >= rampY - 0.65 || prevY >= rampY - 0.65) continue;
+      const rampBotY = hasThickness ? rampY - r.thickness! : Math.min(r.yStart, r.yEnd);
+      if (flag.pos.y + FLAG_RADIUS <= rampBotY) continue;
+      const stepGrace = hasThickness ? Math.min(0.65, r.thickness! * 0.72) : 0.65;
+      if (flag.pos.y >= rampY - stepGrace || prevY >= rampY - stepGrace) continue;
 
       const minXOverlap = Math.min(overlapX1, overlapX2);
       const minZOverlap = Math.min(overlapZ1, overlapZ2);

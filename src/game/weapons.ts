@@ -953,26 +953,7 @@ export function segmentRampHit(
       if (tmin > tmax) continue;
     }
 
-    // Bottom Y half-space (y >= minY)
-    const minY = Math.min(r.yStart, r.yEnd);
-    if (Math.abs(dy) < 1e-7) {
-      if (a.y < minY) continue;
-    } else {
-      const tBot = (minY - a.y) / dy;
-      if (dy > 0) {
-        if (tBot > tmin) {
-          tmin = tBot;
-          nx = 0;
-          ny = -1;
-          nz = 0;
-        }
-      } else {
-        if (tBot < tmax) tmax = tBot;
-      }
-      if (tmin > tmax) continue;
-    }
-
-    // Sloped top plane half-space: y - rampY(axis) <= 0
+    // Sloped top plane equation: f(t) = (a.y + dy*t) - rampY(axis) = f0 + df*t
     let slope: number;
     let f0: number;
     let df: number;
@@ -990,22 +971,75 @@ export function segmentRampHit(
       snx = -slope;
     }
 
-    if (Math.abs(df) < 1e-7) {
-      if (f0 > 0) continue;
-    } else {
-      const tPlane = -f0 / df;
-      if (df < 0) {
-        if (tPlane > tmin) {
-          tmin = tPlane;
-          const invLen = 1 / Math.hypot(snx, 1, snz);
-          nx = snx * invLen;
-          ny = invLen;
-          nz = snz * invLen;
-        }
+    if (r.thickness !== undefined && r.thickness > 0) {
+      // Elevated/hollow sloped beam: parallel slab -thickness <= f(t) <= 0
+      if (Math.abs(df) < 1e-7) {
+        if (f0 > 0 || f0 < -r.thickness) continue;
       } else {
-        if (tPlane < tmax) tmax = tPlane;
+        const invLen = 1 / Math.hypot(snx, 1, snz);
+        const topNx = snx * invLen;
+        const topNy = invLen;
+        const topNz = snz * invLen;
+        const tTop = -f0 / df;
+        const tBot = (-r.thickness - f0) / df;
+        if (df < 0) {
+          // Entering through top plane, exiting through parallel bottom plane
+          if (tTop > tmin) {
+            tmin = tTop;
+            nx = topNx;
+            ny = topNy;
+            nz = topNz;
+          }
+          if (tBot < tmax) tmax = tBot;
+        } else {
+          // Entering through parallel bottom plane, exiting through top plane
+          if (tBot > tmin) {
+            tmin = tBot;
+            nx = -topNx;
+            ny = -topNy;
+            nz = -topNz;
+          }
+          if (tTop < tmax) tmax = tTop;
+        }
+        if (tmin > tmax) continue;
       }
-      if (tmin > tmax) continue;
+    } else {
+      // Solid ground-anchored wedge: y >= min(yStart, yEnd) and f(t) <= 0
+      const minY = Math.min(r.yStart, r.yEnd);
+      if (Math.abs(dy) < 1e-7) {
+        if (a.y < minY) continue;
+      } else {
+        const tBot = (minY - a.y) / dy;
+        if (dy > 0) {
+          if (tBot > tmin) {
+            tmin = tBot;
+            nx = 0;
+            ny = -1;
+            nz = 0;
+          }
+        } else {
+          if (tBot < tmax) tmax = tBot;
+        }
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(df) < 1e-7) {
+        if (f0 > 0) continue;
+      } else {
+        const tPlane = -f0 / df;
+        if (df < 0) {
+          if (tPlane > tmin) {
+            tmin = tPlane;
+            const invLen = 1 / Math.hypot(snx, 1, snz);
+            nx = snx * invLen;
+            ny = invLen;
+            nz = snz * invLen;
+          }
+        } else {
+          if (tPlane < tmax) tmax = tPlane;
+        }
+        if (tmin > tmax) continue;
+      }
     }
 
     if (tmin >= 0 && tmin <= 1 && tmin < bestT) {

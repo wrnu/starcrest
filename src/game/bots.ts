@@ -181,6 +181,9 @@ interface BotNavMemory {
   sampleTimer: number;
   evadeTimer: number;
   evadeSign: number;
+  lastTargetId: string | null;
+  targetAcquireTimer: number;
+  targetLostTimer: number;
 }
 
 const botNavMemoryMap = new WeakMap<ActorState, BotNavMemory>();
@@ -194,6 +197,9 @@ function getBotNavMemory(bot: ActorState): BotNavMemory {
       sampleTimer: 0,
       evadeTimer: 0,
       evadeSign: (bot.id.charCodeAt(bot.id.length - 1) || 0) % 2 === 0 ? 1 : -1,
+      lastTargetId: null,
+      targetAcquireTimer: 0,
+      targetLostTimer: 0,
     };
     botNavMemoryMap.set(bot, mem);
   }
@@ -524,14 +530,17 @@ function selectBotWeapon(
   bot: ActorState,
   dist: number,
   targetAirborne: boolean,
-  attackingStructure = false
+  attackingStructure = false,
+  difficulty: BotDifficulty = 'veteran'
 ): WeaponId {
   const slots = bot.loadoutSlots ?? ARMOR_CLASSES[bot.armorClass ?? 'medium'].defaultWeapons;
+  const laserMaxRange = difficulty === 'rookie' ? 115 : difficulty === 'veteran' ? 155 : 220;
+  const laserMinEnergyFrac = difficulty === 'rookie' ? 0.90 : 0.72;
   const has = (w: WeaponId) => {
     if (!slots.includes(w) || w === 'targeter') return false;
     const wCfg = WEAPONS[w];
     if (wCfg.requiresPack && bot.pack !== wCfg.requiresPack) return false;
-    if (w === 'laser') return bot.energy >= Math.max(wCfg.minEnergy ?? 12, bot.maxEnergy * 0.72);
+    if (w === 'laser') return bot.energy >= Math.max(wCfg.minEnergy ?? 12, bot.maxEnergy * laserMinEnergyFrac);
     if (isEnergyOnlyWeapon(w)) return bot.energy >= (wCfg.minEnergy ?? 4) + 2;
     return bot.ammo[w] > 0;
   };
@@ -550,7 +559,7 @@ function selectBotWeapon(
   if (dist < 30 && has('blaster')) {
     return 'blaster';
   }
-  if (has('laser') && dist > 80 && dist < 240) {
+  if (has('laser') && dist > 80 && dist <= laserMaxRange) {
     return 'laser';
   }
   if (has('mortar') && !targetAirborne && dist > 35 && dist < 135) {
@@ -595,13 +604,13 @@ export function computeLeadAim(
       ? 0
       : Math.min(2.2, dist / Math.max(1, cfg.muzzleSpeed));
 
-  const leadX = tx + target.vel.x * tHit * leadFactor - shooter.vel.x * cfg.inheritance * tHit;
+  const gravScale = 0.75 + 0.25 * leadFactor;
+  const leadX = tx + (target.vel.x - shooter.vel.x * cfg.inheritance) * tHit * leadFactor;
   const leadY =
     ty +
-    target.vel.y * tHit * leadFactor -
-    shooter.vel.y * cfg.inheritance * tHit +
-    0.5 * cfg.gravity * tHit * tHit;
-  const leadZ = tz + target.vel.z * tHit * leadFactor - shooter.vel.z * cfg.inheritance * tHit;
+    (target.vel.y - shooter.vel.y * cfg.inheritance) * tHit * leadFactor +
+    0.5 * cfg.gravity * tHit * tHit * gravScale;
+  const leadZ = tz + (target.vel.z - shooter.vel.z * cfg.inheritance) * tHit * leadFactor;
 
   const dx = leadX - sx;
   const dy = leadY - sy;
@@ -642,7 +651,8 @@ export function computeBotInput(
   const altitude = getAltitudeAboveTerrain(bot.pos, map);
   const activeMode = modeCtx?.modeState?.mode ?? 'ctf';
   const rabbitCarrierId = modeCtx?.modeState?.rabbitCarrierId ?? null;
-  const diffTuning = getBotDifficultyTuning(modeCtx?.difficulty ?? 'veteran');
+  const difficulty: BotDifficulty = modeCtx?.difficulty ?? 'veteran';
+  const diffTuning = getBotDifficultyTuning(difficulty);
   const colliders = modeCtx?.colliders ?? getDefaultMapColliders(map);
   const activeFF = modeCtx?.activeForceFields;
   const botEye: Vec3 = {
@@ -1084,7 +1094,10 @@ export function computeBotInput(
   let bestScore = Infinity;
   let nearestOccludedEnemy: ActorState | null = null;
   let nearestOccludedDist = 75;
-  const maxEngageRange = bot.loadoutSlots.includes('laser') ? 210 : 135;
+  const laserCap = difficulty === 'rookie' ? 115 : difficulty === 'veteran' ? 155 : 210;
+  const maxEngageRange = bot.loadoutSlots.includes('laser')
+    ? laserCap
+    : 135 * diffTuning.engageRangeScale;
   for (let i = 0; i < actors.length; i++) {
     const other = actors[i];
     if (!other.alive || !areActorsHostile(bot, other, activeMode, rabbitCarrierId)) continue;
@@ -1112,6 +1125,27 @@ export function computeBotInput(
     if (score < bestScore) {
       bestScore = score;
       bestTarget = other;
+    }
+  }
+
+  // Track per-bot target acquisition / reaction delay (STARCREST-172)
+  const navMem = getBotNavMemory(bot);
+  if (!bot.alive) {
+    navMem.lastTargetId = null;
+    navMem.targetAcquireTimer = 0;
+    navMem.targetLostTimer = 0;
+  } else if (bestTarget) {
+    if (navMem.lastTargetId !== bestTarget.id) {
+      navMem.lastTargetId = bestTarget.id;
+      navMem.targetAcquireTimer = 0;
+    }
+    navMem.targetLostTimer = 0;
+    navMem.targetAcquireTimer += dt;
+  } else {
+    navMem.targetLostTimer += dt;
+    if (navMem.targetLostTimer > 0.6) {
+      navMem.lastTargetId = null;
+      navMem.targetAcquireTimer = 0;
     }
   }
 
@@ -1224,7 +1258,6 @@ export function computeBotInput(
   }
 
   // Progress-based lateral unstick recovery (replaces blind upward ceiling-slam jetting)
-  const navMem = getBotNavMemory(bot);
   navMem.sampleTimer += dt;
   if (navMem.evadeTimer > 0) {
     navMem.evadeTimer = Math.max(0, navMem.evadeTimer - dt);
@@ -1298,43 +1331,70 @@ export function computeBotInput(
         bestTarget.pos.y - bot.pos.y,
         bestTarget.pos.z - bot.pos.z
       );
-      bot.weapon = selectBotWeapon(bot, dist, !bestTarget.grounded || targetAlt > 3.5, false);
+      bot.weapon = selectBotWeapon(bot, dist, !bestTarget.grounded || targetAlt > 3.5, false, difficulty);
       const lead = computeLeadAim(bot, bestTarget, bot.weapon, diffTuning.leadFactor);
-      const sway = diffTuning.aimJitterRad * Math.sin(bot.botTimer * 3.7 + (bot.id.charCodeAt(0) % 7));
-      desiredYaw = lead.yaw + sway;
-      desiredPitch = Math.max(-1.25, Math.min(1.25, lead.pitch + sway * 0.45));
+
+      // Independent dual-frequency Lissajous yaw + pitch aim wander (avoids rhythmic 0.000 bullseye sweeps)
+      let idHash = 0;
+      for (let hi = 0; hi < bot.id.length; hi++) {
+        idHash = (idHash * 31 + bot.id.charCodeAt(hi)) | 0;
+      }
+      const s1 = (Math.abs(idHash) % 628) * 0.01;
+      const s2 = (Math.abs(idHash * 7 + 13) % 628) * 0.01;
+      const s3 = (Math.abs(idHash * 17 + 29) % 628) * 0.01;
+      const jitter =
+        diffTuning.aimJitterRad * (bot.weapon === 'laser' && difficulty !== 'ace' ? 1.25 : 1.0);
+      const t = bot.botTimer;
+      const yawSway = jitter * (0.65 * Math.sin(2.9 * t + s1) + 0.35 * Math.cos(5.3 * t + s2));
+      const pitchSway =
+        jitter * 0.72 * (0.65 * Math.cos(2.3 * t + s3) + 0.35 * Math.sin(4.7 * t + s1));
+      desiredYaw = lead.yaw + yawSway;
+      desiredPitch = Math.max(-1.25, Math.min(1.25, lead.pitch + pitchSway));
 
       const yawErr = Math.abs(wrapAngle(desiredYaw - bot.yaw));
+      const baseWeaponRange =
+        bot.weapon === 'mortar'
+          ? 140
+          : bot.weapon === 'elf'
+            ? 27
+            : bot.weapon === 'blaster'
+              ? 55
+              : bot.weapon === 'grenade'
+                ? 68
+                : bot.weapon === 'chaingun'
+                  ? 92
+                  : 112;
       const maxRange =
-        bot.weapon === 'laser'
-          ? 220
-          : bot.weapon === 'mortar'
-            ? 140
-            : bot.weapon === 'elf'
-              ? 27
-              : bot.weapon === 'blaster'
-                ? 55
-                : bot.weapon === 'grenade'
-                  ? 68
-                  : bot.weapon === 'chaingun'
-                    ? 92
-                    : 112;
-      if (dist < maxRange && yawErr < 0.24) {
+        bot.weapon === 'laser' ? laserCap : baseWeaponRange * diffTuning.engageRangeScale;
+      const targetAcquired = navMem.targetAcquireTimer >= diffTuning.reactionDelaySec;
+      if (targetAcquired && dist < maxRange && yawErr < 0.24) {
         const clearShot = hasMuzzleClearance(bot.yaw, bot.pitch, dist, bot.weapon);
         if (clearShot) {
-          const cadenceGate = diffTuning.fireCooldownMult <= 1.0 || Math.sin(bot.botTimer * 4.1) > -0.25;
-          shouldFire = cadenceGate;
+          const isBurstWeapon =
+            bot.weapon === 'chaingun' || bot.weapon === 'elf' || bot.weapon === 'blaster';
+          const burstPhase = (s1 / (Math.PI * 2)) % 1;
+          const burstGate =
+            !isBurstWeapon || (bot.botTimer * 0.7 + burstPhase) % 1 < diffTuning.burstDuty;
+          shouldFire = burstGate;
         }
       }
 
       if (bot.pack === 'shield') {
-        const shouldShield = dist < 75 && bot.health < bot.maxHealth * 0.85 && bot.energy > 35;
+        const shieldHpFrac = difficulty === 'rookie' ? 0.55 : 0.85;
+        const shouldShield = dist < 75 && bot.health < bot.maxHealth * shieldHpFrac && bot.energy > 35;
         if (shouldShield && !bot.packActive) packToggle = true;
         else if (!shouldShield && bot.packActive && bot.energy < 20) packToggle = true;
       }
 
       const isEnemyCarrier = ownFlag.status === 'CARRIED' && ownFlag.carrierId === bestTarget.id;
-      if (isEnemyCarrier && dist < 34 && bot.beltGrenades > 0 && bot.beltGrenadeCooldown <= 0 && yawErr < 0.3) {
+      if (
+        difficulty !== 'rookie' &&
+        isEnemyCarrier &&
+        dist < 34 &&
+        bot.beltGrenades > 0 &&
+        bot.beltGrenadeCooldown <= 0 &&
+        yawErr < 0.3
+      ) {
         throwGrenade = true;
       }
     } else if (siegeTargetPos) {
@@ -1344,7 +1404,7 @@ export function computeBotInput(
         siegeTargetPos.z - bot.pos.z
       );
       if (sDist < 135) {
-        bot.weapon = selectBotWeapon(bot, sDist, false, true);
+        bot.weapon = selectBotWeapon(bot, sDist, false, true, difficulty);
         const cfg = WEAPONS[bot.weapon];
         const tHit = cfg.muzzleSpeed > 0 ? Math.min(2.4, sDist / Math.max(1, cfg.muzzleSpeed)) : 0;
         const dx = siegeTargetPos.x - bot.pos.x;
@@ -1380,11 +1440,14 @@ export function computeBotInput(
     packToggle = true;
   }
 
-  // Smooth yaw/pitch tracking (snap immediately if passing flag so toss vector is accurate)
-  const turnRate = 5.2 * dt;
+  // Smooth yaw/pitch tracking: difficulty-tuned turn rate in combat, snappy steering when purely navigating
+  const effectiveTurnRate = bestTarget ? diffTuning.turnRateRad : Math.max(5.2, diffTuning.turnRateRad);
+  const turnRate = effectiveTurnRate * dt;
   const yawDiff = wrapAngle(desiredYaw - bot.yaw);
   const nextYaw = flagPassAimTarget ? desiredYaw : bot.yaw + Math.max(-turnRate, Math.min(turnRate, yawDiff));
-  const nextPitch = flagPassAimTarget ? desiredPitch : bot.pitch + (desiredPitch - bot.pitch) * Math.min(1, 6 * dt);
+  const nextPitch = flagPassAimTarget
+    ? desiredPitch
+    : bot.pitch + (desiredPitch - bot.pitch) * Math.min(1, effectiveTurnRate * 1.15 * dt);
 
   const relAngle = wrapAngle(steerYaw - nextYaw);
   const stopDist = repairTargetPos ? 8.5 : isPreciseObjective ? 0.6 : 4;
@@ -1394,13 +1457,20 @@ export function computeBotInput(
   const n = map.getNormal(bot.pos.x, bot.pos.z);
   const slopeDot = n.x * dirX + n.z * dirZ;
 
+  const skiAggr = diffTuning.skiAggression;
   let wantsSki: boolean;
   if (botInsideBunker || (repairTargetPos && moveDist < 20)) {
     wantsSki = false;
   } else if (isPreciseObjective) {
-    wantsSki = moveDist > 26 && perpSpeed < 9 && (slopeDot > 0.02 || alongSpeed > 12);
+    wantsSki =
+      moveDist > 26 / Math.sqrt(skiAggr) &&
+      perpSpeed < 9 * skiAggr &&
+      (slopeDot > 0.02 / skiAggr || alongSpeed > 12 / skiAggr);
   } else {
-    wantsSki = moveDist > 16 && perpSpeed < 28 && (slopeDot > 0.015 || alongSpeed > 10);
+    wantsSki =
+      moveDist > 16 / Math.sqrt(skiAggr) &&
+      perpSpeed < 28 * skiAggr &&
+      (slopeDot > 0.015 / skiAggr || alongSpeed > 10 / skiAggr);
   }
 
   const checkOverheadClear = (): boolean =>
@@ -1433,10 +1503,11 @@ export function computeBotInput(
     Math.sin(bot.botTimer * 3.2) > 0.55 &&
     checkOverheadClear();
 
+  const hillJetReserve = Math.min(55, 30 / skiAggr);
   const jet = needsPlatformClimb
     ? bot.energy > 6
     : (needsHillClimb || needsEscapeJet || antiStuckJet) &&
-      (bot.energy > 30 || (bot.jetting && bot.energy > 14));
+      (bot.energy > hillJetReserve || (bot.jetting && bot.energy > 14));
 
   // T1 shared-pool jetpack awareness:
   // 1) Fire simultaneous Jump-Jet on grounded takeoff when overhead is clear.

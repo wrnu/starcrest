@@ -20,7 +20,7 @@ import {
   type ModelKey,
 } from './assets';
 import { ARMOR_CLASSES, BASE_GEOMETRY } from './config';
-import { DEFAULT_MAP, type MapDefinition } from './maps';
+import { DEFAULT_MAP, getSkybridgeSteelSpecs, type MapDefinition } from './maps';
 import { getMapScenery } from './scenery';
 import { MODE_META } from './modes';
 import type { GhostSample } from './timeTrialGhost';
@@ -1311,10 +1311,6 @@ export class GameWorld {
       // Stepped abutment parapet curbs along approach deck
       pushBox(concreteGeos, -9.6, -8.0, 26.0, 27.6, z0, z1);
       pushBox(concreteGeos, 8.0, 9.6, 26.0, 27.6, z0, z1);
-      // Heavy steel arch thrust blocks anchored onto abutment crowns at z = +-66
-      const tz = sz * 66.0;
-      pushBox(steelGeos, -8.65, -7.05, 25.0, 28.4, tz - 1.8, tz + 1.8);
-      pushBox(steelGeos, 7.05, 8.65, 25.0, 28.4, tz - 1.8, tz + 1.8);
     }
 
     // 8 paired towering piers leaving exact 10m central underpass + outward-flared footings & cross-ties
@@ -1324,7 +1320,6 @@ export class GameWorld {
         const px1 = sx < 0 ? -5.0 : 7.6;
         pushBox(concreteGeos, px0, px1, 0.0, 24.4, pz - 1.5, pz + 1.5);
         pushBox(concreteGeos, sx < 0 ? -8.6 : 5.0, sx < 0 ? -5.0 : 8.6, 0.0, 4.2, pz - 2.2, pz + 2.2);
-        pushBox(steelGeos, sx < 0 ? -8.3 : 4.8, sx < 0 ? -4.8 : 8.3, 22.8, 24.4, pz - 2.0, pz + 2.0);
       }
       pushBox(steelGeos, -5.0, 5.0, 22.4, 23.8, pz - 0.9, pz + 0.9);
     }
@@ -1337,49 +1332,45 @@ export class GameWorld {
       pushBox(glowGeos, 7.24, 7.32, 26.45, 26.62, z0 + 1.0, z1 - 1.0);
     }
 
-    // 4. Deep triangulated under-deck Warren steel truss spanning z = -66..66 along x = +-7.25
-    for (const sx of [-1, 1]) {
-      const tx = sx * 7.25;
-      pushBox(steelGeos, tx - 0.36, tx + 0.36, 21.8, 22.45, -66.0, 66.0);
-      const trussBays = 16;
-      const bayLen = 132.0 / trussBays;
-      for (let b = 0; b < trussBays; b++) {
-        const zA = -66.0 + b * bayLen;
-        const zB = zA + bayLen;
-        const pA = new THREE.Vector3(tx, 24.3, zA);
-        const pM = new THREE.Vector3(tx, 22.1, (zA + zB) * 0.5);
-        const pB = new THREE.Vector3(tx, 24.3, zB);
-        pushStrut(steelGeos, pA, pM, 0.38, 0.38);
-        pushStrut(steelGeos, pM, pB, 0.38, 0.38);
-      }
+    // 4-6. Steel thrust blocks, pier caps, under-deck Warren truss, twin overhead arches,
+    //      hangers, wind-bracing crossbeams & apex beacons from shared physics specs (STARCREST-171)
+    const steelSpecs = getSkybridgeSteelSpecs();
+    for (const b of steelSpecs.thrustBlocks) {
+      pushBox(steelGeos, b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
     }
-
-    // 5. Twin sweeping overhead parabolic steel suspension arches (rim-to-rim z = -66..66, peak y = 42.0m!)
-    const archSteps = 16;
-    for (let i = 0; i < archSteps; i++) {
-      const t0 = i / archSteps;
-      const t1 = (i + 1) / archSteps;
-      const z0 = -66.0 + t0 * 132.0;
-      const z1 = -66.0 + t1 * 132.0;
-      const y0 = 26.4 + Math.sin(t0 * Math.PI) * 15.6;
-      const y1 = 26.4 + Math.sin(t1 * Math.PI) * 15.6;
-      for (const sx of [-1, 1]) {
-        const ax = sx * 7.82;
-        pushStrut(steelGeos, new THREE.Vector3(ax, y0, z0), new THREE.Vector3(ax, y1, z1), 0.78, 0.94);
-        // Vertical tension hanger rods strictly outside parapet lines (|x| = 7.82)
-        if (i > 0 && i < archSteps && Math.abs(z0) > 10.5) {
-          pushBox(steelGeos, ax - 0.15, ax + 0.15, 26.9, y0, z0 - 0.15, z0 + 0.15);
-        }
-      }
-      // Overhead lateral arch wind-bracing struts strictly high above deck (y >= 35.0m!)
-      if (y0 >= 35.0 && i % 2 === 0) {
-        pushBox(steelGeos, -7.85, 7.85, y0 - 0.34, y0 + 0.34, z0 - 0.34, z0 + 0.34);
-      }
+    for (const b of steelSpecs.pierCaps) {
+      pushBox(steelGeos, b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
     }
-
-    // 6. Twilight aviation warning beacons at twin arch apexes (y = 42.4m) + flush center ski-lane chevrons
-    for (const sx of [-1, 1]) {
-      pushBox(glowGeos, sx * 7.82 - 0.45, sx * 7.82 + 0.45, 42.0, 42.8, -0.48, 0.48);
+    for (const b of steelSpecs.undertrussChords) {
+      pushBox(steelGeos, b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
+    }
+    for (const d of steelSpecs.undertrussDiagonals) {
+      pushStrut(
+        steelGeos,
+        new THREE.Vector3(d.start.x, d.start.y, d.start.z),
+        new THREE.Vector3(d.end.x, d.end.y, d.end.z),
+        d.width,
+        d.height
+      );
+    }
+    for (const a of steelSpecs.arches) {
+      pushStrut(
+        steelGeos,
+        new THREE.Vector3(a.start.x, a.start.y, a.start.z),
+        new THREE.Vector3(a.end.x, a.end.y, a.end.z),
+        a.width,
+        a.height
+      );
+    }
+    for (const h of steelSpecs.hangers) {
+      const b = h.collider;
+      pushBox(steelGeos, b.minX, b.maxX, b.minY, h.visualMaxY, b.minZ, b.maxZ);
+    }
+    for (const b of steelSpecs.archBraces) {
+      pushBox(steelGeos, b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
+    }
+    for (const b of steelSpecs.apexBeacons) {
+      pushBox(glowGeos, b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ);
     }
     for (let z = -82; z <= 82; z += 8) {
       pushBox(glowGeos, -0.22, 0.22, 26.01, 26.05, z - 1.6, z + 1.6);

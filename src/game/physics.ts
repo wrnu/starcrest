@@ -146,7 +146,11 @@ export function sampleSupportSurface(
         nx = -slope;
       }
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
-      if (rampY >= bestY && y >= rampY - 1.2) {
+      const minFootY =
+        r.thickness !== undefined && r.thickness > 0
+          ? Math.max(rampY - 1.2, rampY - r.thickness + 0.05)
+          : rampY - 1.2;
+      if (rampY >= bestY && y >= minFootY) {
         const inv = 1 / Math.hypot(nx, 1, nz);
         bestY = rampY;
         bestNormal = { x: nx * inv, y: inv, z: nz * inv };
@@ -370,6 +374,54 @@ function resolveBoxSideCollisions(
   }
 }
 
+function resolveRampCeilingCollisions(
+  actor: ActorState,
+  prevY: number,
+  colliders: WorldColliders,
+  outResult?: PhysicsStepResult
+): void {
+  const rad = PHYSICS.PLAYER_RADIUS;
+  const h = PHYSICS.PLAYER_HEIGHT;
+  for (let i = 0; i < colliders.ramps.length; i++) {
+    const r = colliders.ramps[i];
+    if (r.thickness === undefined || r.thickness <= 0) continue;
+    if (
+      actor.pos.x + rad <= r.minX ||
+      actor.pos.x - rad >= r.maxX ||
+      actor.pos.z + rad <= r.minZ ||
+      actor.pos.z - rad >= r.maxZ
+    ) {
+      continue;
+    }
+    const cx = Math.max(r.minX, Math.min(r.maxX, actor.pos.x));
+    const cz = Math.max(r.minZ, Math.min(r.maxZ, actor.pos.z));
+    const t =
+      r.axis === 'z'
+        ? Math.max(0, Math.min(1, (cz - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
+        : Math.max(0, Math.min(1, (cx - r.minX) / Math.max(0.001, r.maxX - r.minX)));
+    const rampY = r.yStart + (r.yEnd - r.yStart) * t;
+    const botY = rampY - r.thickness;
+    if (prevY + h <= botY + 0.25 && actor.pos.y + h > botY) {
+      actor.pos.y = botY - h;
+      if (actor.vel.y > 0) {
+        const ceilingImpact = actor.vel.y;
+        actor.vel.y = 0;
+        if (
+          outResult &&
+          ceilingImpact > PHYSICS.CRATER_WALL_THRESHOLD &&
+          ceilingImpact > outResult.impactSpeed
+        ) {
+          outResult.impactSpeed = ceilingImpact;
+          outResult.impactKind = 'wall';
+          outResult.impactX = actor.pos.x;
+          outResult.impactY = botY;
+          outResult.impactZ = actor.pos.z;
+        }
+      }
+    }
+  }
+}
+
 function resolveRampSideCollisions(
   actor: ActorState,
   colliders: WorldColliders,
@@ -379,8 +431,9 @@ function resolveRampSideCollisions(
   const h = PHYSICS.PLAYER_HEIGHT;
   for (let i = 0; i < colliders.ramps.length; i++) {
     const r = colliders.ramps[i];
-    const rampMinY = Math.min(r.yStart, r.yEnd);
-    if (actor.pos.y + h <= rampMinY) continue;
+    const hasThickness = r.thickness !== undefined && r.thickness > 0;
+    const rampCoarseMinY = Math.min(r.yStart, r.yEnd) - (hasThickness ? r.thickness! : 0);
+    if (actor.pos.y + h <= rampCoarseMinY) continue;
 
     const overlapX1 = actor.pos.x + rad - r.minX;
     const overlapX2 = r.maxX - (actor.pos.x - rad);
@@ -395,9 +448,14 @@ function resolveRampSideCollisions(
           ? Math.max(0, Math.min(1, (cz - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
           : Math.max(0, Math.min(1, (cx - r.minX) / Math.max(0.001, r.maxX - r.minX)));
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
+      const rampBotY = hasThickness ? rampY - r.thickness! : Math.min(r.yStart, r.yEnd);
+      if (actor.pos.y + h <= rampBotY + 0.02) {
+        continue;
+      }
 
       // Walkable deck grace: allow smooth entry onto low ramp lip or riding on sloped deck
-      if (actor.pos.y >= rampY - 0.70) {
+      const stepGrace = hasThickness ? Math.min(0.70, r.thickness! * 0.72) : 0.70;
+      if (actor.pos.y >= rampY - stepGrace) {
         continue;
       }
 
@@ -954,6 +1012,7 @@ export function stepActorPhysics(
   // Resolve ceiling head-bumps before lateral walls, then solid box, cylinder & ramp flank walls
   resolveBoxCeilingCollisions(actor, prevY, colliders, activeForceFields, outResult);
   resolveCylinderCeilingCollisions(actor, prevY, colliders, outResult);
+  resolveRampCeilingCollisions(actor, prevY, colliders, outResult);
   resolveBoxSideCollisions(actor, colliders, activeForceFields, outResult);
   resolveCylinderSideCollisions(actor, colliders, outResult);
   resolveRampSideCollisions(actor, colliders, outResult);
@@ -1066,7 +1125,9 @@ export function getAltitudeAboveSupport(
           ? Math.max(0, Math.min(1, (pos.z - r.minZ) / Math.max(0.001, r.maxZ - r.minZ)))
           : Math.max(0, Math.min(1, (pos.x - r.minX) / Math.max(0.001, r.maxX - r.minX)));
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
-      if (rampY <= pos.y + 0.5 && rampY > supportY) {
+      const aboveBeamBottom =
+        r.thickness === undefined || r.thickness <= 0 || pos.y >= rampY - r.thickness;
+      if (aboveBeamBottom && rampY <= pos.y + 0.5 && rampY > supportY) {
         supportY = rampY;
       }
     }

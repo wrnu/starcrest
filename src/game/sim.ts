@@ -92,6 +92,7 @@ import {
   DND_SCORING,
   MODE_META,
   RABBIT_SCORING,
+  getBotDifficultyTuning,
   getModeDefaults,
   sanitizeMatchSettings,
   type CombatRulesContext,
@@ -2290,8 +2291,12 @@ export class MatchSimulation {
         }
 
         if (input.fire) {
+          const botFireCooldownMult = getBotDifficultyTuning(
+            this.settings.botDifficulty
+          ).fireCooldownMult;
           if (actor.weapon === 'elf') {
-            stepElfBeam(
+            const prevCooldown = actor.weaponCooldown;
+            const elfActive = stepElfBeam(
               actor,
               true,
               lookDir,
@@ -2304,6 +2309,9 @@ export class MatchSimulation {
               this.map,
               combatRules
             );
+            if (elfActive && prevCooldown <= 0 && actor.weaponCooldown > 0) {
+              actor.weaponCooldown *= botFireCooldownMult;
+            }
           } else if (actor.weapon === 'targeter') {
             stepTargeterBeam(
               actor,
@@ -2319,7 +2327,7 @@ export class MatchSimulation {
               combatRules
             );
           } else {
-            tryFireWeapon(
+            const fired = tryFireWeapon(
               actor,
               lookDir,
               this.projectiles,
@@ -2334,6 +2342,9 @@ export class MatchSimulation {
               this.map,
               combatRules
             );
+            if (fired && actor.weaponCooldown > 0) {
+              actor.weaponCooldown *= botFireCooldownMult;
+            }
           }
         }
       }

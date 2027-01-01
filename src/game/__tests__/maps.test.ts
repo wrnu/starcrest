@@ -2,13 +2,19 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { buildSeamlessAlpineVistaGeometry } from '../atmosphere';
 import { ARMOR_CLASSES, createDefaultAmmo, MAP, PHYSICS } from '../config';
+import { createCtfState, stepDroppedFlagPhysics } from '../ctf';
 import {
   DEFAULT_MAP,
   getMapDefinition,
+  getSkybridgeSteelSpecs,
   MAP_ORDER,
   MAPS,
 } from '../maps';
 import { sampleSupportSurface, stepActorPhysics } from '../physics';
+import { getSurfaceType } from '../surface';
+import { stepVehiclePhysics, VEHICLE_CONFIGS } from '../vehicles';
+import { hasLineOfSightSegment, segmentSolidHit } from '../weapons';
+import type { VehicleState } from '../vehicles';
 import { getHeight, getNormal } from '../terrain';
 import { VoiceDirector } from '../voice';
 import type { ActorState, MoveInput } from '../types';
@@ -190,7 +196,7 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     expect(actorUnder.vel.y).toBeLessThanOrEqual(0);
 
     // 4. 8 support piers block horizontal movement
-    const piers = col.boxes.filter((b) => b.id?.startsWith('skybridge_pier_'));
+    const piers = col.boxes.filter((b) => /^skybridge_pier_[we]_\d+$/.test(b.id ?? ''));
     expect(piers.length).toBe(8);
     const p0 = piers[0];
     const pierMidZ = (p0.minZ + p0.maxZ) * 0.5;
@@ -201,6 +207,129 @@ describe('Multi-Map Engine, Skybridge Colliders & Biome Vista (STARCREST-078)', 
     );
     for (let i = 0; i < 6; i++) stepActorPhysics(actorHitPier, IDLE_INPUT, PHYSICS.FIXED_DT, col, undefined, undefined, sky);
     expect(actorHitPier.pos.x).toBeLessThan(p0.minX + 0.05);
+  });
+
+  it('makes all Skybridge steel arches, crossbeams, hangers, thrust blocks, pier caps & Warren truss solid while keeping open air clear (STARCREST-171)', () => {
+    const sky = MAPS.skybridge_canyon;
+    const col = sky.createColliders();
+    const specs = getSkybridgeSteelSpecs();
+
+    // 1. Exact collider inventory from shared single source of truth
+    expect(specs.thrustBlocks.length).toBe(4);
+    expect(specs.pierCaps.length).toBe(8);
+    expect(specs.undertrussChords.length).toBe(2);
+    expect(specs.undertrussDiagonals.length).toBe(64);
+    expect(specs.arches.length).toBe(32);
+    expect(specs.hangers.length).toBe(24);
+    expect(specs.archBraces.length).toBe(5);
+    expect(specs.apexBeacons.length).toBe(2);
+
+    // 0.000m step seam across all 16 arch segments on both West & East arches
+    for (const side of ['w', 'e'] as const) {
+      const sideSegs = specs.arches.filter((a) => a.id.startsWith(`skybridge_arch_${side}_`));
+      expect(sideSegs.length).toBe(16);
+      for (let i = 0; i < 15; i++) {
+        expect(Math.abs(sideSegs[i].ramp.yEnd - sideSegs[i + 1].ramp.yStart)).toBeLessThan(1e-6);
+        expect(sideSegs[i].ramp.thickness).toBeCloseTo(0.96, 4);
+      }
+    }
+
+    // 2. Standable overhead arch top & overhead lateral wind-bracing crossbeam + metal surface
+    const archMidHit = sampleSupportSurface(7.82, 42.6, 0, col, 'crimson_talon', undefined, sky);
+    expect(archMidHit.y).toBeCloseTo(42.75, 2); // apex beacon caps cleanly at 42.75m
+    const archSlopeHit = sampleSupportSurface(7.82, 38.0, -33.0, col, 'crimson_talon', undefined, sky);
+    const expectedArchYAtNeg33 = 26.4 + Math.sin(0.25 * Math.PI) * 15.6 + 0.48;
+    expect(archSlopeHit.y).toBeCloseTo(expectedArchYAtNeg33, 2);
+    expect(getSurfaceType({ x: 7.82, y: archSlopeHit.y, z: -33.0 }, col, sky)).toBe('metal');
+
+    const crossbeamHit = sampleSupportSurface(0, 42.4, 0, col, 'crimson_talon', undefined, sky);
+    expect(crossbeamHit.y).toBeCloseTo(42.34, 2);
+    expect(getSurfaceType({ x: 0, y: 42.34, z: 0 }, col, sky)).toBe('metal');
+
+    // Walking along arch across segment seam at z = -33 -> -24 stays smoothly supported on arch
+    const walker = makeActor({ x: 7.82, y: expectedArchYAtNeg33 + 0.05, z: -33.0 }, { x: 0, y: 0, z: 6.0 });
+    walker.grounded = true;
+    const walkSouth: MoveInput = { ...IDLE_INPUT, forward: 1, yaw: Math.PI };
+    for (let i = 0; i < 40; i++) {
+      stepActorPhysics(walker, walkSouth, PHYSICS.FIXED_DT, col, undefined, undefined, sky);
+    }
+    expect(walker.pos.z).toBeGreaterThan(-30.0);
+    expect(walker.pos.y).toBeGreaterThan(37.5);
+    expect(walker.grounded).toBe(true);
+
+    // 3. Jetting upward into the underside of the overhead parabolic arch bumps head on sloped ceiling
+    const underArch = makeActor({ x: 7.82, y: 39.2, z: 4.0 }, { x: 0, y: 18, z: 0 });
+    stepActorPhysics(underArch, IDLE_INPUT, 0.1, col, undefined, undefined, sky);
+    expect(underArch.pos.y + PHYSICS.PLAYER_HEIGHT).toBeLessThanOrEqual(41.6);
+    expect(underArch.vel.y).toBeLessThanOrEqual(0);
+
+    // 4. Vertical tension hanger rod & under-deck Warren truss chord block horizontal movement
+    const hanger = specs.hangers[0].collider;
+    const hMidZ = (hanger.minZ + hanger.maxZ) * 0.5;
+    const hMidY = (hanger.minY + hanger.maxY) * 0.5;
+    const hitHanger = makeActor({ x: hanger.minX - 0.6, y: hMidY, z: hMidZ }, { x: 20, y: 0, z: 0 });
+    for (let i = 0; i < 6; i++) stepActorPhysics(hitHanger, IDLE_INPUT, PHYSICS.FIXED_DT, col, undefined, undefined, sky);
+    expect(hitHanger.pos.x).toBeLessThan(hanger.minX + 0.05);
+
+    // 5. Weapons / hitscan / blast LOS hit arch, crossbeam, hanger, thrust block & Warren diagonal,
+    //    while passing unobstructed through open air beneath the arches and through central underpass
+    const archShot = segmentSolidHit({ x: 0, y: 42.1, z: 4.0 }, { x: 14, y: 42.1, z: 4.0 }, col);
+    expect(archShot).not.toBeNull();
+    expect(archShot!.point.x).toBeCloseTo(7.43, 1);
+
+    const crossbeamShot = segmentSolidHit({ x: 0, y: 35.0, z: 0 }, { x: 0, y: 46.0, z: 0 }, col);
+    expect(crossbeamShot).not.toBeNull();
+    expect(crossbeamShot!.point.y).toBeCloseTo(41.66, 1);
+
+    const hangerShot = segmentSolidHit({ x: 0, y: 28.0, z: hMidZ }, { x: -12, y: 28.0, z: hMidZ }, col);
+    expect(hangerShot).not.toBeNull();
+
+    const diag = specs.undertrussDiagonals[0].ramp;
+    const diagMidZ = (diag.minZ + diag.maxZ) * 0.5;
+    const diagMidY = (diag.yStart + diag.yEnd) * 0.5 - (diag.thickness ?? 0) * 0.5;
+    const diagShot = segmentSolidHit({ x: 0, y: diagMidY, z: diagMidZ }, { x: -12, y: diagMidY, z: diagMidZ }, col);
+    expect(diagShot).not.toBeNull();
+    expect(diagShot!.point.x).toBeCloseTo(diag.maxX, 1);
+
+    // Open air underneath overhead arch & central canyon underpass stays 100% clear
+    expect(segmentSolidHit({ x: -12, y: 32.0, z: 4.0 }, { x: 12, y: 32.0, z: 4.0 }, col)).toBeNull();
+    expect(hasLineOfSightSegment({ x: 0, y: 12.0, z: -40 }, { x: 0, y: 12.0, z: 40 }, col, sky)).toBe(true);
+
+    // 6. Vehicle pushout against overhead arch vs clear flight underneath
+    const shrikeCfg = VEHICLE_CONFIGS.scout;
+    const veh: VehicleState = {
+      id: 1,
+      kind: 'scout',
+      team: 'crimson_talon',
+      active: true,
+      pos: { x: 5.0, y: 42.0, z: 4.0 },
+      vel: { x: 35, y: 0, z: 0 },
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      health: shrikeCfg.maxHealth,
+      maxHealth: shrikeCfg.maxHealth,
+      energy: shrikeCfg.maxEnergy,
+      maxEnergy: shrikeCfg.maxEnergy,
+      pilotId: null,
+      passengerIds: [],
+      weaponCooldown: 0,
+      abandonTimer: 0,
+    };
+    for (let i = 0; i < 10; i++) {
+      stepVehiclePhysics(veh, null, PHYSICS.FIXED_DT, sky, col, undefined, []);
+    }
+    expect(veh.pos.x).toBeLessThan(7.43);
+
+    // 7. Dropped CTF flag lands solidly on top of overhead arch
+    const ctf = createCtfState(sky);
+    ctf.flags.crimson_talon.status = 'DROPPED';
+    ctf.flags.crimson_talon.pos = { x: 7.82, y: expectedArchYAtNeg33 + 0.6, z: -33.0 };
+    ctf.flags.crimson_talon.vel = { x: 0, y: -4, z: 0 };
+    for (let i = 0; i < 20; i++) {
+      stepDroppedFlagPhysics(ctf.flags.crimson_talon, PHYSICS.FIXED_DT, col, undefined, sky);
+    }
+    expect(ctf.flags.crimson_talon.pos.y).toBeCloseTo(expectedArchYAtNeg33 + 0.1, 2);
   });
 
   it("calibrates distinct linear-space PBR terrain tints across alpine, canyon, mesa, and caldera biomes (P1-QA-R3-1 / STARCREST-110)", () => {

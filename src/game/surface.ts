@@ -42,8 +42,12 @@ export function getSurfaceType(
           ? Math.max(0, Math.min(1, (pos.z - r.minZ) / Math.max(1e-5, r.maxZ - r.minZ)))
           : Math.max(0, Math.min(1, (pos.x - r.minX) / Math.max(1e-5, r.maxX - r.minX)));
       const rampY = r.yStart + (r.yEnd - r.yStart) * t;
-      if (Math.abs(pos.y - rampY) <= STRUCTURE_MARGIN_Y + 0.35) {
-        return 'metal';
+      const minRampY =
+        r.thickness !== undefined && r.thickness > 0
+          ? rampY - r.thickness - STRUCTURE_MARGIN_Y
+          : rampY - STRUCTURE_MARGIN_Y - 0.35;
+      if (pos.y >= minRampY && pos.y <= rampY + STRUCTURE_MARGIN_Y + 0.35) {
+        return r.surface ?? 'metal';
       }
     }
   }

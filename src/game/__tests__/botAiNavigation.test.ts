@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyBaseZone,
   computeBotInput,
+  computeLeadAim,
   createSingleBot,
   getCapperRoute,
   routeNavigationTarget,
@@ -187,5 +188,100 @@ describe('STARCREST-092 Smart Bot AI Wall/LOS Awareness & Bidirectional Pathfind
     expect(rSunscorch.length).toBeGreaterThanOrEqual(5);
     expect(rMistfall[1].x).not.toBe(rSkybridge[1].x);
     expect(rSunscorch[1].z).not.toBe(rMistfall[1].z);
+  });
+
+  it('enforces reaction delay, engagement range caps & leadFactor inheritance scaling across difficulties (STARCREST-172)', () => {
+    const ctf = createCtfState(map);
+    const baseSystems = createBaseSystemsState(map);
+
+    // 1. Reaction delay holds fire during acquisition window then opens fire cleanly
+    const runReactionCheck = (difficulty: 'rookie' | 'veteran' | 'ace'): number => {
+      const bot = createSingleBot('crimson_talon', 3, undefined, 0, map);
+      const enemy = createSingleBot('azure_spire', 0, undefined, 0, map);
+      bot.pos = { x: 25, y: map.getHeight(25, 25), z: 25 };
+      enemy.pos = { x: 25, y: map.getHeight(25, -5), z: -5 };
+      bot.yaw = 0;
+      bot.pitch = 0;
+      bot.loadoutSlots = ['discus'];
+      bot.weapon = 'discus';
+
+      for (let tick = 1; tick <= 60; tick++) {
+        const input = computeBotInput(
+          bot,
+          [bot, enemy],
+          ctf,
+          PHYSICS.FIXED_DT,
+          baseSystems,
+          null,
+          [],
+          map,
+          { colliders, difficulty }
+        );
+        bot.yaw = input.yaw;
+        bot.pitch = input.pitch;
+        if (input.fire) return tick * PHYSICS.FIXED_DT;
+      }
+      return Infinity;
+    };
+
+    const rookieDelay = runReactionCheck('rookie');
+    const vetDelay = runReactionCheck('veteran');
+    const aceDelay = runReactionCheck('ace');
+    expect(rookieDelay).toBeGreaterThanOrEqual(0.58 - 1e-4);
+    expect(rookieDelay).toBeLessThan(1.0);
+    expect(vetDelay).toBeGreaterThanOrEqual(0.32 - 1e-4);
+    expect(vetDelay).toBeLessThan(rookieDelay);
+    expect(aceDelay).toBeGreaterThanOrEqual(0.10 - 1e-4);
+    expect(aceDelay).toBeLessThan(vetDelay);
+
+    // 2. Engagement range caps block Rookie at 150m & Veteran laser-sniping at 190m while Ace still engages
+    const canEngageAt = (difficulty: 'rookie' | 'veteran' | 'ace', distZ: number): boolean => {
+      const bot = createSingleBot('crimson_talon', 0, undefined, 0, map); // light scout with laser + energy pack
+      const enemy = createSingleBot('azure_spire', 0, undefined, 0, map);
+      bot.pack = 'energy';
+      bot.energy = bot.maxEnergy;
+      bot.loadoutSlots = ['discus', 'chaingun', 'laser'];
+      bot.pos = { x: 40, y: map.getHeight(40, distZ * 0.5) + 4, z: distZ * 0.5 };
+      enemy.pos = { x: 40, y: map.getHeight(40, -distZ * 0.5) + 4, z: -distZ * 0.5 };
+      bot.yaw = 0;
+      bot.pitch = 0;
+
+      for (let tick = 0; tick < 55; tick++) {
+        const input = computeBotInput(
+          bot,
+          [bot, enemy],
+          ctf,
+          PHYSICS.FIXED_DT,
+          baseSystems,
+          null,
+          [],
+          map,
+          { colliders, difficulty }
+        );
+        bot.yaw = input.yaw;
+        bot.pitch = input.pitch;
+        if (input.fire) return true;
+      }
+      return false;
+    };
+
+    expect(canEngageAt('rookie', 150)).toBe(false);
+    expect(canEngageAt('veteran', 190)).toBe(false);
+    expect(canEngageAt('ace', 190)).toBe(true);
+
+    // 3. computeLeadAim scales shooter velocity inheritance by leadFactor (not 100% constant compensation)
+    const shooter = createSingleBot('crimson_talon', 0, undefined, 0, map);
+    const target = createSingleBot('azure_spire', 0, undefined, 0, map);
+    shooter.pos = { x: 0, y: 20, z: 50 };
+    shooter.vel = { x: 35, y: 0, z: 0 };
+    target.pos = { x: 0, y: 20, z: 0 };
+    target.vel = { x: 0, y: 0, z: 0 };
+
+    const aimNoLead = computeLeadAim(shooter, target, 'discus', 0);
+    const aimRookie = computeLeadAim(shooter, target, 'discus', 0.28);
+    const aimAce = computeLeadAim(shooter, target, 'discus', 0.94);
+    expect(Math.abs(aimNoLead.yaw)).toBeLessThan(1e-4);
+    expect(Math.abs(aimRookie.yaw)).toBeGreaterThan(0.01);
+    expect(Math.abs(aimAce.yaw)).toBeGreaterThan(Math.abs(aimRookie.yaw) * 2.5);
   });
 });

@@ -54,12 +54,104 @@ describe('Classic Game Modes, Difficulty, Friendly Fire & Accolades (STARCREST-0
     const rookie = getBotDifficultyTuning('rookie');
     const vet = getBotDifficultyTuning('veteran');
     const ace = getBotDifficultyTuning('ace');
+    // Monotonic progression across all 8 BotDifficultyTuning parameters (STARCREST-172)
     expect(rookie.aimJitterRad).toBeGreaterThan(vet.aimJitterRad);
     expect(vet.aimJitterRad).toBeGreaterThan(ace.aimJitterRad);
-    expect(ace.skiAggression).toBeGreaterThan(rookie.skiAggression);
+    expect(rookie.leadFactor).toBeLessThan(vet.leadFactor);
+    expect(vet.leadFactor).toBeLessThan(ace.leadFactor);
+    expect(rookie.fireCooldownMult).toBeGreaterThan(vet.fireCooldownMult);
+    expect(vet.fireCooldownMult).toBeGreaterThan(ace.fireCooldownMult);
+    expect(rookie.skiAggression).toBeLessThan(vet.skiAggression);
+    expect(vet.skiAggression).toBeLessThan(ace.skiAggression);
+    expect(rookie.turnRateRad).toBeLessThan(vet.turnRateRad);
+    expect(vet.turnRateRad).toBeLessThan(ace.turnRateRad);
+    expect(rookie.reactionDelaySec).toBeGreaterThan(vet.reactionDelaySec);
+    expect(vet.reactionDelaySec).toBeGreaterThan(ace.reactionDelaySec);
+    expect(rookie.engageRangeScale).toBeLessThan(vet.engageRangeScale);
+    expect(vet.engageRangeScale).toBeLessThan(ace.engageRangeScale);
+    expect(rookie.burstDuty).toBeLessThan(vet.burstDuty);
+    expect(vet.burstDuty).toBeLessThan(ace.burstDuty);
     expect(BOT_DIFFICULTY_TUNING.ace.fireCooldownMult).toBeLessThan(
       BOT_DIFFICULTY_TUNING.rookie.fireCooldownMult
     );
+  });
+
+  it('scales real bot fire cadence across rookie < veteran < ace on Discus and Chaingun in MatchSimulation (STARCREST-172)', () => {
+    const measureShots = (difficulty: 'rookie' | 'veteran' | 'ace', weapon: 'discus' | 'chaingun'): number => {
+      const sim = new MatchSimulation({
+        seed: 172,
+        mapId: 'mistfall_valley',
+        mode: 'dm',
+        teamSize: 1,
+        botDifficulty: difficulty,
+        botBackfill: true,
+        scoreLimit: 50,
+      });
+      const target = sim.addHumanPlayer('human-target', 'Target', 'crimson_talon');
+      const bot = sim.actors.find((a) => !a.isPlayer && a.team !== target.team)!;
+      expect(bot).toBeDefined();
+
+      // Open valley, 40m apart with clear LOS
+      const bx = 30;
+      const bz = 40;
+      const tx = 30;
+      const tz = 0;
+      bot.pos = { x: bx, y: sim.map.getHeight(bx, bz), z: bz };
+      bot.vel = { x: 0, y: 0, z: 0 };
+      bot.yaw = 0;
+      bot.pitch = 0;
+      bot.loadoutSlots = [weapon];
+      bot.weapon = weapon;
+      bot.ammo[weapon] = 999;
+
+      target.pos = { x: tx, y: sim.map.getHeight(tx, tz), z: tz };
+      target.vel = { x: 0, y: 0, z: 0 };
+      target.health = 10000;
+      target.maxHealth = 10000;
+
+      let shots = 0;
+      const steps = 360; // 6.0 seconds at 60Hz
+      for (let i = 0; i < steps; i++) {
+        // Keep actors pinned in clear 40m lane & alive so we isolate pure fire cadence
+        bot.pos.x = bx;
+        bot.pos.z = bz;
+        bot.pos.y = sim.map.getHeight(bx, bz);
+        bot.vel.x = 0;
+        bot.vel.y = 0;
+        bot.vel.z = 0;
+        bot.ammo[weapon] = 999;
+        target.pos.x = tx;
+        target.pos.z = tz;
+        target.pos.y = sim.map.getHeight(tx, tz);
+        target.vel.x = 0;
+        target.vel.y = 0;
+        target.vel.z = 0;
+        target.health = 10000;
+        target.alive = true;
+
+        const out = sim.step(PHYSICS.FIXED_DT, new Map([[target.id, makeCmd(i + 1)]]));
+        for (const ev of out) {
+          if (ev.kind === 'weapon' && ev.event.type === 'fire' && ev.event.shooterId === bot.id) {
+            shots++;
+          }
+        }
+      }
+      return shots;
+    };
+
+    const discusRookie = measureShots('rookie', 'discus');
+    const discusVet = measureShots('veteran', 'discus');
+    const discusAce = measureShots('ace', 'discus');
+    expect(discusRookie).toBeGreaterThan(0);
+    expect(discusRookie).toBeLessThan(discusVet);
+    expect(discusVet).toBeLessThan(discusAce);
+
+    const cgRookie = measureShots('rookie', 'chaingun');
+    const cgVet = measureShots('veteran', 'chaingun');
+    const cgAce = measureShots('ace', 'chaingun');
+    expect(cgRookie).toBeGreaterThan(0);
+    expect(cgRookie).toBeLessThan(cgVet);
+    expect(cgVet).toBeLessThan(cgAce);
   });
 
   it('Rabbit mode spawns single midfield flag, awards +2/s hold points & +5 kill-the-Rabbit bonus, and ends at scoreLimit', () => {

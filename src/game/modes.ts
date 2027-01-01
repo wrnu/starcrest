@@ -124,26 +124,42 @@ export interface BotDifficultyTuning {
   leadFactor: number;
   fireCooldownMult: number;
   skiAggression: number;
+  turnRateRad: number;
+  reactionDelaySec: number;
+  engageRangeScale: number;
+  burstDuty: number;
 }
 
 export const BOT_DIFFICULTY_TUNING: Record<BotDifficulty, BotDifficultyTuning> = {
   rookie: {
-    aimJitterRad: 0.09,
-    leadFactor: 0.55,
-    fireCooldownMult: 1.35,
-    skiAggression: 0.65,
+    aimJitterRad: 0.175,
+    leadFactor: 0.28,
+    fireCooldownMult: 1.85,
+    skiAggression: 0.55,
+    turnRateRad: 2.6,
+    reactionDelaySec: 0.58,
+    engageRangeScale: 0.65,
+    burstDuty: 0.48,
   },
   veteran: {
-    aimJitterRad: 0.035,
-    leadFactor: 0.88,
-    fireCooldownMult: 1.0,
-    skiAggression: 1.0,
+    aimJitterRad: 0.085,
+    leadFactor: 0.62,
+    fireCooldownMult: 1.35,
+    skiAggression: 0.85,
+    turnRateRad: 3.7,
+    reactionDelaySec: 0.32,
+    engageRangeScale: 0.82,
+    burstDuty: 0.72,
   },
   ace: {
-    aimJitterRad: 0.012,
-    leadFactor: 0.98,
-    fireCooldownMult: 0.82,
+    aimJitterRad: 0.024,
+    leadFactor: 0.94,
+    fireCooldownMult: 0.92,
     skiAggression: 1.15,
+    turnRateRad: 5.6,
+    reactionDelaySec: 0.10,
+    engageRangeScale: 1.00,
+    burstDuty: 0.95,
   },
 };
 

@@ -787,6 +787,73 @@ export function stepVehiclePhysics(
       }
     }
 
+    // Sloped ramp & elevated steel arch/truss beam pushout (STARCREST-171)
+    for (let i = 0; i < colliders.ramps.length; i++) {
+      const ramp = colliders.ramps[i];
+      if (
+        v.pos.x + r <= ramp.minX ||
+        v.pos.x - r >= ramp.maxX ||
+        v.pos.z + r <= ramp.minZ ||
+        v.pos.z - r >= ramp.maxZ
+      ) {
+        continue;
+      }
+      const cx = Math.max(ramp.minX, Math.min(ramp.maxX, v.pos.x));
+      const cz = Math.max(ramp.minZ, Math.min(ramp.maxZ, v.pos.z));
+      const t =
+        ramp.axis === 'z'
+          ? Math.max(0, Math.min(1, (cz - ramp.minZ) / Math.max(0.001, ramp.maxZ - ramp.minZ)))
+          : Math.max(0, Math.min(1, (cx - ramp.minX) / Math.max(0.001, ramp.maxX - ramp.minX)));
+      const rampTopY = ramp.yStart + (ramp.yEnd - ramp.yStart) * t;
+      const rampBotY =
+        ramp.thickness !== undefined && ramp.thickness > 0
+          ? rampTopY - ramp.thickness
+          : Math.min(ramp.yStart, ramp.yEnd);
+
+      if (v.pos.y + hh > rampBotY && v.pos.y - hh < rampTopY) {
+        const penLeft = v.pos.x + r - ramp.minX;
+        const penRight = ramp.maxX - (v.pos.x - r);
+        const penBot = v.pos.y + hh - rampBotY;
+        const penTop = rampTopY - (v.pos.y - hh);
+        const penFront = v.pos.z + r - ramp.minZ;
+        const penBack = ramp.maxZ - (v.pos.z - r);
+        const minPen = Math.min(penLeft, penRight, penBot, penTop, penFront, penBack);
+
+        if (minPen === penTop) {
+          const vn = -v.vel.y;
+          if (vn > impactSpeed) impactSpeed = vn;
+          v.pos.y = rampTopY + hh + 0.05;
+          if (v.vel.y < 0) v.vel.y = Math.abs(v.vel.y) > 12 ? -v.vel.y * 0.25 : 0;
+        } else if (minPen === penBot) {
+          const vn = v.vel.y;
+          if (vn > impactSpeed) impactSpeed = vn;
+          v.pos.y = rampBotY - hh - 0.05;
+          if (v.vel.y > 0) v.vel.y *= -0.3;
+        } else if (minPen === penLeft) {
+          const vn = v.vel.x;
+          if (vn > impactSpeed) impactSpeed = vn;
+          v.pos.x = ramp.minX - r - 0.05;
+          if (v.vel.x > 0) v.vel.x *= -0.35;
+        } else if (minPen === penRight) {
+          const vn = -v.vel.x;
+          if (vn > impactSpeed) impactSpeed = vn;
+          v.pos.x = ramp.maxX + r + 0.05;
+          if (v.vel.x < 0) v.vel.x *= -0.35;
+        } else if (minPen === penFront) {
+          const vn = v.vel.z;
+          if (vn > impactSpeed) impactSpeed = vn;
+          v.pos.z = ramp.minZ - r - 0.05;
+          if (v.vel.z > 0) v.vel.z *= -0.35;
+        } else {
+          const vn = -v.vel.z;
+          if (vn > impactSpeed) impactSpeed = vn;
+          v.pos.z = ramp.maxZ + r + 0.05;
+          if (v.vel.z < 0) v.vel.z *= -0.35;
+        }
+        impacted = true;
+      }
+    }
+
     // Solid cylinder pushout (rocks, boulders, spires, mesas, pine trunks/canopies, beacons)
     if (colliders.cylinders && colliders.cylinders.length > 0) {
       for (let pass = 0; pass < 2; pass++) {
