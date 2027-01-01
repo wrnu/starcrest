@@ -10,6 +10,14 @@ export const BACKEND_PATHS: ReadonlySet<string> = new Set([
   '/api/telemetry/summary',
 ]);
 
+export const LEADERBOARD_PATHS: ReadonlySet<string> = new Set([
+  '/api/leaderboards/time-trial',
+  '/api/leaderboards/time-trial/ghost',
+  '/api/leaderboards/career',
+  '/api/leaderboards/stats',
+  '/api/leaderboards/me',
+]);
+
 const ROOM_PREVIEW_PATH_RE = /^\/api\/rooms\/[A-Za-z0-9]{4}$/;
 
 export const DEFAULT_CONTAINER_ENV_VARS: Readonly<Record<string, string>> = {
@@ -37,6 +45,10 @@ export const FORWARDED_CONTAINER_ENV_KEYS = [
 
 export function isBackendPath(pathname: string): boolean {
   return BACKEND_PATHS.has(pathname) || ROOM_PREVIEW_PATH_RE.test(pathname);
+}
+
+export function isLeaderboardPath(pathname: string): boolean {
+  return LEADERBOARD_PATHS.has(pathname);
 }
 
 export function buildForwardedContainerRequest(request: Request): Request {

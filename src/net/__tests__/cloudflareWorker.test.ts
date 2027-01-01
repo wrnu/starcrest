@@ -7,6 +7,8 @@ import {
   buildForwardedContainerRequest,
   DEFAULT_CONTAINER_ENV_VARS,
   isBackendPath,
+  isLeaderboardPath,
+  LEADERBOARD_PATHS,
   shouldKeepContainerAlive,
   SINGLETON_CONTAINER_NAME,
 } from '../../../cloudflare/helpers';
@@ -398,6 +400,14 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
       expect(containerRequests.length).toBe(1);
       expect(assetRequests.length).toBe(0);
 
+      const lbRes = await workerMod.default.fetch(
+        new Request('https://starcrest.wrnu.dev/api/leaderboards/time-trial?map=mistfall_valley'),
+        mockEnv
+      );
+      expect(lbRes.status).toBe(503);
+      expect(containerRequests.length).toBe(1);
+      expect(assetRequests.length).toBe(0);
+
       const staticRes = await workerMod.default.fetch(
         new Request('https://starcrest.wrnu.dev/assets/main.js'),
         mockEnv
@@ -408,6 +418,23 @@ describe('Cloudflare Worker runtime contract (StarcrestServerContainer & fetch)'
     } finally {
       vi.doUnmock('@cloudflare/containers');
     }
+  });
+
+  it('routes /api/leaderboards/* directly at the Worker edge without waking StarcrestServerContainer (STARCREST-168)', () => {
+    const allowed = [
+      '/api/leaderboards/time-trial',
+      '/api/leaderboards/time-trial/ghost',
+      '/api/leaderboards/career',
+      '/api/leaderboards/stats',
+      '/api/leaderboards/me',
+    ];
+    expect(LEADERBOARD_PATHS.size).toBe(5);
+    for (const p of allowed) {
+      expect(isLeaderboardPath(p)).toBe(true);
+      expect(isBackendPath(p)).toBe(false);
+    }
+    expect(isLeaderboardPath('/api/leaderboards/unknown')).toBe(false);
+    expect(isLeaderboardPath('/api/rooms')).toBe(false);
   });
 });
 
@@ -485,5 +512,19 @@ describe('Cloudflare deployment config & header parity (v18.4)', () => {
     expect(migrations).toEqual([
       { tag: 'v1', new_sqlite_classes: ['StarcrestServerContainer'] },
     ]);
+
+    const d1 = cfg.d1_databases as Array<{
+      binding: string;
+      database_name: string;
+      database_id: string;
+      migrations_dir: string;
+    }>;
+    expect(d1).toHaveLength(1);
+    expect(d1[0]).toMatchObject({
+      binding: 'STARCREST_DB',
+      database_name: 'starcrest-db',
+      migrations_dir: 'cloudflare/migrations',
+    });
+    expect(d1[0].database_id).toMatch(/^[0-9a-f-]{36}$/);
   });
 });

@@ -15,6 +15,8 @@ import {
 } from '../../src/net/protocol';
 import type { MatchRoom, RoomClientSocket } from './room';
 import { RoomManager } from './roomManager';
+import { LEADERBOARD_LIMITS } from '../../src/net/leaderboard';
+import { LeaderboardStore } from './leaderboardStore';
 import { MAX_TELEMETRY_BODY_BYTES, TelemetryStore } from './telemetryStore';
 import {
   DEFAULT_VOICE_ICE_SERVERS,
@@ -30,6 +32,7 @@ export {
   resolveVoiceIceServers,
   sanitizeIceServerEntry,
   VoiceIceResolver,
+  LeaderboardStore,
 };
 
 const HEARTBEAT_MS = 15_000;
@@ -120,6 +123,9 @@ export interface StarcrestServerOptions {
   voiceIceResolver?: VoiceIceResolver;
   roomPreviewRateMax?: number;
   voiceIceRateMax?: number;
+  leaderboardFilePath?: string | null;
+  leaderboardReadRateMax?: number;
+  leaderboardWriteRateMax?: number;
 }
 
 class SlidingWindowRateLimiter {
@@ -158,6 +164,7 @@ export interface StarcrestServerHandle {
   readonly wss: WebSocketServer;
   readonly rooms: RoomManager;
   readonly telemetry: TelemetryStore;
+  readonly leaderboards: LeaderboardStore;
   readonly port: number;
   beginDrain(): void;
   close(): Promise<void>;
@@ -365,6 +372,62 @@ export function createStarcrestServer(
     VOICE_ICE_RATE_WINDOW_MS,
     options.voiceIceRateMax ?? VOICE_ICE_RATE_MAX
   );
+  const defaultLeaderboardDir =
+    process.env.TELEMETRY_DIR || process.env.STARCREST_TELEMETRY_DIR || 'data';
+  const resolvedLeaderboardPath =
+    options.leaderboardFilePath !== undefined
+      ? options.leaderboardFilePath
+      : path.resolve(defaultLeaderboardDir, 'leaderboards.json');
+  const leaderboards = new LeaderboardStore(resolvedLeaderboardPath);
+  const leaderboardReadLimiter = new SlidingWindowRateLimiter(
+    LEADERBOARD_LIMITS.readRateWindowMs,
+    options.leaderboardReadRateMax ?? LEADERBOARD_LIMITS.readRateMax
+  );
+  const leaderboardWriteLimiter = new SlidingWindowRateLimiter(
+    LEADERBOARD_LIMITS.writeRateWindowMs,
+    options.leaderboardWriteRateMax ?? LEADERBOARD_LIMITS.writeRateMax
+  );
+
+  const readJsonBodyWithLimit = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    maxBytes: number,
+    onParsed: (body: unknown) => void
+  ): void => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let aborted = false;
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        aborted = true;
+        sendJsonResponse(req, res, 413, {
+          error: `Payload exceeds ${maxBytes} byte limit.`,
+        });
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        sendJsonResponse(req, res, 400, { error: 'Invalid JSON payload.' });
+        return;
+      }
+      onParsed(parsed);
+    });
+    req.on('error', () => {
+      if (!res.headersSent) {
+        sendJsonResponse(req, res, 400, { error: 'Request stream error.' });
+      }
+    });
+  };
 
   let nextClientNum = 1;
   let shuttingDown = false;
@@ -462,6 +525,119 @@ export function createStarcrestServer(
           if (res.writableEnded) return;
           sendJsonResponse(req, res, 500, { error: 'Unable to resolve ICE servers.' });
         });
+      return;
+    }
+
+    if (urlPath.startsWith('/api/leaderboards/')) {
+      const parsedUrl = new URL(rawUrl, 'http://localhost');
+      const ip = getClientIp(req, trustProxy);
+
+      if (method === 'GET') {
+        if (!leaderboardReadLimiter.allow(ip)) {
+          sendJsonResponse(req, res, 429, { error: 'Leaderboard rate limit exceeded.' });
+          return;
+        }
+        if (urlPath === '/api/leaderboards/time-trial') {
+          const result = leaderboards.getTimeTrialLeaderboard(
+            parsedUrl.searchParams.get('map'),
+            parsedUrl.searchParams.get('limit')
+          );
+          if (!result.ok) {
+            sendJsonResponse(req, res, result.status, { error: result.error });
+          } else {
+            sendJsonResponse(req, res, 200, result.data);
+          }
+          return;
+        }
+        if (urlPath === '/api/leaderboards/time-trial/ghost') {
+          const result = leaderboards.getTimeTrialGhost(
+            parsedUrl.searchParams.get('map'),
+            parsedUrl.searchParams.get('playerId')
+          );
+          if (!result.ok) {
+            sendJsonResponse(req, res, result.status, { error: result.error });
+          } else {
+            sendJsonResponse(req, res, 200, result.data);
+          }
+          return;
+        }
+        if (urlPath === '/api/leaderboards/career') {
+          const result = leaderboards.getCareerLeaderboard(
+            parsedUrl.searchParams.get('sort'),
+            parsedUrl.searchParams.get('limit')
+          );
+          if (!result.ok) {
+            sendJsonResponse(req, res, result.status, { error: result.error });
+          } else {
+            sendJsonResponse(req, res, 200, result.data);
+          }
+          return;
+        }
+        if (urlPath === '/api/leaderboards/me') {
+          const result = leaderboards.getMyProfile(parsedUrl.searchParams.get('playerId'));
+          if (!result.ok) {
+            sendJsonResponse(req, res, result.status, { error: result.error });
+          } else {
+            sendJsonResponse(req, res, 200, result.data);
+          }
+          return;
+        }
+        sendJsonResponse(req, res, 404, { error: 'Not found' });
+        return;
+      }
+
+      if (method === 'POST') {
+        if (allowedOrigins) {
+          const originHeader =
+            typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+          if (originHeader && !allowedOrigins.has(originHeader)) {
+            sendJsonResponse(req, res, 403, { error: 'Forbidden origin.' });
+            return;
+          }
+        }
+        if (!leaderboardWriteLimiter.allow(ip)) {
+          sendJsonResponse(req, res, 429, { error: 'Leaderboard submission rate limit exceeded.' });
+          return;
+        }
+        if (urlPath === '/api/leaderboards/time-trial') {
+          readJsonBodyWithLimit(req, res, LEADERBOARD_LIMITS.maxTimeTrialBodyBytes, (body) => {
+            void leaderboards
+              .submitTimeTrial(body)
+              .then((result) => {
+                if (!result.ok) {
+                  sendJsonResponse(req, res, result.status, { error: result.error });
+                } else {
+                  sendJsonResponse(req, res, 200, result.data);
+                }
+              })
+              .catch(() => {
+                sendJsonResponse(req, res, 500, { error: 'Leaderboard storage error.' });
+              });
+          });
+          return;
+        }
+        if (urlPath === '/api/leaderboards/stats') {
+          readJsonBodyWithLimit(req, res, LEADERBOARD_LIMITS.maxStatsBodyBytes, (body) => {
+            void leaderboards
+              .submitCareerStats(body)
+              .then((result) => {
+                if (!result.ok) {
+                  sendJsonResponse(req, res, result.status, { error: result.error });
+                } else {
+                  sendJsonResponse(req, res, 200, result.data);
+                }
+              })
+              .catch(() => {
+                sendJsonResponse(req, res, 500, { error: 'Leaderboard storage error.' });
+              });
+          });
+          return;
+        }
+        sendJsonResponse(req, res, 404, { error: 'Not found' });
+        return;
+      }
+
+      sendJsonResponse(req, res, 405, { error: 'Method not allowed.' });
       return;
     }
 
@@ -1160,6 +1336,7 @@ export function createStarcrestServer(
         wss,
         rooms,
         telemetry,
+        leaderboards,
         port: boundPort,
         beginDrain,
         close: async () => {
@@ -1176,6 +1353,7 @@ export function createStarcrestServer(
           wsCountByIp.clear();
           rooms.dispose();
           await telemetry.flush();
+          await leaderboards.flush();
           await new Promise<void>((res) => wss.close(() => res()));
           await new Promise<void>((res) => server.close(() => res()));
         },

@@ -1959,7 +1959,7 @@ export class HudRenderer {
       const tt = snap.timeTrial;
       const refSec = tt.ghostTargetSec ?? tt.personalBestSec;
       // Exclude fast-changing elapsedSec & peakSpeedMs so Time-Trial mutates those text nodes in place!
-      sig = `time_trial|${tt.nextGateIndex}|${tt.totalGates}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}|${tt.ghostSource ?? ''}|${refSec != null && Number.isFinite(refSec) ? refSec.toFixed(2) : ''}|${this.keybinds.respawn}`;
+      sig = `time_trial|${tt.nextGateIndex}|${tt.totalGates}|${tt.lastSplitDeltaSec?.toFixed(2) ?? ''}|${tt.ghostSource ?? ''}|${tt.ghostHolderCallsign ?? ''}|${refSec != null && Number.isFinite(refSec) ? refSec.toFixed(2) : ''}|${this.keybinds.respawn}`;
     } else {
       sig = `${mode}|${snap.overtime ? 1 : 0}|${formatTimer(snap.matchTimeRemaining)}|${snap.score.crimson_talon}|${snap.score.azure_spire}`;
       if (mode === 'rabbit') {
@@ -1977,7 +1977,7 @@ export class HudRenderer {
     const sd = mode === 'time_trial' ? snap.timeTrial?.splitDelta : null;
     if (sd && sd.formatted) {
       const ahead = (sd.deltaSec ?? 0) <= 0;
-      const refTag = sd.source === 'pb' ? 'VS PB' : 'VS GOLD';
+      const refTag = sd.source === 'wr' ? 'VS WR' : sd.source === 'pb' ? 'VS PB' : 'VS GOLD';
       this.setText(this.ttSplitEl, `GATE ${sd.gateIndex + 1}/${sd.totalGates} • ${sd.formatted} (${refTag})`);
       this.setClass(this.ttSplitEl, `hud-tt-split visible ${ahead ? 'ahead' : 'behind'}`);
     } else {
@@ -2039,7 +2039,15 @@ export class HudRenderer {
         }
       } else if (mode === 'time_trial' && snap.timeTrial) {
         const tt = snap.timeTrial;
-        const refLabel = tt.ghostSource === 'pb' ? 'VS PB' : 'VS GOLD';
+        const wrHolder = tt.ghostHolderCallsign ? tt.ghostHolderCallsign.slice(0, 12) : '';
+        const refLabel =
+          tt.ghostSource === 'wr'
+            ? wrHolder
+              ? `VS WR (${wrHolder})`
+              : 'VS WR #1'
+            : tt.ghostSource === 'pb'
+              ? 'VS PB'
+              : 'VS GOLD';
         const refSec = tt.ghostTargetSec ?? tt.personalBestSec;
         const timerTxt = formatStopwatch(tt.elapsedSec);
         const peakTxt = `PEAK ${Math.round(tt.peakSpeedMs)} m/s`;
@@ -2055,7 +2063,7 @@ export class HudRenderer {
           peakEl
         );
         if (refSec != null && Number.isFinite(refSec)) {
-          frag.append(mkSpan(tt.ghostSource === 'pb' ? 'mode-pill ghost-pb' : 'mode-pill gold', `${refLabel} ${refSec.toFixed(2)}s`));
+          frag.append(mkSpan(tt.ghostSource === 'wr' ? 'mode-pill ghost-wr' : tt.ghostSource === 'pb' ? 'mode-pill ghost-pb' : 'mode-pill gold', `${refLabel} ${refSec.toFixed(2)}s`));
         }
         if (tt.lastSplitDeltaSec !== null) {
           const sign = tt.lastSplitDeltaSec <= 0 ? '' : '+';

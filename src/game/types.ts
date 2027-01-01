@@ -921,14 +921,16 @@ export interface HudSnapshot {
     lastSplitDeltaSec: number | null;
     personalBestSec: number | null;
     medal: 'gold' | 'silver' | 'bronze' | 'none';
-    ghostSource?: 'pb' | 'gold_par';
+    ghostSource?: 'wr' | 'pb' | 'gold_par';
+    ghostHolderCallsign?: string;
     ghostTargetSec?: number;
     splitDelta?: {
       gateIndex: number;
       totalGates: number;
       elapsedSec: number;
       deltaSec: number | null;
-      source: 'pb' | 'gold_par';
+      source: 'wr' | 'pb' | 'gold_par';
+      holderCallsign?: string;
       formatted: string;
     } | null;
   } | null;

@@ -4,8 +4,12 @@ import {
   buildParGhostForMap,
   computeSplitDelta,
   finalizeTimeTrialGhostRun,
+  clearCachedWrGhost,
   GHOST_STORAGE_PREFIX,
+  loadCachedWrGhost,
   loadStoredGhost,
+  saveCachedWrGhost,
+  selectActiveGhostRun,
   sampleGhostRun,
   saveStoredGhostIfFaster,
   TimeTrialGhostRecorder,
@@ -183,5 +187,56 @@ describe('Ski Time-Trial PB Ghost Runner & Split Deltas (STARCREST-111)', () => 
     expect(res2.finalSplit.source).toBe('pb');
     expect(res2.finalSplit.deltaSec).toBeCloseTo(-1.12, 2);
     expect(res2.finalSplit.formatted).toBe('-1.12s');
+  });
+
+  it('supports cached WR #1 ghosts, fallback selection (wr -> pb -> gold_par), and preserves WR rival on slower finishes (STARCREST-168)', () => {
+    const storage = createMemoryStorage();
+    const map = MAPS.mistfall_valley;
+    const par = buildParGhostForMap(map);
+
+    // No WR and no PB -> falls back to Gold Par
+    const fallback1 = selectActiveGhostRun('wr', map, storage);
+    expect(fallback1.source).toBe('gold_par');
+
+    // Save PB (49.5s) -> wr preference falls back to PB
+    const pbRun = { ...par, source: 'pb' as const, elapsedSec: 49.5 };
+    expect(saveStoredGhostIfFaster(pbRun, storage)).toBe(true);
+    const fallback2 = selectActiveGhostRun('wr', map, storage);
+    expect(fallback2.source).toBe('pb');
+    expect(fallback2.elapsedSec).toBe(49.5);
+
+    // Save cached WR #1 (44.2s by Valkyrie) -> wr preference picks WR #1
+    const wrRun = { ...par, source: 'wr' as const, holderCallsign: 'Valkyrie', elapsedSec: 44.2 };
+    expect(saveCachedWrGhost(wrRun, storage)).toBe(true);
+    const loadedWr = loadCachedWrGhost(map.id, storage);
+    expect(loadedWr?.source).toBe('wr');
+    expect(loadedWr?.holderCallsign).toBe('Valkyrie');
+    const selectedWr = selectActiveGhostRun('wr', map, storage);
+    expect(selectedWr.source).toBe('wr');
+    expect(selectedWr.elapsedSec).toBe(44.2);
+
+    // pb & gold_par preferences still pick their respective ghosts
+    expect(selectActiveGhostRun('pb', map, storage).source).toBe('pb');
+    expect(selectActiveGhostRun('gold_par', map, storage).source).toBe('gold_par');
+
+    // Racing WR (44.2s) and finishing at 46.8s (faster than PB 49.5s, slower than WR 44.2s):
+    // saves new PB 46.8s, computes split vs WR, and keeps WR 44.2s as nextActiveGhost!
+    const slowerThanWr = { ...par, source: 'pb' as const, elapsedSec: 46.8 };
+    const fin1 = finalizeTimeTrialGhostRun(selectedWr, slowerThanWr, 10, storage);
+    expect(fin1.savedNewGhost).toBe(true);
+    expect(loadStoredGhost(map.id, storage)?.elapsedSec).toBe(46.8);
+    expect(fin1.nextActiveGhost?.source).toBe('wr');
+    expect(fin1.nextActiveGhost?.elapsedSec).toBe(44.2);
+    expect(fin1.finalSplit.source).toBe('wr');
+
+    // Beating WR (43.1s) promotes nextActiveGhost to new WR time
+    const beatsWr = { ...par, source: 'pb' as const, elapsedSec: 43.1 };
+    const fin2 = finalizeTimeTrialGhostRun(selectedWr, beatsWr, 10, storage);
+    expect(fin2.savedNewGhost).toBe(true);
+    expect(fin2.nextActiveGhost?.source).toBe('wr');
+    expect(fin2.nextActiveGhost?.elapsedSec).toBe(43.1);
+
+    clearCachedWrGhost(map.id, storage);
+    expect(loadCachedWrGhost(map.id, storage)).toBeNull();
   });
 });

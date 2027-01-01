@@ -24,6 +24,14 @@
       "/ready"
     ]
   },
+  "d1_databases": [
+    {
+      "binding": "STARCREST_DB",
+      "database_name": "starcrest-db",
+      "database_id": "d4841aea-6000-4f83-b473-9ddbb4db345f",
+      "migrations_dir": "cloudflare/migrations"
+    }
+  ],
   "containers": [
     {
       "class_name": "StarcrestServerContainer",

@@ -6,9 +6,12 @@ import {
   DEFAULT_CONTAINER_ENV_VARS,
   FORWARDED_CONTAINER_ENV_KEYS,
   isBackendPath,
+  isLeaderboardPath,
+  LEADERBOARD_PATHS,
   shouldKeepContainerAlive,
   SINGLETON_CONTAINER_NAME,
 } from './helpers';
+import { handleLeaderboardRequest } from './leaderboard';
 
 export {
   BACKEND_PATHS,
@@ -17,6 +20,8 @@ export {
   DEFAULT_CONTAINER_ENV_VARS,
   FORWARDED_CONTAINER_ENV_KEYS,
   isBackendPath,
+  isLeaderboardPath,
+  LEADERBOARD_PATHS,
   shouldKeepContainerAlive,
   SINGLETON_CONTAINER_NAME,
 };
@@ -24,6 +29,7 @@ export {
 export interface StarcrestWorkerEnv {
   ASSETS: Fetcher;
   STARCREST_SERVER: DurableObjectNamespace<StarcrestServerContainer>;
+  STARCREST_DB?: D1Database;
   ALLOWED_ORIGINS?: string;
   VOICE_ICE_SERVERS_JSON?: string;
   TURN_URL?: string;
@@ -75,6 +81,9 @@ export class StarcrestServerContainer extends Container<StarcrestWorkerEnv> {
 export default {
   async fetch(request: Request, env: StarcrestWorkerEnv): Promise<Response> {
     const url = new URL(request.url);
+    if (isLeaderboardPath(url.pathname)) {
+      return handleLeaderboardRequest(request, env);
+    }
     if (isBackendPath(url.pathname)) {
       const container = getContainer(env.STARCREST_SERVER, SINGLETON_CONTAINER_NAME);
       return container.fetch(buildForwardedContainerRequest(request));

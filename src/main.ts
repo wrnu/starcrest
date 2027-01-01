@@ -48,10 +48,34 @@ import type {
 import { sanitizeVoicePersona } from './game/types';
 import { GameWorld } from './game/world';
 import {
+  loadCachedWrGhost,
+  type GhostSourceId,
+} from './game/timeTrialGhost';
+import {
   buildRoomInviteUrl,
   copyTextToClipboard,
   parseInviteParams,
 } from './net/inviteLinks';
+import type {
+  CareerLeaderboardEntry,
+  CareerSortMetric,
+  LeaderboardBackend,
+  TimeTrialLeaderboardEntry,
+} from './net/leaderboard';
+import {
+  downloadGhostRunJson,
+  fetchCareerLeaderboard,
+  fetchMyLeaderboardProfile,
+  fetchTimeTrialLeaderboard,
+  fetchWorldRecordGhost,
+  generateMatchId,
+  getOrCreatePlayerIdentity,
+  GHOST_PREF_STORAGE_KEY,
+  loadLocalCareerCache,
+  recordLocalCareerMatchDelta,
+  submitCareerStats,
+  submitTimeTrialRun,
+} from './net/leaderboardClient';
 import {
   getStoredAdminEntry,
   getStoredAdminToken,
@@ -229,8 +253,34 @@ const mpJoinCopyBtn = document.getElementById('mp-join-copy-btn') as HTMLButtonE
 // Lobby tabs & multiplayer controls
 const tabSolo = document.getElementById('tab-solo') as HTMLButtonElement;
 const tabMp = document.getElementById('tab-mp') as HTMLButtonElement;
+const tabLb = document.getElementById('tab-lb') as HTMLButtonElement;
 const panelSolo = document.getElementById('panel-solo') as HTMLElement;
 const panelMp = document.getElementById('panel-mp') as HTMLElement;
+const panelLb = document.getElementById('panel-lb') as HTMLElement;
+
+// Leaderboards & Ghost Rival DOM refs (STARCREST-168)
+const soloGhostRow = document.getElementById('solo-ghost-row') as HTMLElement;
+const soloGhostModeSelect = document.getElementById('solo-ghost-mode') as HTMLSelectElement;
+const soloGhostHintEl = document.getElementById('solo-ghost-hint') as HTMLElement;
+const lbMyCallsignEl = document.getElementById('lb-my-callsign') as HTMLElement;
+const lbBackendPillEl = document.getElementById('lb-backend-pill') as HTMLElement;
+const lbMyChipsEl = document.getElementById('lb-my-chips') as HTMLElement;
+const lbRefreshBtn = document.getElementById('lb-refresh-btn') as HTMLButtonElement;
+const lbSubtabTtBtn = document.getElementById('lb-subtab-tt') as HTMLButtonElement;
+const lbSubtabCareerBtn = document.getElementById('lb-subtab-career') as HTMLButtonElement;
+const lbViewTtEl = document.getElementById('lb-view-tt') as HTMLElement;
+const lbViewCareerEl = document.getElementById('lb-view-career') as HTMLElement;
+const lbTtMapTabsEl = document.getElementById('lb-tt-map-tabs') as HTMLElement;
+const lbWrEyebrowEl = document.getElementById('lb-wr-eyebrow') as HTMLElement;
+const lbWrMetaEl = document.getElementById('lb-wr-meta') as HTMLElement;
+const lbRaceWrBtn = document.getElementById('lb-race-wr-btn') as HTMLButtonElement;
+const lbDownloadWrBtn = document.getElementById('lb-download-wr-btn') as HTMLButtonElement;
+const lbTtTableEl = document.getElementById('lb-tt-table') as HTMLElement;
+const lbCareerSortTabsEl = document.getElementById('lb-career-sort-tabs') as HTMLElement;
+const lbCareerTableEl = document.getElementById('lb-career-table') as HTMLElement;
+const lbStatusEl = document.getElementById('lb-status') as HTMLElement;
+const endLeaderboardBannerEl = document.getElementById('end-leaderboard-banner') as HTMLElement;
+const endLeaderboardBtn = document.getElementById('end-leaderboard-btn') as HTMLButtonElement;
 
 const mpCallsignInput = document.getElementById('mp-callsign') as HTMLInputElement;
 const mpQuickPlayBtn = document.getElementById('mp-quickplay-btn') as HTMLButtonElement;
@@ -1402,18 +1452,391 @@ pauseAdminDeleteYes?.addEventListener('click', () => {
   engine?.deleteCurrentRoom();
 });
 
-function setActiveTab(tab: 'solo' | 'mp'): void {
+// Leaderboards & Ghost Rival State (STARCREST-168)
+let activeLbSubtab: 'tt' | 'career' = 'tt';
+let activeLbMapId: MapId = 'mistfall_valley';
+let activeLbSort: CareerSortMetric = 'bluePlates';
+let activeLbHasWr = false;
+let currentMatchId = generateMatchId();
+let endBannerLockedByTt = false;
+
+function loadStoredGhostPref(): GhostSourceId {
+  try {
+    const raw = window.localStorage.getItem(GHOST_PREF_STORAGE_KEY);
+    if (raw === 'wr' || raw === 'pb' || raw === 'gold_par') return raw;
+  } catch {
+    // ignore
+  }
+  return 'wr';
+}
+
+function saveStoredGhostPref(pref: GhostSourceId): void {
+  try {
+    window.localStorage.setItem(GHOST_PREF_STORAGE_KEY, pref);
+  } catch {
+    // ignore
+  }
+}
+
+let currentGhostPref: GhostSourceId = loadStoredGhostPref();
+
+function setLbStatus(text: string, isError = false): void {
+  lbStatusEl.textContent = text;
+  lbStatusEl.classList.toggle('error', isError);
+}
+
+function setLbBackendPill(backend: LeaderboardBackend | 'offline' | 'loading'): void {
+  if (backend === 'd1') {
+    lbBackendPillEl.textContent = 'GLOBAL D1';
+    lbBackendPillEl.className = 'lb-backend-pill online';
+  } else if (backend === 'local') {
+    lbBackendPillEl.textContent = 'LOCAL SERVER';
+    lbBackendPillEl.className = 'lb-backend-pill online';
+  } else if (backend === 'offline') {
+    lbBackendPillEl.textContent = 'OFFLINE / LOCAL';
+    lbBackendPillEl.className = 'lb-backend-pill offline';
+  } else {
+    lbBackendPillEl.textContent = 'SYNCING...';
+    lbBackendPillEl.className = 'lb-backend-pill';
+  }
+}
+
+function getCurrentCallsign(): string {
+  return sanitizeCallsign(mpCallsignInput.value || loadStoredCallsign());
+}
+
+function renderMyCareerChips(
+  profile: {
+    callsign: string;
+    matchesPlayed: number;
+    wins: number;
+    kills: number;
+    caps: number;
+    bluePlates: number;
+    topSpeedMs: number;
+  } | null
+): void {
+  lbMyCallsignEl.textContent = profile?.callsign || getCurrentCallsign();
+  const chips: Array<{ label: string; value: string; accent?: boolean }> = [
+    { label: 'BLUE PLATES', value: String(profile?.bluePlates ?? 0), accent: true },
+    { label: 'CTF CAPS', value: String(profile?.caps ?? 0) },
+    { label: 'KILLS', value: String(profile?.kills ?? 0) },
+    { label: 'WINS', value: String(profile?.wins ?? 0) },
+    { label: 'TOP SPEED', value: `${Math.round(profile?.topSpeedMs ?? 0)} m/s` },
+    { label: 'MATCHES', value: String(profile?.matchesPlayed ?? 0) },
+  ];
+  const frag = document.createDocumentFragment();
+  for (const c of chips) {
+    const chip = document.createElement('div');
+    chip.className = c.accent ? 'lb-stat-chip accent' : 'lb-stat-chip';
+    const val = document.createElement('span');
+    val.className = 'lb-stat-chip-val';
+    val.textContent = c.value;
+    const lbl = document.createElement('span');
+    lbl.className = 'lb-stat-chip-lbl';
+    lbl.textContent = c.label;
+    chip.append(val, lbl);
+    frag.appendChild(chip);
+  }
+  lbMyChipsEl.replaceChildren(frag);
+}
+
+function makeRankBadge(rank: number): HTMLElement {
+  const badge = document.createElement('span');
+  const tier = rank === 1 ? 'gold' : rank === 2 ? 'silver' : rank === 3 ? 'bronze' : 'std';
+  badge.className = `lb-rank-badge ${tier}`;
+  badge.textContent = `#${rank}`;
+  return badge;
+}
+
+function renderTimeTrialTable(
+  mapId: MapId,
+  entries: TimeTrialLeaderboardEntry[],
+  worldRecord: TimeTrialLeaderboardEntry | null,
+  offlineNotice?: string
+): void {
+  const mapDef = getMapDefinition(mapId);
+  const myId = getOrCreatePlayerIdentity().playerId;
+  activeLbHasWr = Boolean(worldRecord);
+
+  if (worldRecord) {
+    lbWrEyebrowEl.textContent = `#1 WORLD RECORD • ${mapDef.name.toUpperCase()}`;
+    lbWrMetaEl.textContent = `${worldRecord.callsign} — ${worldRecord.elapsedSec.toFixed(2)}s (${worldRecord.medal.toUpperCase()}) • Peak ${Math.round(worldRecord.peakSpeedMs)} m/s • Avg ${Math.round(worldRecord.avgSpeedMs)} m/s`;
+    lbRaceWrBtn.textContent = 'RACE #1 GHOST';
+    lbDownloadWrBtn.disabled = false;
+  } else {
+    lbWrEyebrowEl.textContent = `NO GLOBAL RECORD YET • ${mapDef.name.toUpperCase()}`;
+    lbWrMetaEl.textContent = `Gold Par: ${mapDef.timeTrialParSec.gold.toFixed(2)}s • Silver: ${mapDef.timeTrialParSec.silver.toFixed(2)}s • Bronze: ${mapDef.timeTrialParSec.bronze.toFixed(2)}s`;
+    lbRaceWrBtn.textContent = 'SET FIRST RECORD';
+    lbDownloadWrBtn.disabled = true;
+  }
+
+  const frag = document.createDocumentFragment();
+  const head = document.createElement('div');
+  head.className = 'lb-row lb-head lb-tt-grid';
+  for (const [label, cls] of [
+    ['RANK', ''],
+    ['PILOT', ''],
+    ['TIME', ''],
+    ['MEDAL', ''],
+    ['PEAK', 'lb-col-peak'],
+    ['AVG', 'lb-col-avg'],
+  ] as const) {
+    const s = document.createElement('span');
+    if (cls) s.className = cls;
+    s.textContent = label;
+    head.appendChild(s);
+  }
+  frag.appendChild(head);
+
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'mp-room-empty';
+    empty.textContent = offlineNotice
+      ? `Offline mode — ${offlineNotice}. Local PB & Gold Par ghosts remain playable.`
+      : `No global runs recorded on ${mapDef.name} yet — click SET FIRST RECORD to claim #1!`;
+    frag.appendChild(empty);
+  } else {
+    for (const e of entries) {
+      const row = document.createElement('div');
+      row.className = e.playerId === myId ? 'lb-row lb-tt-grid me' : 'lb-row lb-tt-grid';
+
+      const rankCell = document.createElement('span');
+      rankCell.appendChild(makeRankBadge(e.rank));
+
+      const pilotCell = document.createElement('span');
+      pilotCell.className = 'lb-pilot';
+      pilotCell.textContent = e.playerId === myId ? `${e.callsign} (YOU)` : e.callsign;
+
+      const timeCell = document.createElement('span');
+      timeCell.className = 'lb-mono lb-primary-val';
+      timeCell.textContent = `${e.elapsedSec.toFixed(2)}s`;
+
+      const medalCell = document.createElement('span');
+      const medalPill = document.createElement('span');
+      medalPill.className = `lb-medal ${e.medal}`;
+      medalPill.textContent = e.medal === 'none' ? 'CLEAR' : e.medal.toUpperCase();
+      medalCell.appendChild(medalPill);
+
+      const peakCell = document.createElement('span');
+      peakCell.className = 'lb-mono lb-col-peak';
+      peakCell.textContent = `${Math.round(e.peakSpeedMs)} m/s`;
+
+      const avgCell = document.createElement('span');
+      avgCell.className = 'lb-mono lb-col-avg';
+      avgCell.textContent = `${Math.round(e.avgSpeedMs)} m/s`;
+
+      row.append(rankCell, pilotCell, timeCell, medalCell, peakCell, avgCell);
+      frag.appendChild(row);
+    }
+  }
+
+  lbTtTableEl.replaceChildren(frag);
+}
+
+function renderCareerTable(
+  sort: CareerSortMetric,
+  entries: CareerLeaderboardEntry[],
+  offlineNotice?: string
+): void {
+  const myId = getOrCreatePlayerIdentity().playerId;
+  const frag = document.createDocumentFragment();
+
+  const head = document.createElement('div');
+  head.className = 'lb-row lb-head lb-career-grid';
+  const cols: Array<[string, string, CareerSortMetric | null]> = [
+    ['RANK', '', null],
+    ['PILOT', '', null],
+    ['BP', '', 'bluePlates'],
+    ['CAPS', '', 'caps'],
+    ['KILLS', '', 'kills'],
+    ['WINS', '', 'wins'],
+    ['SPEED', 'lb-col-speed', 'topSpeedMs'],
+    ['MATCHES', 'lb-col-matches', null],
+  ];
+  for (const [label, cls, metric] of cols) {
+    const s = document.createElement('span');
+    s.className = [cls, metric === sort ? 'lb-sort-active' : ''].filter(Boolean).join(' ');
+    s.textContent = label;
+    head.appendChild(s);
+  }
+  frag.appendChild(head);
+
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'mp-room-empty';
+    empty.textContent = offlineNotice
+      ? `Offline mode — ${offlineNotice}. Your local career cache is shown above.`
+      : 'No career matches recorded yet — complete a Solo or Multiplayer match to claim #1!';
+    frag.appendChild(empty);
+  } else {
+    for (const e of entries) {
+      const row = document.createElement('div');
+      row.className = e.playerId === myId ? 'lb-row lb-career-grid me' : 'lb-row lb-career-grid';
+
+      const rankCell = document.createElement('span');
+      rankCell.appendChild(makeRankBadge(e.rank));
+
+      const pilotCell = document.createElement('span');
+      pilotCell.className = 'lb-pilot';
+      pilotCell.textContent = e.playerId === myId ? `${e.callsign} (YOU)` : e.callsign;
+
+      const mkNum = (val: string, metric: CareerSortMetric | null, extraCls = ''): HTMLElement => {
+        const s = document.createElement('span');
+        s.className = ['lb-mono', extraCls, metric === sort ? 'lb-primary-val' : '']
+          .filter(Boolean)
+          .join(' ');
+        s.textContent = val;
+        return s;
+      };
+
+      row.append(
+        rankCell,
+        pilotCell,
+        mkNum(String(e.bluePlates), 'bluePlates'),
+        mkNum(String(e.caps), 'caps'),
+        mkNum(String(e.kills), 'kills'),
+        mkNum(String(e.wins), 'wins'),
+        mkNum(`${Math.round(e.topSpeedMs)} m/s`, 'topSpeedMs', 'lb-col-speed'),
+        mkNum(String(e.matchesPlayed), null, 'lb-col-matches')
+      );
+      frag.appendChild(row);
+    }
+  }
+
+  lbCareerTableEl.replaceChildren(frag);
+}
+
+async function prefetchWorldRecordGhostForMap(mapId: MapId): Promise<boolean> {
+  const res = await fetchWorldRecordGhost(mapId);
+  if (res.ok && res.data?.ghost) {
+    engine?.setCachedWorldRecordGhost(mapId, res.data.ghost);
+    updateSoloGhostHint();
+    return true;
+  }
+  if (!res.ok && res.status === 404) {
+    engine?.setCachedWorldRecordGhost(mapId, null);
+    updateSoloGhostHint();
+  }
+  return false;
+}
+
+function updateSoloGhostHint(): void {
+  const mapId = soloMapSelect.value as MapId;
+  const wr = loadCachedWrGhost(mapId);
+  if (currentGhostPref === 'wr') {
+    soloGhostHintEl.textContent = wr
+      ? `Cached WR #1: ${wr.holderCallsign ? `${wr.holderCallsign} • ` : ''}${wr.elapsedSec.toFixed(2)}s`
+      : 'No WR cached yet — falls back to PB → Gold Par';
+  } else if (currentGhostPref === 'pb') {
+    soloGhostHintEl.textContent = 'Races your local Personal Best (or Gold Par if unset)';
+  } else {
+    const gold = getMapDefinition(mapId).timeTrialParSec.gold;
+    soloGhostHintEl.textContent = `Races deterministic Gold Par ghost (${gold.toFixed(2)}s)`;
+  }
+}
+
+async function refreshLeaderboardData(): Promise<void> {
+  setLbStatus('');
+  setLbBackendPill('loading');
+  renderMyCareerChips(loadLocalCareerCache());
+
+  const [meRes, viewRes] = await Promise.all([
+    fetchMyLeaderboardProfile(),
+    activeLbSubtab === 'tt'
+      ? fetchTimeTrialLeaderboard(activeLbMapId, 25)
+      : fetchCareerLeaderboard(activeLbSort, 25),
+  ]);
+
+  if (meRes.ok) {
+    setLbBackendPill(meRes.data.backend);
+    renderMyCareerChips(meRes.data.profile ?? loadLocalCareerCache());
+  }
+
+  if (activeLbSubtab === 'tt') {
+    const ttRes = viewRes as Awaited<ReturnType<typeof fetchTimeTrialLeaderboard>>;
+    if (ttRes.ok) {
+      setLbBackendPill(ttRes.data.backend);
+      renderTimeTrialTable(activeLbMapId, ttRes.data.entries, ttRes.data.worldRecord);
+      setLbStatus(
+        ttRes.data.totalEntries > 0
+          ? `Showing top ${ttRes.data.entries.length} of ${ttRes.data.totalEntries} pilots on ${getMapDefinition(activeLbMapId).name}.`
+          : ''
+      );
+    } else {
+      setLbBackendPill('offline');
+      renderTimeTrialTable(activeLbMapId, [], null, ttRes.error);
+      setLbStatus(`Unable to reach leaderboard server (${ttRes.error}).`, false);
+    }
+  } else {
+    const carRes = viewRes as Awaited<ReturnType<typeof fetchCareerLeaderboard>>;
+    if (carRes.ok) {
+      setLbBackendPill(carRes.data.backend);
+      renderCareerTable(activeLbSort, carRes.data.entries);
+      setLbStatus(
+        carRes.data.totalPlayers > 0
+          ? `Showing top ${carRes.data.entries.length} of ${carRes.data.totalPlayers} ranked pilots.`
+          : ''
+      );
+    } else {
+      setLbBackendPill('offline');
+      renderCareerTable(activeLbSort, [], carRes.error);
+      setLbStatus(`Unable to reach leaderboard server (${carRes.error}).`, false);
+    }
+  }
+}
+
+function setActiveLbSubtab(subtab: 'tt' | 'career'): void {
+  activeLbSubtab = subtab;
+  const isTt = subtab === 'tt';
+  lbSubtabTtBtn.classList.toggle('active', isTt);
+  lbSubtabTtBtn.setAttribute('aria-selected', String(isTt));
+  lbSubtabCareerBtn.classList.toggle('active', !isTt);
+  lbSubtabCareerBtn.setAttribute('aria-selected', String(!isTt));
+  lbViewTtEl.classList.toggle('visible', isTt);
+  lbViewCareerEl.classList.toggle('visible', !isTt);
+  void refreshLeaderboardData();
+}
+
+function selectLbMap(mapId: MapId): void {
+  activeLbMapId = mapId;
+  for (const el of Array.from(lbTtMapTabsEl.querySelectorAll('.lb-chip'))) {
+    el.classList.toggle('active', (el as HTMLElement).dataset.map === mapId);
+  }
+  if (panelLb.classList.contains('visible') && activeLbSubtab === 'tt') {
+    void refreshLeaderboardData();
+  }
+}
+
+function setEndLeaderboardBanner(text: string | null, tone: 'wr' | 'pb' | 'sync' | 'offline' = 'sync'): void {
+  if (!text) {
+    endLeaderboardBannerEl.textContent = '';
+    endLeaderboardBannerEl.className = 'end-leaderboard-banner hidden';
+    return;
+  }
+  endLeaderboardBannerEl.textContent = text;
+  endLeaderboardBannerEl.className = `end-leaderboard-banner tone-${tone}`;
+}
+
+function setActiveTab(tab: 'solo' | 'mp' | 'lb'): void {
+  const isSolo = tab === 'solo';
   const isMp = tab === 'mp';
-  tabSolo.classList.toggle('active', !isMp);
-  tabSolo.setAttribute('aria-selected', String(!isMp));
+  const isLb = tab === 'lb';
+  tabSolo.classList.toggle('active', isSolo);
+  tabSolo.setAttribute('aria-selected', String(isSolo));
   tabMp.classList.toggle('active', isMp);
   tabMp.setAttribute('aria-selected', String(isMp));
-  panelSolo.classList.toggle('visible', !isMp);
+  tabLb.classList.toggle('active', isLb);
+  tabLb.setAttribute('aria-selected', String(isLb));
+  panelSolo.classList.toggle('visible', isSolo);
   panelMp.classList.toggle('visible', isMp);
+  panelLb.classList.toggle('visible', isLb);
   if (isMp) {
     void refreshPublicRooms();
     void refreshAdminRooms();
     void refreshServerHealthForVoice();
+  } else if (isLb) {
+    void refreshLeaderboardData();
   }
   syncBrowserAutoRefresh();
 }
@@ -1685,6 +2108,8 @@ async function launchMultiplayerAction(
 
     started = true;
     matchEnded = false;
+    currentMatchId = generateMatchId();
+    endBannerLockedByTt = false;
     startOverlay.classList.remove('visible');
     stopBrowserAutoRefresh();
     pauseOverlay.classList.remove('visible');
@@ -2088,6 +2513,11 @@ function updateSoloSetupUi(): void {
   soloDiffSelect.disabled = isTrial;
   soloFfCheck.disabled = isTrial;
   soloFfVal.textContent = soloFfCheck.checked ? 'ON' : 'OFF';
+  soloGhostRow.classList.toggle('hidden', !isTrial);
+  if (isTrial) {
+    updateSoloGhostHint();
+    void prefetchWorldRecordGhostForMap(soloMapSelect.value as MapId);
+  }
   if (assetsReady) {
     const mapNm = getMapDefinition(soloMapSelect.value).name.toUpperCase();
     const modeTag = MODE_META[mode].shortName;
@@ -2221,6 +2651,103 @@ if (deepLinkRoomCode.length === 4) {
 
 tabSolo.addEventListener('click', () => setActiveTab('solo'));
 tabMp.addEventListener('click', () => setActiveTab('mp'));
+tabLb.addEventListener('click', () => setActiveTab('lb'));
+
+soloGhostModeSelect.value = currentGhostPref;
+soloGhostModeSelect.addEventListener('change', () => {
+  const val = soloGhostModeSelect.value as GhostSourceId;
+  currentGhostPref = val === 'wr' || val === 'pb' || val === 'gold_par' ? val : 'wr';
+  saveStoredGhostPref(currentGhostPref);
+  engine?.setTimeTrialGhostPreference(currentGhostPref);
+  updateSoloGhostHint();
+});
+
+lbRefreshBtn.addEventListener('click', () => {
+  void refreshLeaderboardData();
+});
+lbSubtabTtBtn.addEventListener('click', () => setActiveLbSubtab('tt'));
+lbSubtabCareerBtn.addEventListener('click', () => setActiveLbSubtab('career'));
+
+lbTtMapTabsEl.addEventListener('click', (ev) => {
+  const btn = (ev.target as HTMLElement | null)?.closest('.lb-chip') as HTMLButtonElement | null;
+  if (!btn || !btn.dataset.map) return;
+  selectLbMap(btn.dataset.map as MapId);
+});
+
+lbCareerSortTabsEl.addEventListener('click', (ev) => {
+  const btn = (ev.target as HTMLElement | null)?.closest('.lb-chip') as HTMLButtonElement | null;
+  if (!btn || !btn.dataset.sort) return;
+  activeLbSort = btn.dataset.sort as CareerSortMetric;
+  for (const el of Array.from(lbCareerSortTabsEl.querySelectorAll('.lb-chip'))) {
+    el.classList.toggle('active', el === btn);
+  }
+  void refreshLeaderboardData();
+});
+
+lbDownloadWrBtn.addEventListener('click', () => {
+  if (!activeLbHasWr) return;
+  lbDownloadWrBtn.disabled = true;
+  void fetchWorldRecordGhost(activeLbMapId).then((res) => {
+    lbDownloadWrBtn.disabled = !activeLbHasWr;
+    if (!res.ok || !res.data?.ghost) {
+      setLbStatus(`Could not download ghost: ${res.ok ? 'Missing ghost data' : res.error}`, true);
+      return;
+    }
+    downloadGhostRunJson(res.data.ghost, {
+      callsign: res.data.callsign,
+      rank: res.data.rank,
+      elapsedSec: res.data.elapsedSec,
+    });
+    const prevText = lbDownloadWrBtn.textContent ?? 'DOWNLOAD GHOST JSON';
+    lbDownloadWrBtn.textContent = 'DOWNLOADED ✓';
+    lbDownloadWrBtn.classList.add('copied');
+    setTimeout(() => {
+      lbDownloadWrBtn.textContent = prevText;
+      lbDownloadWrBtn.classList.remove('copied');
+    }, 1800);
+  });
+});
+
+lbRaceWrBtn.addEventListener('click', () => {
+  if (!engine || !assetsReady) return;
+  const targetMap = activeLbMapId;
+  lbRaceWrBtn.disabled = true;
+  const launchRace = () => {
+    lbRaceWrBtn.disabled = false;
+    soloMapSelect.value = targetMap;
+    soloModeSelect.value = 'time_trial';
+    currentGhostPref = 'wr';
+    soloGhostModeSelect.value = 'wr';
+    saveStoredGhostPref('wr');
+    engine?.setTimeTrialGhostPreference('wr');
+    const defs = getModeDefaults('time_trial');
+    soloScoreLimitInput.value = String(defs.scoreLimit);
+    soloTimeMinInput.value = String(Math.round(defs.timeLimitSec / 60));
+    updateSoloSetupUi();
+    disconnectLobbyAdminClient();
+    maybeAutoEnterFullscreen();
+    started = true;
+    matchEnded = false;
+    currentMatchId = generateMatchId();
+    endBannerLockedByTt = false;
+    setEndLeaderboardBanner(null);
+    startOverlay.classList.remove('visible');
+    stopBrowserAutoRefresh();
+    pauseOverlay.classList.remove('visible');
+    endOverlay.classList.remove('visible');
+    renderMapVoteOverlay(null);
+    updateUrlRoomParam(null);
+    engine?.startOffline(readSoloMatchSettings());
+    updatePauseOverlayForMode();
+  };
+
+  if (activeLbHasWr) {
+    setLbStatus(`Downloading #1 WR ghost for ${getMapDefinition(targetMap).name}...`);
+    void prefetchWorldRecordGhostForMap(targetMap).finally(launchRace);
+  } else {
+    launchRace();
+  }
+});
 mpPrivacySelect.addEventListener('change', syncPrivacyUi);
 mpCallsignInput.addEventListener('change', () => {
   const clean = sanitizeCallsign(mpCallsignInput.value);
@@ -2538,6 +3065,9 @@ playBtn.addEventListener('click', () => {
   maybeAutoEnterFullscreen();
   started = true;
   matchEnded = false;
+  currentMatchId = generateMatchId();
+  endBannerLockedByTt = false;
+  setEndLeaderboardBanner(null);
   startOverlay.classList.remove('visible');
   stopBrowserAutoRefresh();
   pauseOverlay.classList.remove('visible');
@@ -2627,6 +3157,9 @@ endLeaveBtn.addEventListener('click', () => handleLeaveMatch());
 restartBtn.addEventListener('click', () => {
   if (!engine) return;
   matchEnded = false;
+  currentMatchId = generateMatchId();
+  endBannerLockedByTt = false;
+  setEndLeaderboardBanner(null);
   pauseOverlay.classList.remove('visible');
   endOverlay.classList.remove('visible');
   engine.restart();
@@ -2635,8 +3168,37 @@ restartBtn.addEventListener('click', () => {
 rematchBtn.addEventListener('click', () => {
   if (!engine) return;
   matchEnded = false;
+  currentMatchId = generateMatchId();
+  endBannerLockedByTt = false;
+  setEndLeaderboardBanner(null);
   endOverlay.classList.remove('visible');
   engine.restart();
+});
+
+endLeaderboardBtn.addEventListener('click', () => {
+  if (!engine) return;
+  const settings = engine.getMatchSettings();
+  const isTrial = settings.mode === 'time_trial';
+  const isMp = engine.getMode() === 'multiplayer';
+  if (isMp) {
+    handleLeaveMatch();
+  } else {
+    started = false;
+    matchEnded = false;
+    pauseOverlay.classList.remove('visible');
+    endOverlay.classList.remove('visible');
+    startOverlay.classList.add('visible');
+    engine.returnToLobby(settings.mapId);
+    updateSoloSetupUi();
+  }
+  if (isTrial) {
+    selectLbMap(settings.mapId);
+    activeLbSubtab = 'tt';
+  } else {
+    activeLbSubtab = 'career';
+  }
+  setActiveTab('lb');
+  setActiveLbSubtab(activeLbSubtab);
 });
 
 const renderer = GameWorld.createRenderer(canvas);
@@ -2669,6 +3231,76 @@ void loadGameAssets(renderer, (pct) => {
         endSummary.textContent = `${summary}`;
       }
       endTelemetryStrip.textContent = formatTelemetryStrip();
+      const summaryPayload = payload ?? engine?.getMatchSummary();
+      if (summaryPayload && engine && !engine.isLocalSpectating()) {
+        const localId = engine.getLocalPlayerId();
+        const myRow =
+          summaryPayload.rows.find((r) => r.isPlayer) ??
+          summaryPayload.rows.find((r) => r.id === localId);
+        if (myRow) {
+          const callsign = getCurrentCallsign();
+          const won =
+            summaryPayload.mode === 'time_trial'
+              ? summaryPayload.timeTrial?.medal !== 'none'
+              : summaryPayload.winnerActorId
+                ? summaryPayload.winnerActorId === myRow.id
+                : summaryPayload.winnerTeam === myRow.team;
+          const durationSec = Math.max(
+            summaryPayload.mode === 'time_trial' ? 5 : 10,
+            Math.min(3600, Number(summaryPayload.durationSec) || 10)
+          );
+          const peakSpeed = Math.max(
+            Number(myRow.topSpeedMs) || 0,
+            summaryPayload.timeTrial?.peakSpeedMs ?? 0
+          );
+          const safeMidair = Math.max(myRow.midairHits, myRow.bluePlates);
+          recordLocalCareerMatchDelta(callsign, {
+            won,
+            kills: myRow.kills,
+            deaths: myRow.deaths,
+            caps: myRow.caps,
+            flagReturns: myRow.flagReturns,
+            bluePlates: myRow.bluePlates,
+            midairHits: safeMidair,
+            genKills: myRow.genKills,
+            topSpeedMs: peakSpeed,
+            score: myRow.score,
+          });
+          const matchIdToSubmit = currentMatchId;
+          if (!endBannerLockedByTt && summaryPayload.mode !== 'time_trial') {
+            setEndLeaderboardBanner('Syncing career stats to global leaderboard...', 'sync');
+          }
+          void submitCareerStats({
+            matchId: matchIdToSubmit,
+            callsign,
+            mapId: summaryPayload.mapId,
+            mode: summaryPayload.mode,
+            source: isMp ? 'multiplayer' : 'solo',
+            durationSec,
+            won,
+            kills: Math.min(120, Math.max(0, Math.round(myRow.kills))),
+            deaths: Math.min(120, Math.max(0, Math.round(myRow.deaths))),
+            caps: Math.min(25, Math.max(0, Math.round(myRow.caps))),
+            flagReturns: Math.min(40, Math.max(0, Math.round(myRow.flagReturns))),
+            bluePlates: Math.min(60, Math.max(0, Math.round(myRow.bluePlates))),
+            midairHits: Math.min(120, Math.max(0, Math.round(safeMidair))),
+            genKills: Math.min(20, Math.max(0, Math.round(myRow.genKills))),
+            topSpeedMs: Math.min(140, Math.max(0, Math.round(peakSpeed * 100) / 100)),
+            score: Math.min(5000, Math.max(0, Math.round(myRow.score))),
+          }).then((res) => {
+            if (!matchEnded || endBannerLockedByTt) return;
+            if (res.ok) {
+              const p = res.data.profile;
+              setEndLeaderboardBanner(
+                `CAREER SYNCED (#${p.rank} BP) • Blue Plates: ${p.bluePlates} • Caps: ${p.caps} • Kills: ${p.kills} • Top Speed: ${Math.round(p.topSpeedMs)} m/s`,
+                'sync'
+              );
+            } else if (res.offline) {
+              setEndLeaderboardBanner('Career stats saved locally (offline).', 'offline');
+            }
+          });
+        }
+      }
       endOverlay.classList.add('visible');
     },
     onMatchCountdown: (_sec, summaryText) => {
@@ -2678,6 +3310,9 @@ void loadGameAssets(renderer, (pct) => {
     },
     onMatchResume: () => {
       matchEnded = false;
+      currentMatchId = generateMatchId();
+      endBannerLockedByTt = false;
+      setEndLeaderboardBanner(null);
       renderMapVoteOverlay(null);
       endOverlay.classList.remove('visible');
       pauseOverlay.classList.remove('visible');
@@ -2687,6 +3322,9 @@ void loadGameAssets(renderer, (pct) => {
     },
     onMultiplayerMatchRestarted: () => {
       matchEnded = false;
+      currentMatchId = generateMatchId();
+      endBannerLockedByTt = false;
+      setEndLeaderboardBanner(null);
       renderMapVoteOverlay(null);
       endOverlay.classList.remove('visible');
       pauseOverlay.classList.remove('visible');
@@ -2733,7 +3371,52 @@ void loadGameAssets(renderer, (pct) => {
       removeStoredAdminToken(code);
       handleLeaveMatch(reason || `Room [${code}] closed by admin.`);
     },
+    onTimeTrialFinish: (result) => {
+      const callsign = getCurrentCallsign();
+      endBannerLockedByTt = true;
+      setEndLeaderboardBanner('Verifying & uploading Time-Trial ghost run...', 'sync');
+      void submitTimeTrialRun({
+        callsign,
+        mapId: result.mapId,
+        elapsedSec: result.elapsedSec,
+        peakSpeedMs: result.peakSpeedMs,
+        avgSpeedMs: result.avgSpeedMs,
+        splitTimes: result.splitTimes,
+        ghost: result.ghost,
+      }).then((res) => {
+        if (res.ok) {
+          const d = res.data;
+          const mapNm = getMapDefinition(result.mapId).name;
+          if (d.isNewWorldRecord) {
+            engine?.setCachedWorldRecordGhost(result.mapId, {
+              ...result.ghost,
+              source: 'wr',
+              holderCallsign: callsign,
+            });
+            setEndLeaderboardBanner(
+              `NEW #1 WORLD RECORD • ${mapNm} • ${d.entry.elapsedSec.toFixed(2)}s (#1 of ${d.totalEntries})`,
+              'wr'
+            );
+          } else if (d.isNewPersonalBest) {
+            setEndLeaderboardBanner(
+              `NEW PERSONAL BEST • Global Rank #${d.rank} of ${d.totalEntries} (${d.entry.elapsedSec.toFixed(2)}s)`,
+              'pb'
+            );
+          } else {
+            setEndLeaderboardBanner(
+              `GLOBAL RANK #${d.rank} of ${d.totalEntries} • Global PB: ${d.entry.elapsedSec.toFixed(2)}s`,
+              'sync'
+            );
+          }
+        } else if (res.offline) {
+          setEndLeaderboardBanner('Run & PB ghost saved locally (offline).', 'offline');
+        } else {
+          setEndLeaderboardBanner(`Local PB saved (${res.error}).`, 'offline');
+        }
+      });
+    },
   });
+  engine.setTimeTrialGhostPreference(currentGhostPref);
   engine.setSensitivity(currentSens);
   engine.setFov(currentFov);
   engine.setQuality(currentQuality);

@@ -1,6 +1,14 @@
 import type { MapDefinition } from './maps';
 import type { MapId, Vec3 } from './types';
 
+export type GhostSourceId = 'wr' | 'pb' | 'gold_par';
+
+export interface GhostStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
 export interface GhostSample {
   t: number; // seconds since Gate 0 crossed
   x: number;
@@ -14,7 +22,8 @@ export interface GhostSample {
 export interface TimeTrialGhostRun {
   version: 1;
   mapId: MapId;
-  source: 'pb' | 'gold_par';
+  source: GhostSourceId;
+  holderCallsign?: string;
   elapsedSec: number;
   splitTimes: number[];
   // Flat packed array [t*100, x*10, y*10, z*10, yaw*100, flags] for compact JSON (~15-35 KB)
@@ -26,16 +35,34 @@ export interface SplitDeltaFeedback {
   totalGates: number;
   elapsedSec: number;
   deltaSec: number | null; // negative = ahead of ghost (faster), positive = behind
-  source: 'pb' | 'gold_par';
+  source: GhostSourceId;
+  holderCallsign?: string;
   formatted: string; // e.g. "-0.84s" or "+0.42s"
 }
 
 export const GHOST_STORAGE_PREFIX = 'starcrest_tt_ghost_v1_';
+export const WR_GHOST_STORAGE_PREFIX = 'starcrest_tt_wr_ghost_v1_';
 const SAMPLE_INTERVAL_SEC = 0.1; // 10 Hz
 const MAX_GHOST_SAMPLES = 3000; // 300 seconds cap
 const STRIDE = 6;
 const FLAG_SKIING = 1;
 const FLAG_JETTING = 2;
+
+function resolveDefaultStorage(storage?: GhostStorageLike | null): GhostStorageLike | null {
+  if (storage !== undefined) return storage;
+  try {
+    const g = globalThis as { localStorage?: GhostStorageLike };
+    return g.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeGhostCallsign(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 20);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
 
 function wrapAngleDelta(a: number, b: number): number {
   let d = (b - a) % (Math.PI * 2);
@@ -366,18 +393,22 @@ export function validateStoredGhost(raw: unknown, expectedMapId: MapId): TimeTri
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
     splitTimes.push(v);
   }
+  const source: GhostSourceId =
+    obj.source === 'wr' ? 'wr' : obj.source === 'gold_par' ? 'gold_par' : 'pb';
+  const holderCallsign = sanitizeGhostCallsign(obj.holderCallsign);
   return {
     version: 1,
     mapId: expectedMapId,
-    source: obj.source === 'gold_par' ? 'gold_par' : 'pb',
+    source,
+    ...(holderCallsign ? { holderCallsign } : {}),
     elapsedSec: obj.elapsedSec,
     splitTimes,
     packed: packed as number[],
   };
 }
 
-export function loadStoredGhost(mapId: MapId, storage?: Storage | null): TimeTrialGhostRun | null {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+export function loadStoredGhost(mapId: MapId, storage?: GhostStorageLike | null): TimeTrialGhostRun | null {
+  const store = resolveDefaultStorage(storage);
   if (!store) return null;
   const key = `${GHOST_STORAGE_PREFIX}${mapId}`;
   try {
@@ -394,7 +425,7 @@ export function loadStoredGhost(mapId: MapId, storage?: Storage | null): TimeTri
       }
       return null;
     }
-    return valid;
+    return { ...valid, source: 'pb' };
   } catch {
     try {
       store.removeItem(key);
@@ -407,11 +438,11 @@ export function loadStoredGhost(mapId: MapId, storage?: Storage | null): TimeTri
 
 export function saveStoredGhostIfFaster(
   run: TimeTrialGhostRun,
-  storage?: Storage | null
+  storage?: GhostStorageLike | null
 ): boolean {
   const valid = validateStoredGhost({ ...run, source: 'pb' }, run.mapId);
   if (!valid) return false;
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  const store = resolveDefaultStorage(storage);
   if (!store) return false;
   const existing = loadStoredGhost(valid.mapId, store);
   if (existing && existing.elapsedSec <= valid.elapsedSec) {
@@ -425,13 +456,88 @@ export function saveStoredGhostIfFaster(
   }
 }
 
+export function loadCachedWrGhost(
+  mapId: MapId,
+  storage?: GhostStorageLike | null
+): TimeTrialGhostRun | null {
+  const store = resolveDefaultStorage(storage);
+  if (!store) return null;
+  const key = `${WR_GHOST_STORAGE_PREFIX}${mapId}`;
+  try {
+    const text = store.getItem(key);
+    if (!text) return null;
+    const parsed: unknown = JSON.parse(text);
+    const valid = validateStoredGhost(parsed, mapId);
+    if (!valid) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    return { ...valid, source: 'wr' };
+  } catch {
+    try {
+      store.removeItem(key);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+}
+
+export function saveCachedWrGhost(
+  run: TimeTrialGhostRun,
+  storage?: GhostStorageLike | null
+): boolean {
+  const valid = validateStoredGhost({ ...run, source: 'wr' }, run.mapId);
+  if (!valid) return false;
+  const store = resolveDefaultStorage(storage);
+  if (!store) return false;
+  try {
+    store.setItem(`${WR_GHOST_STORAGE_PREFIX}${valid.mapId}`, JSON.stringify(valid));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearCachedWrGhost(mapId: MapId, storage?: GhostStorageLike | null): void {
+  const store = resolveDefaultStorage(storage);
+  if (!store) return;
+  try {
+    store.removeItem(`${WR_GHOST_STORAGE_PREFIX}${mapId}`);
+  } catch {
+    // ignore
+  }
+}
+
+export function selectActiveGhostRun(
+  preference: GhostSourceId,
+  map: MapDefinition,
+  storage?: GhostStorageLike | null
+): TimeTrialGhostRun {
+  if (preference === 'wr') {
+    return (
+      loadCachedWrGhost(map.id, storage) ??
+      loadStoredGhost(map.id, storage) ??
+      buildParGhostForMap(map)
+    );
+  }
+  if (preference === 'pb') {
+    return loadStoredGhost(map.id, storage) ?? buildParGhostForMap(map);
+  }
+  return buildParGhostForMap(map);
+}
+
 export function computeSplitDelta(
   gateIndex: number,
   totalGates: number,
   elapsedSec: number,
   refRun: TimeTrialGhostRun | null | undefined
 ): SplitDeltaFeedback {
-  const source: 'pb' | 'gold_par' = refRun?.source ?? 'gold_par';
+  const source: GhostSourceId = refRun?.source ?? 'gold_par';
   let deltaSec: number | null = null;
   if (
     refRun &&
@@ -457,6 +563,7 @@ export function computeSplitDelta(
     elapsedSec,
     deltaSec,
     source,
+    ...(refRun?.holderCallsign ? { holderCallsign: refRun.holderCallsign } : {}),
     formatted,
   };
 }
@@ -464,12 +571,13 @@ export function computeSplitDelta(
 /**
  * Computes the final split delta against the pre-finish ghost reference BEFORE
  * persisting and promoting a faster PB ghost so new PBs report their true margin beaten.
+ * Preserves an active WR #1 ghost rival unless the new finish beats it.
  */
 export function finalizeTimeTrialGhostRun(
   prevGhostRef: TimeTrialGhostRun | null | undefined,
   finishedGhost: TimeTrialGhostRun,
   totalGates: number,
-  storage?: Storage | null
+  storage?: GhostStorageLike | null
 ): {
   savedNewGhost: boolean;
   nextActiveGhost: TimeTrialGhostRun | null;
@@ -482,9 +590,21 @@ export function finalizeTimeTrialGhostRun(
     finishedGhost.elapsedSec,
     prevGhostRef
   );
+
+  let nextActiveGhost: TimeTrialGhostRun | null;
+  if (prevGhostRef?.source === 'wr') {
+    if (finishedGhost.elapsedSec < prevGhostRef.elapsedSec) {
+      nextActiveGhost = { ...finishedGhost, source: 'wr' };
+    } else {
+      nextActiveGhost = prevGhostRef;
+    }
+  } else {
+    nextActiveGhost = savedNewGhost ? finishedGhost : (prevGhostRef ?? null);
+  }
+
   return {
     savedNewGhost,
-    nextActiveGhost: savedNewGhost ? finishedGhost : (prevGhostRef ?? null),
+    nextActiveGhost,
     finalSplit,
   };
 }

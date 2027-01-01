@@ -1595,8 +1595,8 @@ export class GameWorld {
       const ghostMat = new THREE.MeshBasicMaterial({
         color: 0x52f2ff,
         transparent: true,
-        opacity: 0.42,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.68,
+        blending: THREE.NormalBlending,
         depthWrite: false,
         toneMapped: false,
       });
@@ -1646,7 +1646,7 @@ export class GameWorld {
     }
   }
 
-  updateTimeTrialGhost(sample: GhostSample | null, source: 'pb' | 'gold_par', dt = 0.016): void {
+  updateTimeTrialGhost(sample: GhostSample | null, source: 'wr' | 'pb' | 'gold_par', dt = 0.016): void {
     if (!this.ghostMesh || !this.ghostMat) return;
     if (!sample) {
       this.ghostMesh.visible = false;
@@ -1656,7 +1656,7 @@ export class GameWorld {
     this.ghostMesh.visible = true;
     this.ghostMesh.position.set(sample.x, sample.y, sample.z);
     this.ghostMesh.rotation.set(0, sample.yaw, 0);
-    this.ghostMat.color.setHex(source === 'pb' ? 0x52f2ff : 0xffcf48);
+    this.ghostMat.color.setHex(source === 'wr' ? 0xf45bff : source === 'pb' ? 0x52f2ff : 0xffcf48);
 
     // Subtle sparse holographic wake sparks while skiing or jetting (0 extra DC)
     if (sample.skiing || sample.jetting) {

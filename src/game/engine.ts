@@ -8,12 +8,14 @@ import {
 } from './combatStreaks';
 export { evaluateCombatStreak, CombatStreakTracker };
 import {
-  buildParGhostForMap,
+  clearCachedWrGhost,
   computeSplitDelta,
   finalizeTimeTrialGhostRun,
-  loadStoredGhost,
   sampleGhostRun,
+  saveCachedWrGhost,
+  selectActiveGhostRun,
   TimeTrialGhostRecorder,
+  type GhostSourceId,
   type SplitDeltaFeedback,
   type TimeTrialGhostRun,
 } from './timeTrialGhost';
@@ -207,6 +209,15 @@ export interface EngineCallbacks {
   onRoomAdminChange?: (role: RoomAdminRole | null, members: RoomMemberInfo[]) => void;
   onRoomUpdated?: (room: RoomSummary, restarted: boolean, settings?: MatchSettings) => void;
   onRoomClosed?: (code: string, reason: string) => void;
+  onTimeTrialFinish?: (result: {
+    mapId: MapId;
+    elapsedSec: number;
+    medal: 'gold' | 'silver' | 'bronze' | 'none';
+    peakSpeedMs: number;
+    avgSpeedMs: number;
+    splitTimes: number[];
+    ghost: TimeTrialGhostRun;
+  }) => void;
 }
 
 const KEY_CODE_TO_COMM: Record<string, QuickCommKey> = {
@@ -276,6 +287,7 @@ export class GameEngine {
   private lastMatchSummary: MatchSummaryPayload | null = null;
   private lastSplitDeltaSec: number | null = null;
   private readonly ghostRecorder = new TimeTrialGhostRecorder();
+  private ghostPreference: GhostSourceId = 'wr';
   private activeGhostRun: TimeTrialGhostRun | null = null;
   private lastSplitFeedback: SplitDeltaFeedback | null = null;
   private splitFeedbackTimer = 0;
@@ -575,7 +587,7 @@ export class GameEngine {
     this.splitFeedbackTimer = 0;
     this.lastSplitDeltaSec = null;
     if (this.activeSettings.mode === 'time_trial') {
-      this.activeGhostRun = loadStoredGhost(this.activeMap.id) ?? buildParGhostForMap(this.activeMap);
+      this.activeGhostRun = selectActiveGhostRun(this.ghostPreference, this.activeMap);
     } else {
       this.activeGhostRun = null;
     }
@@ -648,6 +660,36 @@ export class GameEngine {
 
   isSpectating(): boolean {
     return this.localSpectating;
+  }
+
+  isLocalSpectating(): boolean {
+    return this.localSpectating || this.localPlayerId === '__spectator__';
+  }
+
+  getLocalPlayerId(): string {
+    return this.localPlayerId;
+  }
+
+  setTimeTrialGhostPreference(pref: GhostSourceId): void {
+    this.ghostPreference = pref;
+    if (this.activeSettings.mode === 'time_trial' && !this.modeState.timeTrial.started) {
+      this.activeGhostRun = selectActiveGhostRun(this.ghostPreference, this.activeMap);
+    }
+  }
+
+  setCachedWorldRecordGhost(mapId: MapId, ghost: TimeTrialGhostRun | null): void {
+    if (ghost) {
+      saveCachedWrGhost({ ...ghost, mapId, source: 'wr' });
+    } else {
+      clearCachedWrGhost(mapId);
+    }
+    if (
+      this.activeSettings.mode === 'time_trial' &&
+      this.activeMap.id === mapId &&
+      !this.modeState.timeTrial.started
+    ) {
+      this.activeGhostRun = selectActiveGhostRun(this.ghostPreference, this.activeMap);
+    }
   }
 
   setSpectatorMode(enabled: boolean, camMode?: SpectatorCameraMode): void {
@@ -4011,6 +4053,18 @@ export class GameEngine {
             `Time-Trial Complete: ${mev.elapsedSec.toFixed(2)}s (${mev.medal.toUpperCase()}) • PB: ${best.toFixed(2)}s${savedNewGhost ? ' • NEW PB GHOST!' : ''}`,
             'airshot'
           );
+          const ttState = this.modeState.timeTrial;
+          const avgSpeedMs =
+            ttState.speedSamples > 0 ? ttState.speedSumMs / ttState.speedSamples : ttState.peakSpeedMs;
+          this.callbacks.onTimeTrialFinish?.({
+            mapId: this.activeMap.id,
+            elapsedSec: mev.elapsedSec,
+            medal: mev.medal,
+            peakSpeedMs: ttState.peakSpeedMs,
+            avgSpeedMs,
+            splitTimes: ttState.splitTimes.slice(),
+            ghost: finishedGhost,
+          });
         }
       } else if (ev.kind === 'comms') {
         const isLocal = ev.actorId === this.localPlayerId;
@@ -6744,6 +6798,7 @@ export class GameEngine {
               personalBestSec: this.loadTimeTrialBest(this.activeMap.id),
               medal: this.modeState.timeTrial.medal,
               ghostSource: this.activeGhostRun?.source ?? 'gold_par',
+              ghostHolderCallsign: this.activeGhostRun?.holderCallsign,
               ghostTargetSec: this.activeGhostRun?.elapsedSec ?? this.activeMap.timeTrialParSec.gold,
               splitDelta: this.splitFeedbackTimer > 0 ? this.lastSplitFeedback : null,
             }

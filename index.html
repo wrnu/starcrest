@@ -46,6 +46,9 @@
             <button id="tab-mp" class="lobby-tab" type="button" role="tab" aria-selected="false">
               MULTIPLAYER
             </button>
+            <button id="tab-lb" class="lobby-tab" type="button" role="tab" aria-selected="false">
+              LEADERBOARDS
+            </button>
           </div>
 
           <!-- Solo Skirmish Tab -->
@@ -130,6 +133,17 @@
                   <span>Friendly Fire</span>
                   <small id="solo-ff-val">OFF</small>
                 </label>
+              </div>
+              <div id="solo-ghost-row" class="settings-row solo-ghost-row hidden">
+                <label for="solo-ghost-mode">
+                  Ghost Rival
+                  <select id="solo-ghost-mode" class="quality-select">
+                    <option value="wr" selected>WR #1 Ghost (Global)</option>
+                    <option value="pb">Personal Best</option>
+                    <option value="gold_par">Gold Par</option>
+                  </select>
+                </label>
+                <span id="solo-ghost-hint" class="solo-ghost-hint">Auto-fallback: WR #1 &rarr; PB &rarr; Gold Par</span>
               </div>
             </div>
             <div class="settings-row settings-row-3">
@@ -496,6 +510,68 @@
             </div>
 
             <div id="mp-status" class="mp-status" aria-live="polite"></div>
+          </div>
+
+          <!-- Leaderboards Tab (STARCREST-168) -->
+          <div id="panel-lb" class="lobby-panel">
+            <div id="lb-my-card" class="lb-my-card">
+              <div class="lb-my-header">
+                <div class="lb-my-ident">
+                  <span class="lb-my-eyebrow">YOUR CAREER</span>
+                  <span id="lb-my-callsign" class="lb-my-callsign">Pilot</span>
+                  <span id="lb-backend-pill" class="lb-backend-pill">SYNCING...</span>
+                </div>
+                <button id="lb-refresh-btn" class="mini-btn" type="button">REFRESH</button>
+              </div>
+              <div id="lb-my-chips" class="lb-my-chips"></div>
+            </div>
+
+            <div class="lb-subtabs" role="tablist" aria-label="Leaderboard views">
+              <button id="lb-subtab-tt" class="lb-subtab active" type="button" role="tab" aria-selected="true">
+                SKI TIME-TRIALS
+              </button>
+              <button id="lb-subtab-career" class="lb-subtab" type="button" role="tab" aria-selected="false">
+                CAREER STATS
+              </button>
+            </div>
+
+            <!-- Ski Time-Trials View -->
+            <div id="lb-view-tt" class="lb-view visible">
+              <div id="lb-tt-map-tabs" class="lb-filter-row" role="group" aria-label="Select Time-Trial map">
+                <button class="lb-chip active" data-map="mistfall_valley" type="button">MISTFALL VALLEY</button>
+                <button class="lb-chip" data-map="skybridge_canyon" type="button">SKYBRIDGE CANYON</button>
+                <button class="lb-chip" data-map="sunscorch_basin" type="button">SUNSCORCH BASIN</button>
+                <button class="lb-chip" data-map="starfall_caldera" type="button">STARFALL CALDERA</button>
+              </div>
+
+              <div id="lb-wr-card" class="lb-wr-card">
+                <div class="lb-wr-info">
+                  <div id="lb-wr-eyebrow" class="lb-wr-eyebrow">#1 WORLD RECORD GHOST</div>
+                  <div id="lb-wr-meta" class="lb-wr-meta">Loading map records...</div>
+                </div>
+                <div class="lb-wr-actions">
+                  <button id="lb-race-wr-btn" class="primary-btn lb-wr-btn" type="button">RACE #1 GHOST</button>
+                  <button id="lb-download-wr-btn" class="mini-btn" type="button" disabled>DOWNLOAD GHOST JSON</button>
+                </div>
+              </div>
+
+              <div id="lb-tt-table" class="lb-table-wrap"></div>
+            </div>
+
+            <!-- Career Stats View -->
+            <div id="lb-view-career" class="lb-view">
+              <div id="lb-career-sort-tabs" class="lb-filter-row" role="group" aria-label="Sort career stats by metric">
+                <button class="lb-chip active" data-sort="bluePlates" type="button">BLUE PLATES</button>
+                <button class="lb-chip" data-sort="caps" type="button">CTF CAPS</button>
+                <button class="lb-chip" data-sort="kills" type="button">KILLS</button>
+                <button class="lb-chip" data-sort="wins" type="button">WINS</button>
+                <button class="lb-chip" data-sort="topSpeedMs" type="button">TOP SPEED</button>
+              </div>
+
+              <div id="lb-career-table" class="lb-table-wrap"></div>
+            </div>
+
+            <div id="lb-status" class="mp-status" aria-live="polite"></div>
           </div>
         </div>
       </div>
@@ -931,6 +1007,7 @@
           <div class="eyebrow">MATCH COMPLETE</div>
           <h2 id="end-title" class="title small">CRIMSON TALON VICTORY</h2>
           <p id="end-summary" class="subtitle"></p>
+          <div id="end-leaderboard-banner" class="end-leaderboard-banner hidden" role="status" aria-live="polite"></div>
           <div id="end-map-vote" class="end-map-vote hidden">
             <div class="end-map-vote-header">NEXT ARENA VOTE &mdash; PRESS <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> OR CLICK</div>
             <div id="end-map-vote-grid" class="end-map-vote-grid"></div>
@@ -944,6 +1021,9 @@
           </div>
           <div class="btn-row">
             <button id="rematch-btn" class="primary-btn">PLAY REMATCH</button>
+            <button id="end-leaderboard-btn" class="secondary-btn" type="button">
+              VIEW LEADERBOARD
+            </button>
             <button id="end-copy-invite-btn" class="secondary-btn hidden" type="button">
               COPY INVITE
             </button>
