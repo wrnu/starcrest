@@ -131,6 +131,7 @@ export function createSingleBot(
     weapon: cls.defaultWeapons[0],
     weaponCooldown: 0,
     chaingunSpin: 0,
+    chaingunBloom: 0,
     ammo: createDefaultAmmo(entry.pack),
     kills: 0,
     deaths: 0,
@@ -708,7 +709,7 @@ export function computeBotInput(
   // Target the open front standing bay (+1.0m toward room interior) so bots step cleanly onto the pad.
   const homeTerminal = getInventoryStationStandPoint(map.bases[ownTeam].inventoryStations[0]);
   const distToHomePad = Math.hypot(homeTerminal.x - bot.pos.x, homeTerminal.z - bot.pos.z);
-  const homePowered = ownSys ? ownSys.generator.online : true;
+  const homePowered = Boolean(ownSys?.generator.online);
   const lowAmmo = !isEnergyOnlyWeapon(bot.loadoutSlots[0]) && bot.ammo[bot.loadoutSlots[0]] <= 2;
 
   // Bot Flag-Passing: pass enemy flag to nearby faster / healthier / requesting allied human

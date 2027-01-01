@@ -418,6 +418,7 @@ export interface ActorState {
   weapon: WeaponId;
   weaponCooldown: number;
   chaingunSpin: number;
+  chaingunBloom?: number; // [0..1] progressive full-auto spread bloom (runtime-only, not serialized)
   ammo: Record<WeaponId, number>;
   kills: number;
   deaths: number;
@@ -437,6 +438,8 @@ export interface ActorState {
   lastAttackerDistM?: number;
 }
 
+export type ProjectileFuseMode = 'impact' | 'bounce_fuse' | 'arm_then_impact' | 'timed_fuse';
+
 export interface ProjectileState {
   id: number;
   weapon: WeaponId;
@@ -449,6 +452,9 @@ export interface ProjectileState {
   maxAge: number;
   bouncesLeft: number;
   active: boolean;
+  firstBounceAge?: number;      // latched on first world/structure/terrain contact (for bounce_fuse)
+  rolling?: boolean;            // true while settled and rolling along ground/ramp/terrain
+  lastBounceEventAge?: number;  // throttles bounce audio/spark events (>= 0.07s)
   beltKind?: BeltGrenadeKind;
   fromTurret?: boolean;
   sourceStructureId?: string;
@@ -458,6 +464,9 @@ export interface ProjectileState {
   turretSplashRadius?: number;
   turretGravity?: number;
   turretRestitution?: number;
+  turretArmTimeSec?: number;
+  turretBounceFriction?: number;
+  turretRollingFriction?: number;
   homingTargetId?: string | null;
   homingTargetVehicleId?: number | null;
   homingTurnRate?: number;

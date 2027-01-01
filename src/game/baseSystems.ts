@@ -5,6 +5,7 @@ import {
   getActorMaxEnergy,
   getActorMaxMines,
   PACKS,
+  PHYSICS,
   REPAIR_KIT,
   WEAPON_ORDER,
 } from './config';
@@ -78,6 +79,9 @@ export interface TurretArchetypeSpec {
   gravity: number;
   bounces: number;
   restitution: number;
+  armTimeSec?: number;
+  bounceFriction?: number;
+  rollingFriction?: number;
   directDamage: number;
   splashDamageMin: number;
   splashRadius: number;
@@ -140,15 +144,18 @@ export const TURRET_SPECS: Record<TurretKind, TurretArchetypeSpec> = {
     label: 'OUTPOST MORTAR',
     range: 125,
     cooldown: 2.3,
-    speed: 62,
-    gravity: 19.6,
-    bounces: 1,
-    restitution: 0.35,
+    speed: 64,
+    gravity: PHYSICS.GRAVITY,
+    bounces: 16,
+    restitution: 0.45,
+    armTimeSec: 1.5,
+    bounceFriction: 0.18,
+    rollingFriction: 1.75,
     directDamage: 85,
     splashDamageMin: 22,
     splashRadius: 10.0,
     homingTurnRate: 0,
-    maxAge: 3.6,
+    maxAge: 7.5,
     visualWeapon: 'mortar',
   },
 };
@@ -993,6 +1000,9 @@ export function fireTurretProjectile(opts: {
     turretSplashRadius: spec.splashRadius,
     turretGravity: spec.gravity,
     turretRestitution: spec.restitution,
+    turretArmTimeSec: spec.armTimeSec,
+    turretBounceFriction: spec.bounceFriction,
+    turretRollingFriction: spec.rollingFriction,
     homingTargetId: spec.homingTurnRate > 0 ? (homingTargetId ?? null) : null,
     homingTargetVehicleId: spec.homingTurnRate > 0 ? (homingTargetVehicleId ?? null) : null,
     homingTurnRate: spec.homingTurnRate > 0 ? spec.homingTurnRate : undefined,

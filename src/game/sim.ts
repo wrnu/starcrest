@@ -762,6 +762,7 @@ export class MatchSimulation {
       weapon: cls.defaultWeapons[0],
       weaponCooldown: 0,
       chaingunSpin: 0,
+      chaingunBloom: 0,
       ammo: createDefaultAmmo(cls.defaultPack),
       kills: 0,
       deaths: 0,
@@ -1570,6 +1571,7 @@ export class MatchSimulation {
     actor.respawnTimer = 0;
     actor.weaponCooldown = 0;
     actor.chaingunSpin = 0;
+    actor.chaingunBloom = 0;
     const fullAmmo = createDefaultAmmo(actor.pack);
     for (let i = 0; i < WEAPON_ORDER.length; i++) {
       actor.ammo[WEAPON_ORDER[i]] = fullAmmo[WEAPON_ORDER[i]];

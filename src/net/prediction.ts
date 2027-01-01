@@ -323,6 +323,7 @@ export class ClientPredictor {
     const savedPitch = localActor.pitch;
     const savedWeapon = localActor.weapon;
     const savedSpin = localActor.chaingunSpin;
+    const savedBloom = localActor.chaingunBloom ?? 0;
 
     // 1. Copy authoritative server state at ackInputSeq
     localActor.team = auth.team;
@@ -381,11 +382,13 @@ export class ClientPredictor {
       localActor.pitch = auth.pitch;
       localActor.weapon = auth.weapon;
       localActor.chaingunSpin = 0;
+      localActor.chaingunBloom = 0;
     } else {
       localActor.yaw = savedYaw;
       localActor.pitch = savedPitch;
       localActor.weapon = localActor.loadoutSlots.includes(savedWeapon) ? savedWeapon : auth.weapon;
       localActor.chaingunSpin = savedSpin;
+      localActor.chaingunBloom = savedBloom;
     }
 
     // 2. Drop acknowledged commands from history

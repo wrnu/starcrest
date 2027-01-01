@@ -1522,6 +1522,7 @@ export class GameEngine {
       weapon: ARMOR_CLASSES[entry.armorClass ?? 'medium'].defaultWeapons[0],
       weaponCooldown: 0,
       chaingunSpin: 0,
+      chaingunBloom: 0,
       ammo: createDefaultAmmo(),
       kills: 0,
       deaths: 0,
@@ -6175,7 +6176,7 @@ export class GameEngine {
       pt.pos,
       WEAPONS.mortar.muzzleSpeed,
       WEAPONS.mortar.gravity,
-      220
+      280
     );
     if (!sol) return null;
     const proj = this.world.projectToScreen(sol.aimPoint);

@@ -193,9 +193,9 @@ describe('CTF flag state machine, repair pads, velocity inheritance & AI cappers
     const cg = computeInheritedVelocity(dir, WEAPONS.chaingun.muzzleSpeed, vel, 0.5);
     const gl = computeInheritedVelocity(dir, WEAPONS.grenade.muzzleSpeed, vel, 0.5);
 
-    expect(disc).toEqual({ x: 85 - 15, y: 6, z: 25 });
-    expect(cg).toEqual({ x: 220 - 15, y: 6, z: 25 });
-    expect(gl).toEqual({ x: 52 - 15, y: 6, z: 25 });
+    expect(disc).toEqual({ x: WEAPONS.discus.muzzleSpeed - 15, y: 6, z: 25 });
+    expect(cg).toEqual({ x: WEAPONS.chaingun.muzzleSpeed - 15, y: 6, z: 25 });
+    expect(gl).toEqual({ x: WEAPONS.grenade.muzzleSpeed - 15, y: 6, z: 25 });
   });
 
   it('AI capper bots ski at high speed, grab enemy flags, and score captures', () => {

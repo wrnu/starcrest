@@ -14,6 +14,7 @@ import type {
   DeployableKind,
   PackId,
   PaintedTargetState,
+  ProjectileFuseMode,
   ProjectileState,
   SurfaceType,
   Team,
@@ -456,7 +457,7 @@ export function computeMortarBallisticAim(
   target: Vec3,
   speed: number,
   gravity: number,
-  maxRange = 220,
+  maxRange = 280,
   map: MapDefinition = DEFAULT_MAP
 ): MortarBallisticSolution | null {
   if (!Number.isFinite(speed) || speed <= 1 || !Number.isFinite(gravity) || gravity <= 0.1) {
@@ -1266,6 +1267,9 @@ export function updateWeaponCooldowns(
     actor.chaingunSpin = Math.min(WEAPONS.chaingun.spinUp, actor.chaingunSpin + dt);
   } else {
     actor.chaingunSpin = Math.max(0, actor.chaingunSpin - dt * 1.5);
+    if ((actor.chaingunBloom ?? 0) > 0) {
+      actor.chaingunBloom = Math.max(0, (actor.chaingunBloom ?? 0) - dt * 1.8);
+    }
   }
 }
 
@@ -2026,14 +2030,19 @@ export function tryFireWeapon(
     return null;
   }
 
-  // Apply weapon spread
+  // Apply weapon spread (with progressive full-auto bloom for Chaingun)
   let dx = aimDir.x;
   let dy = aimDir.y;
   let dz = aimDir.z;
-  if (cfg.spreadRad > 0) {
-    dx += (rng() - 0.5) * 2 * cfg.spreadRad;
-    dy += (rng() - 0.5) * 2 * cfg.spreadRad;
-    dz += (rng() - 0.5) * 2 * cfg.spreadRad;
+  const bloom = actor.weapon === 'chaingun' ? (actor.chaingunBloom ?? 0) : 0;
+  const effectiveSpread =
+    cfg.spreadMaxRad !== undefined && cfg.spreadMaxRad > cfg.spreadRad
+      ? cfg.spreadRad + (cfg.spreadMaxRad - cfg.spreadRad) * bloom
+      : cfg.spreadRad;
+  if (effectiveSpread > 0) {
+    dx += (rng() - 0.5) * 2 * effectiveSpread;
+    dy += (rng() - 0.5) * 2 * effectiveSpread;
+    dz += (rng() - 0.5) * 2 * effectiveSpread;
   }
   const norm = Math.hypot(dx, dy, dz) || 1;
   const dir: Vec3 = { x: dx / norm, y: dy / norm, z: dz / norm };
@@ -2067,6 +2076,9 @@ export function tryFireWeapon(
     actor.jetRechargeTimer = Math.max(actor.jetRechargeTimer, PHYSICS.JET_RECHARGE_DELAY);
   } else {
     actor.ammo[actor.weapon] = Math.max(0, actor.ammo[actor.weapon] - 1);
+  }
+  if (actor.weapon === 'chaingun') {
+    actor.chaingunBloom = Math.min(1, (actor.chaingunBloom ?? 0) + 0.1);
   }
   actor.weaponCooldown = cfg.cooldown;
   events.push({ type: 'fire', weapon: actor.weapon, pos: muzzlePos, shooterId: actor.id, vel: { ...vel }, shooterPos: { ...actor.pos } });
@@ -2463,6 +2475,11 @@ function isActorJammedForHoming(
   return false;
 }
 
+const BOUNCE_SETTLE_VN_THRESHOLD = 2.8; // m/s normal impact speed below which floor/ramp/terrain settles into rolling
+const BOUNCE_EVENT_MIN_INTERVAL = 0.07; // seconds between bounce SFX/spark events
+const ROLL_STOP_SPEED = 0.15;           // m/s flat-ground stop snap
+const ROLL_SUPPORT_PROBE_DIST = 0.06;   // m downward probe to stay glued on floors/ramps/terrain & detect ledge drop-offs
+
 export function stepProjectiles(
   projectiles: ProjectileState[],
   actors: ActorState[],
@@ -2533,7 +2550,23 @@ export function stepProjectiles(
       }
     }
 
-    const projGravity = p.vehicleGravity ?? p.turretGravity ?? cfg.gravity;
+    const beltCfg = p.beltKind ? BELT_GRENADES[p.beltKind] : null;
+    const fuseMode: ProjectileFuseMode = beltCfg
+      ? (beltCfg.fuseMode ?? 'timed_fuse')
+      : p.fromTurret && p.turretKind === 'mortar'
+        ? 'arm_then_impact'
+        : p.fromTurret || p.fromVehicle
+          ? 'impact'
+          : (cfg.fuseMode ?? 'impact');
+    const armTimeSec = p.turretArmTimeSec ?? cfg.armTimeSec ?? 0;
+    const postBounceFuseSec = cfg.postBounceFuseSec ?? 0;
+    const rest = p.turretRestitution ?? (beltCfg ? beltCfg.restitution : cfg.restitution);
+    const bounceFriction =
+      p.turretBounceFriction ?? (beltCfg ? (beltCfg.bounceFriction ?? 0) : (cfg.bounceFriction ?? 0));
+    const rollingFriction =
+      p.turretRollingFriction ?? (beltCfg ? (beltCfg.rollingFriction ?? 0) : (cfg.rollingFriction ?? 0));
+    const projGravity = p.vehicleGravity ?? p.turretGravity ?? (beltCfg ? beltCfg.gravity : cfg.gravity);
+
     p.vel.y -= projGravity * dt;
     p.pos.x += p.vel.x * dt;
     p.pos.y += p.vel.y * dt;
@@ -2570,13 +2603,64 @@ export function stepProjectiles(
       if (!bestWorldHit || terrainT < bestWorldHit.t) {
         const hx = p.prevPos.x + (p.pos.x - p.prevPos.x) * terrainT;
         const hz = p.prevPos.z + (p.pos.z - p.prevPos.z) * terrainT;
-        const hy = map.getHeight(hx, hz) + 0.05;
+        const hy = map.getHeight(hx, hz) + 0.01;
         bestWorldHit = {
           t: terrainT,
           point: { x: hx, y: hy, z: hz },
           normal: map.getNormal(hx, hz),
         };
         bestStructureHit = null;
+      }
+    }
+
+    // Continuous rolling support probe across terrain & static colliders (keeps settled shells
+    // smoothly glued on floors/ramps/decks and cleanly clears rolling when dropping off a ledge)
+    if (p.rolling && !bestWorldHit) {
+      const probeTop: Vec3 = { x: p.pos.x, y: p.pos.y + 0.01, z: p.pos.z };
+      const probeBot: Vec3 = { x: p.pos.x, y: p.pos.y - ROLL_SUPPORT_PROBE_DIST, z: p.pos.z };
+      let supportHit: WorldHit | null = segmentSolidHit(
+        probeTop,
+        probeBot,
+        colliders,
+        p.team,
+        activeForceFields,
+        p.age < 0.25 ? p.sourceStructureId : undefined
+      );
+      let supportStructureHit: StructureHitResult | null = null;
+      if (structureHooks?.querySegmentHit && !p.fromTurret) {
+        const sHit = structureHooks.querySegmentHit(probeTop, probeBot, p.team);
+        if (sHit && (!supportHit || sHit.t <= supportHit.t + 1e-4)) {
+          supportHit = { t: sHit.t, point: sHit.point, normal: sHit.normal };
+          supportStructureHit = sHit;
+        }
+      }
+      if (p.pos.y <= groundY + ROLL_SUPPORT_PROBE_DIST) {
+        const terT = Math.max(
+          0,
+          Math.min(1, (probeTop.y - groundY) / Math.max(1e-6, probeTop.y - probeBot.y))
+        );
+        if (!supportHit || terT < supportHit.t) {
+          supportHit = {
+            t: terT,
+            point: { x: p.pos.x, y: groundY + 0.01, z: p.pos.z },
+            normal: map.getNormal(p.pos.x, p.pos.z),
+          };
+          supportStructureHit = null;
+        }
+      }
+      if (supportHit && supportHit.normal.y > 0.35) {
+        const supportVn =
+          p.vel.x * supportHit.normal.x +
+          p.vel.y * supportHit.normal.y +
+          p.vel.z * supportHit.normal.z;
+        if (supportVn < BOUNCE_SETTLE_VN_THRESHOLD) {
+          bestWorldHit = { t: 1, point: supportHit.point, normal: supportHit.normal };
+          bestStructureHit = supportStructureHit;
+        } else {
+          p.rolling = false;
+        }
+      } else {
+        p.rolling = false;
       }
     }
 
@@ -2655,32 +2739,144 @@ export function stepProjectiles(
     }
 
     if (bestWorldHit) {
-      if (p.bouncesLeft > 0 && !(p.weapon === 'blaster' && bestStructureHit)) {
-        p.bouncesLeft -= 1;
-        const n = bestWorldHit.normal;
-        const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
-        const rest = p.turretRestitution ?? (p.beltKind ? BELT_GRENADES[p.beltKind].restitution : cfg.restitution);
-        p.vel.x = (p.vel.x - 2 * vn * n.x) * rest;
-        p.vel.y = (p.vel.y - 2 * vn * n.y) * rest;
-        p.vel.z = (p.vel.z - 2 * vn * n.z) * rest;
-        p.pos.x = bestWorldHit.point.x + n.x * 0.15;
-        p.pos.y = bestWorldHit.point.y + n.y * 0.15;
-        p.pos.z = bestWorldHit.point.z + n.z * 0.15;
-        events.push({ type: 'bounce', pos: { ...p.pos }, normal: { ...n }, surface: getSurfaceType(bestWorldHit.point, colliders, map), weapon: p.weapon });
+      let canBounce = false;
+      if (!(p.weapon === 'blaster' && bestStructureHit) && p.bouncesLeft > 0) {
+        if (fuseMode === 'impact') {
+          canBounce = true;
+        } else if (fuseMode === 'bounce_fuse') {
+          canBounce =
+            p.firstBounceAge === undefined || p.age - p.firstBounceAge < postBounceFuseSec;
+        } else if (fuseMode === 'timed_fuse') {
+          canBounce = p.age < p.maxAge;
+        } else if (fuseMode === 'arm_then_impact') {
+          canBounce = p.age < armTimeSec;
+        }
+      }
+
+      if (!canBounce) {
+        detonateProjectile(
+          p,
+          bestWorldHit.point,
+          null,
+          actors,
+          colliders,
+          events,
+          bestWorldHit.normal,
+          structureHooks,
+          bestStructureHit,
+          map,
+          rules,
+          null,
+          activeForceFields
+        );
         continue;
       }
-      detonateProjectile(p, bestWorldHit.point, null, actors, colliders, events, bestWorldHit.normal, structureHooks, bestStructureHit, map, rules, null, activeForceFields);
-      continue;
+
+      if (p.firstBounceAge === undefined) {
+        p.firstBounceAge = p.age;
+      }
+      const n = bestWorldHit.normal;
+      const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
+
+      if (fuseMode !== 'impact' && n.y > 0.35 && Math.abs(vn) < BOUNCE_SETTLE_VN_THRESHOLD) {
+        // Case A — Settled rolling along walkable terrain/floor/ramp
+        let tx = p.vel.x - vn * n.x;
+        let ty = p.vel.y - vn * n.y;
+        let tz = p.vel.z - vn * n.z;
+        const rollDrag = rollingFriction > 0 ? Math.exp(-rollingFriction * dt) : 1;
+        tx *= rollDrag;
+        ty *= rollDrag;
+        tz *= rollDrag;
+        if (n.y > 0.99 && Math.hypot(tx, ty, tz) < ROLL_STOP_SPEED) {
+          tx = 0;
+          ty = 0;
+          tz = 0;
+        }
+        p.vel.x = tx;
+        p.vel.y = ty;
+        p.vel.z = tz;
+        p.pos.x = bestWorldHit.point.x;
+        p.pos.y = bestWorldHit.point.y + 0.02;
+        p.pos.z = bestWorldHit.point.z;
+        p.rolling = true;
+      } else {
+        // Case B — Hard anisotropic bounce (walls, ceilings, Blaster, or |vn| >= settle threshold)
+        p.bouncesLeft = Math.max(0, p.bouncesLeft - 1);
+        const tx = p.vel.x - vn * n.x;
+        const ty = p.vel.y - vn * n.y;
+        const tz = p.vel.z - vn * n.z;
+        const tangKeep = Math.max(0, 1 - bounceFriction);
+        const refNormal = vn < 0 ? -vn * rest : vn;
+        p.vel.x = tx * tangKeep + refNormal * n.x;
+        p.vel.y = ty * tangKeep + refNormal * n.y;
+        p.vel.z = tz * tangKeep + refNormal * n.z;
+        const nudge = fuseMode === 'impact' ? 0.12 : 0.08;
+        p.pos.x = bestWorldHit.point.x + n.x * nudge;
+        p.pos.y = bestWorldHit.point.y + n.y * nudge;
+        p.pos.z = bestWorldHit.point.z + n.z * nudge;
+        p.rolling = false;
+        if (
+          fuseMode === 'impact' ||
+          p.lastBounceEventAge === undefined ||
+          p.age - p.lastBounceEventAge >= BOUNCE_EVENT_MIN_INTERVAL
+        ) {
+          p.lastBounceEventAge = p.age;
+          events.push({
+            type: 'bounce',
+            pos: { ...p.pos },
+            normal: { ...n },
+            surface: getSurfaceType(bestWorldHit.point, colliders, map),
+            weapon: p.weapon,
+          });
+        }
+      }
     }
 
-    // 4. Fuse / max age expiry
-    if (p.age >= p.maxAge) {
+    // 4. Fuse / arming / max age expiry (evaluated every tick, including after bounce/roll)
+    let shouldDetonateOnFuse = false;
+    let expireSilently = false;
+    if (fuseMode === 'bounce_fuse') {
+      if (
+        (p.firstBounceAge !== undefined && p.age - p.firstBounceAge >= postBounceFuseSec) ||
+        p.age >= p.maxAge
+      ) {
+        shouldDetonateOnFuse = true;
+      }
+    } else if (fuseMode === 'arm_then_impact') {
+      if ((p.rolling && p.age >= armTimeSec) || p.age >= p.maxAge) {
+        shouldDetonateOnFuse = true;
+      }
+    } else if (fuseMode === 'timed_fuse') {
+      if (p.age >= p.maxAge) {
+        shouldDetonateOnFuse = true;
+      }
+    } else if (p.age >= p.maxAge) {
       const effSplash = p.vehicleSplashRadius ?? p.turretSplashRadius ?? cfg.splashRadius;
       if (effSplash > 0) {
-        detonateProjectile(p, p.pos, null, actors, colliders, events, { x: 0, y: 1, z: 0 }, structureHooks, null, map, rules, null, activeForceFields);
+        shouldDetonateOnFuse = true;
       } else {
-        p.active = false;
+        expireSilently = true;
       }
+    }
+
+    if (shouldDetonateOnFuse) {
+      detonateProjectile(
+        p,
+        p.pos,
+        null,
+        actors,
+        colliders,
+        events,
+        bestWorldHit ? bestWorldHit.normal : { x: 0, y: 1, z: 0 },
+        structureHooks,
+        bestStructureHit,
+        map,
+        rules,
+        null,
+        activeForceFields
+      );
+    } else if (expireSilently) {
+      p.active = false;
     }
   }
 
